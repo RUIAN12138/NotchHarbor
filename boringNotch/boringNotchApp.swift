@@ -270,7 +270,11 @@ private final class HarborStatusPopover: NSObject, NSPopoverDelegate {
     @objc private func toggle() {
         guard let button = statusItem?.button else { return }
         if NSApp.currentEvent?.type == .rightMouseUp { showNameMenu(from: button); return }
-        showPopover(from: button, provider: displayedQuotaProvider)
+        // Clicking the status item is the "what's going on" gesture, so it
+        // opens on 概览. The icon already shows which provider's quota it is
+        // tracking; jumping into that provider's 额度 page on every click made
+        // the menu feel stuck there, which is the complaint this fixes.
+        showPopover(from: button, provider: nil)
     }
 
     private func showNameMenu(from button: NSStatusBarButton) {
