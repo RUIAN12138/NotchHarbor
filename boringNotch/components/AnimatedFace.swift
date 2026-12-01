@@ -43,19 +43,32 @@ struct MinimalFaceFeatures: View {
         .onAppear {
             startBlinking()
         }
+        .onDisappear {
+            // The blink loop used to keep firing every three seconds after the
+            // view was gone, waking the CPU for a face nobody could see.
+            blinkTimer?.invalidate()
+            blinkTimer = nil
+        }
     }
-    
-    func startBlinking() {
-        Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in
-            withAnimation(.spring(duration: 0.2)) {
+
+    @State private var blinkTimer: Timer?
+
+    private func startBlinking() {
+        guard blinkTimer == nil else { return }
+        let timer = Timer(timeInterval: 3, repeats: true) { _ in
+            harborAnimate(HarborMotion.quick) {
                 isBlinking = true
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                withAnimation(.spring(duration: 0.2)) {
+                harborAnimate(HarborMotion.quick) {
                     isBlinking = false
                 }
             }
         }
+        blinkTimer = timer
+        // Menu-bar extras run while other apps are frontmost, so let the run
+        // loop slip the beat instead of demanding an exact 3s wake-up.
+        RunLoop.main.add(timer, forMode: .common)
     }
 }
 

@@ -333,7 +333,7 @@ class MusicManager: ObservableObject {
         // Check for playback state changes (playing/paused)
         if state.isPlaying != self.isPlaying {
             NSLog("Playback state changed: \(state.isPlaying ? "Playing" : "Paused")")
-            withAnimation(.smooth) {
+            harborAnimate(HarborMotion.smooth) {
                 self.isPlaying = state.isPlaying
                 self.updateIdleState(state: state.isPlaying)
             }
@@ -821,7 +821,7 @@ class MusicManager: ObservableObject {
 
     func updateAlbumArt(newAlbumArt: NSImage) {
         workItem?.cancel()
-        withAnimation(.smooth) {
+        harborAnimate(HarborMotion.smooth) {
             self.albumArt = newAlbumArt
             self.calculateAverageColor()
         }
@@ -846,7 +846,7 @@ class MusicManager: ObservableObject {
         artwork.averageColor { [weak self] color in
             DispatchQueue.main.async {
                 guard let self, self.albumArt === artwork else { return }
-                withAnimation(.smooth) {
+                harborAnimate(HarborMotion.smooth) {
                     self.avgColor = color ?? .white
                     if color == nil { self.artworkAccentColor = .white }
                 }
