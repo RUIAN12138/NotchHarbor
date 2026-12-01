@@ -560,7 +560,7 @@ struct AgentUsagePopover: View {
     private enum PageMemory {
         static let pageKey = "agentUsageRecentPage"
         static let atKey = "agentUsageRecentPageAt"
-        static let window: TimeInterval = 10 * 60
+        static let window: TimeInterval = 45
     }
 
     private enum Page: String, CaseIterable {
@@ -657,7 +657,7 @@ struct AgentUsagePopover: View {
             if let initialProvider {
                 inspectedTabID = initialProvider
                 page = .quota
-            } else if let remembered = Page(rawValue: recentPage),
+            } else if let remembered = Page(rawValue: recentPage), remembered != .quota,
                       Date().timeIntervalSince1970 - recentPageAt < PageMemory.window {
                 page = remembered
             } else {
@@ -680,6 +680,14 @@ struct AgentUsagePopover: View {
     /// Only a tab the user actually picked is worth remembering; restoring on
     /// appear must not overwrite the stamp with 概览, or the memory dies.
     private func remember(_ destination: Page) {
+        // 额度 is the page the menu used to get stuck on, and it already has
+        // its own entry points (clicking a provider). Remembering it is what
+        // made the menu open on quota weeks after the fact, so it is exempt.
+        guard destination != .quota else {
+            recentPage = ""
+            recentPageAt = 0
+            return
+        }
         recentPage = destination.rawValue
         recentPageAt = Date().timeIntervalSince1970
     }

@@ -723,13 +723,23 @@ struct AgentCompletionHalo: View {
                         // strip. A ring lighting up there reads as a glowing seam
                         // on the screen bezel, so the halo is carved away over the
                         // first stretch and only the sides and bottom edge light.
+                        // A gradient alone still left a visible wash across the
+                        // top rim: at the top of a 14 pt ramp the cut is almost
+                        // fully transparent, so the ring kept lighting the seam
+                        // where the notch meets the bezel. Hold the cut at full
+                        // strength for the first stretch above the edge and only
+                        // then let the sides fade in.
                         let topCut = GraphicsContext.Shading.linearGradient(
-                            Gradient(colors: [.white, .white.opacity(0)]),
-                            startPoint: CGPoint(x: 0, y: islandRect.minY - 2),
-                            endPoint: CGPoint(x: 0, y: islandRect.minY + 13)
+                            Gradient(stops: [
+                                .init(color: .white, location: 0),
+                                .init(color: .white, location: 0.36),
+                                .init(color: .white.opacity(0), location: 1),
+                            ]),
+                            startPoint: CGPoint(x: 0, y: 0),
+                            endPoint: CGPoint(x: 0, y: islandRect.minY + 18)
                         )
                         layer.fill(
-                            Path(CGRect(x: 0, y: 0, width: size.width, height: islandRect.minY + 14)),
+                            Path(CGRect(x: 0, y: 0, width: size.width, height: islandRect.minY + 19)),
                             with: topCut
                         )
                     }
@@ -777,11 +787,15 @@ struct AgentCompletionHalo: View {
                         // the artefact being removed. Only the lower sides and
                         // the bottom rim keep their glow.
                         let topCut = GraphicsContext.Shading.linearGradient(
-                            Gradient(colors: [.white, .white.opacity(0)]),
+                            Gradient(stops: [
+                                .init(color: .white, location: 0),
+                                .init(color: .white, location: 0.36),
+                                .init(color: .white.opacity(0), location: 1),
+                            ]),
                             startPoint: CGPoint(x: 0, y: 0),
-                            endPoint: CGPoint(x: 0, y: 13)
+                            endPoint: CGPoint(x: 0, y: 18)
                         )
-                        halo.fill(Path(CGRect(x: 0, y: 0, width: size.width, height: 14)), with: topCut)
+                        halo.fill(Path(CGRect(x: 0, y: 0, width: size.width, height: 18)), with: topCut)
                     }
                 }
             }

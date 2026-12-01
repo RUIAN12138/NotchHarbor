@@ -74,6 +74,45 @@ enum AgentIslandPhase: String, CaseIterable {
     }
 }
 
+/// What the agent is doing, as a symbol. `AgentIslandPhase` only knows
+/// "running a tool", so every tool drew a terminal; the glyph comes from the
+/// tool name, which is what makes 搜索 / 读文件 / 改文件 read apart at 14 pt.
+enum AgentToolGlyph: String, CaseIterable {
+    case command, read, edit, search, subagent, network, other
+
+    init(tool: String?) {
+        let name = (tool ?? "").lowercased()
+        guard !name.isEmpty else { self = .other; return }
+        if name.contains("apply_patch") || ["edit", "write", "multiedit", "str_replace_editor"].contains(name) {
+            self = .edit
+        } else if name.contains("exec_command") || name.contains("bash") || name.contains("shell") {
+            self = .command
+        } else if name.contains("search") || ["grep", "glob", "rg"].contains(name) {
+            self = .search
+        } else if name.contains("read") || name.contains("view_file") || name.contains("open_file") {
+            self = .read
+        } else if name.contains("subagent") || name.contains("spawn") || name.contains("wait_agent") {
+            self = .subagent
+        } else if name.contains("fetch") || name.contains("http") || name.contains("web") {
+            self = .network
+        } else {
+            self = .other
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .command: "terminal"
+        case .read: "doc.text"
+        case .edit: "square.and.pencil"
+        case .search: "magnifyingglass"
+        case .subagent: "person.2"
+        case .network: "globe"
+        case .other: "wrench.and.screwdriver"
+        }
+    }
+}
+
 struct AgentProgress: Codable, Equatable {
     var phase: String
     var observedAt: Double
@@ -1663,9 +1702,15 @@ struct NotchWingActivityView: View {
                         } else if activity.kind == "agent", let phase = activity.progress?.islandPhase {
                             if phase == .processing {
                                 AgentNotchProcessingSpinner(color: phase.tint)
+                            } else if phase == .runningTool {
+                                HarborIcon(systemName: AgentToolGlyph(tool: activity.progress?.lastTool).symbol)
+                                    .foregroundStyle(phase.tint)
+                                    .contentTransition(.symbolEffect(.replace))
+                                    .symbolEffect(.variableColor.iterative, options: .repeating, isActive: !reduceMotion)
                             } else {
                                 HarborIcon(systemName: phase.symbol)
                                     .foregroundStyle(phase.tint)
+                                    .contentTransition(.symbolEffect(.replace))
                             }
                         } else {
                             HarborIcon(systemName: "chevron.down").foregroundStyle(.white.opacity(0.8))
@@ -1687,6 +1732,16 @@ struct NotchWingActivityView: View {
         .accessibilityElement(children: .contain)
     }
 
+    @ViewBuilder
+    private func wingAgentGlyph(_ phase: AgentIslandPhase) -> some View {
+        let symbol = phase == .runningTool ? AgentToolGlyph(tool: activity.progress?.lastTool).symbol : phase.symbol
+        HarborIcon(systemName: symbol)
+            .foregroundStyle(phase.tint)
+            .contentTransition(.symbolEffect(.replace))
+            .symbolEffect(.variableColor.iterative, options: .repeating,
+                          isActive: phase == .runningTool && !reduceMotion)
+    }
+
     private var wingAccent: NSColor {
         guard let color = music.artworkAccentColor.usingColorSpace(.deviceRGB) else { return .white }
         var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
@@ -1705,6 +1760,7 @@ struct NotchSatelliteIsland: View {
     let open: () -> Void
 
     @ObservedObject private var music = MusicManager.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var name: String { activity.title.components(separatedBy: " · ").first ?? "Agent" }
     private var diameter: CGFloat { SystemIslandHoverGeometry.SplitIsland.diameter(for: height) }
@@ -1745,6 +1801,20 @@ struct NotchSatelliteIsland: View {
         .accessibilityIdentifier(side < 0 ? "split-island-left" : "split-island-right")
     }
 
+    /// Running a tool is one phase but many activities: a search, a file
+    /// read and a patch all used to draw the same terminal. The glyph now
+    /// follows the tool, and the running colour band is Apple's own
+    /// "still working" cue rather than a ring we'd have to invent.
+    @ViewBuilder
+    private func agentPhaseGlyph(_ phase: AgentIslandPhase, tool: String?) -> some View {
+        let symbol = phase == .runningTool ? AgentToolGlyph(tool: tool).symbol : phase.symbol
+        HarborIcon(systemName: symbol)
+            .foregroundStyle(phase.tint)
+            .contentTransition(.symbolEffect(.replace))
+            .symbolEffect(.variableColor.iterative, options: .repeating,
+                          isActive: phase == .runningTool && !reduceMotion)
+    }
+
     @ViewBuilder
     private var emblem: some View {
         if activity.kind == "music" {
@@ -1759,10 +1829,17 @@ struct NotchSatelliteIsland: View {
         } else if activity.kind == "agent", let phase {
             if phase == .processing {
                 AgentNotchProcessingSpinner(color: .white)
+            } else if phase == .runningTool {
+                HarborIcon(systemName: AgentToolGlyph(tool: activity.progress?.lastTool).symbol)
+                    .harborFont(11, weight: .medium)
+                    .foregroundStyle(phase.tint)
+                    .contentTransition(.symbolEffect(.replace))
+                    .symbolEffect(.variableColor.iterative, options: .repeating, isActive: !reduceMotion)
             } else {
                 HarborIcon(systemName: phase.symbol)
                     .harborFont(11, weight: .medium)
                     .foregroundStyle(phase.tint)
+                    .contentTransition(.symbolEffect(.replace))
             }
         } else if activity.isGeneratingAgentReply {
             AgentReplyGenerationSparkle()
