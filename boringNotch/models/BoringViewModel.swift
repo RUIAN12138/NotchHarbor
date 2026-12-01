@@ -285,11 +285,16 @@ class BoringViewModel: NSObject, ObservableObject {
         compactAlertContentHeight = contentHeight
         compactAlertMinimumTopInset = presented ? minimumTopInset : 0
         if presented {
-            // A notice is the island, not a card floating next to it. Every
-            // alert pill therefore takes the hardware silhouette's width —
-            // exactly what the physical notch measures — instead of growing to
-            // fit its content or adding wing width for a wider message.
-            compactAlertWidth = runningAgentCenterWidth
+            // Alerts size themselves again: the measured system-island width
+            // (plus the reply/approval allowance) rather than one fixed width
+            // for every notice.
+            let width = SystemIslandHoverGeometry.compactAlertWidth(
+                reserved: usesSystemIslandTrigger ? systemIslandReservedWidth : nil,
+                measured: usesSystemIslandTrigger ? systemIslandWidth : 0,
+                fallback: runningAgentCenterWidth + 2 * SystemIslandHoverGeometry.agentWingWidth,
+                available: fullPanelWidth
+            )
+            compactAlertWidth = physicalWidth ? runningAgentCenterWidth : min(fullPanelWidth, width + extraWidth)
         } else {
             compactAlertWidth = nil
         }
