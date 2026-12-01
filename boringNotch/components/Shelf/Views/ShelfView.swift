@@ -177,6 +177,7 @@ struct ShelfView: View {
         Group {
             if tvm.isEmpty {
                 emptyState
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
             } else {
                 ScrollView(.horizontal) {
                     HStack(spacing: spacing) {
@@ -195,6 +196,7 @@ struct ShelfView: View {
 
             }
         }
+        .animation(HarborMotion.settle, value: tvm.isEmpty)
         .onAppear {
             ShelfStateViewModel.shared.cleanupInvalidItems()
         }
