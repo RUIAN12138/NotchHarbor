@@ -53,6 +53,46 @@ enum AgentIslandPhase: String, CaseIterable {
         }
     }
 
+    /// Coarse read of what a tool is doing, so the satellite can show a
+    /// terminal, a document, a pencil or a magnifier instead of one glyph for
+    /// every tool call.
+    enum AgentToolGlyph {
+        case command, read, edit, search, subagent, network, other
+
+        init(tool: String?) {
+            let name = (tool ?? "").lowercased()
+            if name.isEmpty { self = .other }
+            else if name.contains("apply_patch") || ["edit", "write", "multiedit", "str_replace_editor"].contains(name) { self = .edit }
+            else if name.contains("exec_command") || name.contains("bash") || name.contains("shell") { self = .command }
+            else if name.contains("search") || ["grep", "glob", "rg"].contains(name) { self = .search }
+            else if name.contains("read") || name.contains("view_file") || name.contains("open_file") { self = .read }
+            else if name.contains("subagent") || name.contains("spawn") || name.contains("wait_agent") { self = .subagent }
+            else if name.contains("fetch") || name.contains("http") || name.contains("web") { self = .network }
+            else { self = .other }
+        }
+    }
+
+    /// Which outline to draw for this state, when the outline set can say it.
+    /// Waiting/processing keep SF Symbols: there is no lucide stroke that reads
+    /// as "hand raised" at 14 pt, and faking one would be worse than the system
+    /// glyph it replaces.
+    func morphGlyph(tool: String?) -> HarborMorphGlyph? {
+        switch self {
+        case .runningTool:
+            switch AgentToolGlyph(tool: tool) {
+            case .command, .other: .terminal
+            case .read: .fileText
+            case .edit: .pencil
+            case .search: .search
+            case .subagent: .users
+            case .network: .globe
+            }
+        case .finished: .check
+        case .failed: .x
+        default: nil
+        }
+    }
+
     var tint: Color {
         switch self {
         case .processing: .white.opacity(0.9)
@@ -1614,7 +1654,6 @@ struct NotchWingActivityView: View {
     let height: CGFloat
     let reveal: CGFloat
     let open: () -> Void
-    @State private var wingGlyphPulse = 0
     private var action: String { activity.kind == "agent" ? activity.agentCurrentAction : activity.detail }
     private var name: String { activity.title.components(separatedBy: " · ").first ?? "Agent" }
 
@@ -1686,15 +1725,6 @@ struct NotchWingActivityView: View {
         .buttonStyle(NotchControlStyle()).foregroundStyle(.white)
         .help("\(name) · \(action)")
         .accessibilityElement(children: .contain)
-        .task(id: activity.kind == "agent" && activity.progress?.islandPhase == .runningTool) {
-            guard activity.kind == "agent", activity.progress?.islandPhase == .runningTool,
-                  !reduceMotion else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(4.5))
-                guard !Task.isCancelled else { return }
-                wingGlyphPulse += 1
-            }
-        }
     }
 
     private var wingAccent: NSColor {
@@ -1718,7 +1748,6 @@ struct NotchSatelliteIsland: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Bumped on a slow timer, not by a repeating effect: the glyph plays one
       /// colour band per tick and then sits completely still.
-    @State private var glyphPulse = 0
 
     private var name: String { activity.title.components(separatedBy: " · ").first ?? "Agent" }
     private var diameter: CGFloat { SystemIslandHoverGeometry.SplitIsland.diameter(for: height) }
@@ -1757,14 +1786,6 @@ struct NotchSatelliteIsland: View {
               + (activity.stateCount > 1 ? " · \(activity.stateCount) 个状态" : ""))
         .accessibilityLabel("\(name)，单独展开")
         .accessibilityIdentifier(side < 0 ? "split-island-left" : "split-island-right")
-        .task(id: activity.progress?.islandPhase == .runningTool) {
-            guard activity.progress?.islandPhase == .runningTool, !reduceMotion else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(4.5))
-                guard !Task.isCancelled else { return }
-                glyphPulse += 1
-            }
-        }
     }
 
     @ViewBuilder

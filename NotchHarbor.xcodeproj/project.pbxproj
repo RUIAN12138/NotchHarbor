@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		AABBCCDD0000000000000001 /* HarborMorphArt.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABBCCDD0000000000000002 /* HarborMorphArt.swift */; };
 		32F44ABCD898000000000002 /* Pow in Frameworks */ = {isa = PBXBuildFile; productRef = 32F44ABCD898000000000001 /* Pow */; };
 		C01A11000000000000000001 /* ColorThief.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01A11000000000000000002; };
 		C01A11000000000000000003 /* MMCQ.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01A11000000000000000004; };
@@ -197,6 +198,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		AABBCCDD0000000000000002 /* HarborMorphArt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarborMorphArt.swift; sourceTree = "<group>"; };
 		C01A11000000000000000002 /* ColorThief.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColorThief.swift; sourceTree = "<group>"; };
 		C01A11000000000000000004 /* MMCQ.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MMCQ.swift; sourceTree = "<group>"; };
 		DEC017333333333333333102 /* WeatherAnimations */ = {isa = PBXFileReference; lastKnownFileType = folder; path = WeatherAnimations; sourceTree = "<group>"; };
@@ -751,6 +753,7 @@
 				CD12A11000000000000000B2 /* HarborWaveforms.swift */,
 				CD12A11000000000000000E2 /* HarborDesign.swift */,
 				CD0011111111111111111102 /* UnifiedActivities.swift */,
+				AABBCCDD0000000000000002 /* HarborMorphArt.swift */,
 				DEC017111111111111111102 /* AgentConversationHistory.swift */,
 				DEC017222222222222222112 /* AgentReplyMotion.swift */,
 				DEC019222222222222222112 /* AgentVoiceReply.swift */,
@@ -954,6 +957,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				14C08BB92C8DE4B1000F8AA0 /* BoringCalendar.swift in Sources */,
+				AABBCCDD0000000000000001 /* HarborMorphArt.swift in Sources */,
 				5955950D2E900ED800C66711 /* ApplicationRelauncher.swift in Sources */,
 				1100292A2E8691B400035A57 /* FileShareView.swift in Sources */,
 				147163982C5D35B70068B555 /* MusicVisualizer.swift in Sources */,
