@@ -1725,7 +1725,7 @@ struct NotchSatelliteIsland: View {
                     Text("\(activity.stateCount)")
                         .harborFont(7, weight: .bold)
                         .contentTransition(.numericText())
-                        .animation(HarborMotion.snappy, value: activity.stateCount)
+                        .harborAnimation(HarborMotion.snappy, value: activity.stateCount)
                         .foregroundStyle(.black)
                         .frame(width: 11, height: 11)
                         .background(Color.white, in: Circle())
@@ -3306,7 +3306,7 @@ private struct AgentConversationSection<Header: View>: View {
         .padding(.vertical, 4)
         // Only the newest reply animates. Loading older messages prepends a
         // batch and must not replay entrances down the whole transcript.
-        .animation(HarborMotion.snappy, value: messages.last?.id)
+        .harborAnimation(HarborMotion.snappy, value: messages.last?.id)
     }
 
     @ViewBuilder

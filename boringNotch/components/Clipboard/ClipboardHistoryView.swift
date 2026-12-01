@@ -308,8 +308,12 @@ struct ClipboardHistoryView: View {
                 }
             }
             .id(filter)
+            // Switching filters rebuilds the strip; without a fade the old
+            // cards vanish and the new ones appear in the same frame.
+            .transition(.opacity)
         }
         }
+        .animation(reduceMotion ? nil : HarborMotion.snappy, value: filter)
         .animation(reduceMotion ? nil : HarborMotion.settle, value: items.isEmpty)
     }
 

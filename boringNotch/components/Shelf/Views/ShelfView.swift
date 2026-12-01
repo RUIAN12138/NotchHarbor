@@ -196,7 +196,7 @@ struct ShelfView: View {
 
             }
         }
-        .animation(HarborMotion.settle, value: tvm.isEmpty)
+        .harborAnimation(HarborMotion.settle, value: tvm.isEmpty)
         .onAppear {
             ShelfStateViewModel.shared.cleanupInvalidItems()
         }

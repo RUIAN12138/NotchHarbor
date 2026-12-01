@@ -107,11 +107,31 @@ struct DynamicNotchApp: App {
         if CommandLine.arguments.contains("--prepare-identity-migration") {
             exit(EXIT_SUCCESS)
         }
+        RetiredDefaults.purgeOnce()
         SettingsWindowController.shared.setUpdaterController(Self.updaterController)
     }
 
     var body: some Scene {
         Settings { EmptyView() }
+    }
+}
+
+/// Preferences left behind by features that no longer exist. Purging them once
+/// matters because a stale value can still steer live UI: a machine that used
+/// the old mirror kept `showMirror = 1`, which kept a camera branch armed in
+/// the home layout long after the mirror was removed.
+enum RetiredDefaults {
+    private static let marker = "retiredDefaultsPurged"
+
+    static func purgeOnce() {
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: marker) else { return }
+        for key in ["showMirror", "mirrorShape", "mirrorForm", "mirrorBubbleSize",
+                    "mirrorBubbleOrigin", "mirrorBubbleVisible", "mirrorAutoStart",
+                    "mirrorFlipsHorizontally", "mirrorDeviceID"] {
+            defaults.removeObject(forKey: key)
+        }
+        defaults.set(true, forKey: marker)
     }
 }
 

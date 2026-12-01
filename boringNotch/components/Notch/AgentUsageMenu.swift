@@ -540,17 +540,28 @@ struct AgentUsagePopover: View {
     @AppStorage(AgentUsageSelection.key) private var preferred = ""
     @AppStorage(AgentQuickReplySource.preferenceKey) private var quickReplySource = AgentQuickReplySource.current
     private var apiEnabled: Bool { quickReplySource == .api }
-    /// The menu is an at-a-glance dashboard, so it always lands on 概览. Only
-    /// a provider-specific entry (clicking one provider's quota) jumps straight
-    /// to 额度; remembering the last page meant the menu kept opening on 额度
-    /// even when all you wanted was the summary.
+    /// The menu is an at-a-glance dashboard, so it lands on 概览 unless you
+    /// were on another tab moments ago - then it picks up where you left off.
+    /// A plain "remember the last page" kept reopening on 额度 weeks later,
+    /// which is why the memory expires (see `PageMemory.window`).
     @State private var page: Page = .overview
     /// +1 / −1：菜单里的三个页签也按方向推进，从左往右选就左进右出。
     @State private var pageStep: Int = 1
     @State private var inspectedTabID: String? = nil
+    @AppStorage(PageMemory.pageKey) private var recentPage = ""
+    @AppStorage(PageMemory.atKey) private var recentPageAt = 0.0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var measured = false
     @State private var sample: MenuPowerSample?
+
+    /// Which tab the menu reopens on. "Recently used" is a short window on
+    /// purpose: a tab you poked at ten minutes ago is still what you were doing,
+    /// a tab you left yesterday is not.
+    private enum PageMemory {
+        static let pageKey = "agentUsageRecentPage"
+        static let atKey = "agentUsageRecentPageAt"
+        static let window: TimeInterval = 10 * 60
+    }
 
     private enum Page: String, CaseIterable {
         case overview, quota, power
@@ -602,6 +613,7 @@ struct AgentUsagePopover: View {
                             pageStep = to > from ? 1 : -1
                         }
                         harborAnimate(HarborMotion.snappy) { page = destination }
+                        remember(destination)
                     } label: {
                         HarborLabel(destination.title, systemImage: destination.icon)
                             .harborFont(11, weight: .semibold)
@@ -645,6 +657,9 @@ struct AgentUsagePopover: View {
             if let initialProvider {
                 inspectedTabID = initialProvider
                 page = .quota
+            } else if let remembered = Page(rawValue: recentPage),
+                      Date().timeIntervalSince1970 - recentPageAt < PageMemory.window {
+                page = remembered
             } else {
                 page = .overview
             }
@@ -660,6 +675,13 @@ struct AgentUsagePopover: View {
                 catch { break }
             }
         }
+    }
+
+    /// Only a tab the user actually picked is worth remembering; restoring on
+    /// appear must not overwrite the stamp with 概览, or the memory dies.
+    private func remember(_ destination: Page) {
+        recentPage = destination.rawValue
+        recentPageAt = Date().timeIntervalSince1970
     }
 
     /// 页签之间不再硬切：新页从选中方向进场，旧页原地淡出。菜单是宽 276 的
@@ -695,6 +717,7 @@ struct AgentUsagePopover: View {
                 MenuVitalsLine {
                     pageStep = 1
                     harborAnimate(HarborMotion.snappy) { page = .power }
+                    remember(.power)
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 4)

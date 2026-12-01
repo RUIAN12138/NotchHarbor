@@ -1214,7 +1214,6 @@ struct VolumeControlView: View {
 
 struct NotchHomeView: View {
     @EnvironmentObject var vm: BoringViewModel
-    @ObservedObject var webcamManager = WebcamManager.shared
     @ObservedObject var coordinator = BoringViewCoordinator.shared
     @ObservedObject private var activities = UnifiedActivities.shared
     @Default(.notchWeatherCity) private var weatherCity
@@ -1229,13 +1228,9 @@ struct NotchHomeView: View {
             .transition(.opacity)
     }
 
-    private var shouldShowCamera: Bool {
-        Defaults[.showMirror] && webcamManager.cameraAvailable && vm.isCameraExpanded
-    }
-
     private var mainContent: some View {
         let showsCalendar = !compactMusic
-        return HStack(alignment: .top, spacing: (shouldShowCamera && showsCalendar) ? 10 : 15) {
+        return HStack(alignment: .top, spacing: 15) {
             if showsCalendar {
                 HStack(alignment: .top, spacing: 10) {
                     weatherColumn.frame(width: 92)
@@ -1254,13 +1249,6 @@ struct NotchHomeView: View {
                                 hasUnidentifiedAudio: hasUnidentifiedAudio)
             }
 
-            if shouldShowCamera {
-                CameraPreviewView(webcamManager: webcamManager)
-                    .scaledToFit()
-                    .opacity(vm.notchState == .closed ? 0 : 1)
-                    .blur(radius: vm.notchState == .closed ? 20 : 0)
-                    .animation(.interactiveSpring(response: 0.32, dampingFraction: 0.76, blendDuration: 0), value: shouldShowCamera)
-            }
         }
     }
 
