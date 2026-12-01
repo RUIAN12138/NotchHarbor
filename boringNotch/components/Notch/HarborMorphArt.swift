@@ -17,6 +17,21 @@ import SwiftUI
 
 enum HarborMorphGlyph: String, CaseIterable {
     case terminal, search, fileText, pencil, users, globe, check, x
+
+    /// The outline this glyph leans toward when it breathes. Kept within the
+    /// same reading family (run/search, read/write, people/network) so a
+    /// shallow round-trip never looks like a different tool took over.
+    static func neighbour(of glyph: HarborMorphGlyph) -> HarborMorphGlyph? {
+        switch glyph {
+        case .terminal: .search
+        case .search: .terminal
+        case .fileText: .pencil
+        case .pencil: .fileText
+        case .users: .globe
+        case .globe: .users
+        case .check, .x: nil
+        }
+    }
 }
 
 enum HarborMorphGlyphs {
@@ -120,57 +135,3 @@ enum HarborMorphGlyphs {
             return (theta, sigma)
         }
     }
-
-
-/// The glyph a notch item shows, plus the morph it plays when that glyph
-/// changes. morphicons asks for a *meaningful* change — a control switching
-/// state — which is exactly what an agent going from 搜索 to 改文件 is.
-struct HarborMorphIcon: View {
-    let glyph: HarborMorphGlyph
-    var tint: Color = .white
-    var lineWidth: CGFloat = 1.4
-
-    @State private var shown: HarborMorphGlyph
-    @State private var target: HarborMorphGlyph
-    @State private var progress: CGFloat = 1
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    init(glyph: HarborMorphGlyph, tint: Color = .white, lineWidth: CGFloat = 1.4) {
-        self.glyph = glyph
-        self.tint = tint
-        self.lineWidth = lineWidth
-        _shown = State(initialValue: glyph)
-        _target = State(initialValue: glyph)
-    }
-
-    var body: some View {
-        HarborMorphShape(progress: progress,
-                         from: HarborMorphGlyphs.outlines[shown] ?? [],
-                         to: HarborMorphGlyphs.outlines[target] ?? [])
-            .stroke(tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
-            .onChange(of: glyph) { _, next in
-                guard next != target else { return }
-                // The old target is the frame we are looking at: morph from it,
-                // not from the pair that started the previous flight.
-                shown = target
-                progress = 0
-                target = next
-                withAnimation(reduceMotion ? nil : .spring(response: 0.46, dampingFraction: 0.72)) {
-                    progress = 1
-                }
-                settle(on: next)
-            }
-            .accessibilityHidden(true)
-    }
-
-    /// Once the spring lands, the pair ends where it arrived so the next
-    /// change starts from a settled shape instead of snapping back first.
-    private func settle(on arrival: HarborMorphGlyph) {
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(520))
-            guard target == arrival else { return }
-            shown = arrival
-            progress = 1
-        }
-    }
-}

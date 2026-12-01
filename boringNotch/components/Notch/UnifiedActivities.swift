@@ -1802,6 +1802,14 @@ struct NotchSatelliteIsland: View {
         } else if activity.kind == "agent", let phase {
             if phase == .processing {
                 AgentNotchProcessingSpinner(color: .white)
+            } else if let glyph = phase.morphGlyph(tool: activity.progress?.lastTool) {
+                // The satellite drew an SF Symbol here while the outline set
+                // existed unused, which is why the island never showed the
+                // vector morphs at all.
+                HarborMorphLiveIcon(glyph: glyph,
+                                    tint: phase.tint,
+                                    lineWidth: diameter >= 26 ? 1.5 : 1.25,
+                                    ambient: true)
             } else {
                 HarborIcon(systemName: phase.symbol)
                     .harborFont(11, weight: .medium)
