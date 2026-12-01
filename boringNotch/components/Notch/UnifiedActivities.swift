@@ -1791,6 +1791,23 @@ enum AgentSessionListMetrics {
     }
 }
 
+/// Reports where a row sits inside the list container. Lifted out of the row
+/// expression: inlined, the geometry reader plus the row transition pushed the
+/// compiler past its type-check budget.
+private struct AgentRowFrameProbe: View {
+    let id: String
+    let space: String
+
+    var body: some View {
+        GeometryReader { proxy in
+            Color.clear.preference(
+                key: AgentRowFrameKey.self,
+                value: [id: proxy.frame(in: .named(space))]
+            )
+        }
+    }
+}
+
 private struct AgentRowFrameKey: PreferenceKey {
     static var defaultValue: [String: CGRect] = [:]
     static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
@@ -1825,10 +1842,26 @@ private struct AgentSessionsPage: View {
     private let headingHeight = AgentSessionListMetrics.headingHeight
     private let listInset = AgentSessionListMetrics.listInset
 
+    /// Detail comes in from the trailing edge; the list it covered comes back
+    /// from the leading one. Kept as properties because inline ternaries of
+    /// combined transitions pushed the type checker over its limit.
+    private var detailEnterTransition: AnyTransition {
+        reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity)
+    }
+
+    private var listReturnTransition: AnyTransition {
+        reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity)
+    }
+
     var body: some View {
         Group {
             if let selectedID, let selected = hub.agentSession(for: selectedID) {
                 detailsPage(selected)
+                    // Opening a task used to replace the list on a single
+                    // frame, as if the list had been overwritten. Detail comes
+                    // in from the side you would swipe toward; the list slides
+                    // back the other way when you leave.
+                    .transition(detailEnterTransition)
             } else if sessions.isEmpty {
                 VStack(spacing: 8) {
                     HarborIcon(systemName: "text.bubble")
@@ -1839,6 +1872,7 @@ private struct AgentSessionsPage: View {
                         .harborFont(12).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity).frame(height: 66)
+                .transition(listReturnTransition)
                 .overlay(alignment: .topTrailing) { AgentUsageSummary(hub: hub).padding(.trailing, 12) }
             } else {
                 VStack(spacing: 0) {
@@ -1860,36 +1894,7 @@ private struct AgentSessionsPage: View {
                     }
                     .padding(.horizontal, 12)
                     .frame(height: headingHeight)
-                    ScrollView(.vertical) {
-                        LazyVStack(spacing: 0) {
-                            ForEach(Array(sessions.enumerated()), id: \.element.id) { index, item in
-                                AgentNotchTaskRow(
-                                    item: item, name: agentName(item), title: sessionName(item),
-                                    activity: currentAction(item, fallback: fallbackStatus(item)),
-                                    rowHeight: rowHeight, hoveredSessionID: $hoveredSessionID,
-                                    previewHovered: $previewHovered, revealedApproval: $revealedApproval, request: hub.codexApproval(for: item)
-                                ) { open(item.id) }
-                                .id(item.id)
-                                .transition(.harborListRow(index: index))
-                                .background {
-                                    GeometryReader { proxy in
-                                        Color.clear.preference(
-                                            key: AgentRowFrameKey.self,
-                                            value: [item.id: proxy.frame(in: .named(Self.listSpace))]
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        .padding(.vertical, listInset)
-                    }
-                    .scrollIndicators(.never)
-                    .scrollBounceBehavior(.basedOnSize)
-                    .background(AgentListExpandOnScroll(enabled: !listExpanded && sessions.count > visibleRows) {
-                        withAnimation(reduceMotion ? nil : NotchPanelMotion.spring(reduceMotion: false)) {
-                            listExpanded = true
-                        }
-                    })
+                    rowsScroll
                 }
                 // Measured in the list container's space, not the scroll content,
                 // so the anchor keeps its pixel position while rows scroll.
@@ -1926,11 +1931,13 @@ private struct AgentSessionsPage: View {
                 .onChange(of: previewSession?.id) { _, _ in
                     syncAnchor(animated: previewPopover.wrappedValue)
                 }
+                .transition(listReturnTransition)
             }
         }
         // Going from "no tasks yet" to a populated list (or back) used to
         // swap groups on a single frame while the island resized around it.
         .animation(reduceMotion ? nil : HarborMotion.settle, value: sessions.isEmpty)
+        .animation(reduceMotion ? nil : HarborMotion.snappy, value: selectedID)
         .task(id: selectedID == nil ? listHeight : 0) {
             let extra = extraListHeight
             withAnimation(reduceMotion ? nil : NotchPanelMotion.spring(reduceMotion: false)) {
@@ -1964,6 +1971,42 @@ private struct AgentSessionsPage: View {
         .onChange(of: sessions.map(\.id)) { _, ids in
             if let hoveredSessionID, !ids.contains(hoveredSessionID) { self.hoveredSessionID = nil }
         }
+    }
+
+    /// The scrolling rows. Kept separate so the list body stays simple enough
+    /// for the type checker now that each row also animates in.
+    private var rowsScroll: some View {
+        ScrollView(.vertical) {
+            LazyVStack(spacing: 0) {
+                ForEach(Array(sessions.enumerated()), id: \.element.id) { index, item in
+                    taskRow(item, index: index)
+                }
+            }
+            .padding(.vertical, listInset)
+        }
+        .scrollIndicators(.never)
+        .scrollBounceBehavior(.basedOnSize)
+        .background(AgentListExpandOnScroll(enabled: !listExpanded && sessions.count > visibleRows) {
+            withAnimation(reduceMotion ? nil : NotchPanelMotion.spring(reduceMotion: false)) {
+                listExpanded = true
+            }
+        })
+    }
+
+    /// One row of the task list. Split out of the scroll body so the list
+    /// expression stays inside the type checker's budget once each row also
+    /// carries an entrance transition.
+    private func taskRow(_ item: IslandActivity, index: Int) -> some View {
+        AgentNotchTaskRow(
+            item: item, name: agentName(item), title: sessionName(item),
+            activity: currentAction(item, fallback: fallbackStatus(item)),
+            rowHeight: rowHeight, hoveredSessionID: $hoveredSessionID,
+            previewHovered: $previewHovered, revealedApproval: $revealedApproval,
+            request: hub.codexApproval(for: item)
+        ) { open(item.id) }
+        .id(item.id)
+        .transition(.harborListRow(index: index))
+        .background(AgentRowFrameProbe(id: item.id, space: Self.listSpace))
     }
 
     /// Preloads what a hover would need: disk transcripts for the Claude/Codex

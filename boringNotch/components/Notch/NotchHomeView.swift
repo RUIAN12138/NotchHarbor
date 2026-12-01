@@ -778,6 +778,9 @@ struct MusicControlsView: View {
                     .foregroundStyle(.primary)
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
+                    // A new track used to overwrite the two lines in place.
+                    .contentTransition(.opacity)
+                    .animation(reduceMotion ? nil : HarborMotion.smooth, value: trimmedTitle)
             }
             let albumText = musicManager.album.trimmingCharacters(in: .whitespacesAndNewlines)
             if !albumText.isEmpty && albumText != "Self Love" && albumText != "Unknown" {
@@ -786,6 +789,8 @@ struct MusicControlsView: View {
                     .harborFont(12, weight: .medium)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
+                    .contentTransition(.opacity)
+                    .animation(reduceMotion ? nil : HarborMotion.smooth, value: albumText)
             } else if !sourceSubtitle.isEmpty {
                 Text(sourceSubtitle)
                     .notchReadableText()
