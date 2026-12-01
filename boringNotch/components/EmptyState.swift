@@ -17,7 +17,7 @@ struct EmptyStateView: View {
             Text(message)
                 .harborFont(14)
                 .foregroundColor(.gray)
-        }.transition(.blurReplace.animation(.spring(.bouncy(duration: 0.3)))) // Smooth animation
+        }.transition(.blurReplace.animation(HarborMotion.respecting(.spring(.bouncy(duration: 0.3)))))
     }
 }
 

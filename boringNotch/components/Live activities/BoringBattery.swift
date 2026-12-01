@@ -259,9 +259,7 @@ struct BoringBatteryView: View {
 
     var body: some View {
         Button(action: {
-            withAnimation {
-                showPopupMenu.toggle()
-            }
+            harborAnimate(HarborMotion.snappy) { showPopupMenu.toggle() }
         }) {
             HStack(spacing: compact ? 4 : 7) {
                 if showBatteryPercentage {
@@ -269,6 +267,10 @@ struct BoringBatteryView: View {
                         .font(compact ? .system(size: 9, weight: .medium) : .callout)
                         .lineLimit(1)
                         .monospacedDigit()
+                        // One digit ticks over every percent; without a rolling
+                        // transition the number snaps while the glyph beside it
+                        // is animating, which reads as a redraw glitch.
+                        .contentTransition(.numericText())
                         .fixedSize(horizontal: true, vertical: false)
                         .foregroundStyle(.primary)
                 }
@@ -284,6 +286,7 @@ struct BoringBatteryView: View {
             }
             .fixedSize(horizontal: true, vertical: false)
             .frame(height: compact ? 26 : nil)
+            .harborAnimation(HarborMotion.snappy, value: Int32(levelBattery))
         }
         .buttonStyle(ScaleButtonStyle())
         .popover(

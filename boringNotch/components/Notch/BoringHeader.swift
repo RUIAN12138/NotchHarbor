@@ -515,9 +515,19 @@ struct BoringHeader: View {
         }
         .frame(height: controlHitHeight)
         .animation(reduceMotion ? nil : HarborMotion.morph, value: showsTools)
-        .popover(item: $detail, arrowEdge: .bottom) { item in
-            detailPanel(item)
+        // A single popover holding whatever panel is current, instead of an
+        // item-keyed one: hopping from the overflow list to 电池 used to close
+        // and reopen the popover, so the 172 pt list blinked out and a wider
+        // panel appeared elsewhere. Same popover, swapped content.
+        .popover(isPresented: toolDetailPresented, arrowEdge: .bottom) {
+            detailPanel(detail ?? .overflow)
+                .animation(reduceMotion ? nil : HarborMotion.smooth, value: detail)
         }
+    }
+
+    private var toolDetailPresented: Binding<Bool> {
+        Binding(get: { detail != nil },
+                set: { presented in if !presented { detail = nil } })
     }
 
     private func toggleTools() {
