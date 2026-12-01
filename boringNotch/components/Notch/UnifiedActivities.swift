@@ -1847,6 +1847,8 @@ private struct AgentSessionsPage: View {
                         Text("\(sessions.count)")
                             .harborFont(11, weight: .medium).monospacedDigit()
                             .foregroundStyle(.secondary)
+                            .contentTransition(.numericText())
+                            .animation(HarborMotion.snappy, value: sessions.count)
                         if sessions.count > visibleRows && !listExpanded {
                             Text("下滑展开")
 
@@ -1868,6 +1870,7 @@ private struct AgentSessionsPage: View {
                                     previewHovered: $previewHovered, revealedApproval: $revealedApproval, request: hub.codexApproval(for: item)
                                 ) { open(item.id) }
                                 .id(item.id)
+                                .transition(.harborListRow(index: index))
                                 .background {
                                     GeometryReader { proxy in
                                         Color.clear.preference(
@@ -1925,6 +1928,9 @@ private struct AgentSessionsPage: View {
                 }
             }
         }
+        // Going from "no tasks yet" to a populated list (or back) used to
+        // swap groups on a single frame while the island resized around it.
+        .animation(reduceMotion ? nil : HarborMotion.settle, value: sessions.isEmpty)
         .task(id: selectedID == nil ? listHeight : 0) {
             let extra = extraListHeight
             withAnimation(reduceMotion ? nil : NotchPanelMotion.spring(reduceMotion: false)) {

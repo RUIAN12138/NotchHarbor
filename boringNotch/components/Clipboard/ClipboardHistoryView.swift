@@ -255,8 +255,10 @@ struct ClipboardHistoryView: View {
 
     @ViewBuilder
     private func content(_ items: [ClipboardHistoryEntry]) -> some View {
+        Group {
         if items.isEmpty {
             emptyState
+                .transition(.opacity.combined(with: .scale(scale: 0.98)))
         } else {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
@@ -307,6 +309,8 @@ struct ClipboardHistoryView: View {
             }
             .id(filter)
         }
+        }
+        .animation(reduceMotion ? nil : HarborMotion.settle, value: items.isEmpty)
     }
 
     private var cardStride: CGFloat { cardWidth + cardSpacing }

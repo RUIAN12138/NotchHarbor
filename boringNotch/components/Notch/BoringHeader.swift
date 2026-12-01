@@ -426,6 +426,8 @@ struct BoringHeader: View {
                 } label: {
                     controlLabel(vm.isPanelPinned ? "pin.fill" : "pin")
                         .foregroundStyle(vm.isPanelPinned ? Color.effectiveAccent : Color.primary)
+                        .contentTransition(.symbolEffect(.replace))
+                        .animation(HarborMotion.snappy, value: vm.isPanelPinned)
                 }
                 .buttonStyle(NotchControlStyle())
                 .help(vm.isPanelPinned ? "取消固定" : "固定面板")

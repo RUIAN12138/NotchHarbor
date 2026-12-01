@@ -180,11 +180,13 @@ struct ShelfView: View {
             } else {
                 ScrollView(.horizontal) {
                     HStack(spacing: spacing) {
-                        ForEach(tvm.items) { item in
+                        ForEach(Array(tvm.items.enumerated()), id: \.element.id) { index, item in
                             ShelfItemView(item: item)
                                 .environmentObject(quickLookService)
+                                .transition(.harborListRow(index: index))
                         }
                     }
+                    .harborAnimation(HarborMotion.snappy, value: tvm.items.count)
                 }
                 .reservesHorizontalNotchScrolling()
                 .padding(-spacing)
