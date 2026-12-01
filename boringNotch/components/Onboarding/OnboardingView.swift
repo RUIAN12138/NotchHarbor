@@ -43,7 +43,7 @@ struct OnboardingView: View {
             switch step {
             case .welcome:
                 WelcomeView {
-                    withAnimation(.easeInOut(duration: 0.4)) {
+                    harborAnimate(HarborMotion.smooth) {
                         step = AXIsProcessTrusted() ? .calendarPermission : .accessibilityPermission
                     }
                 }
@@ -62,13 +62,13 @@ struct OnboardingView: View {
                     onAllow: {
                         Task {
                             _ = await XPCHelperClient.shared.ensureAccessibilityAuthorization(promptIfNeeded: true)
-                            withAnimation(.easeInOut(duration: 0.4)) {
+                            harborAnimate(HarborMotion.smooth) {
                                 step = .calendarPermission
                             }
                         }
                     },
                     onSkip: {
-                        withAnimation(.easeInOut(duration: 0.4)) {
+                        harborAnimate(HarborMotion.smooth) {
                             step = .calendarPermission
                         }
                     }
@@ -89,13 +89,13 @@ struct OnboardingView: View {
                         Task {
                             _ = try? await onboardingCalendarService.requestAccess(to: .event)
                             _ = try? await onboardingCalendarService.requestAccess(to: .reminder)
-                            withAnimation(.easeInOut(duration: 0.4)) {
+                            harborAnimate(HarborMotion.smooth) {
                                 step = .cameraPermission
                             }
                         }
                     },
                     onSkip: {
-                        withAnimation(.easeInOut(duration: 0.4)) {
+                        harborAnimate(HarborMotion.smooth) {
                             step = .cameraPermission
                         }
                     }
@@ -113,13 +113,13 @@ struct OnboardingView: View {
                     onAllow: {
                         Task {
                             _ = try? await onboardingCalendarService.requestAccess(to: .reminder)
-                            withAnimation(.easeInOut(duration: 0.4)) {
+                            harborAnimate(HarborMotion.smooth) {
                                 step = .cameraPermission
                             }
                         }
                     },
                     onSkip: {
-                        withAnimation(.easeInOut(duration: 0.4)) {
+                        harborAnimate(HarborMotion.smooth) {
                             step = .cameraPermission
                         }
                     }
@@ -139,13 +139,13 @@ struct OnboardingView: View {
                     onAllow: {
                         Task {
                             _ = await AVCaptureDevice.requestAccess(for: .video)
-                            withAnimation(.easeInOut(duration: 0.4)) {
+                            harborAnimate(HarborMotion.smooth) {
                                 step = .musicPermission
                             }
                         }
                     },
                     onSkip: {
-                        withAnimation(.easeInOut(duration: 0.4)) {
+                        harborAnimate(HarborMotion.smooth) {
                             step = .musicPermission
                         }
                     }
@@ -154,7 +154,7 @@ struct OnboardingView: View {
 
             case .musicPermission:
                 MusicControllerSelectionView {
-                    withAnimation(.easeInOut(duration: 0.4)) {
+                    harborAnimate(HarborMotion.smooth) {
                         step = .finished
                     }
                 }
@@ -525,23 +525,23 @@ struct NotchSpotlightCutoutOverlay: View {
                 .allowsHitTesting(false)
 
             HStack(spacing: 5) {
-                Image(systemName: "hand.point.up.left.fill")
-                    .font(.system(size: 10, weight: .semibold))
+                HarborIcon(systemName: "hand.point.up.left.fill")
+                    .harborFont(10, weight: .semibold)
                     .foregroundStyle(Color(red: 0.38, green: 0.94, blue: 0.86))
                 Text(step.shortCue(english: isEnglish))
-                    .font(.system(size: 11, weight: .semibold))
+                    .harborFont(11, weight: .semibold)
                     .foregroundStyle(.white)
                     .lineLimit(1)
                 Button {
                     controller.skip()
                 } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 8.5, weight: .bold))
+                    HarborIcon(systemName: "xmark")
+                        .harborFont(8.5, weight: .bold)
                         .foregroundStyle(.white.opacity(0.65))
                         .frame(width: 15, height: 15)
                         .background(Color.white.opacity(0.14), in: Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(NotchControlStyle())
             }
             .padding(.leading, 9)
             .padding(.trailing, 5)
@@ -559,7 +559,7 @@ struct NotchSpotlightCutoutOverlay: View {
         .frame(width: bounds.width, height: bounds.height)
         .onAppear {
             guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 1.05).repeatForever(autoreverses: true)) {
+            harborAnimate(HarborMotion.smooth.repeatForever(autoreverses: true)) {
                 pulse = true
             }
         }
@@ -618,23 +618,23 @@ struct ClosedIslandGuideCue: View {
             .onTapGesture { onTapIsland() }
 
             HStack(spacing: 5) {
-                Image(systemName: "cursorarrow.click.2")
-                    .font(.system(size: 10.5, weight: .semibold))
+                HarborIcon(systemName: "cursorarrow.click.2")
+                    .harborFont(10.5, weight: .semibold)
                     .foregroundStyle(Color(red: 0.36, green: 0.95, blue: 0.84))
                 Text(SpotlightGuideStepKind.clickCollapsedIsland.shortCue(english: isEnglish))
-                    .font(.system(size: 11, weight: .semibold))
+                    .harborFont(11, weight: .semibold)
                     .foregroundStyle(.white)
                     .lineLimit(1)
                 Button {
                     controller.skip()
                 } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 8.5, weight: .bold))
+                    HarborIcon(systemName: "xmark")
+                        .harborFont(8.5, weight: .bold)
                         .foregroundStyle(.white.opacity(0.65))
                         .frame(width: 15, height: 15)
                         .background(Color.white.opacity(0.14), in: Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(NotchControlStyle())
             }
             .padding(.leading, 9)
             .padding(.trailing, 5)
@@ -650,7 +650,7 @@ struct ClosedIslandGuideCue: View {
         }
         .onAppear {
             guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) {
+            harborAnimate(HarborMotion.smooth.repeatForever(autoreverses: true)) {
                 pulse = true
             }
         }

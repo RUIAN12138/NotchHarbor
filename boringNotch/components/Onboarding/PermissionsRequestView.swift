@@ -27,6 +27,7 @@ struct PermissionRequestView: View {
                 .resizable()
                 .scaledToFit()
                 .frame(width: 68, height: 54)
+                .harborIconMotion()
                 .foregroundColor(.effectiveAccent)
                 .padding(.top, 32)
 
@@ -42,7 +43,7 @@ struct PermissionRequestView: View {
 
             if let privacyNote = privacyNote {
                 HStack(spacing: 8) {
-                    Image(systemName: "lock.shield")
+                    HarborIcon(systemName: "lock.shield")
                         .foregroundColor(.secondary)
                     Text(privacyNote)
                         .font(.subheadline)
@@ -55,9 +56,9 @@ struct PermissionRequestView: View {
 
             HStack(spacing: 12) {
                 Button(isEnglish ? "Not Now" : "稍后再说") { onSkip() }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(HarborSystemButtonStyle(.bordered))
                 Button(isEnglish ? "Allow Access" : "授予权限") { onAllow() }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(HarborSystemButtonStyle(.prominent))
             }
             .padding(.top, 8)
         }

@@ -43,8 +43,8 @@ struct ShelfItemView: View {
                 .padding(.horizontal, 5)
                 .background(backgroundView)
                 .contentShape(Rectangle())
-                .animation(.easeInOut(duration: 0.1), value: debouncedDropTarget)
-                .animation(.easeInOut(duration: 0.1), value: isSelected)
+                .harborAnimation(HarborMotion.quick, value: debouncedDropTarget)
+                .harborAnimation(HarborMotion.quick, value: isSelected)
 
                 if !viewModel.isRenaming {
                     DraggableClickHandler(
@@ -105,16 +105,16 @@ struct ShelfItemView: View {
             Group {
                 if viewModel.renameNeedsFolderAccess {
                     Button("授权文件夹") { viewModel.requestRenameFolderAccess() }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(HarborSystemButtonStyle(.bordered))
                         .controlSize(.small)
                 } else if let error = viewModel.renameError {
                     Text(error)
-                        .font(.system(size: 10))
+                        .harborFont(10)
                         .foregroundStyle(.primary)
                         .lineLimit(2)
                         .help(error)
                 } else {
-                    Image(systemName: "pencil")
+                    HarborIcon(systemName: "pencil")
                         .foregroundStyle(.secondary)
                         .accessibilityHidden(true)
                 }
@@ -140,7 +140,7 @@ struct ShelfItemView: View {
 
     private var textView: some View {
         Text(item.displayName)
-            .font(.system(size: 12, weight: .medium))
+            .harborFont(12, weight: .medium)
             .foregroundStyle(.primary)
             .lineLimit(2)
             .truncationMode(.middle)

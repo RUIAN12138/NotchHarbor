@@ -79,7 +79,9 @@ const bundle = await build({
         },
     }],
 });
-const css = `html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;color:white;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+const css = `@font-face{font-family:"Noto Sans SC";src:url("NotoSansSC.ttf") format("truetype");font-weight:200 900;font-display:swap}
+@font-face{font-family:"Noto Serif SC";src:url("NotoSerifSC.ttf") format("truetype");font-weight:200 900;font-display:swap}
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;color:white;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
 *{box-sizing:border-box}.relative{position:relative}.absolute{position:absolute}.block{display:block}
 .top-0{top:0}.left-0{left:0}.right-0{right:0}.top-1\\/2{top:50%}.-translate-y-1\\/2{translate:0 -50%}
 .min-w-0{min-width:0}.w-full{width:100%}.max-w-full{max-width:100%}.overflow-hidden{overflow:hidden}
@@ -87,6 +89,8 @@ const css = `html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden
 .whitespace-pre-wrap{white-space:pre-wrap}.break-words{overflow-wrap:anywhere;word-break:break-word}
 .inline-block{display:inline-block}.inset-0{inset:0}
 #rail{width:100%;height:100%;filter:drop-shadow(0 1px 1.5px #111827b8) drop-shadow(0 0 1px #37445890)}
-#rail>.relative{width:100%!important;height:100vh!important;max-width:none!important;mask-image:linear-gradient(to bottom,transparent 0%,black 4%,black 93%,transparent 100%)!important;-webkit-mask-image:linear-gradient(to bottom,transparent 0%,black 4%,black 93%,transparent 100%)!important}`;
+.desktop-lyrics #rail{filter:drop-shadow(0 1px 1px #000e) drop-shadow(0 0 3px #000c)}
+.bright-glass-lyrics{filter:drop-shadow(-.55px 0 0 #141821e8) drop-shadow(.55px 0 0 #141821e8) drop-shadow(0 .65px .5px #10131de0)}
+.compact-overflow{display:flex;flex-direction:column;justify-content:center;gap:2px}.lyrics-layout{width:100%;height:100%}.lyrics-layout>.relative{width:100%!important;height:100vh!important;max-width:none!important;mask-image:linear-gradient(to bottom,transparent 0%,black 4%,black 93%,transparent 100%)!important;-webkit-mask-image:linear-gradient(to bottom,transparent 0%,black 4%,black 93%,transparent 100%)!important}`;
 const script = bundle.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
-await writeFile(output, `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><meta http-equiv=Content-Security-Policy content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"><style>${css}</style><div id=rail></div><script>${script}</script>`);
+await writeFile(output, `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><meta http-equiv=Content-Security-Policy content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src 'self' file:"><style>${css}</style><div id=rail></div><script>${script}</script>`);

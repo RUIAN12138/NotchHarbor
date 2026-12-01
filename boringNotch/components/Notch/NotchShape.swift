@@ -221,7 +221,10 @@ struct NotchGlassBackground: View, Animatable {
         transparency.isFinite ? min(1, max(0, transparency)) : 0.5
     }
 
-    private var density: Double { 1.65 - 1.3 * transmission }
+    /// 0 at full transparency, ~1.7 at full opacity. The curve is deliberately
+    /// super-linear: the last third of the slider has to look *clear*, not just
+    /// slightly lighter, otherwise "最大透明" reads as a dark panel on macOS.
+    private var density: Double { 1.70 - 1.55 * transmission }
 
     private var usesSystemGlass: Bool {
         if #available(macOS 26, *) { return true }
@@ -508,19 +511,23 @@ struct NotchGlassBackground: View, Animatable {
 
     @ViewBuilder
     private var baseSurface: some View {
+        // The material layer stays whole (dimming compositor glass flattens its
+        // highlights); what the transparency slider thins is the ink behind it,
+        // through `density`. Without Screen Recording the desktop refraction
+        // never mounts, so `density` is the only thing keeping the surface from
+        // reading as a solid dark panel.
         if !glassEnabled {
             shape.fill(.black)
         } else if reduceTransparency {
             shape.fill(Color(nsColor: .windowBackgroundColor))
         } else if #available(macOS 26.0, *) {
-            let layer = Color.clear
-                // SiriGlass pairs clear compositor glass with an independent
-                // optical ink/light layer. A light smoky tint preserves depth
-                // while keeping the water-drop clarity and highlights crisp.
+            // SiriGlass pairs clear compositor glass with an independent
+            // optical ink/light layer. A light smoky tint preserves depth
+            // while keeping the water-drop clarity and highlights crisp.
+            Color.clear
                 .glassEffect(opticalSurfaceActive ? .clear.tint(.black.opacity(0.045 * density)) : .regular, in: shape)
-            layer.opacity(min(1, 1.3 - 0.6 * transmission))
         } else {
-            shape.fill(.regularMaterial).opacity(min(1, 1.3 - 0.6 * transmission))
+            shape.fill(.regularMaterial)
         }
     }
 }
@@ -544,10 +551,13 @@ private struct NotchGlassBacking: View {
             let lower = graphite + (.init(0.13, 0.15, 0.18) - graphite) * emphasis
             let graphiteColor = Color(red: graphite.x, green: graphite.y, blue: graphite.z)
             let lowerGlass = Color(red: lower.x, green: lower.y, blue: lower.z)
-            let bodyOpacity = darkAppearance ? 0.81 + 0.10 * emphasis : 0.98
-            let controlOpacity = darkAppearance ? 0.84 + 0.09 * emphasis : 0.96
+            // Dark glass sits on top of an already dark menu bar, so the body
+            // ceiling is kept low and `ink(_:)` (driven by `density`) is what
+            // makes the transparency slider do visible work.
+            let bodyOpacity = darkAppearance ? 0.76 + 0.12 * emphasis : 0.94
+            let controlOpacity = darkAppearance ? 0.80 + 0.10 * emphasis : 0.92
             let lipOpacity = darkAppearance ? 0.34 : 0.40
-            let lowerOpacity = bodyOpacity + ((darkAppearance ? 0.72 : 0.76) - bodyOpacity) * emphasis
+            let lowerOpacity = bodyOpacity + ((darkAppearance ? 0.70 : 0.74) - bodyOpacity) * emphasis
 
             LinearGradient(stops: [
                 .init(color: .black, location: 0),
@@ -616,7 +626,7 @@ struct CompactAlertEdgeLight: View {
             }
             .opacity(hovered ? 1 : 0)
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: hovered)
+        .animation(reduceMotion ? nil : HarborMotion.quick, value: hovered)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -709,6 +719,19 @@ struct AgentCompletionHalo: View {
                         layer.blendMode = .destinationOut
                         let innerPath = NotchShape.panel(expanded: false).path(in: islandRect.insetBy(dx: 0.6, dy: 0.6))
                         layer.fill(innerPath, with: .color(.white))
+                        // The island's top edge sits against the menu bar's black
+                        // strip. A ring lighting up there reads as a glowing seam
+                        // on the screen bezel, so the halo is carved away over the
+                        // first stretch and only the sides and bottom edge light.
+                        let topCut = GraphicsContext.Shading.linearGradient(
+                            Gradient(colors: [.white, .white.opacity(0)]),
+                            startPoint: CGPoint(x: 0, y: islandRect.minY - 2),
+                            endPoint: CGPoint(x: 0, y: islandRect.minY + 13)
+                        )
+                        layer.fill(
+                            Path(CGRect(x: 0, y: 0, width: size.width, height: islandRect.minY + 14)),
+                            with: topCut
+                        )
                     }
                 } else {
                     let camera = CGRect(x: (size.width - base.width) / 2, y: -14,
@@ -749,6 +772,16 @@ struct AgentCompletionHalo: View {
                         )
                         halo.blendMode = .destinationOut
                         halo.fill(silhouette, with: .color(.white))
+                        // Same reasoning as the full island: the notch edge
+                        // touches the bezel at the very top, and light there is
+                        // the artefact being removed. Only the lower sides and
+                        // the bottom rim keep their glow.
+                        let topCut = GraphicsContext.Shading.linearGradient(
+                            Gradient(colors: [.white, .white.opacity(0)]),
+                            startPoint: CGPoint(x: 0, y: 0),
+                            endPoint: CGPoint(x: 0, y: 13)
+                        )
+                        halo.fill(Path(CGRect(x: 0, y: 0, width: size.width, height: 14)), with: topCut)
                     }
                 }
             }
@@ -1108,15 +1141,17 @@ private struct NotchWaveBands: View {
 
 /// Restrained feedback for controls on the main glass surface; no second blur.
 struct NotchControlStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .contentShape(Rectangle())
-            .opacity(isEnabled ? (configuration.isPressed ? 0.65 : 1) : 0.4)
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
+        // The envelope latches one click into a full click pulse, which is what
+        // glyph moves and the pressed glyph pose read.
+        HarborPressEnvelope(pressed: configuration.isPressed) {
+            configuration.label
+                .opacity(isEnabled ? 1 : 0.4)
+                .harborButtonMotion(pressed: configuration.isPressed)
+                .contentShape(Rectangle())
+        }
     }
 }
 
@@ -1125,6 +1160,10 @@ struct NotchControlStyle: ButtonStyle {
 struct NotchControlSurface<S: InsettableShape>: View {
     @Environment(\.usesSharedGlassShell) private var usesSharedGlassShell
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    /// Increased contrast hardens the rim instead of relying on the gradient.
+    private var rimBoost: Double { contrast == .increased ? 0.16 : 0 }
     var shape: S
     var emphasized = false
     var isHovered = false
@@ -1135,7 +1174,7 @@ struct NotchControlSurface<S: InsettableShape>: View {
                 .fill(
                     LinearGradient(
                         colors: [
-                            .white.opacity(isHovered ? 0.23 : emphasized ? 0.17 : 0.10),
+                            .white.opacity((isHovered ? 0.23 : emphasized ? 0.17 : 0.10) + rimBoost),
                             .white.opacity(emphasized ? 0.065 : 0.025),
                             .black.opacity(isHovered ? 0.10 : 0.22),
                         ],
@@ -1146,7 +1185,7 @@ struct NotchControlSurface<S: InsettableShape>: View {
                 .overlay {
                     shape.strokeBorder(
                         LinearGradient(
-                            colors: [.white.opacity(isHovered || emphasized ? 0.37 : 0.19),
+                            colors: [.white.opacity((isHovered || emphasized ? 0.37 : 0.19) + rimBoost),
                                      .white.opacity(0.035), .white.opacity(0.12)],
                             startPoint: .topLeading, endPoint: .bottomTrailing
                         ),

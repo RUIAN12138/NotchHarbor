@@ -43,7 +43,7 @@ struct ShelfView: View {
     }
 
     private var hintAnimation: Animation? {
-        reduceMotion ? nil : .easeOut(duration: 0.18)
+        reduceMotion ? nil : HarborMotion.snappy
     }
 
     private var hintTransition: AnyTransition {
@@ -149,13 +149,13 @@ struct ShelfView: View {
                         ProgressView()
                             .controlSize(.mini)
                     } else {
-                        Image(systemName: "plus.circle.fill")
+                        HarborIcon(systemName: "plus.circle.fill")
                             .imageScale(.small)
                     }
 
                     if !vm.externalFileDragActive {
                         Text(hintText)
-                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                            .harborFont(11, weight: .medium, design: .rounded)
                     }
                 }
                 .foregroundStyle(.primary)
@@ -206,16 +206,16 @@ struct ShelfView: View {
                     .controlSize(.small)
                     .frame(height: 20)
             } else {
-                Image(systemName: isReceivingHint ? "arrow.down.doc.fill" : "tray.and.arrow.down")
-                    .font(.system(size: 19, weight: .medium))
+                HarborIcon(systemName: isReceivingHint ? "arrow.down.doc.fill" : "tray.and.arrow.down")
+                    .harborFont(19, weight: .medium)
             }
 
             if !vm.externalFileDragActive {
                 Text(hintText)
-                    .font(.system(size: 12, weight: .semibold))
+                    .harborFont(12, weight: .semibold)
                 if hint == .empty {
                     Text("任意文件、链接或文字")
-                        .font(.system(size: 10))
+                        .harborFont(10)
                         .foregroundStyle(.secondary)
                 }
             }

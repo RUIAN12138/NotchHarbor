@@ -28,9 +28,15 @@ type Snapshot = {
     duration: number;
     rate?: number;
     playing?: boolean;
+    repeatOne?: boolean;
     reduced: boolean;
     albumInk?: string;
+    strongContrast?: boolean;
     lineCount: number;
+    desktop?: boolean;
+    horizontal?: boolean;
+    desktopFont?: number;
+    fontFamily?: string;
 };
 
 type PlaybackAnchor = {
@@ -40,6 +46,7 @@ type PlaybackAnchor = {
     at: number;
     rate: number;
     playing: boolean;
+    repeatOne: boolean;
     duration: number;
     lines: SnapshotLine[];
 };
@@ -49,7 +56,7 @@ const baseTheme = {
     name: 'Notch', backgroundColor: '#17191e', primaryColor: '#ffffff', accentColor: '#ffffff',
     secondaryColor: '#adb2bf', fontStyle: 'sans', fontWeight: 700, animationIntensity: 'normal',
 } as const;
-const fonts = '-apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Display", sans-serif';
+const defaultFonts = '-apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Display", sans-serif';
 
 function findLineIndex(lines: SnapshotLine[], elapsed: number): number {
     let low = 0, high = lines.length;
@@ -75,7 +82,8 @@ function estimateElapsed(anchor: PlaybackAnchor, nowPerf: number): number {
         }
     }
     if (Number.isFinite(anchor.duration) && anchor.duration > 0) {
-        elapsed = Math.min(anchor.duration, elapsed);
+        elapsed = anchor.repeatOne && anchor.playing && anchor.rate > 0
+            ? elapsed % anchor.duration : Math.min(anchor.duration, elapsed);
     }
     return Math.max(0, elapsed);
 }
@@ -113,6 +121,7 @@ function Rail() {
         document.addEventListener('visibilitychange', handleVisibility);
 
         update = data => {
+            document.documentElement.classList.toggle('desktop-lyrics', Boolean(data.desktop));
             const nowPerf = performance.now();
             const validWallMs = typeof data.anchorWallMs === 'number' && Number.isFinite(data.anchorWallMs) && data.anchorWallMs > 0
                 ? data.anchorWallMs
@@ -127,6 +136,7 @@ function Rail() {
                 at: nowPerf,
                 rate: typeof data.rate === 'number' && Number.isFinite(data.rate) ? data.rate : 1,
                 playing: Boolean(data.playing),
+                repeatOne: Boolean(data.repeatOne),
                 duration: Number.isFinite(data.duration) ? data.duration : 0,
                 lines: data.lines,
             };
@@ -134,12 +144,16 @@ function Rail() {
             const initialElapsed = estimateElapsed(anchor, nowPerf);
             clock.set(initialElapsed);
             setSnapshot(previous => previous?.key === data.key && previous.reduced === data.reduced
-                && previous.albumInk === data.albumInk ? previous : data);
+                && previous.desktopFont === data.desktopFont && previous.albumInk === data.albumInk
+                && previous.strongContrast === data.strongContrast ? previous : data);
             const nextIndex = findLineIndex(data.lines, initialElapsed);
             setCurrent(prev => (prev === nextIndex ? prev : nextIndex));
-            stopLoop();
             if (anchor.playing && anchor.rate > 0 && !document.hidden) {
-                rafRef.current = requestAnimationFrame(step);
+                // New playback samples update the anchor without interrupting an
+                // already scheduled frame, avoiding visible pauses on each sync.
+                if (rafRef.current === null) rafRef.current = requestAnimationFrame(step);
+            } else {
+                stopLoop();
             }
         };
         (window as any).webkit.messageHandlers.foliaReady.postMessage(null);
@@ -179,6 +193,40 @@ function Rail() {
     }), [snapshot?.albumInk]);
 
     const singleLine = snapshot?.lineCount === 1;
+    const fonts = snapshot?.desktop && snapshot.fontFamily === 'noto-sans' ? '"Noto Sans SC", ' + defaultFonts
+        : snapshot?.desktop && snapshot.fontFamily === 'noto-serif' ? '"Noto Serif SC", ' + defaultFonts : defaultFonts;
+    // Desktop text can be much longer than a compact island line. Fit the current
+    // and next line to the actual window rather than clipping them at its edge.
+    const [viewport, setViewport] = useState(() => [window.innerWidth, window.innerHeight]);
+    useEffect(() => {
+        const resize = () => setViewport([window.innerWidth, window.innerHeight]);
+        window.addEventListener('resize', resize);
+        return () => window.removeEventListener('resize', resize);
+    }, []);
+    const desktopFont = useMemo(() => {
+        if (!snapshot) return 16;
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return 20;
+        const start = snapshot.horizontal ? 2 * Math.floor(Math.max(0, current) / 2) : Math.max(0, current);
+        const candidates = [lines[start]?.fullText ?? '',
+            ...(singleLine ? [] : [lines[start + 1]?.fullText ?? ''])];
+        const width = Math.max(100, viewport[0] * (snapshot.horizontal ? 0.44 : 0.92));
+        const height = Math.max(10, viewport[1] * 0.90);
+        for (let font = snapshot.desktop ? snapshot.desktopFont ?? 27 : singleLine ? 16 : 15; font >= 9; font--) {
+            let used = 0;
+            candidates.forEach((line, index) => {
+                const size = snapshot.horizontal || index === 0 ? font : font * 0.74;
+                ctx.font = `700 ${size}px ${fonts}`;
+                const wraps = line.split('\n').reduce((sum, part) => sum + Math.max(1, Math.ceil(ctx.measureText(part).width / width)), 0);
+                const lineHeight = wraps * size * 1.36 + 6;
+                // Horizontal lines occupy separate columns, not stacked rows.
+                used = snapshot.horizontal ? Math.max(used, lineHeight) : used + lineHeight;
+            });
+            if (used <= height) return font;
+        }
+        return snapshot.desktop ? 9 : 0;
+    }, [snapshot?.desktop, snapshot?.desktopFont, snapshot?.horizontal, lines, current, singleLine, viewport, fonts]);
     const entries = useMemo(() => buildMonetVisibleLineEntries({
         lines,
         currentLineIndex: current,
@@ -186,9 +234,9 @@ function Rail() {
         recentCompletedLine: lines[current - 1] ?? null,
         upcomingLine: lines[current + 1] ?? null,
         currentTime: clock.get(),
-        before: singleLine ? 0 : 1,
-        after: singleLine ? 0 : 3,
-    }), [lines, current, clock, singleLine]);
+        before: snapshot?.horizontal ? (current % 2 === 1 ? 1 : 0) : 0,
+        after: snapshot?.horizontal ? (current < 0 || current % 2 === 0 ? 1 : 0) : singleLine ? 0 : 1,
+    }), [lines, current, clock, singleLine, snapshot?.desktop, snapshot?.horizontal]);
 
     useEffect(() => {
         if (!lines.length) return;
@@ -197,7 +245,7 @@ function Rail() {
         const check = () => {
             frame = null;
             if (document.hidden) return;
-            const rail = document.querySelector('#rail>.relative');
+            const rail = document.querySelector('#rail .lyrics-layout>.relative, #rail .compact-overflow');
             const bounds = rail?.getBoundingClientRect();
             const visible = bounds && [...rail!.querySelectorAll('[role=button]')].some(row => {
                 const rect = row.getBoundingClientRect();
@@ -216,23 +264,55 @@ function Rail() {
         };
     }, [lines]);
 
+    const overflowRow = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        if (desktopFont !== 0 || current < 0) return;
+        const move = (time: number) => {
+            const row = overflowRow.current;
+            if (!row) return;
+            const line = lines[current];
+            const duration = Math.max(0.1, line.endTime - line.startTime);
+            const progress = Math.max(0, Math.min(1, ((time - line.startTime) / duration - 0.10) / 0.80));
+            row.scrollLeft = (row.scrollWidth - row.clientWidth) * progress;
+        };
+        move(clock.get());
+        return clock.on('change', move);
+    }, [desktopFont, current, lines, clock]);
     if (!snapshot || !lines.length) return null;
+    const layoutClass = snapshot.strongContrast ? 'lyrics-layout bright-glass-lyrics' : 'lyrics-layout';
+    if (!snapshot.desktop && desktopFont === 0) {
+        // Keep very long lines readable even in the smallest island viewport.
+        const index = Math.max(current, 0);
+        return <div className={layoutClass + ' compact-overflow'} style={{color: theme.primaryColor}}>
+            {lines.slice(index, index + (singleLine ? 1 : 2)).map((line, slot) =>
+                <div ref={slot === 0 ? overflowRow : undefined} key={line.startTime} role="button" tabIndex={0}
+                    onClick={() => (window as any).webkit.messageHandlers.foliaSeek.postMessage(line.startTime)}
+                    onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.click(); }}
+                    style={{overflowX:'auto',scrollbarWidth:'none',whiteSpace:'nowrap',fontSize:slot ? 11 : 13,
+                        lineHeight:'1.2',fontWeight:slot ? 500 : 700,opacity:slot ? 0.8 : 1}}>
+                    {line.fullText}
+                </div>)}
+        </div>;
+    }
     return <MotionConfig reducedMotion={snapshot.reduced ? 'always' : 'never'}>
-        <MonetLyricsRail
-            key={snapshot.trackKey ?? 'folia-rail'}
-            entries={entries}
+        <div className={layoutClass} style={snapshot.horizontal ? {display:"grid", gridTemplateColumns:"minmax(0, 1fr) minmax(0, 1fr)", gap:16, alignItems:"center"} : undefined}>
+        {(snapshot.horizontal ? [0, 1] : [-1]).map(slot => <MonetLyricsRail
+            key={String(snapshot.trackKey) + slot}
+            entries={slot < 0 ? entries : entries.filter(entry => entry.index % 2 === slot)}
             lines={lines}
             currentLineIndex={current}
             currentTime={clock}
             theme={theme}
-            lyricFontPx={singleLine ? 16.5 : 15.5}
-            inactiveFontPx={12.5}
-            translationFontPx={11}
+            lyricFontPx={desktopFont}
+            inactiveFontPx={desktopFont * 0.78}
+            translationFontPx={snapshot.desktop ? 17 : 11}
             fontStack={fonts}
             keywordColoringEnabled={false}
+            freezeCompletedLines={Boolean(snapshot.desktop && snapshot.horizontal)}
             emptyText=""
             onLyricLineSeek={elapsed => (window as any).webkit.messageHandlers.foliaSeek.postMessage(elapsed)}
-        />
+        />)}
+        </div>
     </MotionConfig>;
 }
 

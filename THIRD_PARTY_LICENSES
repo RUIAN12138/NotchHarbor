@@ -468,3 +468,5 @@ Full license: THIRD_PARTY/PowerFlow/LICENSE
 Agent Notch session presentation & rate-limit parser (derived from Vibe Notch / Claude Island), Apache-2.0.
 Source and modifications: THIRD_PARTY/AgentNotch/NOTICE.md
 Full license: THIRD_PARTY/AgentNotch/LICENSE
+
+Pow interactive animation effects (EmergeTools/Pow), MIT. See THIRD_PARTY/Pow/LICENSE.

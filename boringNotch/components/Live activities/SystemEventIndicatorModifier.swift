@@ -22,22 +22,22 @@ struct SystemEventIndicatorModifier: View {
             switch (eventType) {
                 case .volume:
                     Button { VolumeManager.shared.toggleMuteAction() } label: {
-                        Image(systemName: icon.isEmpty ? SpeakerSymbol(value) : icon)
+                        HarborIcon(systemName: icon.isEmpty ? SpeakerSymbol(value) : icon)
                             .contentTransition(.interpolate)
                             .frame(width: 24, height: 24)
                     }.buttonStyle(NotchControlStyle()).help("点击静音；滚动微调音量")
                 case .brightness:
-                    Image(systemName: "sun.max.fill")
+                    HarborIcon(systemName: "sun.max.fill")
                         .contentTransition(.symbolEffect)
                         .frame(width: 20, height: 15)
                         .foregroundStyle(.white)
                 case .backlight:
-                    Image(systemName: value > 0.5 ? "light.max" : "light.min")
+                    HarborIcon(systemName: value > 0.5 ? "light.max" : "light.min")
                         .contentTransition(.interpolate)
                         .frame(width: 20, height: 15)
                         .foregroundStyle(.white)
                 case .mic:
-                    Image(systemName: "mic")
+                    HarborIcon(systemName: "mic")
                         .symbolVariant(value > 0 ? .none : .slash)
                         .contentTransition(.interpolate)
                         .frame(width: 20, height: 15)
@@ -120,7 +120,7 @@ struct DraggableProgressBar: View {
                         }
                 }
                 .frame(height: Defaults[.inlineHUD] ? (isDragging ? 8 : 5) : (isDragging ? 9 : 6))
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isDragging)
+                .animation(reduceMotion ? nil : HarborMotion.snappy, value: isDragging)
                 .frame(height: geo.size.height)
                 .contentShape(Rectangle())
                 .gesture(

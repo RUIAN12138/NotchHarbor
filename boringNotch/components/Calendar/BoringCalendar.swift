@@ -102,7 +102,7 @@ struct WheelPicker: View {
             .background(isSelected ? Color.effectiveAccentBackground : Color.clear)
             .cornerRadius(8)
         }
-        .buttonStyle(PlainButtonStyle())
+        .buttonStyle(NotchControlStyle())
         .id(id)
     }
 
@@ -221,8 +221,8 @@ struct CalendarView: View {
                     } label: {
                         let available = calendarManager.eventCalendars.count
                         let shown = calendarManager.selectedEventCalendarCount
-                        Label("\(shown)/\(available)", systemImage: "calendar.badge.checkmark")
-                            .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                        HarborLabel("\(shown)/\(available)", systemImage: "calendar.badge.checkmark")
+                            .harborFont(9, weight: .semibold).monospacedDigit()
                             .labelStyle(.titleAndIcon)
                             .foregroundStyle(shown < available ? .primary : .secondary)
                     }
@@ -248,7 +248,7 @@ struct CalendarView: View {
                             Task { await calendarManager.selectAllCalendars() }
                         }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(HarborSystemButtonStyle(.bordered))
                     if !calendarManager.events.isEmpty {
                         EventListView(events: calendarManager.events, days: calendarManager.agendaDays, compact: true)
                     }
@@ -288,7 +288,7 @@ private struct CalendarConnectionView: View {
                         }
                     }
                     .disabled(checking)
-                    .buttonStyle(.bordered)
+                    .buttonStyle(HarborSystemButtonStyle(.bordered))
                 }
                 Button("打开日历权限设置") {
                     if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars") {
@@ -297,7 +297,7 @@ private struct CalendarConnectionView: View {
                 }
                 Button("重新读取") { Task { await manager.reloadCalendarAndReminderLists() } }
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(HarborSystemButtonStyle(.bordered))
             .controlSize(.small)
         }
         .frame(maxWidth: .infinity)
@@ -320,20 +320,12 @@ struct EmptyEventsView: View {
     var hasFilteredEvents = false
 
     var body: some View {
-        VStack {
-            Image(systemName: "calendar.badge.checkmark")
-                .font(.title)
-                .foregroundColor(usesSharedGlassShell ? Color.primary.opacity(0.85) : Color.secondary)
-                .sharedGlassForeground()
-            Text(hasFilteredEvents ? "当前筛选隐藏了日程" : includesTomorrow ? "今天和明天暂无日程" : "当天暂无日程")
-                .font(.subheadline)
-                .foregroundColor(.primary)
-                .sharedGlassForeground()
-            Text(hasFilteredEvents ? "可在设置中调整全天事件与已完成提醒" : "新日程会自动出现在这里")
-                .font(.caption)
-                .foregroundColor(usesSharedGlassShell ? Color.primary.opacity(0.85) : Color.secondary)
-                .sharedGlassForeground()
-        }
+        HarborEmptyState(
+            symbol: "calendar.badge.checkmark",
+            title: hasFilteredEvents ? "当前筛选隐藏了日程" : includesTomorrow ? "今天和明天暂无日程" : "当天暂无日程",
+            message: hasFilteredEvents ? "可在设置中调整全天事件与已完成提醒" : "新日程会自动出现在这里",
+            tint: usesSharedGlassShell ? Color.primary.opacity(0.75) : nil
+        )
     }
 }
 
@@ -395,7 +387,7 @@ struct EventListView: View {
                     VStack(alignment: .leading, spacing: compact ? 2 : 6) {
                         HStack(alignment: .firstTextBaseline) {
                             Text(Calendar.current.isDateInToday(day) ? "今天" : Calendar.current.isDateInTomorrow(day) ? "明天" : day.formatted(.dateTime.weekday(.wide)))
-                                .font(.system(size: 12, weight: .semibold))
+                                .harborFont(12, weight: .semibold)
                             Spacer(minLength: 4)
                             Text(day.formatted(.dateTime.month(.twoDigits).day(.twoDigits)))
                                 .font(.caption).foregroundStyle(.secondary)
@@ -431,6 +423,7 @@ struct EventListView: View {
             ForEach(events, id: \.agendaOccurrenceID) { event in selectableRow(event, day: day) }
         }
         .listStyle(.plain)
+        .harborAnimation(HarborMotion.snappy, value: events.map(\.agendaOccurrenceID))
         .scrollIndicators(.never)
         .scrollContentBackground(.hidden)
         .background(Color.clear)
@@ -459,7 +452,7 @@ struct EventListView: View {
             }
         }
         .id(rowID(event, day: day))
-        .buttonStyle(.plain)
+        .buttonStyle(NotchControlStyle())
         .listRowInsets(EdgeInsets(top: compact ? 0 : 3, leading: 7, bottom: compact ? 0 : 3, trailing: 7))
         .listRowSeparator(.automatic)
         .listRowSeparatorTint(.gray.opacity(0.2))
@@ -570,6 +563,7 @@ struct EventListView: View {
 struct ReminderToggle: View {
     @Binding var isOn: Bool
     var color: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: {
@@ -581,17 +575,18 @@ struct ReminderToggle: View {
                     .strokeBorder(color, lineWidth: 2)
                     .frame(width: 14, height: 14)
                 // Inner fill
-                if isOn {
-                    Circle()
-                        .fill(color)
-                        .frame(width: 8, height: 8)
-                }
+                Circle()
+                    .fill(color)
+                    .frame(width: 8, height: 8)
+                    .scaleEffect(isOn || reduceMotion ? 1 : 0.25)
+                    .opacity(isOn ? 1 : 0)
+                    .animation(reduceMotion ? nil : HarborMotion.bouncy, value: isOn)
                 Circle()
                     .fill(Color.black.opacity(0.001))
                     .frame(width: 14, height: 14)
             }
         }
-        .buttonStyle(PlainButtonStyle())
+        .buttonStyle(NotchControlStyle())
         .padding(0)
         .accessibilityLabel(isOn ? "Mark as incomplete" : "Mark as complete")
     }

@@ -19,10 +19,10 @@ struct EditPanelView: View {
                 Button {
                     exit(0)
                 } label: {
-                    Label("Close", systemImage: "xmark")
+                    HarborLabel("Close", systemImage: "xmark")
                 }
                 .controlSize(.extraLarge)
-                .buttonStyle(AccessoryBarButtonStyle())
+                .buttonStyle(HarborSystemButtonStyle(.accessory))
             }
             .padding()
         }

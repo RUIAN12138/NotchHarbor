@@ -346,9 +346,17 @@ struct AgentProviderUsage: Codable, Equatable, Identifiable {
             if matchesProviderID("gemini", query: active) {
                 return geminiAwaitingSync()
             }
+            return Self(id: active == "doubao-desktop" ? "doubao" : active,
+                        updatedAt: Date().timeIntervalSince1970, windows: [],
+                        billing: nil, localTokens30Days: nil, isAwaitingSync: true)
         }
-        return providers.first { $0.id == "codex" }
-            ?? providers.first
+        let now = Date().timeIntervalSince1970
+        let available = providers.filter { provider in
+            !provider.isAwaitingSync && now - provider.updatedAt < 86400
+                && (provider.windows.contains { $0.isCurrent(at: now) } || provider.billing?.isValid == true)
+        }
+        return available.first { $0.id == "codex" }
+            ?? available.max { $0.updatedAt < $1.updatedAt }
     }
 }
 
@@ -378,8 +386,12 @@ struct IslandActivity: Identifiable, Equatable, Codable {
     var sessionTitle: String? = nil
     var conversationID: String? = nil
     var weatherStartsAt: Double? = nil
+    /// How many distinct states this one island stands for. Two states of the
+    /// same agent belong in a single satellite; the badge says how many are
+    /// folded in rather than spawning a second circle.
+    var stateCount: Int = 1
     enum CodingKeys: String, CodingKey {
-        case id, kind, title, detail, symbol, priority, expires, source, sessionID, progress, sessionTitle, conversationID, weatherStartsAt
+        case id, kind, title, detail, symbol, priority, expires, source, sessionID, progress, sessionTitle, conversationID, weatherStartsAt, stateCount
     }
 }
 
@@ -391,6 +403,18 @@ extension IslandActivity {
     }
 
     var isGeneratingAgentReply: Bool { kind == "agent-reply-generating" }
+
+    /// The island a state belongs to. Every agent surface is keyed by its source
+    /// so one CLI can never split itself into a head and a satellite: the split
+    /// is per agent, not per session state.
+    var groupKey: String {
+        switch kind {
+        case "agent", "agent-reply-generating", "agent-completion":
+            return "agent:" + (source ?? "unknown")
+        default:
+            return id
+        }
+    }
 
     var agentCurrentAction: String {
         let fallback = title.components(separatedBy: " · ").dropFirst().joined(separator: " · ")
@@ -454,6 +478,7 @@ extension IslandActivity {
         // A missing or malformed optional extension must not discard a valid
         // legacy session, or the other sessions in the same snapshot.
         progress = try? values.decode(AgentProgress.self, forKey: .progress)
+        stateCount = (try? values.decode(Int.self, forKey: .stateCount)) ?? 1
     }
 }
 
@@ -531,6 +556,7 @@ final class UnifiedActivities: ObservableObject {
     @Published private(set) var completedAgentSessions: [IslandActivity] = []
     var onAgentTurnFinished: ((IslandActivity) -> Void)?
     @Published private(set) var agentUsage: [AgentProviderUsage] = []
+    private var nativeBalanceObservation: AnyCancellable?
     @Published var showPanel = false
     @Published var showDashboard = false
     @Published var lidDetectionEnabled = UserDefaults.standard.object(forKey: "airPodsLidDetection") as? Bool ?? true {
@@ -770,6 +796,67 @@ final class UnifiedActivities: ObservableObject {
     }
 
     var proactiveAlert: IslandActivity? { proactiveAlerts.first }
+    /// iOS 27 splits extra Live Activities into their own small islands. The
+    /// notch row keeps whichever activity owns it; up to two others detach to
+    /// the right and left so a second agent never has to wait its turn.
+    func satelliteActivities(head: IslandActivity? = nil) -> [IslandActivity] {
+        // Only one activity ever owns the notch head; everything else is a
+        // candidate for its own island. The head claims its whole *agent*, not
+        // just its own row: an agent that already shows in the head must not
+        // also grow a satellite for one of its other states.
+        var taken = Set<String>()
+        var claimed = Set<String>()
+        if let headActivity = head ?? primary ?? wingActivity {
+            taken.insert(headActivity.id)
+            claimed.insert(headActivity.groupKey)
+        }
+        let now = Date().timeIntervalSince1970
+        var candidates: [IslandActivity] = []
+        for activity in activities where !taken.contains(activity.id) && !activity.isCompletedAgentSession {
+            guard ["agent", "music", "headphones"].contains(activity.kind),
+                  activity.expires == 0 || activity.expires > now,
+                  !claimed.contains(activity.groupKey) else { continue }
+            taken.insert(activity.id)
+            candidates.append(activity)
+        }
+        // A session that just finished still deserves its moment before the
+        // pill disappears, the way a Live Activity lingers after completion.
+        for notice in completionNotices where !taken.contains(notice.id) && !claimed.contains(notice.groupKey) {
+            guard notice.expires > now else { continue }
+            taken.insert(notice.id)
+            candidates.append(notice)
+        }
+        let ranked = candidates.sorted { lhs, rhs in
+            let lhsKey = (lhs.hasPendingAgentApproval ? 1 : 0, lhs.kind == "agent" ? 1 : 0, lhs.priority, lhs.expires)
+            let rhsKey = (rhs.hasPendingAgentApproval ? 1 : 0, rhs.kind == "agent" ? 1 : 0, rhs.priority, rhs.expires)
+            if lhsKey.0 != rhsKey.0 { return lhsKey.0 > rhsKey.0 }
+            if lhsKey.1 != rhsKey.1 { return lhsKey.1 > rhsKey.1 }
+            if lhsKey.2 != rhsKey.2 { return lhsKey.2 > rhsKey.2 }
+            return lhsKey.3 > rhsKey.3
+        }
+        // Fold every further state of the same agent into the island that
+        // already exists for it. The winner keeps its own face — approval
+        // outranks running, running outranks idle — and the badge counts the
+        // states it absorbed.
+        var folded: [IslandActivity] = []
+        var slots: [String: Int] = [:]
+        for activity in ranked {
+            let key = activity.groupKey
+            if let slot = slots[key] {
+                folded[slot].stateCount += 1
+                if let phase = activity.progress?.islandPhase,
+                   folded[slot].progress?.islandPhase == nil {
+                    folded[slot].symbol = activity.symbol
+                    folded[slot].progress = activity.progress
+                }
+            } else {
+                slots[key] = folded.count
+                folded.append(activity)
+            }
+        }
+        return Array(folded.prefix(2))
+    }
+
     var wingActivity: IslandActivity? {
         proactiveAlerts.first { $0.kind != "headphone-lid" && $0.kind != "agent-quota-reset" && $0.kind != "weather-warning" && !$0.isCompletedAgentSession }
             ?? headphoneNotice
@@ -923,10 +1010,12 @@ final class UnifiedActivities: ObservableObject {
     }
 
     var activeQuotaAgentSource: String? {
-        if let live = runningAgent?.source, !live.isEmpty {
-            return live
-        }
-        return agentSessions.first(where: { !($0.source ?? "").isEmpty })?.source
+        let now = Date().timeIntervalSince1970
+        return activities.filter { activity in
+            activity.kind == "agent" && activity.expires > now
+                && ["processing", "running_tool", "compacting"].contains(activity.progress?.phase ?? "")
+                && !(activity.source ?? "").isEmpty
+        }.max { ($0.progress?.observedAt ?? 0) < ($1.progress?.observedAt ?? 0) }?.source
     }
 
     static let retainedAgentSessions = 2
@@ -1014,6 +1103,14 @@ final class UnifiedActivities: ObservableObject {
             }
         }
         guard observeSystem else { return }
+        nativeBalanceObservation = DeepSeekBalanceStore.shared.$snapshot
+            .receive(on: RunLoop.main)
+            .sink { [weak self] snapshot in
+                guard let self else { return }
+                var providers = self.agentUsage.filter { $0.id != "deepseek" }
+                if let snapshot { providers.append(snapshot) }
+                if let data = try? JSONEncoder().encode(providers) { self.receiveUsage(data) }
+            }
         // Warm artwork metadata once; later audio lookups refresh it.
         BluetoothInfo.warmArtworkCacheOnce()
         agentObserver = DistributedNotificationCenter.default().addObserver(
@@ -1160,8 +1257,9 @@ final class UnifiedActivities: ObservableObject {
             return
         }
         var seen = Set<String>()
-        let safe = incoming.prefix(32).filter { $0.isValid && seen.insert($0.id).inserted }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        var safe = incoming.prefix(32).filter { $0.isValid && $0.id != "deepseek" && seen.insert($0.id).inserted }
+        if observeDevices, let native = DeepSeekBalanceStore.shared.snapshot, native.isValid { safe.append(native) }
+        safe.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         guard agentUsage != safe else { return }
         let resets = Self.quotaResetAlerts(previous: agentUsage, current: safe, now: Date().timeIntervalSince1970)
         agentUsage = safe
@@ -1507,6 +1605,7 @@ private enum AgentActivityFilter: String, CaseIterable, Identifiable {
 
 /// Compact viewport inside Boring Notch’s existing page geometry.
 struct NotchWingActivityView: View {
+    @ObservedObject private var music = MusicManager.shared
     let activity: IslandActivity
     let signal: MusicSpectrumSignal
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1526,7 +1625,7 @@ struct NotchWingActivityView: View {
                         Image(nsImage: MusicManager.shared.albumArt).resizable().aspectRatio(contentMode: .fill)
                             .frame(width: 21, height: 21).clipShape(RoundedRectangle(cornerRadius: 5))
                     } else if activity.kind == "clipboard-copy" {
-                        Image(systemName: "clipboard")
+                        HarborIcon(systemName: "clipboard")
                     } else if activity.kind == "headphones", let headphone {
                         DeviceArt(alert: headphone, size: 27)
                     } else {
@@ -1553,10 +1652,10 @@ struct NotchWingActivityView: View {
                                         Capsule().frame(width: 2, height: 3 + 12 * CGFloat(min(1, max(0, bands[i * 3]))))
                                     }
                                 }
-                                .foregroundStyle(Color(nsColor: MusicManager.shared.avgColor.blended(withFraction: 0.25, of: .white) ?? .white))
+                                .foregroundStyle(Color(nsColor: wingAccent))
                             }
                         } else if activity.kind == "clipboard-copy" {
-                            Image(systemName: "checkmark").foregroundStyle(.green)
+                            HarborIcon(systemName: "checkmark").foregroundStyle(.green)
                         } else if activity.kind == "headphones", let headphone {
                             HeadphoneBatteryRing(level: headphone.battery, size: 18, showsValue: false)
                         } else if activity.isGeneratingAgentReply {
@@ -1565,14 +1664,14 @@ struct NotchWingActivityView: View {
                             if phase == .processing {
                                 AgentNotchProcessingSpinner(color: phase.tint)
                             } else {
-                                Image(systemName: phase.symbol)
+                                HarborIcon(systemName: phase.symbol)
                                     .foregroundStyle(phase.tint)
                             }
                         } else {
-                            Image(systemName: "chevron.down").foregroundStyle(.white.opacity(0.8))
+                            HarborIcon(systemName: "chevron.down").foregroundStyle(.white.opacity(0.8))
                         }
                     }
-                    .font(.system(size: 10, weight: .semibold))
+                    .harborFont(10, weight: .semibold)
                     .accessibilityHidden(true)
                         .frame(width: SystemIslandHoverGeometry.agentWingWidth, height: height)
                         .modifier(NotchWingVisibility(progress: reveal, side: 1))
@@ -1583,9 +1682,91 @@ struct NotchWingActivityView: View {
                 .accessibilityIdentifier("agent-island-right-wing")
             }
         }
-        .buttonStyle(.plain).foregroundStyle(.white)
+        .buttonStyle(NotchControlStyle()).foregroundStyle(.white)
         .help("\(name) · \(action)")
         .accessibilityElement(children: .contain)
+    }
+
+    private var wingAccent: NSColor {
+        guard let color = music.artworkAccentColor.usingColorSpace(.deviceRGB) else { return .white }
+        var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
+        color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
+        return NSColor(hue: hue, saturation: saturation, brightness: max(0.58, brightness), alpha: 1)
+    }
+}
+
+/// The detached minimal activity: a plain black circle, the same fill and the
+/// same height as the island, with a small glyph inside. No border, no ring, no
+/// shadow — anything added here is what makes it stop reading as system UI.
+struct NotchSatelliteIsland: View {
+    let activity: IslandActivity
+    let height: CGFloat
+    let side: CGFloat
+    let open: () -> Void
+
+    @ObservedObject private var music = MusicManager.shared
+
+    private var name: String { activity.title.components(separatedBy: " · ").first ?? "Agent" }
+    private var diameter: CGFloat { SystemIslandHoverGeometry.SplitIsland.diameter(for: height) }
+    private var phase: AgentIslandPhase? { activity.progress?.islandPhase }
+
+    var body: some View {
+        Button(action: open) {
+            ZStack {
+                Circle().fill(Color.black)
+                emblem
+                    .frame(width: diameter - 14, height: diameter - 14)
+            }
+            .frame(width: diameter, height: diameter)
+            // One island per agent, never one per state: folded states are
+            // counted here instead, the way a Live Activity stacks updates.
+            .overlay(alignment: .bottomTrailing) {
+                if activity.stateCount > 1 {
+                    Text("\(activity.stateCount)")
+                        .harborFont(7, weight: .bold)
+                        .foregroundStyle(.black)
+                        .frame(width: 11, height: 11)
+                        .background(Color.white, in: Circle())
+                        .overlay(Circle().strokeBorder(.black, lineWidth: 1.4))
+                        .offset(x: 1, y: 1)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .contentShape(Circle())
+        }
+        .buttonStyle(NotchControlStyle())
+        .foregroundStyle(.white)
+        .help("\(name) · \(activity.kind == "agent" ? activity.agentCurrentAction : activity.detail)"
+              + (activity.stateCount > 1 ? " · \(activity.stateCount) 个状态" : ""))
+        .accessibilityLabel("\(name)，单独展开")
+        .accessibilityIdentifier(side < 0 ? "split-island-left" : "split-island-right")
+    }
+
+    @ViewBuilder
+    private var emblem: some View {
+        if activity.kind == "music" {
+            Image(nsImage: music.albumArt)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+                .clipShape(Circle())
+        } else if activity.kind == "clipboard-copy" {
+            HarborIcon(systemName: "clipboard").harborFont(11, weight: .medium)
+        } else if activity.kind == "headphones" {
+            HarborIcon(systemName: "airpods").harborFont(12, weight: .medium)
+        } else if activity.kind == "agent", let phase {
+            if phase == .processing {
+                AgentNotchProcessingSpinner(color: .white)
+            } else {
+                HarborIcon(systemName: phase.symbol)
+                    .harborFont(11, weight: .medium)
+                    .foregroundStyle(phase.tint)
+            }
+        } else if activity.isGeneratingAgentReply {
+            AgentReplyGenerationSparkle()
+        } else {
+            ActivityAvatar(activity: activity, size: 14)
+        }
     }
 }
 
@@ -1610,6 +1791,13 @@ enum AgentSessionListMetrics {
     }
 }
 
+private struct AgentRowFrameKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { $1 })
+    }
+}
+
 private struct AgentSessionsPage: View {
     @Binding var selectedID: String?
     var viewportHeight: CGFloat
@@ -1622,6 +1810,10 @@ private struct AgentSessionsPage: View {
     @State private var listExpanded = false
     @State private var previewHovered = false
     @State private var revealedApproval: String?
+    @State private var rowFrames: [String: CGRect] = [:]
+    @State private var anchorFraction: CGFloat = 0.5
+    @State private var anchorTask: Task<Void, Never>?
+    static let listSpace = "agentPreviewRowSpace"
     private var sessions: [IslandActivity] { hub.agentSessions }
     private var newestDoubaoSession: UUID? {
         sessions.first { $0.source == "doubao" && $0.conversationID != nil }?
@@ -1639,26 +1831,26 @@ private struct AgentSessionsPage: View {
                 detailsPage(selected)
             } else if sessions.isEmpty {
                 VStack(spacing: 8) {
-                    Image(systemName: "text.bubble")
-                        .font(.system(size: 22, weight: .light)).foregroundStyle(.secondary)
+                    HarborIcon(systemName: "text.bubble")
+                        .harborFont(22, weight: .light).foregroundStyle(.secondary)
                         .accessibilityHidden(true)
-                    Text("任务会在这里出现").font(.system(size: 14, weight: .semibold))
+                    Text("任务会在这里出现").harborFont(14, weight: .semibold)
                     Text("在已连接的 Agent 中开始一段会话。")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                        .harborFont(12).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity).frame(height: 66)
                 .overlay(alignment: .topTrailing) { AgentUsageSummary(hub: hub).padding(.trailing, 12) }
             } else {
                 VStack(spacing: 0) {
                     HStack(spacing: 7) {
-                        Text("任务").font(.system(size: 13, weight: .semibold))
+                        Text("任务").harborFont(13, weight: .semibold)
                         Text("\(sessions.count)")
-                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .harborFont(11, weight: .medium).monospacedDigit()
                             .foregroundStyle(.secondary)
                         if sessions.count > visibleRows && !listExpanded {
                             Text("下滑展开")
 
-                                .font(.system(size: 10, weight: .medium))
+                                .harborFont(10, weight: .medium)
                                 .foregroundStyle(.tertiary)
                         }
                         Spacer()
@@ -1668,7 +1860,7 @@ private struct AgentSessionsPage: View {
                     .frame(height: headingHeight)
                     ScrollView(.vertical) {
                         LazyVStack(spacing: 0) {
-                            ForEach(sessions) { item in
+                            ForEach(Array(sessions.enumerated()), id: \.element.id) { index, item in
                                 AgentNotchTaskRow(
                                     item: item, name: agentName(item), title: sessionName(item),
                                     activity: currentAction(item, fallback: fallbackStatus(item)),
@@ -1676,6 +1868,14 @@ private struct AgentSessionsPage: View {
                                     previewHovered: $previewHovered, revealedApproval: $revealedApproval, request: hub.codexApproval(for: item)
                                 ) { open(item.id) }
                                 .id(item.id)
+                                .background {
+                                    GeometryReader { proxy in
+                                        Color.clear.preference(
+                                            key: AgentRowFrameKey.self,
+                                            value: [item.id: proxy.frame(in: .named(Self.listSpace))]
+                                        )
+                                    }
+                                }
                             }
                         }
                         .padding(.vertical, listInset)
@@ -1687,24 +1887,42 @@ private struct AgentSessionsPage: View {
                             listExpanded = true
                         }
                     })
-                    .popover(isPresented: Binding(
-                        get: { previewSession != nil },
-                        set: { if !$0 && revealedApproval == nil { vm.agentConversationPreviewID = nil } }
-                    ), attachmentAnchor: .rect(.bounds), arrowEdge: .trailing) {
-                        ZStack {
-                            if let item = previewSession {
-                                AgentConversationHoverPreview(item: item)
-                                    .id(item.id)
-                                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 5)))
-                            }
-                        }
-                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: previewSession?.id)
-                        .onHover { previewHovered = $0 }
-                        .environmentObject(vm)
-                    }
+                }
+                // Measured in the list container's space, not the scroll content,
+                // so the anchor keeps its pixel position while rows scroll.
+                .coordinateSpace(name: Self.listSpace)
+                .onPreferenceChange(AgentRowFrameKey.self) { frames in
+                    if frames != rowFrames { rowFrames = frames }
                 }
                 .contentShape(Rectangle())
                 .frame(height: min(viewportHeight, listHeight), alignment: .top)
+                // A single popover anchored to a unit point of the whole list.
+                // Moving a clear anchor view never worked: `.offset` is
+                // layout-neutral, padding shifts the anchored *bounds* and
+                // halves the arrow's travel. A unit point is honoured exactly
+                // and reprojects while the popover is open (verified off-tree).
+                .popover(isPresented: previewPopover,
+                         attachmentAnchor: .point(UnitPoint(x: 1, y: anchorFraction)),
+                         arrowEdge: .trailing) {
+                    Group {
+                        if let item = previewSession {
+                            AgentPreviewSwap(item: item, reduceMotion: reduceMotion)
+                                .onHover { previewHovered = $0 }
+                                .environmentObject(vm)
+                        } else {
+                            Color.clear.frame(width: 1, height: 1)
+                        }
+                    }
+                }
+                .onChange(of: vm.agentConversationPreviewID) { _, _ in
+                    syncAnchor(animated: previewPopover.wrappedValue)
+                }
+                .onChange(of: rowFrames) { _, _ in
+                    syncAnchor(animated: false)
+                }
+                .onChange(of: previewSession?.id) { _, _ in
+                    syncAnchor(animated: previewPopover.wrappedValue)
+                }
             }
         }
         .task(id: selectedID == nil ? listHeight : 0) {
@@ -1727,6 +1945,13 @@ private struct AgentSessionsPage: View {
             guard let id = newestDoubaoSession else { return }
             _ = try? await AgentInteraction.shared.doubaoHistory(id)
         }
+        // Rows are hovered long before anyone decides to stay on one. Warm the
+        // transcripts for the rows that can open a preview as soon as the list
+        // settles, so the popover paints on its first frame instead of showing
+        // a spinner.
+        .task(id: sessions.map(\.id)) {
+            await prefetchPreviews()
+        }
         .onChange(of: selectedID.flatMap { hub.agentSession(for: $0) } != nil) { _, isAvailable in
             if !isAvailable { selectedID = nil }
         }
@@ -1735,17 +1960,85 @@ private struct AgentSessionsPage: View {
         }
     }
 
+    /// Preloads what a hover would need: disk transcripts for the Claude/Codex
+    /// rows plus the newest Doubao transcript. Bounded to the rows that are
+    /// actually on screen so a long history does not trigger a read storm.
+    private func prefetchPreviews() async {
+        let rows = min(max(visibleRows, AgentSessionListMetrics.compactCount), sessions.count)
+        guard rows > 0 else { return }
+        var disk: [(AgentConversationSource, UUID)] = []
+        var warmedDoubao = false
+        for item in sessions.prefix(rows) {
+            guard let source = item.source.flatMap(AgentConversationSource.init(rawValue:)),
+                  let id = (item.conversationID ?? item.sessionID).flatMap(UUID.init(uuidString:)) else { continue }
+            if source == .doubao {
+                // Doubao goes through the helper, so one warm call covers the
+                // row a hover is most likely to land on first.
+                guard !warmedDoubao, item.id == sessions.first(where: { $0.source == "doubao" })?.id else { continue }
+                warmedDoubao = true
+                if AgentInteraction.shared.cachedDoubaoHistory(id) == nil {
+                    _ = try? await AgentInteraction.shared.doubaoHistory(id)
+                }
+            } else {
+                disk.append((source, id))
+            }
+        }
+        guard !disk.isEmpty else { return }
+        AgentPreviewCache.shared.warmList(disk)
+    }
+
     private var previewSession: IslandActivity? {
         guard selectedID == nil, revealedApproval == nil,
               let id = vm.agentConversationPreviewID else { return nil }
         return sessions.first { $0.id == id }
     }
 
+    /// Fraction of the list container's height where the hovered row sits;
+    /// the popover's unit anchor rides this so the arrow stays on that row.
+    private func anchorUnit(for id: String) -> CGFloat? {
+        guard let frame = rowFrames[id] else { return nil }
+        let height = max(1, min(viewportHeight, listHeight))
+        return min(max(frame.midY / height, 0.04), 0.96)
+    }
+
+    private func syncAnchor(animated: Bool) {
+        guard let id = vm.agentConversationPreviewID,
+              let unit = anchorUnit(for: id) else { return }
+        anchorTask?.cancel()
+        let from = anchorFraction
+        guard abs(unit - from) > 0.001 else { return }
+        // Rearranging an open popover is honoured, but `withAnimation` only
+        // moves it in one jump — the window teleports while the card fades,
+        // which is what read as a hard cut. Stepping the unit point per frame
+        // makes the popover actually travel.
+        guard animated, !reduceMotion else {
+            anchorFraction = unit
+            return
+        }
+        let delta = unit - from
+        let steps = 18
+        anchorTask = Task { @MainActor in
+            for step in 1...steps {
+                if Task.isCancelled { return }
+                let progress = Double(step) / Double(steps)
+                let eased = 1 - pow(1 - progress, 3)
+                anchorFraction = from + delta * CGFloat(eased)
+                try? await Task.sleep(for: .milliseconds(17))
+            }
+            if !Task.isCancelled { anchorFraction = unit }
+        }
+    }
+
+    private var previewPopover: Binding<Bool> {
+        Binding(get: { previewSession != nil }, set: { open in
+            if !open, revealedApproval == nil { vm.agentConversationPreviewID = nil }
+        })
+    }
+
     private var previewIndex: Int? {
         guard selectedID == nil, let id = vm.agentConversationPreviewID else { return nil }
         return sessions.firstIndex(where: { $0.id == id })
     }
-
     private var visibleRows: Int {
         guard listExpanded else { return min(sessions.count, AgentSessionListMetrics.compactCount) }
         // Keep the shell and its hit region within the visible display and window.
@@ -1820,15 +2113,15 @@ private struct AgentSessionsPage: View {
         VStack(spacing: 3) {
             Button { open(nil) } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold))
+                    HarborIcon(systemName: "chevron.left").harborFont(12, weight: .semibold)
                         .foregroundStyle(.secondary).frame(width: 20, height: 20)
                     AgentNotchBadge(activity: item, name: agentName(item))
-                    Text(sessionName(item)).notchReadableText().font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    Text(sessionName(item)).notchReadableText().harborFont(13, weight: .semibold).lineLimit(1)
                     Spacer(minLength: 4)
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(NotchControlStyle())
             .accessibilityLabel("返回任务列表")
             .accessibilityIdentifier("agent-back-to-tasks")
             if item.agentAttentionKey != nil { AgentSessionAttention(item: item) }
@@ -1856,23 +2149,24 @@ struct AgentApprovalButtonStyle: ButtonStyle {
     }
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(role == .allow && isEnabled ? Color.black.opacity(0.92) : .white)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 9)
-            .frame(height: 24)
-            .background(isEnabled ? fill : Color(white: 0.26), in: Capsule())
-            .overlay {
-                Capsule().strokeBorder(
-                    role == .neutral ? Color.white.opacity(0.14) : Color.white.opacity(0.10),
-                    lineWidth: 0.75
-                )
-            }
-            .brightness(configuration.isPressed ? -0.08 : 0)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
-            .contentShape(Capsule())
+        HarborPressEnvelope(pressed: configuration.isPressed) {
+            configuration.label
+                .harborFont(11, weight: .semibold)
+                .foregroundStyle(role == .allow && isEnabled ? Color.black.opacity(0.92) : .white)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 9)
+                .frame(height: 24)
+                .background(isEnabled ? fill : Color(white: 0.26), in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(
+                        role == .neutral ? Color.white.opacity(0.14) : Color.white.opacity(0.10),
+                        lineWidth: 0.75
+                    )
+                }
+                .harborButtonMotion(pressed: configuration.isPressed, pressedScale: 0.97)
+                .contentShape(Capsule())
+        }
     }
 }
 
@@ -1901,7 +2195,7 @@ struct AgentCommandApprovalControls: View {
         VStack(alignment: .leading, spacing: compact ? 8 : 6) {
             if !compact {
                 HStack(spacing: 6) {
-                    Label(request.reviewTitle, systemImage: request.reviewSymbol)
+                    HarborLabel(request.reviewTitle, systemImage: request.reviewSymbol)
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.orange)
                         .fixedSize()
@@ -1918,7 +2212,7 @@ struct AgentCommandApprovalControls: View {
                 if hasHeadline {
                     Text(verbatim: request.reason)
                         .notchReadableText()
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .harborFont(12.5, weight: .semibold)
                         .foregroundStyle(.primary)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1928,7 +2222,7 @@ struct AgentCommandApprovalControls: View {
                 } else if compact, !request.cwd.isEmpty {
                     Text(verbatim: request.cwd)
                         .notchReadableText()
-                        .font(.system(size: 10.5, design: .monospaced))
+                        .harborFont(10.5, design: .monospaced)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -1977,19 +2271,19 @@ struct AgentCommandApprovalControls: View {
                         ProgressView().controlSize(.mini)
                         Text("正在同步审批…")
                             .notchReadableText()
-                            .font(.system(size: 10.5, weight: .medium))
+                            .harborFont(10.5, weight: .medium)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                 } else if let submission {
                     HStack(spacing: 4) {
-                        Image(systemName: submission == .confirmed ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                            .font(.system(size: 10.5, weight: .semibold))
+                        HarborIcon(systemName: submission == .confirmed ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                            .harborFont(10.5, weight: .semibold)
                             .foregroundStyle(submission == .confirmed ? Color.green : Color.orange)
                         Text(submission == .confirmed ? "已完成审批"
                              : submission == .notSent ? "未送达，可重试或切回窗口" : "请核对原窗口状态")
                             .notchReadableText()
-                            .font(.system(size: 10.5, weight: .medium))
+                            .harborFont(10.5, weight: .medium)
                             .foregroundStyle(submission == .confirmed ? Color.secondary : Color.orange)
                             .lineLimit(1)
                     }
@@ -2053,9 +2347,9 @@ private struct AgentSessionAttention: View {
         let request = activities.codexApproval(for: item)
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 7) {
-                Label(needsApproval ? "需要审批" : "等待你的回复",
+                HarborLabel(needsApproval ? "需要审批" : "等待你的回复",
                       systemImage: needsApproval ? "hand.raised.fill" : "questionmark.bubble.fill")
-                    .font(.system(size: 11, weight: .semibold))
+                    .harborFont(11, weight: .semibold)
                     .foregroundStyle(.orange)
                 if needsApproval, let tool = item.progress?.lastTool {
                     Text(tool).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -2089,8 +2383,8 @@ private struct AgentSessionAttention: View {
                             AgentApplicationIcons.open(activity: item)
                         }
                     } label: {
-                        Label(request?.route == "desktop" ? "在 Codex 审批" : needsApproval ? "前往审批" : "打开原会话", systemImage: "arrow.up.right")
-                            .font(.system(size: 11, weight: .semibold))
+                        HarborLabel(request?.route == "desktop" ? "在 Codex 审批" : needsApproval ? "前往审批" : "打开原会话", systemImage: "arrow.up.right")
+                            .harborFont(11, weight: .semibold)
                     }
                     .buttonStyle(AgentApprovalButtonStyle(.neutral))
                 }
@@ -2145,6 +2439,136 @@ private struct AgentListExpandOnScroll: NSViewRepresentable {
     }
 }
 
+/// Hover previews reopen every time the pointer crosses a row. Keeping the last
+/// four messages for a short window makes a re-hover instant and avoids
+/// re-reading (and re-parsing) the agent log each time.
+final class AgentPreviewCache {
+    static let shared = AgentPreviewCache()
+
+    struct Snapshot {
+        var messages: [AgentConversationMessage]
+        var file: URL?
+        var at: Date
+    }
+
+    private let lock = NSLock()
+    private var snapshots: [String: Snapshot] = [:]
+    private var warming: Set<String> = []
+
+    func key(_ source: AgentConversationSource, _ id: UUID) -> String {
+        "\(source.rawValue):\(id.uuidString)"
+    }
+
+    func snapshot(for key: String) -> Snapshot? {
+        lock.lock(); defer { lock.unlock() }
+        return snapshots[key]
+    }
+
+    func store(_ snapshot: Snapshot, for key: String) {
+        lock.lock(); snapshots[key] = snapshot; lock.unlock()
+    }
+
+    /// Fired while the pointer is still on a row so the popover opens populated.
+    func warm(_ source: AgentConversationSource, _ id: UUID, maxAge: TimeInterval = 25) {
+        let key = key(source, id)
+        if let snapshot = snapshot(for: key), Date().timeIntervalSince(snapshot.at) < maxAge { return }
+        Task.detached(priority: .utility) { [weak self] in self?.readNow(source, id, maxAge: maxAge) }
+    }
+
+    /// Warms the rows the list is about to show, before the pointer lands on
+    /// any of them. Serialised with a short spacing on purpose: transcript
+    /// reads touch the disk, and firing them all at once stalls the panel while
+    /// its own open animation is running.
+    func warmList(_ targets: [(AgentConversationSource, UUID)], limit: Int = 4) {
+        let picked = Array(targets.prefix(limit))
+        guard !picked.isEmpty else { return }
+        Task.detached(priority: .utility) { [weak self] in
+            for (source, id) in picked {
+                if Task.isCancelled { return }
+                self?.readNow(source, id, maxAge: 25)
+                try? await Task.sleep(for: .milliseconds(40))
+            }
+        }
+    }
+
+    /// Synchronous read used by both the hover warm and the list prefetch so a
+    /// key is never read twice at the same time.
+    private func readNow(_ source: AgentConversationSource, _ id: UUID, maxAge: TimeInterval) {
+        let key = key(source, id)
+        if let snapshot = snapshot(for: key), Date().timeIntervalSince(snapshot.at) < maxAge { return }
+        lock.lock()
+        if warming.contains(key) { lock.unlock(); return }
+        warming.insert(key)
+        lock.unlock()
+        let bookmark = UserDefaults.standard.data(forKey: "agentConversationRoot.\(source.rawValue)")
+        let result = try? AgentConversationHistory.read(bookmark: bookmark, source: source, id: id,
+                                                        before: nil, knownFile: nil)
+        if let result {
+            store(.init(messages: Array(result.page.messages.suffix(4)),
+                        file: result.file, at: Date()), for: key)
+        }
+        finishWarming(key)
+    }
+
+    private func finishWarming(_ key: String) {
+        lock.lock(); warming.remove(key); lock.unlock()
+    }
+}
+
+/// Cross-fades between two conversation previews. Popover content is hosted
+/// outside the presenting hierarchy, so a swapped child reads as a hard cut.
+/// The outgoing card stays alive for one spring while both opacities and a
+/// small vertical drift run together.
+private struct AgentPreviewSwap: View {
+    let item: IslandActivity
+    let reduceMotion: Bool
+    @State private var current: IslandActivity
+    @State private var outgoing: IslandActivity?
+    @State private var phase: CGFloat = 1
+
+    init(item: IslandActivity, reduceMotion: Bool) {
+        self.item = item
+        self.reduceMotion = reduceMotion
+        _current = State(initialValue: item)
+    }
+
+    var body: some View {
+        ZStack {
+            if let outgoing {
+                AgentConversationHoverPreview(item: outgoing)
+                    .opacity(Double(1 - phase))
+            }
+            AgentConversationHoverPreview(item: current)
+                .opacity(Double(phase))
+                .offset(y: (1 - phase) * 9)
+        }
+        .onChange(of: item.id) { _, _ in swap() }
+        .onAppear { if item.id != current.id { swap() } }
+    }
+
+    private func swap() {
+        guard item.id != current.id else { return }
+        let leaving = current
+        current = item
+        guard !reduceMotion else {
+            outgoing = nil
+            phase = 1
+            return
+        }
+        outgoing = leaving
+        phase = 0
+        Task { @MainActor in
+            // One frame at zero so the incoming card paints before it fades.
+            try? await Task.sleep(for: .milliseconds(8))
+            harborAnimate(HarborMotion.reversible) {
+                phase = 1
+            }
+            try? await Task.sleep(for: .milliseconds(420))
+            if outgoing?.id == leaving.id { outgoing = nil }
+        }
+    }
+}
+
 private struct AgentConversationHoverPreview: View {
     let item: IslandActivity
     @State private var previewBusy = false
@@ -2163,19 +2587,35 @@ private struct AgentConversationHoverPreview: View {
         transcriptPreview
         .task(id: item.id) {
             guard let (source, id) = previewTarget else { return }
-            previewBusy = true
-            recentMessages = []
-            if source == .doubao {
-                if let cached = AgentInteraction.shared.cachedDoubaoHistory(id) {
-                    recentMessages = Array(cached.messages.suffix(4))
+            let key = AgentPreviewCache.shared.key(source, id)
+            var painted = false
+            if let snapshot = AgentPreviewCache.shared.snapshot(for: key) {
+                recentMessages = snapshot.messages
+                historyFile = snapshot.file
+                painted = true
+                // Fresh enough: reopen from memory instead of touching the log.
+                if Date().timeIntervalSince(snapshot.at) < 30 {
                     previewBusy = false
+                    return
                 }
+            }
+            if source == .doubao, let cached = AgentInteraction.shared.cachedDoubaoHistory(id) {
+                recentMessages = Array(cached.messages.suffix(4))
+                painted = true
+            }
+            previewBusy = !painted
+
+            if source == .doubao {
                 let result = try? await AgentInteraction.shared.doubaoHistory(id)
                 guard !Task.isCancelled else { return }
-                if let result { recentMessages = Array(result.messages.suffix(4)) }
+                if let result {
+                    recentMessages = Array(result.messages.suffix(4))
+                    AgentPreviewCache.shared.store(.init(messages: recentMessages, file: nil, at: Date()), for: key)
+                }
                 previewBusy = false
                 return
             }
+
             let bookmark = UserDefaults.standard.data(forKey: "agentConversationRoot.\(source.rawValue)")
             let knownFile = historyFile
             let task = Task.detached(priority: .utility) {
@@ -2185,6 +2625,9 @@ private struct AgentConversationHoverPreview: View {
             guard !Task.isCancelled else { return }
             historyFile = result?.file
             recentMessages = Array(result?.page.messages.suffix(4) ?? [])
+            if let result {
+                AgentPreviewCache.shared.store(.init(messages: recentMessages, file: result.file, at: Date()), for: key)
+            }
             previewBusy = false
         }
     }
@@ -2195,9 +2638,9 @@ private struct AgentConversationHoverPreview: View {
                 ActivityAvatar(activity: item, size: 16).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(item.sessionTitle.flatMap { $0.isEmpty ? nil : $0 } ?? item.detail.components(separatedBy: " · ").first ?? name)
-                        .font(.system(size: 12, weight: .semibold))
+                        .harborFont(12, weight: .semibold)
                         .lineLimit(1)
-                    Text(name).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                    Text(name).harborFont(10).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }
@@ -2213,7 +2656,7 @@ private struct AgentConversationHoverPreview: View {
                     ForEach(recentMessages) { message in
                         VStack(alignment: .leading, spacing: 3) {
                             Text(message.role == "user" ? "你" : name)
-                                .font(.system(size: 10, weight: .semibold))
+                                .harborFont(10, weight: .semibold)
                                 .foregroundStyle(.secondary)
                             AgentConversationMessageText(entry: message)
                         }
@@ -2351,9 +2794,12 @@ private struct AgentNotchTaskRow: View {
         .clipped()
         .task(id: isHovered) {
             guard isHovered, !reviewing else { return }
-            try? await Task.sleep(for: .milliseconds(450))
+            // The transcript is already in memory from the list prefetch, so
+            // the old 450ms wait only added lag. Still long enough that merely
+            // crossing a row on the way somewhere else does not open a card.
+            try? await Task.sleep(for: .milliseconds(160))
             guard !Task.isCancelled, isHovered, hoveredSessionID == item.id else { return }
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+            withAnimation(reduceMotion ? nil : HarborMotion.snappy) {
                 revealedApproval = nil
                 vm.agentConversationPreviewID = item.id
             }
@@ -2389,12 +2835,12 @@ private struct AgentNotchTaskRow: View {
                 ActivityAvatar(activity: item, size: 18).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        Text(title).notchReadableText().font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                        Text(title).notchReadableText().harborFont(13, weight: .semibold).lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         statusLabel.fixedSize()
                     }
                     if !waiting && !item.isCompletedAgentSession {
-                        Text(activity).notchReadableText().font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                        Text(activity).notchReadableText().harborFont(12).foregroundStyle(.secondary).lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -2405,14 +2851,14 @@ private struct AgentNotchTaskRow: View {
                     .buttonStyle(AgentApprovalButtonStyle(.allow))
                     .accessibilityIdentifier("agent-row-quick-approve")
                 }
-                Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold))
+                HarborIcon(systemName: "chevron.right").harborFont(8, weight: .semibold)
                     .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 10)
             .frame(height: rowHeight)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(NotchControlStyle())
         .accessibilityLabel("\(name)：\(title)")
         .accessibilityValue("\(status)，\(activity)")
         .accessibilityIdentifier("agent-session-summary")
@@ -2425,9 +2871,20 @@ private struct AgentNotchTaskRow: View {
         }
         .onHover { hovering in
             isHovered = hovering
-            if hovering { hoveredSessionID = item.id }
-            else if hoveredSessionID == item.id { hoveredSessionID = nil }
+            if hovering {
+                hoveredSessionID = item.id
+                warmPreview()
+            } else if hoveredSessionID == item.id { hoveredSessionID = nil }
         }
+    }
+
+    /// Reads the transcript while the pointer is still deciding to stay, so the
+    /// popover opens with content instead of a spinner.
+    private func warmPreview() {
+        guard let source = item.source.flatMap(AgentConversationSource.init(rawValue:)),
+              let id = (item.conversationID ?? item.sessionID).flatMap(UUID.init(uuidString:)),
+              source != .doubao else { return }
+        AgentPreviewCache.shared.warm(source, id)
     }
 
     private func closePreview() {
@@ -2445,10 +2902,10 @@ private struct AgentNotchTaskRow: View {
                 AgentNotchProcessingSpinner(color: accent).frame(width: 12, height: 12)
                     .accessibilityHidden(true)
             } else {
-                Image(systemName: statusSymbol).font(.system(size: 10, weight: .semibold))
+                HarborIcon(systemName: statusSymbol).harborFont(10, weight: .semibold)
                     .accessibilityHidden(true)
             }
-            Text(status).font(.system(size: 11, weight: .medium))
+            Text(status).harborFont(11, weight: .medium)
         }
         .foregroundStyle(statusColor)
         .accessibilityElement(children: .combine)
@@ -2467,11 +2924,11 @@ private struct AgentNotchBadge: View {
     var body: some View {
         HStack(spacing: 3) {
             if let icon = activity.source.flatMap({ AgentApplicationIcons.icon(for: $0) }) {
-                Image(nsImage: icon).resizable().scaledToFit().frame(width: 9, height: 9)
+                Image(nsImage: icon).resizable().scaledToFit().frame(width: 9, height: 9).harborIconMotion()
             } else {
-                Image(systemName: "terminal").font(.system(size: 8, weight: .bold))
+                HarborIcon(systemName: "terminal").harborFont(8, weight: .bold)
             }
-            Text(name).font(.system(size: 9, weight: .semibold))
+            Text(name).harborFont(9, weight: .semibold)
         }
         .foregroundStyle(accent)
         .padding(.horizontal, 6)
@@ -2485,16 +2942,19 @@ private struct AgentNotchBadge: View {
 private struct AgentNotchTaskButtonStyle: ButtonStyle {
     @State private var isHovered = false
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 11, weight: .medium))
-            .padding(.horizontal, 9)
-            .frame(height: 28)
-            .background {
-                RoundedRectangle(cornerRadius: 7)
-                    .fill(.primary.opacity(configuration.isPressed ? 0.22 : (isHovered ? 0.17 : 0.09)))
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 7))
-            .onHover { isHovered = $0 }
+        HarborPressEnvelope(pressed: configuration.isPressed) {
+            configuration.label
+                .harborFont(11, weight: .medium)
+                .padding(.horizontal, 9)
+                .frame(height: 28)
+                .background {
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(.primary.opacity(configuration.isPressed ? 0.22 : (isHovered ? 0.17 : 0.09)))
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 7))
+                .harborButtonMotion(pressed: configuration.isPressed)
+                .onHover { isHovered = $0 }
+        }
     }
 }
 
@@ -2505,7 +2965,7 @@ private struct AgentReplyGenerationSparkle: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 24, paused: reduceMotion)) { context in
             let pulse = reduceMotion ? 1.0 : (sin(context.date.timeIntervalSinceReferenceDate * 5) + 1) / 2
-            Image(systemName: "sparkles")
+            HarborIcon(systemName: "sparkles")
                 .foregroundStyle(.white.opacity(0.65 + 0.35 * pulse))
                 .scaleEffect(0.91 + 0.14 * pulse)
         }
@@ -2528,7 +2988,7 @@ private struct AgentNotchProcessingSpinner: View {
     }
 
     private func symbol(_ phase: Int) -> some View {
-        Text(symbols[phase]).font(.system(size: 12, weight: .bold))
+        Text(symbols[phase]).harborFont(12, weight: .bold)
             .foregroundStyle(color).frame(width: 12, alignment: .center)
     }
 }
@@ -2760,22 +3220,22 @@ private struct AgentConversationSection<Header: View>: View {
                     showingOlder = true
                     Task { await load(before: cursor) }
                 }
-                .buttonStyle(.plain).font(.caption)
+                .buttonStyle(NotchControlStyle()).font(.caption)
                 .disabled(isLoading)
             }
             if let message {
                 Text(message).font(.caption).foregroundStyle(.secondary)
                 if source == .doubao {
                     Button("重试读取") { Task { await load(before: nil, refresh: true) } }
-                        .buttonStyle(.plain).font(.caption)
+                        .buttonStyle(NotchControlStyle()).font(.caption)
                 } else {
                     Button("选择会话记录目录…", action: chooseFolder)
-                        .buttonStyle(.plain).font(.caption)
+                        .buttonStyle(NotchControlStyle()).font(.caption)
                 }
             } else if messages.isEmpty && !isLoading {
                 Text("这条会话还没有保存聊天正文").font(.caption).foregroundStyle(.secondary)
                 Button("重新读取") { Task { await load(before: nil) } }
-                    .buttonStyle(.plain).font(.caption)
+                    .buttonStyle(NotchControlStyle()).font(.caption)
             }
             ForEach(messages) { entry in
                 conversationRow(entry)
@@ -2787,7 +3247,7 @@ private struct AgentConversationSection<Header: View>: View {
                     showingOlder = false
                     Task { await load(before: nil) }
                 }
-                .buttonStyle(.plain).font(.caption)
+                .buttonStyle(NotchControlStyle()).font(.caption)
                 .disabled(isLoading)
             }
         }
@@ -2950,8 +3410,8 @@ private struct AgentConversationComposer: View {
                             .disabled(messages.isEmpty || state.generating)
                         }
                     } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .medium))
+                        HarborIcon(systemName: "chevron.down")
+                            .harborFont(9, weight: .medium)
                             .frame(width: 14, height: 19)
                     }
                     .menuStyle(.borderlessButton)
@@ -2979,7 +3439,7 @@ private struct AgentConversationComposer: View {
                     if let inline {
                         Text(AgentMarkdownFormatting.inline(inline.title))
                             .notchReadableText()
-                            .font(.system(size: 11))
+                            .harborFont(11)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .allowsHitTesting(false)
@@ -2989,7 +3449,7 @@ private struct AgentConversationComposer: View {
                 .help(inline.map { "按 Tab 发送：\($0.body)" } ?? "回复当前会话")
                 if inline != nil {
                     Text("Tab")
-                        .font(.system(size: 9, weight: .medium, design: .monospaced))
+                        .harborFont(9, weight: .medium, design: .monospaced)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 4).padding(.vertical, 2)
                         .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 4))
@@ -2998,8 +3458,8 @@ private struct AgentConversationComposer: View {
                 Button {
                     vm.agentVoiceFocus = AgentVoiceFocus(sessionID: sessionID)
                 } label: {
-                    Image(systemName: voice.isActive ? "stop.fill" : "mic")
-                        .font(.system(size: 11, weight: .medium))
+                    HarborIcon(systemName: voice.isActive ? "stop.fill" : "mic")
+                        .harborFont(11, weight: .medium)
                         .frame(width: 20, height: 19)
                         .contentShape(Rectangle())
                 }
@@ -3011,12 +3471,12 @@ private struct AgentConversationComposer: View {
                     if let inline { sendSuggestion(inline) }
                     else { sendDraft() }
                 } label: {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 11, weight: .semibold))
+                    HarborIcon(systemName: "arrow.up")
+                        .harborFont(11, weight: .semibold)
                         .frame(width: 20, height: 19)
                         .background(.white.opacity(0.12), in: Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(NotchControlStyle())
                 .disabled(!canSubmit || (inline == nil && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 .accessibilityLabel(inline == nil ? "发送到\(source.appName)" : "发送建议回复")
             }
@@ -3028,11 +3488,11 @@ private struct AgentConversationComposer: View {
             }
             .overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 1))
             if let status = voice.status {
-                Text(status).notchReadableText().font(.system(size: 10)).foregroundStyle(.secondary)
+                Text(status).notchReadableText().harborFont(10).foregroundStyle(.secondary)
                     .lineLimit(1).help(status)
             } else if let status = state.status {
                 HStack(spacing: 8) {
-                    Text(status).notchReadableText().font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1).help(status)
+                    Text(status).notchReadableText().harborFont(10).foregroundStyle(.secondary).lineLimit(1).help(status)
                     if let text = state.unsentReply {
                         let label: LocalizedStringKey = source == .antigravity ? "复制并打开 Antigravity"
                             : source == .codex ? "复制并打开会话" : "复制引导语"
@@ -3044,7 +3504,7 @@ private struct AgentConversationComposer: View {
                             } else if source == .antigravity {
                                 AgentApplicationIcons.open(source: source.rawValue)
                             }
-                        }.buttonStyle(.plain).font(.caption)
+                        }.buttonStyle(NotchControlStyle()).font(.caption)
                     }
                 }
             }
@@ -3120,7 +3580,7 @@ private struct AgentTranscriptEdgeFade: ViewModifier {
                         topInset: geometry.contentInsets.top, bottomInset: geometry.contentInsets.bottom)
                 } action: { previous, next in
                     if previous.bottom != next.bottom { onBottomEdgeChange?(next.bottom) }
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.13)) { edges = next }
+                    withAnimation(reduceMotion ? nil : HarborMotion.snappy) { edges = next }
                 }
                 .mask { gradient(for: edges) }
         } else {
@@ -3153,7 +3613,7 @@ private struct AgentConversationMessageText: View {
         Group {
             if entry.role == "user" {
                 Text(verbatim: entry.text).notchReadableText()
-                    .font(.system(size: 13))
+                    .harborFont(13)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             } else {
@@ -3192,7 +3652,7 @@ private struct AgentMarkdownReply: View, Equatable {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         if let marker = block.marker {
                             Text(verbatim: marker)
-                                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                                .harborFont(12, weight: .medium).monospacedDigit()
                                 .foregroundStyle(.secondary)
                         }
                         Text(block.text).notchReadableText()
@@ -3230,7 +3690,7 @@ private struct AgentMarkdownReply: View, Equatable {
                 GridRow {
                     ForEach(rows[index].indices, id: \.self) { cell in
                         Text(rows[index][cell])
-                            .font(.system(size: 12, weight: index == 0 ? .semibold : .regular))
+                            .harborFont(12, weight: index == 0 ? .semibold : .regular)
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.vertical, 4)
                     }
@@ -3340,8 +3800,8 @@ private struct AgentUsageSummary: View {
         case .provider(let snapshot):
             providerBadge(snapshot)
         case .replyAPI(let today):
-            Label(AgentUsageSelection.apiLabel(today), systemImage: "number")
-                .font(.system(size: 11, weight: .medium)).monospacedDigit()
+            HarborLabel(AgentUsageSelection.apiLabel(today), systemImage: "number")
+                .harborFont(11, weight: .medium).monospacedDigit()
                 .accessibilityLabel("快捷回复 API 今日用量")
         case .unavailable:
             EmptyView()
@@ -3354,14 +3814,15 @@ private struct AgentUsageSummary: View {
         let detail = ([snapshot.name] + current.map { "\($0.cycle)剩余 \(Int($0.remaining))%" }).joined(separator: " · ")
         return HStack(spacing: 5) {
             if let icon = AgentApplicationIcons.icon(for: snapshot.id) {
-                Image(nsImage: icon).resizable().scaledToFit().frame(width: 16, height: 16)
+                Image(nsImage: icon).resizable().scaledToFit().frame(width: 16, height: 16).harborIconMotion()
             } else {
-                Image(systemName: "terminal").font(.system(size: 11)).frame(width: 16, height: 16)
+                HarborIcon(systemName: "terminal").harborFont(11).frame(width: 16, height: 16)
             }
             if snapshot.showsQuotaRings {
                 Image(nsImage: AgentQuotaRings.image(for: snapshot, at: now)).frame(width: 18, height: 18)
+                    .harborIconMotion()
             } else if let usage = AgentUsageSelection.compactBilling(snapshot) {
-                Text(usage).font(.system(size: 11, weight: .medium)).monospacedDigit()
+                Text(usage).harborFont(11, weight: .medium).monospacedDigit()
             }
         }
         .help(detail)
@@ -3392,8 +3853,8 @@ private struct ActivityActionButton: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 12, weight: .medium))
+            HarborIcon(systemName: symbol)
+                .harborFont(12, weight: .medium)
                 .foregroundStyle(selected ? Color.accentColor : Color.secondary)
                 .frame(width: 32, height: 32)
                 .background {
@@ -3405,7 +3866,7 @@ private struct ActivityActionButton: View {
         }
         .buttonStyle(NotchControlStyle())
         .onHover { hovered = $0 }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovered)
+        .animation(reduceMotion ? nil : HarborMotion.snappy, value: hovered)
         .accessibilityLabel(label).help(label)
     }
 }
@@ -3429,6 +3890,7 @@ struct ActivityAvatar: View {
             }
         }
         .frame(width: size, height: size)
+        .harborIconMotion()
         .accessibilityLabel(activity?.kind == "agent" ? source : activity?.title ?? "活动")
     }
 }

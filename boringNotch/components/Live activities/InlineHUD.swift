@@ -21,27 +21,27 @@ struct InlineHUD: View {
                     switch (type) {
                         case .volume:
                             if icon.isEmpty {
-                                Image(systemName: SpeakerSymbol(value))
+                                HarborIcon(systemName: SpeakerSymbol(value))
                                     .contentTransition(.interpolate)
                                     .symbolVariant(value > 0 ? .none : .slash)
                                     .frame(width: 20, height: 15, alignment: .leading)
                             } else {
-                                Image(systemName: icon)
+                                HarborIcon(systemName: icon)
                                     .contentTransition(.interpolate)
                                     .opacity(value.isZero ? 0.6 : 1)
                                     .scaleEffect(value.isZero ? 0.85 : 1)
                                     .frame(width: 20, height: 15, alignment: .leading)
                             }
                         case .brightness:
-                            Image(systemName: BrightnessSymbol(value))
+                            HarborIcon(systemName: BrightnessSymbol(value))
                                 .contentTransition(.interpolate)
                                 .frame(width: 20, height: 15, alignment: .center)
                         case .backlight:
-                            Image(systemName: value > 0.5 ? "light.max" : "light.min")
+                            HarborIcon(systemName: value > 0.5 ? "light.max" : "light.min")
                                 .contentTransition(.interpolate)
                                 .frame(width: 20, height: 15, alignment: .center)
                         case .mic:
-                            Image(systemName: "mic")
+                            HarborIcon(systemName: "mic")
                                 .symbolRenderingMode(.hierarchical)
                                 .symbolVariant(value > 0 ? .none : .slash)
                                 .contentTransition(.interpolate)

@@ -34,8 +34,8 @@ struct OnboardingFinishView: View {
                     .frame(width: 68, height: 68)
                     .shadow(color: Color(red: 0.04, green: 0.52, blue: 1.0).opacity(0.35), radius: 14, y: 6)
 
-                Image(systemName: "sparkles.rectangle.stack.fill")
-                    .font(.system(size: 30, weight: .semibold))
+                HarborIcon(systemName: "sparkles.rectangle.stack.fill")
+                    .harborFont(30, weight: .semibold)
                     .foregroundStyle(.white)
             }
             .padding(.bottom, 4)
@@ -65,22 +65,22 @@ struct OnboardingFinishView: View {
                     )
                     .frame(maxWidth: 240)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(HarborSystemButtonStyle(.prominent))
                 .controlSize(.large)
                 .keyboardShortcut(.defaultAction)
 
                 HStack(spacing: 16) {
                     if let onSkipGuide {
                         Button(isEnglish ? "Skip Tour" : "直接开始使用", action: onSkipGuide)
-                            .buttonStyle(.plain)
+                            .buttonStyle(NotchControlStyle())
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
 
                     Button(action: onOpenSettings) {
-                        Label(isEnglish ? "Settings" : "偏好设置", systemImage: "gear")
+                        HarborLabel(isEnglish ? "Settings" : "偏好设置", systemImage: "gear")
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(NotchControlStyle())
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 }

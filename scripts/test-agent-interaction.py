@@ -198,6 +198,13 @@ extension UnifiedActivities {
     precondition(provider.showsQuotaRings && !api.showsQuotaRings)
     precondition(AgentProviderUsage.selected(from: [provider, api], preferred: "openai", active: "claude")?.id == "openai")
     precondition(AgentProviderUsage.selected(from: [provider, api], preferred: "", active: "claude")?.id == "claude")
+    let deepSeek = AgentProviderUsage(id: "deepseek", updatedAt: clock, windows: [],
+        billing: .init(currencyCode: "CNY", used: nil, limit: nil, balance: 0), localTokens30Days: nil)
+    precondition(AgentProviderUsage.selected(from: [stale, deepSeek], preferred: "", active: nil)?.id == "deepseek")
+    precondition(AgentProviderUsage.selected(from: [provider, deepSeek], preferred: "deepseek", active: "claude")?.id == "deepseek")
+    precondition(AgentProviderUsage.selected(from: [stale, .geminiAwaitingSync()], preferred: "", active: nil) == nil)
+    let pendingDoubao = AgentProviderUsage.selected(from: [provider, api], preferred: "", active: "doubao-desktop")
+    precondition(pendingDoubao?.id == "doubao" && pendingDoubao?.isAwaitingSync == true)
     precondition(AgentUsageSelection.compactBilling(api) != nil)
     let shortWindow = AgentUsageWindow(usedPercent: 80, windowMinutes: 300, resetsAt: clock+14_400, label: nil)
     precondition(provider.exhaustion(for: shortWindow, at: clock) == .beforeReset(Date(timeIntervalSince1970: clock+900)))
@@ -245,6 +252,19 @@ extension UnifiedActivities {
             expires: now + 600, source: "codex", sessionID: id.uuidString,
             progress: AgentProgress(phase: phase, observedAt: now - 2 + tick / 100, children: []))
     }
+    var activeCodex = session("processing")
+    activeCodex.id = "active-codex"
+    var pendingGemini = session("waiting_for_approval")
+    pendingGemini.id = "pending-gemini"
+    pendingGemini.source = "gemini"
+    try hub.receiveFixture([activeCodex, pendingGemini])
+    precondition(hub.activeQuotaAgentSource == "codex")
+    var activeGemini = session("running_tool")
+    activeGemini.id = "active-gemini"
+    activeGemini.source = "gemini"
+    try hub.receiveFixture([activeCodex, activeGemini])
+    precondition(hub.activeQuotaAgentSource == "gemini")
+    try hub.receiveFixture([])
     let destinationCompletion = session("finished")
     var destinationNotice = destinationCompletion
     destinationNotice.id += ":completion:" + String(destinationCompletion.progress!.observedAt)

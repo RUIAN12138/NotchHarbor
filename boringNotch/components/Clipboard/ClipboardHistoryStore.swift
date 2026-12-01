@@ -11,6 +11,8 @@ import Combine
 import CryptoKit
 import Foundation
 import ImageIO
+import Vision
+import CoreML
 
 struct ClipboardTextContent: Equatable, Sendable {
     let text: String
@@ -24,7 +26,207 @@ struct ClipboardImageContent: Equatable, Sendable {
     let thumbnailData: Data?
     let pixelWidth: Int
     let pixelHeight: Int
+    /// Nil is unprocessed. An empty result records a completed scan.
+    var recognizedText: String? = nil
 }
+
+// === CLIPBOARD_OCR_BEGIN ===
+enum ClipboardImageOCR {
+    static let maximumTextBytes = 24 * 1024
+    private static let maximumImageSide = 4096
+
+    static func recognize(_ png: Data) -> String? {
+        guard let source = CGImageSourceCreateWithData(png as CFData, nil),
+              let image = decode(source) else { return nil }
+        if max(image.width, image.height) > 3072 { _ = warmUpForLargeImages }
+        guard let (lines, urls) = scan(image) else { return nil }
+        var text = reflow(lines)
+        var known = Set(lines.map(\.text))
+        var extra: [String] = []
+        for value in urls {
+            guard let url = URLComponents(string: value), let scheme = url.scheme?.lowercased(),
+                  ["http", "https"].contains(scheme), url.host?.isEmpty == false,
+                  known.insert(value).inserted else { continue }
+            extra.append(value)
+        }
+        if !extra.isEmpty {
+            text += (text.isEmpty ? "" : "\n\n") + extra.joined(separator: "\n")
+        }
+        return truncated(text, toBytes: maximumTextBytes)
+    }
+
+    private static func truncated(_ text: String, toBytes limit: Int) -> String? {
+        guard !text.isEmpty else { return nil }
+        guard text.utf8.count > limit else { return text }
+        var used = 0
+        var kept = ""
+        for character in text {
+            let cost = character.utf8.count
+            guard used + cost <= limit else { break }
+            kept.append(character)
+            used += cost
+        }
+        let trimmed = kept.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func decode(_ source: CGImageSource) -> CGImage? {
+        if let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let width = metadata[kCGImagePropertyPixelWidth] as? Int,
+           let height = metadata[kCGImagePropertyPixelHeight] as? Int,
+           max(width, height) <= maximumImageSide,
+           (metadata[kCGImagePropertyOrientation] as? Int ?? 1) == 1 {
+            return CGImageSourceCreateImageAtIndex(source, 0, nil)
+        }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maximumImageSide,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ] as CFDictionary)
+    }
+
+    // Cold, full-resolution Vision requests can stall on macOS 27.3. Seed
+    // the same CPU pipeline with a tiny frame once, only when first needed.
+    private static let warmUpForLargeImages: Void = {
+        let side = 256
+        guard let sample = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+                                     bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
+                                     bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return }
+        sample.setFillColor(gray: 1, alpha: 1)
+        sample.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        if let image = sample.makeImage() { _ = scan(image) }
+    }()
+
+    /// One recognised line plus the geometry Vision reported for it. The box
+    /// lives in Vision's normalised coordinates (origin bottom-left).
+    struct OCRLine: Sendable {
+        let text: String
+        let box: CGRect
+    }
+
+    private static func scan(_ image: CGImage) -> ([OCRLine], [String])? {
+        let text = VNRecognizeTextRequest()
+        text.recognitionLevel = .accurate
+        text.automaticallyDetectsLanguage = true
+        text.usesLanguageCorrection = false
+        if let supported = try? text.supportedRecognitionLanguages() {
+            let preferred = ["zh-Hans", "en-US", "zh-Hant"].filter(supported.contains)
+            if !preferred.isEmpty { text.recognitionLanguages = preferred }
+        }
+        let codes = VNDetectBarcodesRequest()
+        codes.symbologies = [.qr]
+        // The default Vision accelerator stalled on macOS 27.3. Keep this
+        // intermittent background work on the CPU where Vision supports it.
+        for request in [text as VNRequest, codes] {
+            guard let stages = try? request.supportedComputeStageDevices else { continue }
+            for (stage, devices) in stages {
+                if let cpu = devices.first(where: { if case .cpu = $0 { true } else { false } }) {
+                    request.setComputeDevice(cpu, for: stage)
+                }
+            }
+        }
+        do {
+            try VNImageRequestHandler(cgImage: image, options: [:]).perform([text, codes])
+        } catch {
+            return nil
+        }
+        let lines = text.results?.compactMap { observation -> OCRLine? in
+            guard let candidate = observation.topCandidates(1).first else { return nil }
+            let value = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty else { return nil }
+            return OCRLine(text: value, box: observation.boundingBox)
+        } ?? []
+        let urls = codes.results?.compactMap(\.payloadStringValue) ?? []
+        return (lines, urls)
+    }
+
+    /// Reflows one-observation-per-line output into visual paragraphs.
+    ///
+    /// Adapted from grabit's geometry-aware ``--reflow paragraph``
+    /// (https://github.com/DDinVA/grabit, MIT): same-row fragments join with a
+    /// space, consecutive rows separated by less than ~0.6 line-heights are continuation
+    /// lines of the same paragraph, and a larger vertical gap becomes a blank
+    /// line. Fragments separated by a gutter of more than three line-heights are
+    /// treated as separate columns instead of being space-joined.
+    static func reflow(_ lines: [OCRLine]) -> String {
+        guard lines.count > 1 else { return lines.first?.text ?? "" }
+
+        struct Item {
+            let text: String
+            let midY: Double
+            let minX: Double
+            let maxX: Double
+            let height: Double
+        }
+
+        let items = lines.map {
+            Item(text: $0.text, midY: Double($0.box.midY), minX: Double($0.box.minX),
+                 maxX: Double($0.box.maxX), height: Double($0.box.height))
+        }
+
+        var rows: [[Item]] = []
+        for item in items {
+            if let last = rows.last?.last {
+                let lineHeight = max(0.0001, min(item.height, last.height))
+                let sameRow = abs(item.midY - last.midY) <= lineHeight * 0.5
+                let rightmost = rows[rows.count - 1].map(\.maxX).max() ?? last.maxX
+                let safeColumn = item.minX - rightmost <= lineHeight * 3.0
+                if sameRow && safeColumn {
+                    rows[rows.count - 1].append(item)
+                    continue
+                }
+            }
+            rows.append([item])
+        }
+
+        var paragraphs: [String] = []
+        var current = ""
+        var previous: (midY: Double, height: Double)?
+
+        for row in rows {
+            let rowText = row.map(\.text).joined(separator: " ")
+            if let previous {
+                let previousMidY = previous.midY
+                let currentMidY = row.map(\.midY).max() ?? previousMidY
+                let previousHeight = previous.height
+                let currentHeight = row.map(\.height).max() ?? previousHeight
+                // Vision's origin is bottom-left, so the row above has the
+                // larger midY; centre distance minus half of each height is the
+                // whitespace between the two rows.
+                let gap = previousMidY - currentMidY - (previousHeight + currentHeight) / 2
+                let reference = max(previousHeight, currentHeight)
+                if gap > reference * 0.6 {
+                    if !current.isEmpty { paragraphs.append(current) }
+                    current = rowText
+                } else {
+                    current += Self.joiner(between: current, and: rowText) + rowText
+                }
+            } else {
+                current = rowText
+            }
+            previous = (row.map(\.midY).min() ?? 0, row.map(\.height).max() ?? 0)
+        }
+        if !current.isEmpty { paragraphs.append(current) }
+        return paragraphs.joined(separator: "\n\n")
+    }
+
+    /// Chinese continues without a space; Latin copy keeps its word gap.
+    private static func joiner(between current: String, and next: String) -> String {
+        guard let last = current.last, let first = next.first else { return " " }
+        return isWide(last) && isWide(first) ? "" : " "
+    }
+
+    private static func isWide(_ character: Character) -> Bool {
+        guard let scalar = character.unicodeScalars.first else { return false }
+        switch scalar.value {
+        case 0x2E80...0x9FFF, 0x3000...0x303F, 0xFE30...0xFE4F, 0xFF00...0xFFEF:
+            return true
+        default:
+            return false
+        }
+    }
+}
+// === CLIPBOARD_OCR_END ===
 
 /// Persisted reference to a source file. The history never stores file
 /// contents; `bookmarkData` is the sandbox-resolvable reference and
@@ -154,6 +356,14 @@ struct ClipboardHistoryEntry: Identifiable, Equatable, Sendable {
     var thumbnailData: Data? {
         guard case .image(let content) = kind else { return nil }
         return content.thumbnailData
+    }
+
+    var selectableText: String? {
+        switch kind {
+        case .text(let content): return content.text
+        case .image(let content): return content.recognizedText
+        case .files: return nil
+        }
     }
 }
 
@@ -288,6 +498,9 @@ final class ClipboardHistoryStore: ObservableObject {
 
     private let pasteboard: NSPasteboard
     private let workQueue: DispatchQueue
+    private let imageOCRQueue = DispatchQueue(label: "com.notchharbor.clipboard.ocr", qos: .userInitiated)
+    private var pendingImageOCR: [UUID] = []
+    private var recognizingImage: UUID?
     private let archive: ClipboardHistoryArchive?
     private let persistenceGate = ClipboardPersistenceGate()
     private var restoreState: ClipboardRestoreState = .idle
@@ -658,6 +871,7 @@ final class ClipboardHistoryStore: ObservableObject {
     /// Clears history only. The system pasteboard and user files are untouched.
     func clear() {
         selectedTextRanges.removeAll()
+        pendingImageOCR.removeAll()
         items.removeAll()
         // Mark the current pasteboard as seen so an in-flight snapshot cannot
         // resurrect the history and the next poll does not re-import it.
@@ -783,7 +997,8 @@ final class ClipboardHistoryStore: ObservableObject {
         let parts = ranges.compactMap { safeRange($0, in: text) }
         guard parts.count == ranges.count else { return nil }
         if parts.count == 1 {
-            return parts[0].length == text.length ? nil : text.substring(with: parts[0])
+            if case .text = entry.kind, parts[0].length == text.length { return nil }
+            return text.substring(with: parts[0])
         }
         return parts.map {
             text.substring(with: $0).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -791,9 +1006,9 @@ final class ClipboardHistoryStore: ObservableObject {
     }
 
     private func storedText(_ entry: ClipboardHistoryEntry) -> NSString? {
-        guard items.contains(where: { $0.id == entry.id && $0.fingerprint == entry.fingerprint }),
-              case .text(let content) = entry.kind else { return nil }
-        return content.text as NSString
+        guard let text = items.first(where: { $0.id == entry.id && $0.fingerprint == entry.fingerprint })?.selectableText
+        else { return nil }
+        return text as NSString
     }
 
     private func safeRange(_ range: NSRange, in text: NSString) -> NSRange? {
@@ -968,7 +1183,12 @@ final class ClipboardHistoryStore: ObservableObject {
 
         if let index = existingIndex {
             var existing = items.remove(at: index)
-            existing.kind = kind
+            if case .image(let old) = existing.kind, case .image(var replacement) = kind {
+                replacement.recognizedText = old.recognizedText
+                existing.kind = .image(replacement)
+            } else {
+                existing.kind = kind
+            }
             existing.fileReferences = fileReferences
             existing.capturedAt = now
             existing.byteCount = byteCount
@@ -988,6 +1208,46 @@ final class ClipboardHistoryStore: ObservableObject {
         removedFingerprints.remove(fingerprint)
         trimToLimits()
         historyDidChange()
+        if case .image = kind, let id = items.first(where: { $0.fingerprint == fingerprint })?.id {
+            recognizeImageText(for: id)
+        }
+    }
+
+    func recognizeImageText(for id: UUID) {
+        guard recognizingImage != id, let entry = items.first(where: { $0.id == id }),
+              case .image(let image) = entry.kind, image.recognizedText == nil else { return }
+        pendingImageOCR.removeAll { $0 == id }
+        pendingImageOCR.append(id)
+        startNextImageOCR()
+    }
+
+    private func startNextImageOCR() {
+        guard isRunning, !didStop, !isPaused, isRecordingEnabled, recognizingImage == nil else { return }
+        while let id = pendingImageOCR.popLast() {
+            guard let entry = items.first(where: { $0.id == id }), case .image(let image) = entry.kind,
+                  image.recognizedText == nil else { continue }
+            recognizingImage = id
+            let source = image.pngData
+            imageOCRQueue.async { [weak self] in
+                let recognized = ClipboardImageOCR.recognize(source) ?? ""
+                Task { @MainActor [weak self] in
+                    self?.finishImageOCR(id: id, text: recognized)
+                }
+            }
+            return
+        }
+    }
+
+    private func finishImageOCR(id: UUID, text: String) {
+        guard recognizingImage == id else { return }
+        recognizingImage = nil
+        if !didStop, let index = items.firstIndex(where: { $0.id == id }),
+           case .image(var image) = items[index].kind {
+            image.recognizedText = text
+            items[index].kind = .image(image)
+            historyDidChange()
+        }
+        startNextImageOCR()
     }
 
     private func trimToLimits() {
@@ -1002,12 +1262,14 @@ final class ClipboardHistoryStore: ObservableObject {
         }
         let retained = Set(items.map(\.id))
         selectedTextRanges = selectedTextRanges.filter { retained.contains($0.key) }
+        pendingImageOCR.removeAll { !retained.contains($0) }
     }
 
     // MARK: - Timer
 
     private func startTimer() {
         stopTimer()
+        startNextImageOCR()
         let timer = Timer(timeInterval: pollInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.checkForChanges()

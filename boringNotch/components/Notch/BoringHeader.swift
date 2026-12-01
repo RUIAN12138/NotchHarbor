@@ -45,7 +45,15 @@ enum NotchPage: Int, CaseIterable, Identifiable {
     }
 
     static func available(shelfEnabled: Bool) -> [Self] {
-        allCases.filter { shelfEnabled || $0 != .shelf }
+        let allowed = allCases.filter { page in
+            if page == .shelf { return shelfEnabled }
+            return true
+        }
+        let hidden = Set(Defaults[.hiddenNotchPages])
+        let visible = allowed.filter { !hidden.contains($0.rawValue) }
+        // Never let the rail disappear, and never leave the rail pointing at a
+        // page that is no longer in it.
+        return visible.isEmpty ? Array(allowed.prefix(1)) : visible
     }
 
     func neighbor(step: Int, shelfEnabled: Bool) -> Self? {
@@ -66,6 +74,10 @@ enum NotchPage: Int, CaseIterable, Identifiable {
 
     @MainActor
     func activate(coordinator: BoringViewCoordinator, activities: UnifiedActivities) {
+        HarborPageFlow.willSwitch(
+            from: NotchPage.selection(coordinator: coordinator, activities: activities),
+            to: self
+        )
         switch self {
         case .music:
             coordinator.currentView = .home
@@ -91,9 +103,24 @@ enum NotchPage: Int, CaseIterable, Identifiable {
     }
 }
 
+/// Remembers which way the last page switch travelled. A page that slides in
+/// from the side you came from is how a pager says "next" or "back" without a
+/// label; without it every switch is a crossfade and the rail feels flat.
+@MainActor
+enum HarborPageFlow {
+    private(set) static var step: Int = 0
+
+    static func willSwitch(from previous: NotchPage?, to next: NotchPage) {
+        guard let previous, previous != next else { step = 0; return }
+        let pages = NotchPage.available(shelfEnabled: Defaults[.boringShelf])
+        guard let from = pages.firstIndex(of: previous),
+              let to = pages.firstIndex(of: next) else { step = 0; return }
+        step = to > from ? 1 : -1
+    }
+}
+
 struct BoringHeader: View {
     @Default(.showBatteryIndicator) private var showBatteryIndicator
-    @Default(.showMirror) private var showMirror
     @Default(.settingsIconInNotch) private var settingsIconInNotch
     @ObservedObject var activities = UnifiedActivities.shared
     @EnvironmentObject var vm: BoringViewModel
@@ -103,6 +130,16 @@ struct BoringHeader: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hoveredDestination: NotchPage?
     @State private var showsTools = false
+    @State private var detail: HarborToolDetail?
+    /// Wheel paging keeps its own cursor so the capsule can travel while the
+    /// page underneath stays put; the switch is committed only once the wheel
+    /// goes quiet, which is what makes a fast flick feel like one gesture.
+    @State private var wheelTarget: NotchPage?
+    @State private var wheelAccumulator: CGFloat = 0
+    @State private var wheelKnobStretch: CGFloat = 0
+    @State private var wheelMonitor: Any?
+    @State private var wheelInside = false
+    @State private var wheelCommit: DispatchWorkItem?
     var cameraClearanceWidth: CGFloat? = nil
     /// Expanded header row height, normally the physical notch height (32 pt).
     var headerHeight: CGFloat = 32
@@ -113,9 +150,11 @@ struct BoringHeader: View {
         min(30, max(0, headerHeight))
     }
 
-    /// The visible capsule is inset by 3 pt top and bottom inside the hit area.
+    /// The glass fills the hit area. It used to be inset 3 pt top and bottom,
+    /// which left a second, smaller outline inside every button: the glass
+    /// never looked like it belonged to the control that was being clicked.
     private var controlCapsuleHeight: CGFloat {
-        max(0, controlHitHeight - 6)
+        controlHitHeight
     }
 
     /// Shared label used by the camera preview and settings controls so both
@@ -124,8 +163,8 @@ struct BoringHeader: View {
         ZStack {
             NotchControlSurface(shape: Capsule())
                 .frame(width: 32, height: controlCapsuleHeight)
-            Image(systemName: systemName)
-                .font(.system(size: 13, weight: weight))
+            HarborIcon(systemName: systemName)
+                .harborFont(13, weight: weight)
         }
         .frame(width: 32, height: controlHitHeight)
         .contentShape(Rectangle())
@@ -133,24 +172,124 @@ struct BoringHeader: View {
 
     /// Anchor the rail to the camera clearance. Switching to a wider page
     /// changes the empty space to its left, not the targets under the pointer.
+    private var currentPage: NotchPage {
+        wheelTarget
+            ?? previewPage?.wrappedValue
+            ?? NotchPage.selection(coordinator: coordinator, activities: activities)
+    }
+
+    private var availablePages: [NotchPage] {
+        NotchPage.available(shelfEnabled: shelfEnabled)
+    }
+
+    /// A wheel notch moves one page; momentum is folded into the same
+    /// accumulator so a fast flick can cross several pages in one push.
+    private func stepWheel(by delta: CGFloat, inverted: Bool) {
+        guard previewPage == nil else { return }
+        let travel = inverted ? -delta : delta
+        guard travel != 0 else { return }
+        let step = travel > 0 ? -1 : 1
+        wheelAccumulator += abs(travel)
+        wheelKnobStretch = min(1, wheelKnobStretch + abs(travel) / 46)
+        let pages = availablePages
+        let anchor = wheelTarget ?? NotchPage.selection(coordinator: coordinator, activities: activities)
+        guard let index = pages.firstIndex(of: anchor) else { return }
+        let threshold: CGFloat = 18
+        var cursor = index
+        while wheelAccumulator >= threshold {
+            wheelAccumulator -= threshold
+            cursor = min(pages.count - 1, max(0, cursor + step))
+        }
+        guard pages.indices.contains(cursor) else { return }
+        let target = pages[cursor]
+        if target != wheelTarget {
+            wheelTarget = target
+            harborAnimate(HarborMotion.snappy) { hoveredDestination = target }
+        }
+        scheduleWheelCommit()
+    }
+
+    private func scheduleWheelCommit() {
+        wheelCommit?.cancel()
+        let work = DispatchWorkItem {
+            commitWheelTarget()
+        }
+        wheelCommit = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.17, execute: work)
+    }
+
+    /// Runs once the wheel settles: only now does the page actually change.
+    private func commitWheelTarget() {
+        defer {
+            if let target = wheelTarget, hoveredDestination == target { hoveredDestination = nil }
+            wheelTarget = nil
+            wheelAccumulator = 0
+            harborAnimate(HarborMotion.snappy) { wheelKnobStretch = 0 }
+        }
+        guard let target = wheelTarget else { return }
+        guard target != NotchPage.selection(coordinator: coordinator, activities: activities) else { return }
+        target.activate(coordinator: coordinator, activities: activities)
+        NotchSpotlightGuideController.shared.handleNavTap(target)
+    }
+
+    private func startWheelMonitor() {
+        guard wheelMonitor == nil else { return }
+        wheelMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
+            guard wheelInside else { return event }
+            // Horizontal trackpad swipes already page; only take vertical wheels.
+            guard abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) else { return event }
+            stepWheel(by: event.scrollingDeltaY, inverted: event.isDirectionInvertedFromDevice)
+            return nil
+        }
+    }
+
+    private func stopWheelMonitor() {
+        if let monitor = wheelMonitor {
+            NSEvent.removeMonitor(monitor)
+            wheelMonitor = nil
+        }
+        wheelCommit?.cancel()
+        wheelCommit = nil
+        if wheelTarget != nil { commitWheelTarget() }
+        wheelAccumulator = 0
+        harborAnimate(HarborMotion.snappy) { wheelKnobStretch = 0 }
+    }
+
     private var navBar: some View {
         GeometryReader { proxy in
-            let destinations = NotchPage.available(shelfEnabled: shelfEnabled)
+            let destinations = availablePages
             let width = min(24, proxy.size.width / CGFloat(destinations.count))
             let hoveredIndex = hoveredDestination.flatMap { destinations.firstIndex(of: $0) }
-            HStack(spacing: 0) {
-                ForEach(Array(destinations.enumerated()), id: \.element.id) { index, destination in
-                    let adjacent = hoveredIndex.map { abs($0 - index) == 1 } ?? false
-                    navButton(destination, width: width, adjacentToHover: adjacent)
+            HarborSelectionTrack(items: destinations, selection: currentPage, height: controlHitHeight, spacing: 0) {
+                HarborGlassKnob(width: max(0, width - 2), height: min(18, controlCapsuleHeight), stretch: wheelKnobStretch)
+                    .offset(y: vm.closedNotchSize.height > 0 ? 3 : 0)
+            } item: { destination in
+                let index = destinations.firstIndex(of: destination)
+                let adjacent = index.flatMap { index in hoveredIndex.map { abs($0 - index) == 1 } } ?? false
+                navButton(destination, width: width, adjacentToHover: adjacent)
+            }
+            .frame(width: width * CGFloat(destinations.count))
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .contentShape(Rectangle())
+            .onChange(of: currentPage) { _, _ in
+                guard !reduceMotion else { return }
+                harborAnimate(HarborMotion.bouncy) { wheelKnobStretch = 0.85 }
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 130_000_000)
+                    harborAnimate(HarborMotion.bouncy) { wheelKnobStretch = 0 }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .trailing)
+            .onHover { inside in
+                wheelInside = inside
+                if inside { startWheelMonitor() } else { stopWheelMonitor() }
+            }
+            .onDisappear { stopWheelMonitor() }
         }
         .frame(height: headerHeight)
     }
 
     private func navButton(_ destination: NotchPage, width: CGFloat, adjacentToHover: Bool) -> some View {
-        let selected = (previewPage?.wrappedValue ?? NotchPage.selection(coordinator: coordinator, activities: activities)) == destination
+        let selected = currentPage == destination
         let hovered = hoveredDestination == destination
         let magnification: CGFloat = reduceMotion ? 0 : (hovered ? 1 : adjacentToHover ? 0.30 : 0)
         let iconSize = min(16, max(11, width * 0.56))
@@ -164,14 +303,14 @@ struct BoringHeader: View {
             }
         } label: {
             ZStack {
-                NotchControlSurface(shape: Capsule(), emphasized: selected, isHovered: hovered)
+                NotchControlSurface(shape: Capsule(), isHovered: hovered)
                     // Leave vertical room for the whole button to rise without
                     // being clipped by the physical top edge of the display.
-                    .frame(width: max(0, width - 2), height: min(18, controlCapsuleHeight))
-                    .opacity(selected || hovered ? 1 : 0)
+                    .frame(width: max(0, width), height: controlCapsuleHeight)
+                    .opacity(hovered && !selected ? 1 : 0)
                     .accessibilityHidden(true)
 
-                navGlyph(destination, size: iconSize)
+                navGlyph(destination, size: iconSize, hovered: hovered)
                     .foregroundStyle(selected || hovered ? Color.primary : Color.primary.opacity(0.76))
                     .shadow(color: selected ? Color.primary.opacity(0.45) : .clear,
                             radius: selected ? 4 : 0)
@@ -182,8 +321,7 @@ struct BoringHeader: View {
                         .accessibilityHidden(true)
                 }
             }
-            // Move the glass button and its glyph as one object, while the
-            // outer pointer target remains stable during Dock-style motion.
+            // Lift hovered content while the selected capsule travels behind it.
             .scaleEffect(1 + magnification * 0.24, anchor: .bottom)
             .offset(y: (vm.closedNotchSize.height > 0 ? 3 : 0) - magnification)
             .allowsHitTesting(false)
@@ -206,19 +344,17 @@ struct BoringHeader: View {
     }
 
     @ViewBuilder
-    private func navGlyph(_ destination: NotchPage, size: CGFloat) -> some View {
-        if let image = NSImage(named: destination.assetName) {
-            Image(nsImage: image)
-                .renderingMode(.template)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-                .frame(width: size, height: size)
-        } else {
-            Image(systemName: destination.symbolName)
-                .font(.system(size: size, weight: .semibold))
-                .frame(width: size, height: size)
-        }
+    private func navGlyph(_ destination: NotchPage, size: CGFloat, hovered: Bool) -> some View {
+        // Iconsax-style pairing: each page owns a line glyph and a heavier
+        // variant of the same idea, and hover swaps one for the other with
+        // Apple's symbol replacement transition instead of moving the icon.
+        let pair = HarborNavSymbol.pair(for: destination.title)
+        Image(systemName: hovered ? pair.hover : pair.rest)
+            .harborFont(size, weight: hovered ? .bold : .semibold)
+            .symbolRenderingMode(.monochrome)
+            .contentTransition(.symbolEffect(.replace))
+            .animation(reduceMotion ? nil : .snappy(duration: 0.26), value: hovered)
+            .frame(width: size, height: size)
     }
 
     var body: some View {
@@ -231,7 +367,7 @@ struct BoringHeader: View {
                 Color.clear.frame(width: cameraWidth)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
-                tools.frame(width: wing, alignment: .trailing)
+                tools(availableWidth: wing).frame(width: wing, alignment: .trailing)
             }
             .frame(height: headerHeight)
         }
@@ -240,64 +376,400 @@ struct BoringHeader: View {
             vm.isHeaderMenuActive = open
             if open { activities.refreshConnectedAirPods() }
         }
+        .onChange(of: vm.notchState) { _, state in
+            // Leaving the island collapses the bar with it, so the next visit
+            // starts from the button instead of a bar nobody opened.
+            guard state == .closed, showsTools else { return }
+            var transaction = Transaction()
+            transaction.animation = nil
+            withTransaction(transaction) { showsTools = false }
+            detail = nil
+        }
+        .onChange(of: coordinator.currentView) { _, _ in
+            // Switching page is the "I'm done with the tools" signal; the bar
+            // folds back into its button instead of hovering over the new page.
+            if showsTools { toggleTools() }
+        }
         .onDisappear { vm.isHeaderMenuActive = false }
     }
 
-    private var tools: some View {
-        HStack(spacing: 5) {
-            if showBatteryIndicator {
-                BoringBatteryView(
-                    batteryWidth: 23,
-                    isCharging: batteryModel.isCharging,
-                    isInLowPowerMode: batteryModel.isInLowPowerMode,
-                    isPluggedIn: batteryModel.isPluggedIn,
-                    levelBattery: batteryModel.levelBattery,
-                    maxCapacity: batteryModel.maxCapacity,
-                    timeToFullCharge: batteryModel.timeToFullCharge,
-                    isForNotification: false,
-                    compact: true
-                )
+    private var batteryIndicator: some View {
+        BoringBatteryView(
+            batteryWidth: 23,
+            isCharging: batteryModel.isCharging,
+            isInLowPowerMode: batteryModel.isInLowPowerMode,
+            isPluggedIn: batteryModel.isPluggedIn,
+            levelBattery: batteryModel.levelBattery,
+            maxCapacity: batteryModel.maxCapacity,
+            timeToFullCharge: batteryModel.timeToFullCharge,
+            isForNotification: false,
+            compact: true
+        )
+    }
+
+    private func tools(availableWidth: CGFloat) -> some View {
+        let showsPin = previewPage == nil && !vm.compactAlertPresented
+        let batteryInMenu = showsPin && showBatteryIndicator && availableWidth < 128
+        // The row must never over-subscribe its wing: one slot for the pin,
+        // one for the close button, 31 pt per tool. Whatever does not fit is
+        // offered in the overflow popover instead of being drawn on top of its
+        // neighbour.
+        let items = toolsBarItems(batteryInMenu: batteryInMenu)
+        // While the bar is open the pin steps aside: the wing is only ~96 pt on
+        // a 14" (the camera bank eats the rest), and 32 pt of pin is exactly
+        // one tool's worth of room. At least one tool always survives.
+        let capacity = max(items.isEmpty ? 0 : 1, Int((availableWidth - 34) / 30))
+        return HStack(spacing: 5) {
+            if showsPin && !showsTools {
+                Button {
+                    vm.isPanelPinned.toggle()
+                } label: {
+                    controlLabel(vm.isPanelPinned ? "pin.fill" : "pin")
+                        .foregroundStyle(vm.isPanelPinned ? Color.effectiveAccent : Color.primary)
+                }
+                .buttonStyle(NotchControlStyle())
+                .help(vm.isPanelPinned ? "取消固定" : "固定面板")
+                .accessibilityLabel(vm.isPanelPinned ? "取消固定面板" : "固定面板")
+                .accessibilityAddTraits(vm.isPanelPinned ? .isSelected : [])
+                .layoutPriority(1)
             }
-            if settingsIconInNotch || showMirror || activities.connectedAirPods != nil ||
-                MusicManager.shared.bundleIdentifier?.isEmpty == false {
-                Button { showsTools.toggle() } label: { controlLabel("ellipsis", weight: .bold) }
-                    .buttonStyle(NotchControlStyle())
-                    .help("岛内菜单")
-                    .accessibilityLabel("岛内菜单")
-                    .popover(isPresented: $showsTools, arrowEdge: .bottom) {
-                        VStack(alignment: .leading, spacing: 9) {
-                            if settingsIconInNotch {
-                                Button { showsTools = false; SettingsWindowController.shared.showWindow() } label: {
-                                    Label("打开设置", systemImage: "gear")
-                                }
-                            }
-                            if showMirror {
-                                Button { showsTools = false; vm.toggleCameraPreview() } label: {
-                                    Label("摄像头预览", systemImage: "web.camera")
-                                }
-                            }
-                            if MusicManager.shared.bundleIdentifier != nil {
-                                Button { showsTools = false; MusicManager.shared.openMusicApp() } label: {
-                                    Label("打开播放应用", systemImage: "arrow.up.right.app")
-                                }
-                            }
-                            if let device = activities.connectedAirPods {
-                                Divider()
-                                AirPodsMenuDetails(device: device) { showsTools = false }
-                            }
-                        }
-                        .buttonStyle(.borderless)
-                        .font(.system(size: 12, weight: .medium))
-                        .padding(12)
-                        .frame(minWidth: 150, alignment: .leading)
-                    }
-            }
+            toolsCluster(items: Array(items.prefix(capacity)),
+                         collapsedBattery: showBatteryIndicator && !batteryInMenu,
+                         hasAnyTool: !items.isEmpty)
         }
         .foregroundStyle(.secondary)
         .frame(height: headerHeight, alignment: .center)
         .padding(.trailing, 6)
+        // A tool appearing (AirPods connect, music starts) is a state change
+        // like any other: the row re-flows on a spring instead of jumping.
+        .animation(reduceMotion ? nil : HarborMotion.snappy, value: items)
     }
 
+    /// Everything the "•••" used to hide in a popover, in the order it earns
+    /// its slot: the two things people reach for mid-task first, the rarely
+    /// touched switches last, so a narrow header drops the cheap ones.
+    private func toolsBarItems(batteryInMenu: Bool) -> [HarborToolItem] {
+        var items: [HarborToolItem] = []
+        if batteryInMenu || showBatteryIndicator { items.append(.battery) }
+        if settingsIconInNotch { items.append(.settings) }
+        if MusicManager.shared.bundleIdentifier?.isEmpty == false { items.append(.music) }
+        if activities.connectedAirPods != nil { items.append(.airPods) }
+        return items
+    }
+
+    /// The button *is* the menu: one capsule lives through both states and only
+    /// its width changes, so the control grows out from under the pointer
+    /// instead of a separate panel appearing next to it. Items arrive scaled
+    /// from the trailing edge, 18 ms apart; both states are plain booleans, so
+    /// a second tap halfway through reverses the growth from wherever it got
+    /// to. Details hang off this one stable anchor rather than off the moving
+    /// rows: a popover whose anchor is being inserted can close on the frame
+    /// it was opened, which is exactly what "按了没反应" looks like.
+    private func toolsCluster(items: [HarborToolItem],
+                              collapsedBattery: Bool,
+                              hasAnyTool: Bool) -> some View {
+        // 28 pt per tool + 30 pt close, 2 pt of air between: two tools and the
+        // close button come to 94 pt, which is what actually fits in the wing.
+        let itemWidth: CGFloat = 28
+        let closeWidth: CGFloat = 30
+        let gap: CGFloat = 2
+        // Widths are the sum the row actually lays out. The old numbers added
+        // two extra gaps, so the capsule ran 4 pt past the keys at each end and
+        // read as a frame drawn around a different button.
+        let collapsedWidth = (collapsedBattery ? 55 + gap : 0) + closeWidth
+        let expandedWidth = CGFloat(items.count) * (itemWidth + gap) + closeWidth
+        return ZStack(alignment: .trailing) {
+            NotchControlSurface(shape: Capsule())
+                .frame(width: showsTools ? expandedWidth : collapsedWidth, height: controlCapsuleHeight)
+            HStack(spacing: gap) {
+                if showsTools {
+                    ForEach(Array(items.enumerated()), id: \.element) { index, item in
+                        toolButton(item)
+                            .transition(.harborMorphItem(index: index))
+                    }
+                } else if collapsedBattery {
+                    batteryIndicator
+                }
+                Button {
+                    if hasAnyTool {
+                        toggleTools()
+                    } else {
+                        detail = .overflow
+                    }
+                } label: {
+                    ZStack {
+                        Color.clear
+                        HarborIcon(systemName: showsTools ? "xmark" : "ellipsis")
+                            .harborFont(13, weight: .bold)
+                    }
+                    .frame(width: closeWidth, height: controlHitHeight)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(NotchControlStyle())
+                .help(showsTools ? "收起" : "岛内菜单")
+                .accessibilityLabel(showsTools ? "收起岛内菜单" : "岛内菜单")
+            }
+            .fixedSize()
+        }
+        .frame(height: controlHitHeight)
+        .animation(reduceMotion ? nil : HarborMotion.morph, value: showsTools)
+        .popover(item: $detail, arrowEdge: .bottom) { item in
+            detailPanel(item)
+        }
+    }
+
+    private func toggleTools() {
+        withAnimation(reduceMotion ? nil : HarborMotion.morph) {
+            showsTools.toggle()
+        }
+    }
+
+    @ViewBuilder
+    private func detailPanel(_ item: HarborToolDetail) -> some View {
+        switch item {
+        case .battery:
+            BatteryMenuView(
+                isPluggedIn: batteryModel.isPluggedIn,
+                isCharging: batteryModel.isCharging,
+                levelBattery: batteryModel.levelBattery,
+                maxCapacity: batteryModel.maxCapacity,
+                timeToFullCharge: batteryModel.timeToFullCharge,
+                isInLowPowerMode: batteryModel.isInLowPowerMode,
+                onDismiss: { detail = nil },
+                compact: true
+            )
+        case .airPods:
+            Group {
+                if let device = activities.connectedAirPods {
+                    AirPodsMenuDetails(device: device) { detail = nil }
+                } else {
+                    Text("没有连接的 AirPods")
+                        .harborFont(11.5)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(NotchControlStyle())
+            .harborFont(11.5, weight: .medium)
+            .padding(11)
+            .frame(width: 190, alignment: .leading)
+            .harborPopoverChrome(fillsSurface: true)
+        case .overflow:
+            VStack(alignment: .leading, spacing: 2) {
+                if showBatteryIndicator {
+                    Button { detail = .battery } label: {
+                        HarborLabel("电池", systemImage: "battery.100")
+                            .harborFont(11.5, weight: .medium)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 5)
+                    }
+                    .buttonStyle(NotchControlStyle())
+                }
+                if settingsIconInNotch {
+                    Button { detail = nil; SettingsWindowController.shared.showWindow() } label: {
+                        HarborLabel("打开设置", systemImage: "gear")
+                            .harborFont(11.5, weight: .medium)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 5)
+                    }
+                    .buttonStyle(NotchControlStyle())
+                }
+                if MusicManager.shared.bundleIdentifier?.isEmpty == false {
+                    Button { detail = nil; MusicManager.shared.openMusicApp() } label: {
+                        HarborLabel("打开播放应用", systemImage: "arrow.up.right.app")
+                            .harborFont(11.5, weight: .medium)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 5)
+                    }
+                    .buttonStyle(NotchControlStyle())
+                }
+                if activities.connectedAirPods != nil {
+                    Button { detail = .airPods } label: {
+                        HarborLabel("AirPods", systemImage: "airpods")
+                            .harborFont(11.5, weight: .medium)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 5)
+                    }
+                    .buttonStyle(NotchControlStyle())
+                }
+            }
+            .padding(10)
+            .frame(width: 172, alignment: .leading)
+            .harborPopoverChrome(fillsSurface: true)
+        }
+    }
+
+    @ViewBuilder
+    private func toolButton(_ item: HarborToolItem) -> some View {
+        switch item {
+        case .battery:
+            Button { detail = .battery } label: {
+                ZStack {
+                    Color.clear
+                    // Glyph only: the percentage lives in the tooltip and the
+                    // detail popover. A "100%" label inside a 30 pt slot was
+                    // what pushed the row into the capsule beside it.
+                    BatteryView(levelBattery: batteryModel.levelBattery,
+                                isPluggedIn: batteryModel.isPluggedIn,
+                                isCharging: batteryModel.isCharging,
+                                isInLowPowerMode: batteryModel.isInLowPowerMode,
+                                batteryWidth: 20,
+                                isForNotification: false)
+                        .fixedSize()
+                }
+                .frame(width: 28, height: controlHitHeight)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(NotchControlStyle())
+            .help("电池 \(Int(batteryModel.levelBattery))%")
+            .accessibilityLabel("电池详情")
+        case .settings:
+            Button { toggleTools(); SettingsWindowController.shared.showWindow() } label: {
+                toolGlyph("gear")
+            }
+            .buttonStyle(NotchControlStyle())
+            .help("打开设置")
+            .accessibilityLabel("打开设置")
+        case .music:
+            Button { toggleTools(); MusicManager.shared.openMusicApp() } label: {
+                toolGlyph("arrow.up.right.app")
+            }
+            .buttonStyle(NotchControlStyle())
+            .help("打开播放应用")
+            .accessibilityLabel("打开播放应用")
+        case .airPods:
+            Button { detail = .airPods } label: {
+                toolGlyph("airpods")
+            }
+            .buttonStyle(NotchControlStyle())
+            .help("AirPods")
+            .accessibilityLabel("AirPods")
+        }
+    }
+
+    private func toolGlyph(_ systemName: String) -> some View {
+        ZStack {
+            Color.clear
+            HarborIcon(systemName: systemName)
+                .harborFont(13, weight: .semibold)
+        }
+        .frame(width: 28, height: controlHitHeight)
+        .contentShape(Rectangle())
+    }
+
+}
+
+enum HarborToolItem: Hashable {
+    case battery, settings, music, airPods
+}
+
+/// Which detail panel is showing. Held by the header, not by the row, so the
+/// popover's anchor survives the bar folding open and shut.
+enum HarborToolDetail: String, Identifiable {
+    case battery, airPods, overflow
+    var id: String { rawValue }
+}
+
+
+/// The travelling page capsule, rebuilt as a small piece of liquid glass:
+/// a lit top edge, a shaded belly and a specular sheen that stretches while
+/// the wheel is moving. Apple's own control keeps the same three cues — rim
+/// highlights, inner refraction and a specular top — just without the blur,
+/// because a 20 pt capsule over a black notch has nothing to refract.
+struct HarborGlassKnob: View {
+    var width: CGFloat
+    var height: CGFloat
+    var stretch: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var knobs: CGFloat {
+        reduceMotion ? 0 : min(1, max(0, stretch))
+    }
+
+    private var spec: HarborGlassSpec {
+        HarborGlassSpec(reduceTransparency: reduceTransparency, contrast: contrast, dark: colorScheme == .dark)
+    }
+
+    var body: some View {
+        glassCore
+            .frame(width: width, height: height)
+            .scaleEffect(x: 1 + knobs * 0.18, y: 1 - knobs * 0.08, anchor: .center)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    /// On 26 and later the capsule *is* Liquid Glass: Apple's own diffusion,
+    /// darkened edge and specular, and it follows the system's transparency
+    /// slider for free. The hand-mixed stack below only exists for older Macs.
+    @ViewBuilder
+    private var glassCore: some View {
+        let shape = Capsule(style: .continuous)
+        if #available(macOS 26.0, *) {
+            // A light tint keeps the glass readable on the notch's black panel:
+            // untinted, the material samples black and reads as nothing. The
+            // thin rim is the same separation cue the system draws.
+            shape
+                .fill(.clear)
+                .glassEffect(.regular.tint(.white.opacity(0.16)), in: shape)
+                .overlay {
+                    shape.strokeBorder(.white.opacity(0.34), lineWidth: 0.6)
+                }
+        } else {
+            legacyGlass(shape)
+        }
+    }
+
+    private func legacyGlass(_ shape: Capsule) -> some View {
+        let spec = self.spec
+        return ZStack {
+            if !reduceTransparency {
+                shape.fill(.ultraThinMaterial)
+            }
+            shape.fill(
+                LinearGradient(colors: [.white.opacity(spec.bodyTop), .white.opacity(spec.bodyBottom)],
+                               startPoint: .top, endPoint: .bottom)
+            )
+            shape
+                .fill(
+                    LinearGradient(colors: [.white.opacity(spec.specular), .white.opacity(0.02), .clear],
+                                   startPoint: .top, endPoint: .bottom)
+                )
+                .mask(alignment: .top) {
+                    Rectangle().frame(height: height * 0.55)
+                }
+                .blur(radius: 0.5)
+            shape
+                .strokeBorder(.black.opacity(spec.edge), lineWidth: 1)
+                .mask(shape)
+            shape.strokeBorder(
+                LinearGradient(colors: [.white.opacity(spec.rimTop), .white.opacity(spec.rimSide)],
+                               startPoint: .top, endPoint: .bottom),
+                lineWidth: 0.7
+            )
+        }
+        .shadow(color: .white.opacity(colorScheme == .dark ? 0.05 : 0.14), radius: 2, y: 0.5)
+    }
+}
+
+/// The two symbols a page icon swaps between on hover: the line form at rest,
+/// the heavier or opened form when the pointer is on it.
+struct HarborNavSymbol {
+    var rest: String
+    var hover: String
+
+    static func pair(for title: String) -> HarborNavSymbol {
+        switch title {
+        case "音乐": return HarborNavSymbol(rest: "music.note", hover: "music.note.list")
+        case "文件架": return HarborNavSymbol(rest: "tray", hover: "tray.full")
+        case "剪贴板": return HarborNavSymbol(rest: "doc.on.clipboard", hover: "doc.on.clipboard.fill")
+        case "镜子": return HarborNavSymbol(rest: "web.camera", hover: "web.camera.fill")
+        case "Agent 会话": return HarborNavSymbol(rest: "terminal", hover: "terminal.fill")
+        case "日历": return HarborNavSymbol(rest: "calendar", hover: "calendar.badge.checkmark")
+        default: return HarborNavSymbol(rest: "circle", hover: "circle.fill")
+        }
+    }
 }
 
 #Preview {

@@ -109,7 +109,7 @@ struct HelloAnimation: View {
         )
         .onAppear {
             withAnimation(
-                .easeInOut(duration: 4.0)
+                HarborMotion.smooth
             ) {
                 progress = 1.0
             }

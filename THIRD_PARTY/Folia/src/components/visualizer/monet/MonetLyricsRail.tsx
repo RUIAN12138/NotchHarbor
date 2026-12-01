@@ -37,6 +37,8 @@ interface MonetLyricsRailProps {
     layoutScale?: number;
     /** Mirrored layout (#1124): the rail sits at the column's right edge and its lines are set flush right. */
     alignEnd?: boolean;
+    /** Desktop side-by-side lyrics keep completed lines static while the next line plays. */
+    freezeCompletedLines?: boolean;
 }
 
 const MonetLyricsRail: React.FC<MonetLyricsRailProps> = ({
@@ -60,6 +62,7 @@ const MonetLyricsRail: React.FC<MonetLyricsRailProps> = ({
     seekDisabled = false,
     layoutScale = 1,
     alignEnd = false,
+    freezeCompletedLines = false,
 }) => {
     const railRef = useRef<HTMLDivElement | null>(null);
     const layoutCacheRef = useRef<MonetLayoutCache>(new Map());
@@ -295,7 +298,7 @@ const MonetLyricsRail: React.FC<MonetLyricsRailProps> = ({
                 maskImage: 'linear-gradient(to bottom, transparent 0%, black 11%, black 88%, transparent 100%)',
             }}
         >
-            {positionedEntries.length > 0 ? (
+            {positionedEntries.length > 0 || !emptyText ? (
                 <AnimatePresence initial={false}>
                     {positionedEntries.map(entry => (
                         <MonetRailLine
@@ -314,7 +317,7 @@ const MonetLyricsRail: React.FC<MonetLyricsRailProps> = ({
                             onLineSeek={handleLineSeek}
                             canSeek={canSeek}
                             disableEntryMotion={isManualScrolling}
-                            renderStaticPassed={isManualScrolling && entry.index !== currentLineIndex}
+                            renderStaticPassed={(isManualScrolling && entry.index !== currentLineIndex) || (freezeCompletedLines && entry.status === 'passed')}
                             alignEnd={alignEnd}
                         />
                     ))}

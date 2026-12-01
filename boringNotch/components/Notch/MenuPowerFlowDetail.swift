@@ -83,6 +83,7 @@ struct MenuPowerFlowDetail: View {
                               : AnyLayout(HStackLayout(spacing: 7))
         return layout {
             Image(icon).resizable().frame(width: featured ? 19 : 14, height: featured ? 19 : 14)
+                .harborIconMotion(icon)
                 .foregroundStyle(active ? tint : .secondary)
                 .frame(width: badgeSize, height: badgeSize)
                 .background(active ? tint.opacity(colorScheme == .dark ? 0.14 : 0.095) : .primary.opacity(0.055), in: Circle())
@@ -92,10 +93,10 @@ struct MenuPowerFlowDetail: View {
             VStack(alignment: featured ? .center : .leading, spacing: 1) {
                 HStack(alignment: .firstTextBaseline, spacing: 2) {
                     Text(watts?.formatted(.number.precision(.fractionLength(1))) ?? "—")
-                        .font(.system(size: featured ? 17 : 13, weight: .semibold, design: .rounded))
+                        .harborFont(featured ? 17 : 13, weight: .semibold, design: .rounded)
                         .monospacedDigit()
                         .contentTransition(.numericText())
-                        .animation(animates ? .easeOut(duration: 0.2) : nil, value: watts)
+                        .animation(animates ? HarborMotion.snappy : nil, value: watts)
                     if watts != nil {
                         Text("W").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
                     }

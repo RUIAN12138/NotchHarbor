@@ -125,7 +125,10 @@ private final class HarborStatusPopover: NSObject, NSPopoverDelegate {
     private var globalClickMonitor: Any?
     private var presentationID: UUID?
     private var pendingSize: CGSize?
-    private let memoryMonitor = MenuMemoryMonitor.shared
+    private var cpuObservation: AnyCancellable?
+    private var waveObservation: AnyCancellable?
+    private var waveSamplingHeld = false
+    private var displayedQuotaProvider: String?
     private var observers = Set<AnyCancellable>()
 
     override init() {
@@ -142,17 +145,15 @@ private final class HarborStatusPopover: NSObject, NSPopoverDelegate {
             .merge(with: AgentAPIUsageLedger.shared.objectWillChange,
                    NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).map { _ in () })
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.updateLabel() }
-            .store(in: &observers)
-        memoryMonitor.$points
-            .map { $0.last?.pressure }
-            .removeDuplicates()
-            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                guard UserDefaults.standard.string(forKey: HarborMenuMetric.key) == HarborMenuMetric.memory.rawValue else { return }
                 self?.updateLabel()
             }
             .store(in: &observers)
+        // The memory sampler starts when its card appears, not at launch: a
+        // 1 Hz publisher for a panel nobody is looking at was pure overhead.
+        if UserDefaults.standard.string(forKey: HarborMenuMetric.key) == "memory" {
+            UserDefaults.standard.set(HarborMenuMetric.cpu.rawValue, forKey: HarborMenuMetric.key)
+        }
         setEnabled(Defaults[.menubarIcon])
     }
 
@@ -163,7 +164,7 @@ private final class HarborStatusPopover: NSObject, NSPopoverDelegate {
             item.behavior = .removalAllowed
             item.button?.target = self
             item.button?.action = #selector(toggle)
-            item.button?.sendAction(on: .leftMouseUp)
+            item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
             statusItem = item
             itemVisibility = item.observe(\.isVisible, options: [.new]) { [weak self] _, change in
                 guard change.newValue == false else { return }
@@ -175,6 +176,12 @@ private final class HarborStatusPopover: NSObject, NSPopoverDelegate {
             updateLabel()
         } else if let statusItem {
             popover.performClose(nil)
+            cpuObservation = nil
+            waveObservation = nil
+            if waveSamplingHeld {
+                HarborWaveHistory.shared.deactivate()
+                waveSamplingHeld = false
+            }
             itemVisibility = nil
             NSStatusBar.system.removeStatusItem(statusItem)
             self.statusItem = nil
@@ -184,9 +191,46 @@ private final class HarborStatusPopover: NSObject, NSPopoverDelegate {
     private func updateLabel() {
         guard let button = statusItem?.button else { return }
         let preferences = UserDefaults.standard
-        if preferences.string(forKey: HarborMenuMetric.key) == HarborMenuMetric.memory.rawValue {
-            HarborMenuMetric.applyMemory(to: button, snapshot: memoryMonitor.points.last)
+        if preferences.string(forKey: HarborMenuMetric.key) == HarborMenuMetric.cpu.rawValue {
+            displayedQuotaProvider = nil
+            let monitor = MenuCPUMonitor.shared
+            HarborMenuMetric.applyCPU(to: button, load: monitor.points.last?.load)
+            if cpuObservation == nil {
+                cpuObservation = monitor.$points
+                    .map { $0.last.map { Int($0.load.rounded()) } }
+                    .removeDuplicates()
+                    .receive(on: DispatchQueue.main)
+                    .sink { [weak self] _ in self?.updateLabel() }
+            }
             return
+        }
+        cpuObservation = nil
+
+        if preferences.string(forKey: HarborMenuMetric.key) == HarborMenuMetric.wave.rawValue {
+            displayedQuotaProvider = nil
+            let history = HarborWaveHistory.shared
+            if !waveSamplingHeld {
+                history.activate()
+                waveSamplingHeld = true
+            }
+            let metric = HarborWaveMetric(
+                rawValue: preferences.string(forKey: HarborWaveMetric.key) ?? ""
+            ) ?? .cpu
+            let points = history.series[metric] ?? []
+            HarborMenuMetric.applyWave(
+                to: button, metric: metric, points: points,
+                reading: metric.text(points.last?.value, totalMemory: history.latest?.memoryTotal ?? 0) + metric.unit)
+            if waveObservation == nil {
+                waveObservation = history.$series
+                    .receive(on: DispatchQueue.main)
+                    .sink { [weak self] _ in self?.updateLabel() }
+            }
+            return
+        }
+        waveObservation = nil
+        if waveSamplingHeld {
+            HarborWaveHistory.shared.deactivate()
+            waveSamplingHeld = false
         }
 
         let activity = UnifiedActivities.shared
@@ -195,21 +239,53 @@ private final class HarborStatusPopover: NSObject, NSPopoverDelegate {
             active: activity.activeQuotaAgentSource, apiEnabled: preferences.bool(forKey: AgentSuggestionAPI.enabledKey),
             today: AgentAPIUsageLedger.shared.today
         )
+        if case .provider(let provider) = selection, provider.id == "deepseek" {
+            displayedQuotaProvider = provider.id
+        } else {
+            displayedQuotaProvider = nil
+        }
         AgentUsageStatusLabel.apply(to: button, selection: selection)
     }
 
     @objc private func toggle() {
+        guard let button = statusItem?.button else { return }
+        if NSApp.currentEvent?.type == .rightMouseUp { showNameMenu(from: button); return }
+        showPopover(from: button, provider: displayedQuotaProvider)
+    }
+
+    private func showNameMenu(from button: NSStatusBarButton) {
+        popover.performClose(nil)
+        let menu = NSMenu()
+        let showName = UserDefaults.standard.object(forKey: AgentUsageStatusLabel.showsNameKey) as? Bool ?? true
+        for (title, value) in [("显示 Agent 名称", true), ("仅显示图标", false)] {
+            let item = NSMenuItem(title: title, action: #selector(setShowAgentName(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = value
+            item.state = showName == value ? .on : .off
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height), in: button)
+    }
+
+    @objc private func setShowAgentName(_ sender: NSMenuItem) {
+        guard let show = sender.representedObject as? Bool else { return }
+        UserDefaults.standard.set(show, forKey: AgentUsageStatusLabel.showsNameKey)
+        updateLabel()
+    }
+
+    private func showPopover(from button: NSStatusBarButton?, provider: String?) {
         if popover.isShown {
             popover.performClose(nil)
             return
         }
-        guard let button = statusItem?.button else { return }
+        guard let button else { return }
         let id = UUID()
         presentationID = id
-        let content = AgentUsagePopover(readMemoryApps: { await XPCHelperClient.shared.appMemoryRanking() }) { [weak self] in
+        let content = AgentUsagePopover(initialProvider: provider, readMemoryApps: { await XPCHelperClient.shared.appMemoryRanking() }) { [weak self] in
             self?.popover.performClose(nil)
             SettingsWindowController.shared.showWindow()
         }
+        .buttonStyle(NotchControlStyle())
         .onGeometryChange(for: CGSize.self, of: \.size) { [weak self] size in
             self?.queueResize(size, presentation: id)
         }
@@ -273,6 +349,7 @@ private final class FullScreenOnboardingWindow: NSWindow {
 }
 
 class AppDelegate: NSObject, NSApplicationDelegate {
+
     let isSystemIslandCompanion = !ProcessInfo.processInfo.arguments.contains("--standalone-notch")
         && (ProcessInfo.processInfo.arguments.contains("--system-island-companion")
             || Defaults[.systemIslandCompanionEnabled])
@@ -674,6 +751,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
 
+        DesktopLyricsController.shared.start()
+        KeyboardShortcuts.onKeyUp(for: .openFoliaLyrics) {
+            Task { @MainActor in DesktopLyricsController.shared.toggle() }
+        }
+
         KeyboardShortcuts.onKeyUp(for: .agentVoiceReply) { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, !self.isScreenLocked else { return }
@@ -961,7 +1043,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if model.notchState == .open {
             closeNotchTask?.cancel()
             let animation: Animation = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-                ? .easeOut(duration: 0.15)
+                ? HarborMotion.snappy
                 : .interactiveSpring(response: 0.43, dampingFraction: 0.9, blendDuration: 0.12)
             withAnimation(animation) { model.close() }
         }

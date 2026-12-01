@@ -74,14 +74,16 @@ struct BatteryView: View {
                 .frame(width: batteryWidth, height: batteryWidth * 0.58)
             }
         }
+        .harborIconMotion("battery")
     }
 }
 
 struct ScaleButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.95 : 1.0)
-            .animation(.easeInOut(duration: 0.2), value: configuration.isPressed)
+        HarborPressEnvelope(pressed: configuration.isPressed) {
+            configuration.label
+                .harborButtonMotion(pressed: configuration.isPressed, pressedScale: 0.95)
+        }
     }
 }
 
@@ -95,11 +97,76 @@ struct BatteryMenuView: View {
     var timeToFullCharge: Int
     var isInLowPowerMode: Bool
     var onDismiss: () -> Void
+    var compact = false
 
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        if compact { compactBody } else { regularBody }
+    }
+
+    /// The notch's version: three short rows, values right-aligned, nothing
+    /// repeated. Sentences belong in the wide window, not in a 180 pt popover.
+    private var compactBody: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("电池").harborFont(11, weight: .semibold)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 6)
+                Text("\(Int(levelBattery))%")
+                    .harborFont(15, weight: .semibold)
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .animation(.snappy(duration: 0.20, extraBounce: 0), value: levelBattery)
+            }
+            VStack(alignment: .leading, spacing: HarborMetrics.Space.tight) {
+                detailRow("最大容量", value: "\(Int(maxCapacity))%")
+                if isCharging {
+                    detailRow("充电中", value: timeToFullCharge > 0 ? "\(timeToFullCharge) 分钟充满" : nil,
+                              symbol: "bolt.fill")
+                } else if isPluggedIn {
+                    detailRow("已接电源", value: levelBattery >= 80 ? "充电暂停" : nil,
+                              symbol: "powerplug.fill")
+                }
+                if isInLowPowerMode {
+                    detailRow("低电量模式", value: nil, symbol: "bolt.circle")
+                }
+            }
+            Divider().opacity(0.22)
+            Button(action: openBatteryPreferences) {
+                HarborLabel("电池设置", systemImage: "gearshape")
+                    .harborFont(11.5, weight: .medium)
+            }
+            .buttonStyle(NotchControlStyle())
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(11)
+        .frame(width: 186, alignment: .leading)
+        .foregroundStyle(.primary)
+        .harborPopoverChrome(fillsSurface: true)
+    }
+
+    private func detailRow(_ title: String, value: String?, symbol: String? = nil) -> some View {
+        HStack(spacing: 6) {
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            Text(title)
+                .harborFont(11.5, weight: .regular)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 6)
+            if let value {
+                Text(value)
+                    .harborFont(11.5, weight: .medium)
+                    .monospacedDigit()
+            }
+        }
+    }
+
+    private var regularBody: some View {
+        VStack(alignment: .leading, spacing: compact ? 6 : 16) {
 
             HStack {
                 Text("Battery Status")
@@ -116,47 +183,48 @@ struct BatteryMenuView: View {
                     .font(.subheadline)
                     .fontWeight(.regular)
                 if isInLowPowerMode {
-                    Label("Low Power Mode", systemImage: "bolt.circle")
+                    HarborLabel("Low Power Mode", systemImage: "bolt.circle")
                         .font(.subheadline)
                         .fontWeight(.regular)
                 }
                 if isCharging {
-                    Label("Charging", systemImage: "bolt.fill")
+                    HarborLabel("Charging", systemImage: "bolt.fill")
                         .font(.subheadline)
                         .fontWeight(.regular)
                 }
                 if isPluggedIn {
-                    Label("Plugged In", systemImage: "powerplug.fill")
+                    HarborLabel("Plugged In", systemImage: "powerplug.fill")
                         .font(.subheadline)
                         .fontWeight(.regular)
                 }
                 if timeToFullCharge > 0 {
-                    Label("Time to Full Charge: \(timeToFullCharge) min", systemImage: "clock")
+                    HarborLabel("Time to Full Charge: \(timeToFullCharge) min", systemImage: "clock")
                         .font(.subheadline)
                         .fontWeight(.regular)
                 }
                 if !isCharging && isPluggedIn && levelBattery >= 80 {
-                    Label("Charging on Hold: Desktop Mode", systemImage: "desktopcomputer")
+                    HarborLabel("Charging on Hold: Desktop Mode", systemImage: "desktopcomputer")
                         .font(.subheadline)
                         .fontWeight(.regular)
                 }
                     
             }
-            .padding(.vertical, 8)
+            .padding(.vertical, compact ? 0 : 8)
 
             Divider().background(Color.primary)
 
             Button(action: openBatteryPreferences) {
-                Label("Battery Settings", systemImage: "gearshape")
+                HarborLabel("Battery Settings", systemImage: "gearshape")
                     .fontWeight(.regular)
             }
             .frame(maxWidth: .infinity)
-            .buttonStyle(.plain)
-            .padding(.vertical, 8)
+            .buttonStyle(NotchControlStyle())
+            .padding(.vertical, compact ? 2 : 8)
         }
-        .padding()
-        .frame(width: 280)
+        .padding(compact ? 0 : 16)
+        .frame(width: compact ? 182 : 280)
         .foregroundColor(.primary)
+        .harborPopoverChrome(fillsSurface: !compact)
     }
 
     private func openBatteryPreferences() {

@@ -24,6 +24,8 @@ ARCHIVE_SOURCE = ROOT / "boringNotch/components/Clipboard/ClipboardHistoryArchiv
 
 SWIFT_TEST = r'''
 import AppKit
+import CoreImage
+import CoreText
 import Dispatch
 import Foundation
 import ImageIO
@@ -188,6 +190,67 @@ struct ClipboardTests {
                 } else {
                     check(false, "png: captured as image")
                 }
+            }
+        }
+
+        // Exercise Vision on an actual pasteboard image and persist its result.
+        do {
+            let pasteboard = makePasteboard()
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let store = ClipboardHistoryStore(pasteboard: pasteboard, persistenceDirectory: directory)
+            store.start()
+
+            let canvas = CGContext(data: nil, width: 960, height: 410, bitsPerComponent: 8, bytesPerRow: 0,
+                                   space: CGColorSpaceCreateDeviceRGB(),
+                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            canvas.setFillColor(CGColor(gray: 1, alpha: 1))
+            canvas.fill(CGRect(x: 0, y: 0, width: 960, height: 410))
+            let email = "reader@example.com"
+            let url = "https://example.com/notch"
+            let qrURL = "https://example.net/qr"
+            let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 46),
+                                                             .foregroundColor: NSColor.black]
+            for (index, content) in ["Harbor clipboard", email, url].enumerated() {
+                let line = CTLineCreateWithAttributedString(NSAttributedString(string: content, attributes: attributes))
+                canvas.textPosition = CGPoint(x: 38, y: 320 - CGFloat(index * 76))
+                CTLineDraw(line, canvas)
+            }
+            let generator = CIFilter(name: "CIQRCodeGenerator")!
+            generator.setValue(Data(qrURL.utf8), forKey: "inputMessage")
+            let qr = generator.outputImage!
+            canvas.interpolationQuality = .none
+            canvas.draw(CIContext().createCGImage(qr, from: qr.extent)!, in: CGRect(x: 688, y: 60, width: 200, height: 200))
+            let png = encode(canvas.makeImage()!, as: "public.png")
+            pasteboard.clearContents()
+            pasteboard.setData(png, forType: .png)
+            store.checkForChanges()
+
+            if await waitUntil("OCR: automatically finishes a newly copied image", timeout: 20, {
+                store.items.first.flatMap(image(of:))?.recognizedText != nil
+            }), let entry = store.items.first, let recognized = entry.selectableText {
+                check(recognized.contains(email), "OCR: recognized email")
+                check(recognized.contains(url), "OCR: recognized printed link")
+                check(recognized.contains(qrURL), "OCR: decoded QR link")
+                check(pasteboard.data(forType: .png) == png, "OCR: recognition left the system payload alone")
+                let range = (recognized as NSString).range(of: qrURL)
+                store.selectText(from: entry, range: range, toggles: false)
+                check(store.copySelectedText(id: entry.id), "OCR: selected link copied as text")
+                check(pasteboard.string(forType: .string) == qrURL, "OCR: exact QR URL on pasteboard")
+                check(store.copy(entry) && pasteboard.data(forType: .png) == png, "OCR: original image still copies")
+                _ = await store.flushPersistence()
+                store.stop()
+
+                let restored = ClipboardHistoryStore(pasteboard: makePasteboard(), persistenceDirectory: directory)
+                restored.start()
+                let loaded = await waitUntil("OCR: result survives restore") {
+                    restored.items.first?.selectableText == recognized
+                }
+                check(loaded, "OCR: result survives restore")
+                restored.stop()
+            } else {
+                check(false, "OCR: automatically finishes a newly copied image")
+                store.stop()
             }
         }
 

@@ -50,7 +50,7 @@ struct WelcomeView: View {
                             .padding(.horizontal, 22)
                             .padding(.vertical, 6)
                     }
-                    .buttonStyle(BorderedProminentButtonStyle())
+                    .buttonStyle(HarborSystemButtonStyle(.prominent))
                 }
                 .padding(.top)
             }

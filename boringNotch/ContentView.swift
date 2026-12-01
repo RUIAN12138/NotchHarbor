@@ -268,6 +268,8 @@ struct ContentView: View {
     @State private var recentHoverPage: (page: NotchPage, until: ContinuousClock.Instant, screen: String?)?
 
     @State private var gestureProgress: CGFloat = .zero
+    /// Sideways peel of the whole island while a horizontal swipe is in flight.
+    @State private var lateralDrag: CGFloat = .zero
 
     @State private var haptics: Bool = false
 
@@ -357,7 +359,7 @@ struct ContentView: View {
             showCompactAlert(request)
         } label: {
             Label("待审批", systemImage: "hand.raised.fill")
-                .font(.system(size: 11, weight: .semibold))
+                .harborFont(11, weight: .semibold)
                 .foregroundStyle(.orange)
                 .padding(.horizontal, 10)
                 .frame(height: 24)
@@ -534,6 +536,79 @@ struct ContentView: View {
         return vm.runningAgentWings.frame
     }
 
+    /// Extra activities iOS would detach into their own islands: at most two,
+    /// the first trailing and the second leading, so a second agent or the
+    /// playing track never has to share the notch head.
+    private var satelliteActivities: [IslandActivity] {
+        guard Defaults[.splitIslandEnabled], vm.notchState == .closed,
+              !vm.compactAlertPresented, !vm.systemIslandPresentationActive,
+              !vm.hideOnClosed, vm.runningAgentVisible,
+              alertDetail == nil, !spotlightGuide.isActive else { return [] }
+        var result = activities.satelliteActivities(head: visibleWingActivity ?? activities.primary)
+        let musicAlreadyShown = visibleWingActivity?.kind == "music"
+            || activities.primary?.kind == "music"
+            || result.contains(where: { $0.kind == "music" })
+        if result.count < 2, !musicAlreadyShown, musicManager.isPlaying, musicManager.hasPanelMedia {
+            result.append(IslandActivity(id: "music-wings", kind: "music", title: musicManager.songTitle,
+                                         detail: musicManager.artistName, symbol: "music.note",
+                                         priority: 0, expires: 0))
+        }
+        return Array(result.prefix(2))
+    }
+
+    /// Kept as its own builder: the inline version pushed the type checker past
+    /// its budget inside the shell's modifier chain.
+    @ViewBuilder
+    private func splitIsland(_ activity: IslandActivity, side: CGFloat) -> some View {
+        NotchSatelliteIsland(activity: activity,
+                             height: vm.runningAgentHeight,
+                             side: side,
+                             open: { openActivity(activity) })
+            .offset(x: splitIslandOffset(side))
+            .transition(splitIslandTransition(side))
+    }
+
+    /// A satellite is a droplet pinched off the island's edge: it is born as a
+    /// sliver pressed against the notch and stretches out to its own circle. A
+    /// fade plus a uniform scale reads as "popped in from nowhere" — which is
+    /// exactly the seam this replaces.
+    private func splitIslandTransition(_ side: CGFloat) -> AnyTransition {
+        let born = SplitIslandDroplet(side: side, progress: 0)
+        let grown = SplitIslandDroplet(side: side, progress: 1)
+        return .asymmetric(insertion: .modifier(active: born, identity: grown),
+                           removal: .modifier(active: born, identity: grown))
+    }
+
+    private var splitIslandSpan: CGFloat { vm.splitIslandSpan ?? 4 }
+
+    /// The satellite's shape, measured against the edge it grew from.
+    /// `progress == 0` is still part of the island — a vertical sliver pinned to
+    /// the notch side with no travel and a softened edge — and `progress == 1`
+    /// is the resting circle. Only scale, offset, opacity and blur animate, so
+    /// the black surface never changes colour or detaches from the edge mid-air.
+    private struct SplitIslandDroplet: ViewModifier {
+        let side: CGFloat
+        let progress: CGFloat
+
+        func body(content: Content) -> some View {
+            let p = min(1, max(0, progress))
+            let anchor: UnitPoint = side < 0 ? .trailing : .leading
+            content
+                .scaleEffect(x: 0.12 + 0.88 * p, y: 0.84 + 0.16 * p, anchor: anchor)
+                .offset(x: -side * 9 * (1 - p))
+                .opacity(0.45 + 0.55 * p)
+                .blur(radius: 2.4 * (1 - p))
+        }
+    }
+
+    /// Centre-to-centre distance from the physical notch to a split island.
+    private func splitIslandOffset(_ side: CGFloat) -> CGFloat {
+        vm.runningAgentOffset + lateralDrag
+            + side * (vm.runningAgentCenterWidth / 2 + splitIslandSpan
+                      + SystemIslandHoverGeometry.SplitIsland.gap
+                      + SystemIslandHoverGeometry.SplitIsland.diameter(for: vm.runningAgentHeight) / 2)
+    }
+
 
     private var expandedHeaderHeight: CGFloat {
         expandedHeaderSize.height
@@ -567,16 +642,31 @@ struct ContentView: View {
         vm.expandedPageSize.height
     }
 
-    private var expandedPageAnimation: Animation {
-        reduceMotion ? .easeOut(duration: 0.10) : .smooth(duration: 0.21)
+    private var expandedPageAnimation: Animation? {
+        reduceMotion ? nil : HarborMotion.snappy
     }
 
+    /// An alert taking over the panel is not a page step, so it must not
+    /// inherit whatever direction the last page switch left behind.
+    private var alertTransition: AnyTransition {
+        reduceMotion ? .opacity
+            : .opacity.combined(with: .offset(y: 4)).combined(with: .scale(scale: 0.985, anchor: .top))
+    }
+
+    /// Pages travel: the incoming page enters from the side the switch came
+    /// from, the outgoing one drifts the other way while it fades. Distance is
+    /// small on purpose — the island is 500 pt wide, so 18 pt already reads as
+    /// motion, and anything larger starts to look like a slide deck.
     private var pageTransition: AnyTransition {
+        let step = CGFloat(HarborPageFlow.step)
         return .asymmetric(
-            insertion: reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 4)),
+            insertion: reduceMotion ? .opacity
+                : .opacity
+                    .combined(with: .offset(x: step * 18, y: 4))
+                    .combined(with: .scale(scale: 0.985, anchor: .top)),
             removal: .modifier(
-                active: OutgoingNotchPage(isLeaving: true),
-                identity: OutgoingNotchPage(isLeaving: false)
+                active: OutgoingNotchPage(isLeaving: true, step: step),
+                identity: OutgoingNotchPage(isLeaving: false, step: step)
             )
         )
     }
@@ -621,7 +711,7 @@ struct ContentView: View {
                         ZStack(alignment: .top) {
                             if vm.compactAlertPresented, let alertDetail {
                                 NotchLayout(presentedAlert: alertDetail)
-                                    .transition(pageTransition)
+                                    .transition(alertTransition)
                                     .zIndex(1)
                             } else {
                                 NotchLayout(presentedAlert: nil)
@@ -636,6 +726,7 @@ struct ContentView: View {
                 }
                     .environment(\.colorScheme, vm.notchState == .open ? glassContentScheme : .dark)
                     .environment(\.notchTextContrast, glassTextContrast)
+                    .environment(\.musicPageSignal, musicLightSignal)
                     .foregroundStyle(.primary)
                     .frame(alignment: .top)
                     .padding(.horizontal, vm.notchState == .open ? expandedContentHorizontalInset : cornerRadiusInsets.closed.bottom)
@@ -688,7 +779,8 @@ struct ContentView: View {
                 
                 mainLayout
                     .offset(
-                        x: vm.notchState == .open ? 0 : (agentRestingFrame == nil ? 0 : vm.runningAgentOffset),
+                        x: (vm.notchState == .open ? 0 : (agentRestingFrame == nil ? 0 : vm.runningAgentOffset))
+                            + lateralDrag,
                         y: vm.compactAlertPresented && gestureProgress < 0 ? max(-18, gestureProgress * 0.65) : 0
                     )
                     .modifier(NotchShellVisibility(
@@ -730,7 +822,16 @@ struct ContentView: View {
                             .panGesture(direction: .down, isEnabled: { canStartOpenGesture }) { translation, phase in
                                 handleDownGesture(translation: translation, phase: phase)
                             }
+                            .panGesture(direction: .right, threshold: 10, startsWithMomentum: false,
+                                        isEnabled: { canStartOpenGesture }) { translation, phase in
+                                handleLateralOpenGesture(translation: translation, phase: phase, side: 1)
+                            }
+                            .panGesture(direction: .left, threshold: 10, startsWithMomentum: false,
+                                        isEnabled: { canStartOpenGesture }) { translation, phase in
+                                handleLateralOpenGesture(translation: translation, phase: phase, side: -1)
+                            }
                     }
+                    .simultaneousGesture(lateralCloseDrag)
                     .panGesture(
                         direction: .up,
                         threshold: 4,
@@ -776,6 +877,20 @@ struct ContentView: View {
                     }
                     .sensoryFeedback(.alignment, trigger: haptics)
                     .contextMenu {
+                        Menu("工作区") {
+                            ForEach(NotchPage.allCases) { page in
+                                if page != .shelf {
+                                    Button {
+                                        togglePageVisibility(page)
+                                    } label: {
+                                        Label(page.title,
+                                              systemImage: Defaults[.hiddenNotchPages].contains(page.rawValue)
+                                              ? "circle" : "checkmark.circle.fill")
+                                    }
+                                }
+                            }
+                        }
+                        Divider()
                         systemAppShortcut("录屏工具", icon: "record.circle", bundleID: "com.apple.screenshot.launcher")
                         systemAppShortcut("iPhone 镜像", icon: "iphone", bundleID: "com.apple.ScreenContinuity")
                         Divider()
@@ -827,7 +942,7 @@ struct ContentView: View {
                 }
             }
             .padding(.top, max(0, vm.collapsedTriggerTopInset - SystemIslandHoverGeometry.gap - 2))
-            .animation(reduceMotion ? nil : .spring(response: 0.37, dampingFraction: 0.86),
+            .animation(reduceMotion ? nil : HarborMotion.reversible,
                        value: vm.externalFileDragActive && vm.notchState == .closed && !vm.systemIslandPresentationActive)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -837,10 +952,26 @@ struct ContentView: View {
                 NotchWingActivityView(activity: activity, signal: musicLightSignal, headphone: activities.headphoneAlert,
                                       centerWidth: vm.runningAgentCenterWidth, height: vm.runningAgentHeight,
                                       reveal: presentsSideWings ? 1 : 0, open: { openActivity(activity) })
-                    .offset(x: vm.runningAgentOffset)
-                    .animation(vm.runningAgentVisible ? shellAnimation : nil, value: presentsSideWings)
+                    .offset(x: vm.runningAgentOffset + lateralDrag)
+                    // The wing has to animate on its way *out* too: keying this
+                    // only on `runningAgentVisible` meant a wing that appeared
+                    // as the flag flipped landed with no motion at all.
+                    .animation((vm.runningAgentVisible || presentsSideWings) ? shellAnimation : nil,
+                               value: presentsSideWings)
                     .allowsHitTesting(presentsSideWings)
                     .accessibilityHidden(!presentsSideWings)
+            }
+        }
+        .overlay(alignment: .top) {
+            if !satelliteActivities.isEmpty {
+                ForEach(Array(satelliteActivities.enumerated()), id: \.element.id) { index, activity in
+                    splitIsland(activity, side: index == 0 ? 1 : -1)
+                }
+                // Per-agent identity, so folding a second state into the same
+                // satellite updates its badge instead of replacing the island
+                // with a cross-fade.
+                .animation(reduceMotion ? nil : HarborMotion.bouncy,
+                           value: satelliteActivities.map(\.groupKey))
             }
         }
         .overlay(alignment: .top) {
@@ -1049,15 +1180,16 @@ struct ContentView: View {
 
     var body: some View {
         notchAlertSurface
+        .buttonStyle(NotchControlStyle())
         .task(id: activeCompletionPopupID) {
             replyPullHint = 0
             guard activeCompletionPopupID != nil, Defaults[.enableGestures], !reduceMotion else { return }
             try? await Task.sleep(for: .milliseconds(450))
             guard !Task.isCancelled, replyPullOffset == 0, NSEvent.pressedMouseButtons == 0 else { return }
-            withAnimation(.easeOut(duration: 0.16)) { replyPullHint = 5 }
+            harborAnimate(HarborMotion.snappy) { replyPullHint = 5 }
             try? await Task.sleep(for: .milliseconds(165))
             guard !Task.isCancelled else { return }
-            withAnimation(.spring(response: 0.30, dampingFraction: 0.61)) { replyPullHint = 0 }
+            harborAnimate(HarborMotion.bouncy) { replyPullHint = 0 }
         }
         .onChange(of: vm.externalFileDragActive) { _, dragging in
             if !dragging {
@@ -1071,6 +1203,9 @@ struct ContentView: View {
             } else {
                 presentProactiveAlert()
             }
+        }
+        .onChange(of: satelliteActivities.count, initial: true) { _, count in
+            if vm.splitIslandCount != count { vm.splitIslandCount = count }
         }
         .onChange(of: vm.runningAgentVisible) { _, visible in
             if visible { presentProactiveAlert() }
@@ -1139,6 +1274,10 @@ struct ContentView: View {
             coordinator.setHUDHovered(inside && vm.notchState == .open)
             handleHover(inside)
         }
+        .onChange(of: vm.isPanelPinned) { _, pinned in
+            if pinned { hoverTask?.cancel() }
+            else if vm.notchState == .open { scheduleAutoClose() }
+        }
         .scaleEffect(
             x: gestureScale,
             y: gestureScale,
@@ -1174,10 +1313,10 @@ struct ContentView: View {
                 attentionGlow = false
                 return
             }
-            withAnimation(.easeOut(duration: 0.25)) { attentionGlow = true }
+            harborAnimate(HarborMotion.snappy) { attentionGlow = true }
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.6)) { attentionGlow = false }
+            harborAnimate(HarborMotion.smooth) { attentionGlow = false }
         }
         .environmentObject(vm)
         .onChange(of: vm.anyDropZoneTargeting) { _, isTargeted in
@@ -1213,7 +1352,7 @@ struct ContentView: View {
             if presentedAlert.kind == "clipboard-copy" {
                 HStack(spacing: 7) {
                     CompactAlertIcon(alert: presentedAlert, size: 22).id(presentedAlert.id)
-                    Text(presentedAlert.title).notchReadableText().font(.system(size: 13, weight: .semibold))
+                    Text(presentedAlert.title).notchReadableText().harborFont(13, weight: .semibold)
                 }
                 .frame(height: 38)
                 .frame(maxWidth: .infinity)
@@ -1325,6 +1464,12 @@ struct ContentView: View {
                             .transition(pageTransition)
                     }
                     .frame(width: vm.expandedPageSize.width, height: pageViewportHeight, alignment: .top)
+                    // Pages change by replacing the view identity, so the cross
+                    // fade only runs if the change itself carries an animation.
+                    // Without this a tab switch is a hard cut while every other
+                    // control in the island is springing.
+                    .animation(expandedPageAnimation, value: expandedPageRoute)
+                    .animation(expandedPageAnimation, value: vm.compactAlertPresented)
                     .overlay(alignment: .topTrailing) {
                         if !guideVisible, let approval = inlinePendingApproval {
                             inlineApprovalButton(approval)
@@ -1337,7 +1482,6 @@ struct ContentView: View {
                                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -5)))
                         }
                     }
-                    .animation(expandedPageAnimation, value: expandedPageRoute)
                     // Matched artwork and outgoing pages stay below the hardware
                     // header throughout an interrupted page transition.
                     .clipped()
@@ -1361,6 +1505,29 @@ struct ContentView: View {
             .fixedSize(horizontal: false, vertical: true)
             .contentShape(Rectangle())
         }
+    }
+
+    /// Hides or restores a page on the rail. The last page can never be
+    /// removed, and removing the page you are on moves you to a neighbour
+    /// instead of leaving the rail pointing at nothing.
+    private func togglePageVisibility(_ page: NotchPage) {
+        var hidden = Defaults[.hiddenNotchPages]
+        if hidden.contains(page.rawValue) {
+            hidden.removeAll { $0 == page.rawValue }
+        } else {
+            let visible = NotchPage.available(shelfEnabled: Defaults[.boringShelf])
+            guard visible.count > 1 else { return }
+            hidden.append(page.rawValue)
+        }
+        Defaults[.hiddenNotchPages] = hidden
+        let stillVisible = NotchPage.available(shelfEnabled: Defaults[.boringShelf])
+        guard let current = stillVisible.first(where: {
+            $0 == NotchPage.selection(coordinator: coordinator, activities: activities)
+        }) else {
+            stillVisible.first?.activate(coordinator: coordinator, activities: activities)
+            return
+        }
+        current.activate(coordinator: coordinator, activities: activities)
     }
 
     @ViewBuilder
@@ -1540,6 +1707,7 @@ struct ContentView: View {
 
     private var canAutomaticallyClose: Bool {
         !coordinator.isOnboardingActive
+            && !vm.isPanelPinned
             && Date() >= menuGraceUntil && !vm.anyDropZoneTargeting && !pageInteractionActive
             && !(vm.openedForShelfDrag && vm.externalFileDragActive)
             && !ShelfSelectionModel.shared.isDragging && !ShelfStateViewModel.shared.isLoading
@@ -1644,6 +1812,7 @@ struct ContentView: View {
     private func canPresentAlert(_ alert: IslandActivity) -> Bool {
         if vm.notchState == .closed { return true }
         if alert.kind == "preview" { return !vm.isAgentReplyEditing }
+        if vm.isPanelPinned { return false }
         // Do not hijack or overlay the playback page with popups while it is open.
         if expandedPageRoute == .music { return false }
         if alert.hasPendingAgentApproval {
@@ -1720,7 +1889,7 @@ struct ContentView: View {
                 guard ContinuousClock.now >= until else { return }
                 wingHandoffUntil = nil
             } else if !reduceMotion, wingsResumeAfterCompletion == nil, agentRestingFrame != nil {
-                withAnimation(.easeOut(duration: 0.14)) {
+                harborAnimate(HarborMotion.snappy) {
                     wingHandoffUntil = .now.advanced(by: .milliseconds(140))
                 }
                 return
@@ -1750,11 +1919,11 @@ struct ContentView: View {
     private func showInlineCompletion(_ alert: IslandActivity) {
         pointerOverInlineCompletion = false
         inlineCountdown = CompactAlertCountdown(duration: .seconds(3), now: .now, paused: false)
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { inlineAgentCompletion = alert }
+        withAnimation(reduceMotion ? nil : HarborMotion.snappy) { inlineAgentCompletion = alert }
     }
 
     private func clearInlineCompletion() {
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) { inlineAgentCompletion = nil }
+        withAnimation(reduceMotion ? nil : HarborMotion.snappy) { inlineAgentCompletion = nil }
         inlineCountdown = nil
         pointerOverInlineCompletion = false
     }
@@ -1766,14 +1935,14 @@ struct ContentView: View {
             openAlertDestination(alert)
         } label: {
             HStack(spacing: 8) {
-                Image(systemName: alert.symbol)
-                    .font(.system(size: 13, weight: .semibold))
+                HarborIcon(systemName: alert.symbol)
+                    .harborFont(13, weight: .semibold)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(alert.title).notchReadableText().font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                    Text(alert.title).notchReadableText().harborFont(11, weight: .semibold).lineLimit(1)
                     AgentPopupSummary(markdown: activities.agentCompletionSummary(for: alert))
                 }
                 Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold))
+                HarborIcon(systemName: "chevron.right").harborFont(8, weight: .semibold)
             }
             .padding(.horizontal, 10)
             .frame(width: min(252, vm.expandedPageSize.width - 20), height: 38)
@@ -1791,7 +1960,7 @@ struct ContentView: View {
             .environment(\.colorScheme, .dark)
             .contentShape(shape)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(NotchControlStyle())
         .onHover { pointerOverInlineCompletion = $0 }
         .accessibilityIdentifier("agent-inline-completion")
     }
@@ -2030,22 +2199,22 @@ struct ContentView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text(source)
                         .notchReadableText()
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .harborFont(12.5, weight: .semibold)
                         .lineLimit(1)
                     if inlineReview, !subject.isEmpty, subject != source, subject != "Codex 桌面会话" {
                         Text("·")
-                            .font(.system(size: 11, weight: .medium))
+                            .harborFont(11, weight: .medium)
                             .foregroundStyle(.tertiary)
                         Text(subject)
                             .notchReadableText()
-                            .font(.system(size: 11.5, weight: .medium))
+                            .harborFont(11.5, weight: .medium)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                 }
                 Spacer(minLength: 6)
                 Label(badgeLabel, systemImage: badgeSymbol)
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .harborFont(10.5, weight: .semibold)
                     .foregroundStyle(accent)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
@@ -2059,12 +2228,12 @@ struct ContentView: View {
                     .id(codexRequest.id)
             } else {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(subject).notchReadableText().font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    Text(subject).notchReadableText().harborFont(12, weight: .semibold).lineLimit(1)
                     if codexRequest?.route == "desktop" {
                         Text("等待原会话提供审批操作").notchReadableText()
-                            .font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
+                            .harborFont(10.5, weight: .medium).foregroundStyle(.secondary).lineLimit(1)
                     } else if let action = requestAction, action != subject {
-                        Text(action).notchReadableText().font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
+                        Text(action).notchReadableText().harborFont(10.5, weight: .medium).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: 27, alignment: .leading)
@@ -2101,8 +2270,8 @@ struct ContentView: View {
         HStack(spacing: 10) {
             AgentQuotaResetMark(alert: alert)
             VStack(alignment: .leading, spacing: 2) {
-                Text(alert.title).notchReadableText().font(.system(size: 13, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
-                Text(alert.detail).notchReadableText().font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                Text(alert.title).notchReadableText().harborFont(13, weight: .semibold).lineLimit(1).minimumScaleFactor(0.8)
+                Text(alert.detail).notchReadableText().harborFont(11).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
         }
@@ -2117,7 +2286,7 @@ struct ContentView: View {
             HStack(spacing: 6) {
                 CompactAlertIcon(alert: alert, size: 28, duration: 3.1)
                 Text(alert.title.replacingOccurrences(of: "预警信号", with: "预警")).notchReadableText()
-                    .font(.system(size: 12, weight: .semibold))
+                    .harborFont(12, weight: .semibold)
                     .lineLimit(2)
                     .minimumScaleFactor(0.82)
             }
@@ -2125,7 +2294,7 @@ struct ContentView: View {
             .frame(height: 42)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(NotchControlStyle())
         .padding(.top, vm.compactAlertTopInset)
         .accessibilityIdentifier("weather-warning-compact")
     }
@@ -2136,15 +2305,15 @@ struct ContentView: View {
                 CompactAlertIcon(alert: alert)
                     .id(alert.id)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(alert.title).notchReadableText().font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    Text(alert.title).notchReadableText().harborFont(13, weight: .semibold).lineLimit(1)
                     if alert.isCompletedAgentSession {
                         AgentPopupSummary(markdown: activities.agentCompletionSummary(for: alert))
                     } else {
-                        Text(alert.detail).notchReadableText().font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
+                        Text(alert.detail).notchReadableText().harborFont(11).foregroundStyle(.secondary).lineLimit(2)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.right")
+                HarborIcon(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
                     .frame(width: 14)
             }
@@ -2152,7 +2321,7 @@ struct ContentView: View {
             .frame(height: 57)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(NotchControlStyle())
         .padding(.top, includesTopInset ? vm.compactAlertTopInset : 0)
         .accessibilityHint(alert.kind == "preview" ? "关闭测试提醒" : alert.kind == "agent" ? "打开对应会话" : "查看详情")
     }
@@ -2216,10 +2385,12 @@ struct ContentView: View {
     // MARK: - Hover Management
 
     private var pointerWithinHoverArea: Bool {
-        if vm.notchState == .closed && vm.usesSystemIslandTrigger {
-            return vm.acceptsIslandHover(at: NSEvent.mouseLocation)
+        let point = NSEvent.mouseLocation
+        if vm.notchState == .closed {
+            if vm.acceptsIslandHover(at: point) { return true }
+            if vm.usesSystemIslandTrigger { return false }
         }
-        return vm.isMouseHovering(width: autoCloseHitWidth) || vm.isOverNativeIsland(NSEvent.mouseLocation)
+        return vm.isMouseHovering(position: point, width: autoCloseHitWidth) || vm.isOverNativeIsland(point)
     }
 
     private func handleHover(_ hovering: Bool) {
@@ -2290,6 +2461,20 @@ struct ContentView: View {
         return NSEvent.mouseLocation.y >= screen.maxY - expandedHeaderHeight
     }
 
+    /// Everything that follows the pointer must land on the current frame, not
+    /// two springs later. A per-tick animated update makes the shell trail the
+    /// finger, and worse, makes a reversed drag feel like it is arguing with
+    /// the gesture. So the drag itself writes straight into state; only the
+    /// release, the cancel and the "keep going" handoff get a curve - and they
+    /// start from wherever the drag actually left the shell, which is the whole
+    /// point of an interruptible animation.
+    private func trackFinger(_ update: () -> Void) {
+        var transaction = Transaction()
+        transaction.animation = nil
+        transaction.disablesAnimations = true
+        withTransaction(transaction, update)
+    }
+
     private func handleDownGesture(translation: CGFloat, phase: NSEvent.Phase) {
         if phase == .cancelled {
             withAnimation(animationSpring) { gestureProgress = .zero }
@@ -2302,7 +2487,7 @@ struct ContentView: View {
             return
         }
 
-        withAnimation(animationSpring) {
+        trackFinger {
             gestureProgress = (translation / Defaults[.gestureSensitivity]) * 20
         }
 
@@ -2315,6 +2500,60 @@ struct ContentView: View {
             }
             doOpen()
         }
+    }
+
+    /// A sideways swipe on the closed island peels it under the finger and then
+    /// opens it — the Mac counterpart of sliding an iOS Live Activity apart.
+    private func handleLateralOpenGesture(translation: CGFloat, phase: NSEvent.Phase, side: CGFloat) {
+        guard phase != .cancelled else {
+            withAnimation(animationSpring) { lateralDrag = 0 }
+            return
+        }
+        guard vm.notchState == .closed else {
+            if lateralDrag != 0 { withAnimation(animationSpring) { lateralDrag = 0 } }
+            return
+        }
+        guard phase != .ended else {
+            withAnimation(animationSpring) { lateralDrag = 0 }
+            return
+        }
+        guard translation > 0 else { return }
+        trackFinger { lateralDrag = side * min(16, translation * 0.45) }
+        let required = max(30, Defaults[.gestureSensitivity] * 0.6)
+        guard translation > required else { return }
+        if Defaults[.enableHaptics] {
+            haptics.toggle()
+        }
+        lateralDrag = 0
+        doOpen()
+    }
+
+    /// Trackpad pages keep their own horizontal channel, so closing listens to a
+    /// real mouse drag on the header band only.
+    private var lateralCloseDrag: some Gesture {
+        DragGesture(minimumDistance: 12)
+            .onChanged { value in
+                guard Defaults[.enableGestures], canStartCloseGesture else { return }
+                let horizontal = value.translation.width
+                guard abs(horizontal) > abs(value.translation.height) * 1.4 else { return }
+                let side: CGFloat = horizontal < 0 ? -1 : 1
+                trackFinger { lateralDrag = side * min(18, abs(horizontal) * 0.45) }
+            }
+            .onEnded { value in
+                defer { withAnimation(animationSpring) { lateralDrag = 0 } }
+                guard Defaults[.enableGestures], canStartCloseGesture,
+                      !SharingStateManager.shared.preventNotchClose else { return }
+                let horizontal = value.translation.width
+                guard abs(horizontal) > abs(value.translation.height) * 1.4,
+                      abs(horizontal) > 46 else { return }
+                if Defaults[.enableHaptics] {
+                    haptics.toggle()
+                }
+                withAnimation(shellAnimationForClose) {
+                    isHovering = false
+                    vm.close()
+                }
+            }
     }
 
     private func handleUpGesture(translation: CGFloat, phase: NSEvent.Phase) {
@@ -2334,7 +2573,7 @@ struct ContentView: View {
             ? min(34, max(18, Defaults[.gestureSensitivity] * 0.18))
             : Defaults[.gestureSensitivity]
 
-        withAnimation(animationSpring) {
+        trackFinger {
             gestureProgress = (translation / max(1, requiredDistance)) * -20
         }
 
@@ -2399,8 +2638,8 @@ private struct ShelfDropGlassCue: View {
 
             TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { context in
                 let travel = reduceMotion ? 0.0 : sin(context.date.timeIntervalSinceReferenceDate * 4.5) * 1.35
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 13, weight: .semibold))
+                HarborIcon(systemName: "arrow.up")
+                    .harborFont(13, weight: .semibold)
                     .foregroundStyle(.white.opacity(0.93))
                     .shadow(color: .black.opacity(0.44), radius: 1.5, y: 1)
                     .offset(y: -travel)
@@ -2480,7 +2719,10 @@ extension Notification.Name {
 
 enum NotchPanelMotion {
     static func spring(reduceMotion: Bool) -> Animation {
-        reduceMotion ? .easeOut(duration: 0.15) : .interactiveSpring(response: 0.43, dampingFraction: 0.9, blendDuration: 0.12)
+        // Liquid Glass motion is a light, slightly elastic settle rather than a
+        // linear slide: iOS uses an interactive spring around response 0.4 with
+        // just enough under-damping to show the material's weight.
+        reduceMotion ? HarborMotion.snappy : .interactiveSpring(response: 0.42, dampingFraction: 0.86, blendDuration: 0.12)
     }
 
     /// A persistent spring carries the current velocity through a reversal.
@@ -2524,10 +2766,12 @@ struct NotchPageContent: View {
 
 private struct OutgoingNotchPage: ViewModifier {
     let isLeaving: Bool
+    var step: CGFloat = 0
 
     func body(content: Content) -> some View {
         content
             .opacity(isLeaving ? 0 : 1)
+            .offset(x: isLeaving ? -step * 10 : 0)
             .allowsHitTesting(!isLeaving)
             .accessibilityHidden(isLeaving)
     }
@@ -2554,8 +2798,8 @@ private struct AgentQuotaResetMark: View {
             ActivityAvatar(activity: alert, size: 17)
                 .frame(width: 29, height: 29)
                 .scaleEffect(settled || reduceMotion ? 1 : 0.84)
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 11, weight: .semibold))
+            HarborIcon(systemName: "checkmark.circle.fill")
+                .harborFont(11, weight: .semibold)
                 .foregroundStyle(.mint)
                 .background(.black, in: Circle())
                 .opacity(settled || reduceMotion ? 1 : 0)
@@ -2566,7 +2810,7 @@ private struct AgentQuotaResetMark: View {
             guard !reduceMotion else { return }
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled else { return }
-            withAnimation(.spring(response: 0.58, dampingFraction: 0.8)) { settled = true }
+            harborAnimate(HarborMotion.settle) { settled = true }
         }
     }
 }
@@ -2650,6 +2894,6 @@ private struct CompactAlertIcon: View {
     }
 
     private func symbol(_ name: String, tint: Color, size: CGFloat = 19) -> some View {
-        Image(systemName: name).font(.system(size: size, weight: .medium)).foregroundStyle(tint)
+        HarborIcon(systemName: name).harborFont(size, weight: .medium).foregroundStyle(tint)
     }
 }

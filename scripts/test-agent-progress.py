@@ -41,3 +41,23 @@ with tempfile.TemporaryDirectory() as directory:
     assert current['progress']['phase'] == 'processing'
     assert 'PRIVATE' not in cache.read_text()
 print('PASS: real tool-name extraction, no arguments/messages, invalid names, symlinks and stable session lookup')
+
+with tempfile.TemporaryDirectory() as directory:
+    from agent_progress import latest_codex_lifecycle, activity_details
+    log = Path(directory) / 'root.jsonl'
+    def event(kind, stamp, turn, root):
+        return json.dumps(dict(type='event_msg', timestamp=datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
+                               payload=dict(type=kind, turn_id=turn, root_turn_id=root)))
+    now = time.time()
+    log.write_text(event('task_started', now-2, 'root', 'root')+'\n'+
+                   event('task_complete', now-1, 'child', 'root')+'\n')
+    events = []
+    activity_details(log, events)
+    assert events[-1][0] == 'task_started'
+    with log.open('rb') as stream:
+        assert latest_codex_lifecycle(stream, log.stat().st_size)[0] == 'task_started'
+    with log.open('a') as stream:
+        stream.write(event('task_complete', now, 'root', 'root')+'\n')
+    with log.open('rb') as stream:
+        assert latest_codex_lifecycle(stream, log.stat().st_size)[0] == 'task_complete'
+print('PASS: child turn completion cannot mark the root task complete')

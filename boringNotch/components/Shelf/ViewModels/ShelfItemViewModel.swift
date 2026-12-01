@@ -313,75 +313,9 @@ final class ShelfItemViewModel: ObservableObject {
 
         if !selectedOpenableURLs.isEmpty {
             addMenuItem(title: "Open")
-        }
-
-        if !selectedOpenableURLs.isEmpty {
-            let openWith = NSMenuItem(title: "Open With", action: nil, keyEquivalent: "")
-            let submenu = NSMenu()
-
-            // Choose a representative URL to compute apps (prefer current item if not a folder)
-            let baseURLForApps: URL? = {
-                if let u = item.fileURL, !isDirectory(u) { return u }
-                if case .link(let u) = item.kind { return u }
-                return selectedOpenableURLs.first
-            }()
-
-            let openWithApps: [URL] = {
-                guard let u = baseURLForApps else { return [] }
-                if u.isFileURL {
-                    var results = NSWorkspace.shared.urlsForApplications(toOpen: u)
-                    if results.isEmpty, let uti = try? u.resourceValues(forKeys: [.contentTypeKey]).contentType {
-                        results = NSWorkspace.shared.urlsForApplications(toOpen: uti)
-                    }
-                    return Array(Set(results))
-                } else {
-                    return Array(Set(NSWorkspace.shared.urlsForApplications(toOpen: u)))
-                }
-            }()
-            let defaultApp = defaultAppURL()
-
-            if openWithApps.isEmpty {
-                let noApps = NSMenuItem(title: "No Compatible Apps Found", action: nil, keyEquivalent: "")
-                noApps.isEnabled = false
-                submenu.addItem(noApps)
-            } else {
-                if let defaultApp = defaultApp {
-                    let appName = appDisplayName(for: defaultApp)
-                    let def = NSMenuItem(title: appName, action: nil, keyEquivalent: "")
-                    def.representedObject = defaultApp
-                    def.image = nsAppIcon(for: defaultApp, size: 16)
-
-                    let title = NSMutableAttributedString(string: appName, attributes: [
-                        .font: NSFont.menuFont(ofSize: 0),
-                        .foregroundColor: NSColor.labelColor
-                    ])
-                    let defaultPart = NSAttributedString(string: " (default)", attributes: [
-                        .font: NSFont.menuFont(ofSize: 0),
-                        .foregroundColor: NSColor.secondaryLabelColor
-                    ])
-                    title.append(defaultPart)
-                    def.attributedTitle = title
-                    submenu.addItem(def)
-
-                    if openWithApps.count > 1 || !openWithApps.contains(defaultApp) {
-                        submenu.addItem(NSMenuItem.separator())
-                    }
-                }
-                for appURL in openWithApps where appURL != defaultApp {
-                    let mi = NSMenuItem(title: appDisplayName(for: appURL), action: nil, keyEquivalent: "")
-                    mi.representedObject = appURL
-                    mi.image = nsAppIcon(for: appURL, size: 16)
-                    submenu.addItem(mi)
-                }
-            }
-
-            submenu.addItem(NSMenuItem.separator())
-            let other = NSMenuItem(title: "Other…", action: nil, keyEquivalent: "")
-            other.representedObject = "__OTHER__"
-            submenu.addItem(other)
-
-            openWith.submenu = submenu
-            menu.addItem(openWith)
+            let chooseApp = NSMenuItem(title: String(localized: "选择打开应用…"), action: nil, keyEquivalent: "")
+            chooseApp.representedObject = selectedOpenableURLs
+            menu.addItem(chooseApp)
         }
 
         if !selectedFileURLs.isEmpty { addMenuItem(title: "Show in Finder") }
@@ -404,33 +338,15 @@ final class ShelfItemViewModel: ObservableObject {
             addMenuItem(title: "AirDrop…")
         }
         
-        // Add image processing options for image files grouped under "Image Actions"
         let imageURLs = selectedFileURLs.filter { ImageProcessingService.shared.isImageFile($0) }
         if !imageURLs.isEmpty {
-            menu.addItem(NSMenuItem.separator())
-
-            let imageActions = NSMenuItem(title: "Image Actions", action: nil, keyEquivalent: "")
-            let imageSubmenu = NSMenu()
-
-            // Remove Background - only for single images
+            menu.addItem(.separator())
             if imageURLs.count == 1 {
-                let removeBg = NSMenuItem(title: "Remove Background", action: nil, keyEquivalent: "")
-                imageSubmenu.addItem(removeBg)
+                addMenuItem(title: "Remove Background")
+                addMenuItem(title: "Convert Image…")
             }
-
-            // Convert Image - only for single images
-            if imageURLs.count == 1 {
-                let convertItem = NSMenuItem(title: "Convert Image…", action: nil, keyEquivalent: "")
-                imageSubmenu.addItem(convertItem)
-            }
-
-            // Create PDF - for one or more images
-            let createPDF = NSMenuItem(title: "Create PDF", action: nil, keyEquivalent: "")
-            imageSubmenu.addItem(createPDF)
-
-            imageActions.submenu = imageSubmenu
-            menu.addItem(imageActions)
-            menu.addItem(NSMenuItem.separator())
+            addMenuItem(title: "Create PDF")
+            menu.addItem(.separator())
         }
 
         // Add compression option for files/folders (single or multiple)
@@ -463,14 +379,6 @@ final class ShelfItemViewModel: ObservableObject {
             menuItem.target = actionTarget
             menuItem.action = #selector(MenuActionTarget.handle(_:))
 
-            if let submenu = menuItem.submenu {
-                for subItem in submenu.items {
-                    if !subItem.isSeparatorItem {
-                        subItem.target = actionTarget
-                        subItem.action = #selector(MenuActionTarget.handle(_:))
-                    }
-                }
-            }
         }
         
         menu.retainActionTarget(actionTarget)
@@ -501,42 +409,8 @@ final class ShelfItemViewModel: ObservableObject {
         @MainActor @objc func handle(_ sender: NSMenuItem) {
             let title = sender.title
 
-            if let marker = sender.representedObject as? String, marker == "__OTHER__" {
-                openWithPanel()
-                return
-            }
-
-            if let appURL = sender.representedObject as? URL {
-                let selected = ShelfSelectionModel.shared.selectedItems(in: ShelfStateViewModel.shared.items)
-                
-                Task {
-                        var allSelectedURLs: [URL] = []
-
-                        for itm in selected {
-                            if let fileURL = itm.fileURL {
-                                allSelectedURLs.append(fileURL)
-                            } else if case .link(let url) = itm.kind {
-                                allSelectedURLs.append(url)
-                            }
-                        }
-
-                        guard !allSelectedURLs.isEmpty else { return }
-
-                        let config = NSWorkspace.OpenConfiguration()
-
-                        let fileURLs = allSelectedURLs.filter { $0.isFileURL }
-                        do {
-                            if !fileURLs.isEmpty {
-                                _ = try await fileURLs.accessSecurityScopedResources { _ in
-                                    try await NSWorkspace.shared.open(allSelectedURLs, withApplicationAt: appURL, configuration: config)
-                                }
-                            } else {
-                                try await NSWorkspace.shared.open(allSelectedURLs, withApplicationAt: appURL, configuration: config)
-                            }
-                        } catch {
-                            print("❌ Failed to open with application: \(error.localizedDescription)")
-                        }
-                }
+            if let urls = sender.representedObject as? [URL], !urls.isEmpty {
+                openWithPanel(targets: urls)
                 return
             }
 
@@ -670,26 +544,13 @@ final class ShelfItemViewModel: ObservableObject {
         }
 
         @MainActor
-        private func openWithPanel() {
-            // Support both file items and link items
-            let targetURL: URL?
-            let needsSecurityScope: Bool
-            
-            if let fileURL = item.fileURL {
-                targetURL = fileURL
-                needsSecurityScope = true
-            } else if case .link(let url) = item.kind {
-                targetURL = url
-                needsSecurityScope = false
-            } else {
-                targetURL = nil
-                needsSecurityScope = false
-            }
-            guard let fileURL = targetURL else { return }
-
+        private func openWithPanel(targets: [URL]) {
+            guard let fileURL = targets.first else { return }
             let panel = NSOpenPanel()
-            panel.title = "Choose Application"
-            panel.message = "Choose an application to open the document \"\(item.displayName)\"."
+            panel.title = String(localized: "选择打开应用")
+            panel.message = targets.count == 1
+                ? String(localized: "为所选项目选择打开应用。")
+                : String(localized: "为 \(targets.count) 个项目选择同一个应用。")
             panel.prompt = "Open"
             panel.allowsMultipleSelection = false
             panel.canChooseFiles = true
@@ -766,7 +627,7 @@ final class ShelfItemViewModel: ObservableObject {
             row.alignment = .centerY
             row.distribution = .fill
             
-            let column = NSStackView(views: [row, alwaysCheckbox])
+            let column = NSStackView(views: targets.count == 1 ? [row, alwaysCheckbox] : [row])
             column.orientation = .vertical
             column.spacing = 12
             column.alignment = .centerX
@@ -818,12 +679,13 @@ final class ShelfItemViewModel: ObservableObject {
                                 }
                             }
 
-                            if needsSecurityScope {
-                                _ = try await fileURL.accessSecurityScopedResource { accessibleURL in
-                                    try await NSWorkspace.shared.open([accessibleURL], withApplicationAt: appURL, configuration: config)
-                                }
+                            let files = targets.filter(\.isFileURL)
+                            if files.isEmpty {
+                                try await NSWorkspace.shared.open(targets, withApplicationAt: appURL, configuration: config)
                             } else {
-                                try await NSWorkspace.shared.open([fileURL], withApplicationAt: appURL, configuration: config)
+                                _ = try await files.accessSecurityScopedResources { _ in
+                                    try await NSWorkspace.shared.open(targets, withApplicationAt: appURL, configuration: config)
+                                }
                             }
                         } catch {
                             print("❌ Failed to open with application: \(error.localizedDescription)")
@@ -1119,32 +981,6 @@ final class ShelfItemViewModel: ObservableObject {
     // MARK: - Private helpers
     private func appDisplayName(for appURL: URL) -> String {
         (try? appURL.resourceValues(forKeys: [.localizedNameKey]).localizedName) ?? appURL.lastPathComponent
-    }
-
-    private func nsAppIcon(for appURL: URL, size: CGFloat) -> NSImage? {
-        let baseIcon = NSWorkspace.shared.icon(forFile: appURL.path)
-        baseIcon.isTemplate = false
-
-        let targetSize = NSSize(width: size, height: size)
-        let rendered = NSImage(size: targetSize, flipped: false) { rect in
-            NSGraphicsContext.current?.imageInterpolation = .high
-            baseIcon.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: [
-                .interpolation: NSImageInterpolation.high.rawValue
-            ])
-            return true
-        }
-
-        rendered.size = targetSize
-        return rendered
-    }
-
-    private func defaultAppURL() -> URL? {
-        if let fileURL = item.fileURL {
-            return NSWorkspace.shared.urlForApplication(toOpen: fileURL)
-        } else if case .link(let url) = item.kind {
-            return NSWorkspace.shared.urlForApplication(toOpen: url)
-        }
-        return nil
     }
 }
 

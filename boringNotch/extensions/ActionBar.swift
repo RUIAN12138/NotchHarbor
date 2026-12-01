@@ -16,7 +16,7 @@ extension View {
                     Divider()
                     HStack(spacing: 0) {
                         content()
-                            .buttonStyle(PlainButtonStyle())
+                            .buttonStyle(NotchControlStyle())
                     }
                     .frame(height: 16)
                     .padding(.vertical, 4)

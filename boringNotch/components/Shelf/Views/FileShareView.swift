@@ -44,8 +44,9 @@ struct FileShareView: View {
                 return true
             }
             .onTapGesture { Task { await handleClick() } }
+            .harborControlIconHover(illuminates: true)
             .onHover { isHovering = $0 }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isHovering)
+            .animation(reduceMotion ? nil : HarborMotion.snappy, value: isHovering)
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { Task { await handleClick() } }
             .help("选取文件并分享")
@@ -60,28 +61,28 @@ struct FileShareView: View {
                     } else {
                         ZStack {
                             Circle().fill(.white.opacity(vm.dropZoneTargeting ? 0.11 : 0.09))
-                            Image(systemName: "square.and.arrow.up")
                             Group {
                                 if let data = selectedProvider.imageData, let artwork = NSImage(data: data) {
                                     Image(nsImage: artwork).resizable().scaledToFit()
+                                        .harborIconMotion("square.and.arrow.up")
                                 } else {
-                                    Image(systemName: "square.and.arrow.up")
+                                    HarborIcon(systemName: "square.and.arrow.up")
                                 }
                             }
                             .frame(width: 34, height: 34)
                             .foregroundStyle(vm.dropZoneTargeting ? Color.accentColor : .gray)
                             .scaleEffect(vm.dropZoneTargeting ? 1.06 : 1)
-                            .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.7),
+                            .animation(reduceMotion ? nil : HarborMotion.bouncy,
                                        value: vm.dropZoneTargeting)
                         }
                         .frame(width: 48, height: 48)
                         .accessibilityHidden(true)
                     }
                     if selectedProvider.isAirDrop {
-                        Text("隔空投送").font(.system(size: 12, weight: .semibold))
+                        Text("隔空投送").harborFont(12, weight: .semibold)
                     } else {
                         Text(LocalizedStringKey(selectedProvider.id == "System Share Menu" ? "分享文件" : selectedProvider.id))
-                            .font(.system(size: 12, weight: .semibold))
+                            .harborFont(12, weight: .semibold)
                     }
                 }
                 .lineLimit(1)

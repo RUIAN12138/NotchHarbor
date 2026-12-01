@@ -55,6 +55,8 @@ struct SettingsView: View {
     @Default(.settingsLanguage) private var settingsLanguage
     @ObservedObject var previewSession = SettingsPreviewSession()
     @State private var page: HarborSettingsPage = .general
+    /// +1 / -1：设置页也按方向推进，选项在列表里往下走，新页就从上往下进。
+    @State private var pageStep: Int = 1
     @State private var hoveredPage: HarborSettingsPage?
     @Namespace private var sidebarSelection
     @Environment(\.colorScheme) private var colorScheme
@@ -86,31 +88,46 @@ struct SettingsView: View {
                 ZStack {
                     pageContent
                         .id(page)
-                        .transition(.opacity)
+                        .transition(pagePushTransition)
                 }
                 .scrollContentBackground(.hidden)
                 .formStyle(.grouped)
+                .environment(\.defaultMinListRowHeight, 38)
+                // 第一行原本紧贴标题下沿，滚动到顶时上半截会被圆角裁掉。
+                .contentMargins(.top, 8, for: .scrollContent)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: page)
+                .animation(reduceMotion ? nil : HarborMotion.snappy, value: page)
             }
             .padding(.top, 26)
             .background(panelPaper)
         }
         .frame(minWidth: 770, minHeight: 510)
         .background(panelPaper)
+        .buttonStyle(HarborSystemButtonStyle(.automatic))
         .environment(\.locale, Locale(identifier: settingsLanguage))
         .tint(monochromeInk)
         .onChange(of: settingsLanguage, initial: true) { _, language in onLanguageChanged(language) }
     }
 
+    /// iOS 换页是"推进"：新页从侧边滑进来，旧页原地淡出一点。macOS 的
+    /// 设置窗口上一向是硬切，这也是设置页最不像手机的地方之一。
+    private var pagePushTransition: AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        let step = CGFloat(pageStep)
+        return .asymmetric(
+            insertion: .opacity.combined(with: .offset(x: step * 14)),
+            removal: .opacity
+        )
+    }
+
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
-                Image(systemName: "rectangle.topthird.inset.filled")
-                    .font(.system(size: 17, weight: .semibold))
+                HarborIcon(systemName: "rectangle.topthird.inset.filled")
+                    .harborFont(17, weight: .semibold)
                     .accessibilityHidden(true)
                 Text("Notch Harbor")
-                    .font(.system(size: 15, weight: .bold))
+                    .harborFont(15, weight: .bold)
                     .lineLimit(1)
             }
             .padding(.horizontal, 21)
@@ -134,7 +151,7 @@ struct SettingsView: View {
     private func pageGroup(_ title: LocalizedStringKey, _ items: [HarborSettingsPage]) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
-                .font(.system(size: 10, weight: .semibold))
+                .harborFont(10, weight: .semibold)
                 .foregroundStyle(.secondary)
                 .padding(.leading, 11)
                 .padding(.bottom, 2)
@@ -142,13 +159,17 @@ struct SettingsView: View {
             ForEach(items, id: \.self) { item in
                 Button {
                     guard item != page else { return }
-                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.22)) { page = item }
+                    let order = HarborSettingsPage.allCases
+                    if let from = order.firstIndex(of: page), let to = order.firstIndex(of: item) {
+                        pageStep = to > from ? 1 : -1
+                    }
+                    withAnimation(reduceMotion ? nil : HarborMotion.snappy) { page = item }
                 } label: {
                     HStack(spacing: 10) {
-                        Image(systemName: item.symbol)
-                            .font(.system(size: 15, weight: .semibold))
+                        HarborIcon(systemName: item.symbol, hovered: hoveredPage == item)
+                            .harborFont(15, weight: .semibold)
                             .frame(width: 22)
-                        Text(item.title).font(.system(size: 14, weight: item == page ? .semibold : .medium))
+                        Text(item.title).harborFont(14, weight: item == page ? .semibold : .medium)
                         Spacer(minLength: 4)
                     }
                     .foregroundStyle(item == page ? reverseInk : monochromeInk)
@@ -170,7 +191,7 @@ struct SettingsView: View {
                 .accessibilityAddTraits(item == page ? .isSelected : [])
                 .accessibilityIdentifier("harbor-settings-\(item.rawValue)")
                 .onHover { inside in
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
+                    withAnimation(reduceMotion ? nil : HarborMotion.quick) {
                         if inside { hoveredPage = item }
                         else if hoveredPage == item { hoveredPage = nil }
                     }
@@ -182,7 +203,7 @@ struct SettingsView: View {
     private var heading: some View {
         HStack(spacing: 13) {
             Text(page.title)
-                .font(.system(size: 36, weight: .bold))
+                .harborFont(36, weight: .bold)
                 .accessibilityAddTraits(.isHeader)
             Spacer()
             if page == .general {
@@ -197,7 +218,7 @@ struct SettingsView: View {
 
     private var languagePreference: some View {
         HStack(spacing: 12) {
-            Label("Settings language", systemImage: "globe")
+            HarborLabel("Settings language", systemImage: "globe")
                 .font(.subheadline.weight(.medium))
             Spacer(minLength: 8)
             Picker("Settings language", selection: $settingsLanguage) {
@@ -232,14 +253,11 @@ struct SettingsView: View {
 }
 
 private struct HarborSettingsPressStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
-            .opacity(configuration.isPressed ? 0.82 : 1)
-            .animation(reduceMotion ? nil : .spring(response: 0.23, dampingFraction: 0.83),
-                       value: configuration.isPressed)
+        HarborPressEnvelope(pressed: configuration.isPressed) {
+            configuration.label
+                .harborButtonMotion(pressed: configuration.isPressed, pressedScale: 0.97)
+        }
     }
 }
 
@@ -298,6 +316,7 @@ private struct HarborLoginItemControls: View {
 
 struct GeneralSettings: View {
     @AppStorage(HarborMenuMetric.key) private var menuMetric: HarborMenuMetric = .quota
+    @AppStorage(HarborWaveMetric.key) private var waveMetric: HarborWaveMetric = .cpu
     @Default(.menubarIcon) private var showsMenuIcon
     @State private var screens: [(uuid: String, name: String)] = NSScreen.screens.compactMap { screen in
         guard let uuid = screen.displayUUID else { return nil }
@@ -335,6 +354,20 @@ struct GeneralSettings: View {
                 }
                 .pickerStyle(.segmented)
                 .disabled(!showsMenuIcon)
+                if menuMetric == .wave {
+                    Picker("菜单栏波形", selection: $waveMetric) {
+                        ForEach(HarborWaveMetric.allCases) { metric in
+                            Text(metric.title).tag(metric)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(!showsMenuIcon)
+                    HarborWavePreviewRow(selection: waveMetric)
+                        .disabled(!showsMenuIcon)
+                    Text("菜单栏显示最近两分钟的走势与当前读数，只在选中波形时采样。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 HarborLoginItemControls()
                 Defaults.Toggle(key: .showOnAllDisplays) {
                     Text("Show on all displays")
@@ -365,7 +398,7 @@ struct GeneralSettings: View {
                     }
                     .disabled(showOnAllDisplays)
             } header: {
-                Text("System features")
+                HarborSectionHeader("System features")
             }
 
             Section {
@@ -416,7 +449,7 @@ struct GeneralSettings: View {
                     }
                 }
             } header: {
-                Text("Notch sizing")
+                HarborSectionHeader("Notch sizing")
             }
 
             NotchBehaviour()
@@ -426,7 +459,7 @@ struct GeneralSettings: View {
                     Text("记录剪贴板历史")
                 }
             } header: {
-                Text("剪贴板")
+                HarborSectionHeader("剪贴板")
             } footer: {
                 Text("最近 50 条，保存在本机，重启恢复。关闭或暂停后不记录新的复制内容，已有历史仍可使用；清空历史才会删除本机记录。")
                     .font(.caption)
@@ -470,14 +503,14 @@ struct GeneralSettings: View {
             }
         } header: {
             HStack {
-                Text("Gesture control")
+                HarborSectionHeader("Gesture control")
                 customBadge(text: "Beta")
             }
         } footer: {
             Text(
                 "展开后，在导航栏或面板空白处用双指左右滑动切页。启用收起手势后可双指上滑收起；关闭悬停展开时可双指下滑打开。"
             )
-            .multilineTextAlignment(.trailing)
+            .multilineTextAlignment(.leading)
             .foregroundStyle(.secondary)
             .font(.caption)
         }
@@ -532,7 +565,7 @@ struct GeneralSettings: View {
                 }
             }
         } header: {
-            Text("Notch behavior")
+            HarborSectionHeader("Notch behavior")
         }
     }
 }
@@ -547,7 +580,7 @@ struct Charge: View {
                     Text("Show battery indicator")
                 }
             } header: {
-                Text("General")
+                HarborSectionHeader("General")
             }
             Section {
                 Defaults.Toggle(key: .showBatteryPercentage) {
@@ -557,7 +590,7 @@ struct Charge: View {
                     Text("Show power status icons")
                 }
             } header: {
-                Text("Battery Information")
+                HarborSectionHeader("Battery Information")
             }
             .disabled(!showBatteryIndicator)
         }
@@ -657,7 +690,7 @@ struct HUD: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } header: {
-                Text("AirPods")
+                HarborSectionHeader("AirPods")
             }
         }
         .accentColor(.effectiveAccent)
@@ -666,6 +699,8 @@ struct HUD: View {
 }
 
 struct Media: View {
+    @Default(.lyricLineCount) private var lyricLineCount
+    @AppStorage("musicPageExtraHeight") private var musicPageExtraHeight = 0.0
     @AppStorage(MusicSpectrumSignal.enabledKey) private var audioSpectrumEnabled = true
     @Default(.waitInterval) var waitInterval
     @Default(.mediaController) var mediaController
@@ -692,7 +727,7 @@ struct Media: View {
                     )
                 }
             } header: {
-                Text("Media Source")
+                HarborSectionHeader("Media Source")
             } footer: {
                 if musicManager.isNowPlayingDeprecated {
                     HStack {
@@ -740,7 +775,7 @@ struct Media: View {
                     Text("Never hide").tag(HideNotchOption.never)
                 }
             } header: {
-                Text("Media playback")
+                HarborSectionHeader("Media playback")
             }
             
             if #available(macOS 14.4, *) {
@@ -757,8 +792,16 @@ struct Media: View {
                 Defaults.Toggle(key: .enableLyrics) {
                     Text("Show lyrics in music panel")
                 }
+                Picker("灵动岛歌词行数", selection: $lyricLineCount) {
+                    Text("当前一句").tag(1)
+                    Text("当前与下一句").tag(2)
+                }
+                Slider(value: $musicPageExtraHeight, in: 0...80, step: 4) {
+                    Text("音乐页面高度 · +\(Int(musicPageExtraHeight))")
+                }
+                .onChange(of: musicPageExtraHeight) { NotificationCenter.default.post(name: .notchHeightChanged, object: nil) }
             } header: {
-                Text("Media controls")
+                HarborSectionHeader("Media controls")
             }  footer: {
                 Text("Customize which controls appear in the music player. Volume expands when active.")
                     .font(.caption)
@@ -788,7 +831,7 @@ struct CalendarSettings: View {
         Form {
             Section("日程提醒") {
                 Toggle(isOn: $calendarAlerts) {
-                    Label("在灵动岛弹出提醒", systemImage: "bell.badge")
+                    HarborLabel("在灵动岛弹出提醒", systemImage: "bell.badge")
                 }
                 Group {
                     leadToggle("提前一天", lead: .oneDay)
@@ -805,7 +848,7 @@ struct CalendarSettings: View {
                             date: Date().addingTimeInterval(600)
                         )
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(HarborSystemButtonStyle(.bordered))
                 } label: {
                     Text("提醒事项到期时提示")
                         .foregroundStyle(.secondary)
@@ -824,9 +867,9 @@ struct CalendarSettings: View {
                     Text("查看日程需要允许读取系统日历。").foregroundStyle(.secondary)
                     HStack {
                         Button("连接系统日历") { Task { await calendarManager.checkCalendarAuthorization() } }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(HarborSystemButtonStyle(.prominent))
                         Button("Open Calendar Settings") { openPrivacySettings("Privacy_Calendars") }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(HarborSystemButtonStyle(.bordered))
                     }
                 }
             }
@@ -837,9 +880,9 @@ struct CalendarSettings: View {
                     Text("可选：允许读取所选提醒事项列表。").foregroundStyle(.secondary)
                     HStack {
                         Button("连接提醒事项") { Task { await calendarManager.checkReminderAuthorization() } }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(HarborSystemButtonStyle(.prominent))
                         Button("Open Reminder Settings") { openPrivacySettings("Privacy_Reminders") }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(HarborSystemButtonStyle(.bordered))
                     }
                 }
             }
@@ -866,8 +909,8 @@ struct CalendarSettings: View {
             Label {
                 Text(verbatim: source.title)
             } icon: {
-                Image(systemName: "circle.fill")
-                    .font(.system(size: 8))
+                HarborIcon(systemName: "circle.fill")
+                    .harborFont(8)
                     .foregroundStyle(Color(nsColor: source.color))
             }
         }
@@ -910,8 +953,9 @@ struct About: View {
                             showBuildNumber.toggle()
                         }
                     }
+                    .harborControlIconHover(illuminates: true)
                 } header: {
-                    Text("Version info")
+                    HarborSectionHeader("Version info")
                 }
 
                 if let updaterController {
@@ -993,7 +1037,7 @@ struct Shelf: View {
 
             } header: {
                 HStack {
-                    Text("General")
+                    HarborSectionHeader("General")
                 }
             }
             
@@ -1007,7 +1051,7 @@ struct Shelf: View {
                                         .resizable()
                                         .aspectRatio(contentMode: .fit)
                                 } else {
-                                    Image(systemName: "square.and.arrow.up")
+                                    HarborIcon(systemName: "square.and.arrow.up")
                                 }
                             }
                             .frame(width: 16, height: 16)
@@ -1027,7 +1071,7 @@ struct Shelf: View {
                                     .resizable()
                                     .aspectRatio(contentMode: .fit)
                             } else {
-                                Image(systemName: "square.and.arrow.up")
+                                HarborIcon(systemName: "square.and.arrow.up")
                             }
                         }
                         .frame(width: 16, height: 16)
@@ -1047,7 +1091,7 @@ struct Shelf: View {
                 
             } header: {
                 HStack {
-                    Text("Quick Share")
+                    HarborSectionHeader("Quick Share")
                 }
             } footer: {
                 Text("Choose which service to use when sharing files from the shelf. Click the shelf button to select files, or drag files onto it to share immediately.")
@@ -1260,17 +1304,17 @@ private struct HarborNotchPreview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Label("Live notch preview", systemImage: "cursorarrow.rays")
-                    .font(.system(size: 13, weight: .semibold))
+                HarborLabel("Live notch preview", systemImage: "cursorarrow.rays")
+                    .harborFont(13, weight: .semibold)
                 Spacer()
                 Button {
                     collapseDemoTask?.cancel()
                     holdsHeightDuringCollapseDemo = false
                     setExpanded(!expanded)
                 } label: {
-                    Label(expanded ? "Collapsed" : "Expanded",
+                    HarborLabel(expanded ? "Collapsed" : "Expanded",
                           systemImage: expanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 12, weight: .medium))
+                        .harborFont(12, weight: .medium)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
                         .background(.primary.opacity(0.075), in: Capsule())
@@ -1419,7 +1463,7 @@ private struct HarborNotchPreview: View {
                 .opacity(isCompletelyHiddenCollapsed ? 0 : 1)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(NotchControlStyle())
             .accessibilityLabel(expanded ? "Collapsed" : "Expanded")
             .accessibilityIdentifier("harbor-preview-notch")
         }
@@ -1433,7 +1477,7 @@ private struct HarborNotchPreview: View {
         })
         .onHover { inside in
             if !inside { blocksHoverUntilExit = false }
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { hovering = inside }
+            withAnimation(reduceMotion ? nil : HarborMotion.snappy) { hovering = inside }
         }
     }
 
@@ -1489,18 +1533,14 @@ private struct HarborNotchPreview: View {
 struct Appearance: View {
     @Default(.collapsedShellStyle) private var collapsedStyle
     @Default(.restingExtension) private var restingExtension
-    @Default(.lyricLineCount) private var lyricLineCount
     @Default(.largerPanel) private var largerPanel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Default(.appAppearance) private var appearance
-    @Default(.mirrorShape) var mirrorShape
-    @Default(.showMirror) private var showMirror
     @Default(.sliderColor) var sliderColor
     @Default(.siriGlassEnabled) var siriGlassEnabled
     @Default(.siriGlassIntensity) var siriGlassIntensity
     @Default(.siriGlassTransparency) private var transparency
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Namespace private var themeSelection
     @Default(.desktopRefractionEnabled) private var desktopRefractionEnabled
     @State private var requestingRefractionAccess = false
     @State private var refractionNeedsPermission = false
@@ -1511,10 +1551,13 @@ struct Appearance: View {
     }
 
     private var themeOptions: some View {
-        HStack(spacing: 3) {
-            ForEach(HarborAppearance.allCases, id: \.self) { mode in
+        HarborSelectionTrack(items: HarborAppearance.allCases, selection: appearance, height: 34, spacing: 3) {
+            Capsule()
+                .fill(Color(nsColor: .controlBackgroundColor))
+                .shadow(color: .black.opacity(0.15), radius: 3, y: 1)
+        } item: { mode in
                 Button {
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.85)) {
+                    withAnimation(reduceMotion ? nil : HarborMotion.reversible) {
                         SettingsWindowController.shared.switchAppearance(to: mode, animated: !reduceMotion)
                     }
                 } label: {
@@ -1523,24 +1566,15 @@ struct Appearance: View {
                     case .light: "sun.max"
                     case .dark: "moon"
                     }
-                    Label(appearanceTitle(mode), systemImage: symbol)
-                        .font(.system(size: 13, weight: .semibold))
+                    HarborLabel(appearanceTitle(mode), systemImage: symbol)
+                        .harborFont(13, weight: .semibold)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, minHeight: 34)
-                        .background {
-                            if appearance == mode {
-                                Capsule()
-                                    .fill(Color(nsColor: .controlBackgroundColor))
-                                    .shadow(color: .black.opacity(0.15), radius: 3, y: 1)
-                                    .matchedGeometryEffect(id: "theme", in: themeSelection)
-                            }
-                        }
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(HarborSettingsPressStyle())
                 .accessibilityAddTraits(appearance == mode ? .isSelected : [])
                 .accessibilityIdentifier("harbor-appearance-\(mode.rawValue)")
-            }
         }
         .padding(3)
         .background(.primary.opacity(0.065), in: Capsule())
@@ -1569,10 +1603,12 @@ struct Appearance: View {
                         Text("两侧延伸 · \(Int(restingExtension)) pt")
                     }
                 }
-                Picker("同步歌词", selection: $lyricLineCount) {
-                    Text("当前一句").tag(1)
-                    Text("当前与下一句").tag(2)
+                Defaults.Toggle(key: .splitIslandEnabled) {
+                    Text("分岛 · 同时显示两个活动")
                 }
+                Text("第二个 Agent 或正在播放的音乐会单独分出一枚小岛，左右各能分一枚；在岛上左右滑动可展开，在大面板顶部左右拖动可收起。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 Toggle("加大展开面板", isOn: $largerPanel)
                     .onChange(of: largerPanel) {
                         NotificationCenter.default.post(name: .notchHeightChanged, object: nil)
@@ -1586,7 +1622,7 @@ struct Appearance: View {
                 }
 
             } header: {
-                Text("Notch navigation")
+                HarborSectionHeader("Notch navigation")
             }
 
             Section {
@@ -1598,7 +1634,7 @@ struct Appearance: View {
                 }
                 Slider(value: $transparency, in: 0...1, step: 0.01) {
                     HStack {
-                        Label("Glass transparency", systemImage: "circle.lefthalf.filled")
+                        HarborLabel("Glass transparency", systemImage: "circle.lefthalf.filled")
                         Spacer()
                         Text(transparency, format: .percent.precision(.fractionLength(0)))
                             .monospacedDigit()
@@ -1647,10 +1683,10 @@ struct Appearance: View {
                     }
                 }
             } header: {
-                Text("刘海玻璃")
+                HarborSectionHeader("刘海玻璃")
             } footer: {
                 Text("默认使用系统液态玻璃。真实桌面折射开启后，只在展开时取样刘海周围的画面，并在内存中处理。")
-                    .multilineTextAlignment(.trailing)
+                    .multilineTextAlignment(.leading)
                     .foregroundStyle(.secondary)
                     .font(.caption)
             }
@@ -1667,25 +1703,9 @@ struct Appearance: View {
                     }
                 }
             } header: {
-                Text("Media")
+                HarborSectionHeader("Media")
             }
 
-            Section {
-                Defaults.Toggle(key: .showMirror) {
-                    Text("Enable mirror")
-                }
-                    .disabled(!checkVideoInput() && !showMirror)
-                if showMirror && checkVideoInput() {
-                    Picker("Mirror shape", selection: $mirrorShape) {
-                        Text("Circle").tag(MirrorShapeEnum.circle)
-                        Text("Square").tag(MirrorShapeEnum.rectangle)
-                    }
-                }
-            } header: {
-                HStack {
-                    Text("Additional features")
-                }
-            }
         }
         .tint(.primary)
         .navigationTitle("Appearance")
@@ -1834,10 +1854,10 @@ struct Advanced: View {
                 }
                 .padding(.vertical, 4)
             } header: {
-                Text("Accent color")
+                HarborSectionHeader("Accent color")
             } footer: {
                 Text("Choose between your system accent color or customize it with your own selection.")
-                    .multilineTextAlignment(.trailing)
+                    .multilineTextAlignment(.leading)
                     .foregroundStyle(.secondary)
                     .font(.caption)
             }
@@ -1853,7 +1873,7 @@ struct Advanced: View {
                     Text("Corner radius scaling")
                 }
             } header: {
-                Text("Window Appearance")
+                HarborSectionHeader("Window Appearance")
             }
             
             Section {
@@ -1864,7 +1884,7 @@ struct Advanced: View {
                     Text("Hide from screen recording")
                 }
             } header: {
-                Text("Window Behavior")
+                HarborSectionHeader("Window Behavior")
             }
         }
         .accentColor(.effectiveAccent)
@@ -1955,7 +1975,7 @@ struct AccentCircleButton: View {
                 }
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(NotchControlStyle())
         .help(isSystemDefault ? "Use your macOS system accent color" : "")
     }
 }
@@ -1966,6 +1986,7 @@ struct Shortcuts: View {
             Section {
                 KeyboardShortcuts.Recorder("Toggle Notch Open:", name: .toggleNotchOpen)
                 KeyboardShortcuts.Recorder("Agent 语音回复", name: .agentVoiceReply)
+                KeyboardShortcuts.Recorder("显示或隐藏桌面歌词", name: .openFoliaLyrics)
             }
         }
         .accentColor(.effectiveAccent)
@@ -2007,8 +2028,8 @@ func customBadge(text: LocalizedStringKey) -> some View {
 func warningBadge(_ text: LocalizedStringKey, _ description: LocalizedStringKey) -> some View {
     Section {
         HStack(spacing: 12) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 22))
+            HarborIcon(systemName: "exclamationmark.triangle.fill")
+                .harborFont(22)
                 .foregroundStyle(.yellow)
             VStack(alignment: .leading) {
                 Text(text)
@@ -2047,6 +2068,9 @@ private struct AgentSuggestionSettings: View {
     @State private var newKey = ""
     @State private var hasKey = false
     @State private var status: String?
+    @ObservedObject private var deepSeekBalance = DeepSeekBalanceStore.shared
+    @State private var deepSeekKey = ""
+    @State private var deepSeekSaveStatus: String?
     @State private var desktopApprovalAccess: Bool?
     @State private var accessibilitySettingsRevision = 0
     @State private var customRepliesLoaded = false
@@ -2059,13 +2083,13 @@ private struct AgentSuggestionSettings: View {
                 LabeledContent("原生审批卡片") {
                     HStack(spacing: 8) {
                         if desktopApprovalAccess == true {
-                            Label("已开启", systemImage: "checkmark.circle")
+                            HarborLabel("已开启", systemImage: "checkmark.circle")
                                 .foregroundStyle(.secondary)
                         } else if desktopApprovalAccess == false {
                             Text("待授权").foregroundStyle(.secondary)
                         }
                         Button("打开系统授权设置", action: openAccessibilitySettings)
-                            .buttonStyle(.bordered)
+                            .buttonStyle(HarborSystemButtonStyle(.bordered))
                             .accessibilityIdentifier("settings-codex-accessibility")
                     }
                 }
@@ -2084,7 +2108,7 @@ private struct AgentSuggestionSettings: View {
             Section("任务完成提醒") {
                 HStack(spacing: 12) {
                     Slider(value: $completionHaloDuration, in: AgentCompletionHaloSettings.durationRange, step: 1) {
-                        Label("完成流光时长", systemImage: "sparkle")
+                        HarborLabel("完成流光时长", systemImage: "sparkle")
                     }
                     Group {
                         if completionHaloDuration == 0 { Text("关闭流光") }
@@ -2104,7 +2128,7 @@ private struct AgentSuggestionSettings: View {
                         if completionHaloDuration == 0 { completionHaloDuration = 6 }
                         NotificationCenter.default.post(name: .previewAgentCompletionHalo, object: nil)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(HarborSystemButtonStyle(.bordered))
                     .controlSize(.small)
                 }
             }
@@ -2144,6 +2168,28 @@ private struct AgentSuggestionSettings: View {
                     customReplyEditor
                 }
             }
+            Section("DeepSeek 余额") {
+                SecureField("DeepSeek API 密钥", text: $deepSeekKey,
+                            prompt: Text(deepSeekBalance.hasKey ? "已保存，输入新密钥可替换" : "输入 API 密钥"))
+                HStack {
+                    Button("保存并查询") {
+                        if deepSeekBalance.saveKey(deepSeekKey) {
+                            deepSeekKey = ""
+                            deepSeekSaveStatus = nil
+                        } else { deepSeekSaveStatus = "无法保存密钥，请检查钥匙串" }
+                    }.disabled(deepSeekKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if deepSeekBalance.hasKey {
+                        Button("删除密钥", role: .destructive) {
+                            if !deepSeekBalance.removeKey() { deepSeekSaveStatus = "无法删除钥匙串密钥" }
+                        }
+                        Button("立即刷新") { deepSeekBalance.restart() }
+                    }
+                }
+                Text(deepSeekSaveStatus ?? deepSeekBalance.status)
+                    .font(.caption).foregroundStyle(.secondary)
+                Text("密钥保存在本机钥匙串，应用每五分钟查询 DeepSeek 官方账户余额。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Agent 语音回复") {
                 Picker("语音转文字", selection: $voiceEngine) {
                     Text("本机听写").tag(AgentVoiceEngine.onDevice)
@@ -2158,15 +2204,15 @@ private struct AgentSuggestionSettings: View {
                 Toggle("用转头选择、点头确认", isOn: $headReplies)
                 if headReplies {
                     HStack(spacing: 11) {
-                        Image(systemName: "airpodspro")
-                            .font(.system(size: 19, weight: .medium))
+                        HarborIcon(systemName: "airpodspro")
+                            .harborFont(19, weight: .medium)
                             .frame(width: 35, height: 35)
                             .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 3) {
                             Text("头动测试").font(.subheadline.weight(.semibold))
                             if headRepliesTested {
-                                Label("已通过", systemImage: "checkmark.circle.fill")
+                                HarborLabel("已通过", systemImage: "checkmark.circle.fill")
                                     .font(.caption).foregroundStyle(.secondary)
                             } else {
                                 Text("查看实时角度并完成三项动作")
@@ -2177,7 +2223,7 @@ private struct AgentSuggestionSettings: View {
                         Button(LocalizedStringKey(headRepliesTested ? "重新测试" : "开始测试")) {
                             UnifiedActivities.shared.previewAgentReplyMotion()
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(HarborSystemButtonStyle(.bordered))
                     }
                 }
             }
@@ -2251,9 +2297,9 @@ private struct AgentSuggestionSettings: View {
                         if customReplies.isEmpty { customReplies = [CustomReplyDraft()] }
                         customReplySaveState = nil
                     } label: {
-                        Image(systemName: "minus.circle")
+                        HarborIcon(systemName: "minus.circle")
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(HarborSystemButtonStyle(.borderless))
                     .accessibilityLabel("移除此回复")
                     .accessibilityIdentifier("settings-remove-custom-reply")
                 }
@@ -2267,14 +2313,14 @@ private struct AgentSuggestionSettings: View {
         }
         HStack(spacing: 8) {
             Button(action: addCustomReply) {
-                Label("添加快捷回复", systemImage: "plus")
+                HarborLabel("添加快捷回复", systemImage: "plus")
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(HarborSystemButtonStyle(.bordered))
             .disabled(customReplies.count >= AgentQuickReplySource.maximumChoices)
             .accessibilityIdentifier("settings-add-custom-reply")
             Spacer()
             Button("保存快捷回复", action: saveCustomReplies)
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(HarborSystemButtonStyle(.prominent))
                 .disabled(normalizedCustomReplies == AgentQuickReplySource.customReplies(from: customReplyData))
                 .accessibilityIdentifier("settings-save-custom-replies")
         }
@@ -2326,5 +2372,73 @@ private struct AgentSuggestionSettings: View {
         savedModel = value
         newKey = ""
         status = "已保存"
+    }
+}
+
+// MARK: - iOS settings chrome
+
+/// iOS 的分区标题：13 pt 半粗、次要灰、不强转大小写。macOS 的 Form 会把标题
+/// 做成又小又淡的全大写，十几行排下来像一组分隔符；iOS 的标题是一个安静的
+/// 说明，读起来是"这一段是什么"，而不是"下面还有内容"。
+struct HarborSectionHeader: View {
+    private let title: LocalizedStringKey
+
+    init(_ title: LocalizedStringKey) {
+        self.title = title
+    }
+
+    var body: some View {
+        Text(title)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .textCase(nil)
+            .padding(.bottom, 2)
+    }
+}
+
+/// iOS 的开关：44 × 26 胶囊配 22 pt 圆钮。系统在 macOS 上给的是 38 × 22 的
+/// 扁片，塞进一长列设置项里明显小一号，拨动时也没有 iOS 那种"钮先到位、
+/// 轨道再收尾"的回弹。
+struct HarborIOSToggleStyle: ToggleStyle {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var trackOn: Color { colorScheme == .dark ? .white : .black }
+    private var knobOn: Color { colorScheme == .dark ? .black : .white }
+    private var trackOff: Color { Color.primary.opacity(0.16) }
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 12) {
+            configuration.label
+                .frame(maxWidth: .infinity, alignment: .leading)
+            switchTrack(configuration)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { flip(configuration) }
+        // Hand-rolled rather than `accessibilityRepresentation`: a nested
+        // Toggle would be rendered with this same style again and recurse.
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAddTraits(configuration.isOn ? .isSelected : [])
+        .accessibilityValue(Text(configuration.isOn ? "已打开" : "已关闭"))
+        .accessibilityAction { flip(configuration) }
+    }
+
+    private func switchTrack(_ configuration: Configuration) -> some View {
+        ZStack(alignment: configuration.isOn ? .trailing : .leading) {
+            Capsule(style: .continuous)
+                .fill(configuration.isOn ? trackOn : trackOff)
+            Circle()
+                .fill(configuration.isOn ? knobOn : .white)
+                .shadow(color: .black.opacity(configuration.isOn ? 0.10 : 0.18),
+                        radius: 1.2, y: 0.6)
+                .padding(2)
+        }
+        .frame(width: 44, height: 26)
+        .animation(reduceMotion ? nil : HarborMotion.bouncy, value: configuration.isOn)
+    }
+
+    private func flip(_ configuration: Configuration) {
+        configuration.isOn.toggle()
     }
 }

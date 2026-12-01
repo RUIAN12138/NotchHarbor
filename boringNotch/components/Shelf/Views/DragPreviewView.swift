@@ -14,7 +14,7 @@ struct DragPreviewView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12))
 
             Text(displayName)
-                .font(.system(size: 12, weight: .medium))
+                .harborFont(12, weight: .medium)
                 .foregroundStyle(.white)
                 .lineLimit(2)
                 .truncationMode(.middle)

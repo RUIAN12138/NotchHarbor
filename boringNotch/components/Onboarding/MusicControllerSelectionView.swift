@@ -48,14 +48,16 @@ struct MusicControllerSelectionView: View {
             ScrollView {
                 VStack(spacing: 12) {
                     ForEach(availableMediaControllers) { controller in
-                        ControllerOptionView(
-                            controller: controller,
-                            isSelected: self.selectedMediaController == controller,
-                            isEnglish: isEnglish
-                        )
-                        .onTapGesture {
+                        Button {
                             self.selectedMediaController = controller
+                        } label: {
+                            ControllerOptionView(
+                                controller: controller,
+                                isSelected: self.selectedMediaController == controller,
+                                isEnglish: isEnglish
+                            )
                         }
+                        .buttonStyle(NotchControlStyle())
                     }
                 }
                 .padding()
@@ -70,7 +72,7 @@ struct MusicControllerSelectionView: View {
                 )
                 onContinue()
             })
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(HarborSystemButtonStyle(.prominent))
             .controlSize(.large)
             .padding(.bottom, 24)
         }
@@ -89,10 +91,10 @@ struct ControllerOptionView: View {
 
     var body: some View {
         HStack(spacing: 16) {
-            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+            HarborIcon(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                 .font(.title2)
                 .foregroundColor(isSelected ? .effectiveAccent : .secondary.opacity(0.5))
-                .animation(.spring(response: 0.3, dampingFraction: 0.6), value: isSelected)
+                .harborAnimation(HarborMotion.bouncy, value: isSelected)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(controller.rawValue)

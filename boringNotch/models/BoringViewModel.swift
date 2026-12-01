@@ -18,6 +18,7 @@ class BoringViewModel: NSObject, ObservableObject {
 
     @Published var contentType: ContentType = .normal
     @Published private(set) var notchState: NotchState = .closed
+    @Published var isPanelPinned = false
 
     @Published var dragDetectorTargeting: Bool = false
     @Published var generalDropTargeting: Bool = false
@@ -231,6 +232,37 @@ class BoringViewModel: NSObject, ObservableObject {
         return runningAgentWings.frame.midX - screen.midX
     }
 
+    /// How many split islands the shell is drawing right now. The content view
+    /// owns which activities those are; the model only needs the count so the
+    /// window can accept clicks outside the notch shape.
+    @Published var splitIslandCount: Int = 0
+
+    /// Distance from the physical notch edge to the nearest split island. When
+    /// the resting island carries wings they sit in between, so the pills clear
+    /// them instead of overlapping.
+    var splitIslandSpan: CGFloat? {
+        guard Defaults[.splitIslandEnabled], !systemIslandPresentationActive, !hideOnClosed else { return nil }
+        if showsRunningAgent, runningAgentVisible, !runningAgentWings.frame.isNull {
+            return SystemIslandHoverGeometry.agentWingWidth + 4
+        }
+        if Defaults[.collapsedShellStyle] == .hidden { return 4 }
+        return CGFloat(Defaults[.restingExtension]) + 4
+    }
+
+    var splitIslandFrames: [CGRect] {
+        guard splitIslandCount > 0, notchState == .closed, !compactAlertPresented,
+              let span = splitIslandSpan,
+              let screen = getScreenFrame(screenUUID) else { return [] }
+        let sides: [CGFloat] = splitIslandCount >= 2 ? [1, -1] : [1]
+        return sides.compactMap { side in
+            let frame = SystemIslandHoverGeometry.SplitIsland.frame(
+                screen: screen, centerWidth: runningAgentCenterWidth,
+                height: runningAgentHeight, span: span, side: side
+            )
+            return frame.isNull ? nil : frame
+        }
+    }
+
     var systemIslandClearanceWidth: CGFloat {
         guard usesSystemIslandTrigger else { return closedNotchSize.width }
         let physical = getPhysicalNotchSize(screenUUID: screenUUID)?.width ?? closedNotchSize.width
@@ -253,13 +285,11 @@ class BoringViewModel: NSObject, ObservableObject {
         compactAlertContentHeight = contentHeight
         compactAlertMinimumTopInset = presented ? minimumTopInset : 0
         if presented {
-            let width = SystemIslandHoverGeometry.compactAlertWidth(
-                reserved: usesSystemIslandTrigger ? systemIslandReservedWidth : nil,
-                measured: usesSystemIslandTrigger ? systemIslandWidth : 0,
-                fallback: runningAgentCenterWidth + 2 * SystemIslandHoverGeometry.agentWingWidth,
-                available: fullPanelWidth
-            )
-            compactAlertWidth = physicalWidth ? runningAgentCenterWidth : min(fullPanelWidth, width + extraWidth)
+            // A notice is the island, not a card floating next to it. Every
+            // alert pill therefore takes the hardware silhouette's width —
+            // exactly what the physical notch measures — instead of growing to
+            // fit its content or adding wing width for a wider message.
+            compactAlertWidth = runningAgentCenterWidth
         } else {
             compactAlertWidth = nil
         }
@@ -321,7 +351,9 @@ class BoringViewModel: NSObject, ObservableObject {
         let largerExtra: CGFloat = (!compactAlertPresented && Defaults[.largerPanel])
             ? (activeExpandedPage == .music && !agentDetailExpanded ? 24 : 32)
             : 0
-        return CGSize(width: expandedPanelWidth, height: baseHeight + largerExtra + spotlightGuideExtraHeight)
+        let musicExtra = activeExpandedPage == .music && !compactAlertPresented && !agentDetailExpanded
+            ? min(80, max(0, UserDefaults.standard.double(forKey: "musicPageExtraHeight"))) : 0
+        return CGSize(width: expandedPanelWidth, height: baseHeight + largerExtra + spotlightGuideExtraHeight + musicExtra)
     }
 
     var expandedHeaderSize: CGSize {
@@ -376,7 +408,9 @@ class BoringViewModel: NSObject, ObservableObject {
 
     func acceptsIslandHover(at position: NSPoint) -> Bool {
         if isOverNativeIsland(position) { return true }
-        if notchState == .closed, runningAgentVisible, Defaults[.collapsedShellStyle] != .hidden,
+        guard notchState == .closed, !systemIslandPresentationActive, !hideOnClosed else { return false }
+        if usesSystemIslandTrigger, isMouseHovering(position: position) { return true }
+        if runningAgentVisible, Defaults[.collapsedShellStyle] != .hidden,
            let screen = getScreenFrame(screenUUID) {
             let width = runningAgentCenterWidth + 2 * Defaults[.restingExtension]
             let bounds = CGRect(x: 0, y: 0, width: width, height: runningAgentHeight)
@@ -403,6 +437,7 @@ class BoringViewModel: NSObject, ObservableObject {
         }
         if notchState == .closed, showsRunningAgent, runningAgentVisible,
            runningAgentWings.contains(position) { return true }
+        if splitIslandFrames.contains(where: { $0.contains(position) }) { return true }
         if externalFileDragActive,
            shelfFileDropFrame(preparesExpansion: Defaults[.expandedDragDetection]).contains(position) { return true }
         if usesSystemIslandTrigger, depth < systemIslandTriggerTopInset,
@@ -494,6 +529,7 @@ class BoringViewModel: NSObject, ObservableObject {
         refreshNotchSize(screenUUID: self.screenUUID)
         self.notchSize = self.closedNotchSize
         self.notchState = .closed
+        self.isPanelPinned = false
         self.setCompactAlertPresented(false)
         self.agentVoiceFocus = nil
         self.selectedAgentID = nil

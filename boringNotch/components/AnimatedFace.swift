@@ -67,7 +67,7 @@ struct Eye: View {
             .fill(Color.white)
             .frame(width: 4, height: isBlinking ? 1 : 4)
             .frame(maxWidth: 15, maxHeight: 15) // Adjusted max size
-            .animation(.easeInOut(duration: 0.1), value: isBlinking)
+            .harborAnimation(HarborMotion.quick, value: isBlinking)
     }
 }
 

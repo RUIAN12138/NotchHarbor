@@ -15,6 +15,19 @@ import uuid
 
 USAGE_CACHE_SECONDS = 6
 CLI_POLL_CACHE_SECONDS = 75
+CLI_POLL_FAILURE_SECONDS = 900
+# Limit only the spawned usage query. A failed authentication must not launch
+# a browser, ask another app to open a URL, or send an Apple event.
+AGY_NO_BROWSER_PROFILE = r'''(version 1)
+(allow default)
+(deny process-exec (literal "/usr/bin/open"))
+(deny process-exec (literal "/usr/bin/osascript"))
+(deny process-exec (subpath "/Applications"))
+(deny process-exec (subpath "/System/Applications"))
+(deny process-exec (regex #".*[.]app/Contents/MacOS/.*"))
+(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd"))
+(deny appleevent-send)
+'''
 WIDGET_SNAPSHOT = Path('Library/Group Containers/Y5PE65HELJ.com.steipete.codexbar/widget-snapshot.json')
 
 
@@ -236,7 +249,7 @@ def widget_provider(entry, now):
             if not upgraded:
                 windows.append(parsed)
     result = dict(id=provider, updatedAt=stamp, windows=windows[:8])
-    billing = entry.get('providerCost')
+    billing = entry.get('providerCost') or usage_body.get('providerCost')
     if isinstance(billing, dict):
         billed_at = snapshot_time(billing.get('updatedAt'))
         currency = billing.get('currencyCode')
@@ -251,6 +264,18 @@ def widget_provider(entry, now):
                 result['billing'] = dict(currencyCode=currency, **{
                     key: value for key, value in amounts.items() if value is not None and abs(value) <= 1e12
                 })
+    if provider == 'deepseek':
+        # CodexBar represents this balance in the primary reset description.
+        # Its 0/100 percentage is a synthetic availability flag, not quota.
+        primary = usage_body.get('primary')
+        description = primary.get('resetDescription') if isinstance(primary, dict) else None
+        match = re.match(r'^\s*([¥￥$])\s*([0-9]+(?:\.[0-9]+)?)', description or '')
+        if match:
+            amount = float(match.group(2))
+            if amount <= 1e12:
+                result['billing'] = dict(currencyCode='CNY' if match.group(1) in '¥￥' else 'USD',
+                                         balance=amount)
+        result['windows'] = []
     token_usage = entry.get('tokenUsage')
     if isinstance(token_usage, dict):
         counted_at = snapshot_time(token_usage.get('updatedAt'))
@@ -311,72 +336,106 @@ def _system_proxy_env():
 
 
 def _poll_codexbar_gemini(home, now):
+    """Read Antigravity's official headless /usage output without interactive login."""
     if os.environ.get('NOTCH_HARBOR_DISABLE_CLI_POLL') == '1':
         return []
-    real_home = Path.home()
     try:
-        if home.resolve() != real_home.resolve():
+        if home.resolve() != Path.home().resolve():
             return []
     except OSError:
         return []
-    cache_path = home / '.multiagent-notch/codexbar-gemini-cache.json'
-    prior_items = []
+    cache_path = home / '.multiagent-notch/antigravity-usage-cache.json'
+    items = []
+    checked = 0
+    retry_after = 0
     try:
         if not cache_path.is_symlink() and cache_path.is_file() and cache_path.stat().st_size < 65536:
-            cached = json.loads(cache_path.read_text())
-            if isinstance(cached, dict):
-                raw_items = cached.get('items')
-                if isinstance(raw_items, list) and raw_items:
-                    prior_items = raw_items[:4]
-                checked = number(cached.get('checkedAt'))
-                ttl = CLI_POLL_CACHE_SECONDS if prior_items else 15
-                if checked is not None and 0 <= now - checked < ttl:
-                    return [p for item in prior_items if (p := widget_provider(item, now)) is not None]
-    except (OSError, ValueError, TypeError):
+            cache = json.loads(cache_path.read_text())
+            items = cache.get('items', [])
+            checked = number(cache.get('checkedAt')) or 0
+            retry_after = number(cache.get('retryAfter')) or 0
+    except (OSError, ValueError, TypeError, AttributeError):
         pass
+    if not isinstance(items, list):
+        items = []
+    if 0 <= now - checked and (now < retry_after or now - checked < CLI_POLL_CACHE_SECONDS):
+        return [p for item in items if (p := widget_provider(item, now)) is not None
+                and now - p['updatedAt'] <= 600]
 
-    cli_candidates = [
-        Path('/Applications/CodexBar.app/Contents/Helpers/CodexBarCLI'),
-        home / 'Applications/CodexBar.app/Contents/Helpers/CodexBarCLI',
-        Path('/opt/homebrew/bin/codexbar'),
-        Path('/usr/local/bin/codexbar'),
-        home / 'bin/codexbar',
-    ]
-    cli = next((c for c in cli_candidates if c.is_file() and os.access(c, os.X_OK)), None)
-    if cli is None:
+    import fcntl
+    import shutil
+    executable = next((str(p) for p in (home / '.local/bin/agy', home / '.gemini/antigravity/bin/agy',
+                                        Path('/opt/homebrew/bin/agy'), Path('/usr/local/bin/agy'))
+                       if p.is_file() and os.access(p, os.X_OK)), None) or shutil.which('agy')
+    if not executable:
         return []
-
-    env = _system_proxy_env()
-    collected_raw = []
-    for provider in ('antigravity', 'gemini'):
-        try:
-            proc = subprocess.run(
-                [str(cli), 'usage', '--provider', provider, '--web-timeout', '6', '--json'],
-                capture_output=True, text=True, env=env, timeout=18, stdin=subprocess.DEVNULL
-            )
-            if proc.stdout:
-                parsed_json = json.loads(proc.stdout)
-                if isinstance(parsed_json, list):
-                    for item in parsed_json[:2]:
-                        if isinstance(item, dict) and not item.get('error'):
-                            collected_raw.append(item)
-            if collected_raw:
-                break
-        except (OSError, subprocess.SubprocessError, ValueError, TypeError):
-            continue
-
-    fresh_now = max(now, time.time())
-    effective_items = collected_raw if collected_raw else prior_items
     try:
         cache_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        tmp = cache_path.with_name(cache_path.name + '.' + uuid.uuid4().hex + '.tmp')
-        fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        with os.fdopen(fd, 'w') as stream:
-            json.dump(dict(checkedAt=fresh_now, items=effective_items), stream)
-        tmp.replace(cache_path)
+        lock_path = cache_path.with_suffix('.lock')
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'r+') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return [p for item in items if (p := widget_provider(item, now)) is not None
+                        and now - p['updatedAt'] <= 600]
+            # Another watcher may have updated the cache before this lock was acquired.
+            try:
+                cache = json.loads(cache_path.read_text())
+                if 0 <= time.time() - cache['checkedAt'] and (time.time() < (number(cache.get('retryAfter')) or 0)
+                        or time.time() - cache['checkedAt'] < CLI_POLL_CACHE_SECONDS):
+                    return [p for item in cache.get('items', []) if (p := widget_provider(item, time.time())) is not None
+                            and time.time() - p['updatedAt'] <= 600]
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+            env = _system_proxy_env()
+            env['BROWSER'] = '/usr/bin/false'
+            env['PATH'] = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:' + env.get('PATH', '')
+            rows = []
+            failure_reason = 'no_usage_rows'
+            try:
+                result = subprocess.run(['/usr/bin/sandbox-exec', '-p', AGY_NO_BROWSER_PROFILE,
+                                         executable, '-p', '/usage', '--print-timeout', '35s'],
+                                        capture_output=True, text=True, env=env, cwd=str(home),
+                                        timeout=40, stdin=subprocess.DEVNULL)
+                if result.returncode:
+                    failure_reason = 'query_exit_' + str(result.returncode)
+                if result.returncode == 0 and len(result.stdout) <= 65536:
+                    for line in result.stdout.splitlines()[:32]:
+                        parts = line.split('\t')
+                        if len(parts) < 4:
+                            continue
+                        group, label, percent, reset = (part.strip() for part in parts[:4])
+                        match = re.fullmatch(r'(\d+(?:\.\d+)?)%', percent)
+                        lower = label.lower()
+                        minutes = 300 if 'five hour' in lower or '5 hour' in lower else 10080 if 'week' in lower else None
+                        if not match or minutes is None or not group or len(group) > 80:
+                            continue
+                        remaining = float(match.group(1))
+                        if not 0 <= remaining <= 100:
+                            continue
+                        rows.append({'title': f'{group} · {label}', 'window': {
+                            'usedPercent': 100 - remaining, 'windowMinutes': minutes,
+                            'resetsAt': reset if snapshot_time(reset) is not None else None}})
+            except subprocess.TimeoutExpired:
+                failure_reason = 'query_timeout'
+            except (OSError, subprocess.SubprocessError, ValueError):
+                failure_reason = 'query_failed'
+            stamp = time.time()
+            if rows:
+                items = [{'provider': 'antigravity', 'updatedAt': datetime.fromtimestamp(stamp).astimezone().isoformat(), 'usageRows': rows}]
+            tmp = cache_path.with_name(cache_path.name + '.' + uuid.uuid4().hex + '.tmp')
+            fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, 'w') as stream:
+                json.dump({'checkedAt': stamp, 'retryAfter': stamp + (CLI_POLL_CACHE_SECONDS if rows
+                                                                       else CLI_POLL_FAILURE_SECONDS),
+                           'failureReason': None if rows else failure_reason, 'items': items}, stream)
+            tmp.replace(cache_path)
     except OSError:
         pass
-    return [p for item in effective_items if (p := widget_provider(item, fresh_now)) is not None]
+    current = time.time()
+    return [p for item in items if (p := widget_provider(item, current)) is not None
+            and current - p['updatedAt'] <= 600]
 
 
 def collect_provider_usage(home, now, codex_snapshot):
@@ -428,4 +487,5 @@ def collect_provider_usage(home, now, codex_snapshot):
             entries['codex'] = dict(existing, id='codex', updatedAt=codex_snapshot['updatedAt'],
                                     windows=[w for key in ('primary', 'secondary')
                                              if (w := codex_snapshot.get(key)) is not None])
-    return list(entries.values())
+    # DeepSeek is queried directly by the app with its own Keychain credential.
+    return [entry for key, entry in entries.items() if key != 'deepseek']

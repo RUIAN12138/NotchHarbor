@@ -268,7 +268,7 @@ struct AgentPopupSummary: View {
 
     var body: some View {
         Text(AgentMarkdownFormatting.inline(markdown)).notchReadableText()
-            .font(.system(size: 11, weight: .medium))
+            .harborFont(11, weight: .medium)
             .foregroundStyle(.secondary)
             .lineLimit(1)
             .truncationMode(.tail)
@@ -306,11 +306,11 @@ struct AgentReplyChoiceCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text(rejected ? "会话已更新" : title).notchReadableText().font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                Text(rejected ? "会话已更新" : title).notchReadableText().harborFont(12, weight: .semibold).lineLimit(1)
                 Spacer()
                 if isPractice {
                     Button(action: dismiss) {
-                        Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+                        HarborIcon(systemName: "xmark").harborFont(10, weight: .semibold)
                     }
                     .accessibilityLabel("关闭练习")
                 }
@@ -334,7 +334,7 @@ struct AgentReplyChoiceCard: View {
                 choices
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(NotchControlStyle())
         .controlSize(.small)
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
@@ -367,7 +367,7 @@ struct AgentReplyChoiceCard: View {
                     AgentReplyGlassThumb()
                         .frame(width: max(0, width - 4), height: choiceHeight - 6)
                         .offset(x: 2 + CGFloat(selected) * (width + spacing), y: 3)
-                        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.85), value: selected)
+                        .animation(reduceMotion ? nil : HarborMotion.reversible, value: selected)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
 
@@ -388,7 +388,7 @@ struct AgentReplyChoiceCard: View {
                     HStack(spacing: 12) {
                         AgentMotionSuccessMark()
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("头动测试通过").font(.system(size: 14, weight: .semibold))
+                            Text("头动测试通过").harborFont(14, weight: .semibold)
                             Text("左转、右转和点头均已识别").font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 4)
@@ -407,7 +407,7 @@ struct AgentReplyChoiceCard: View {
                 ForEach(Array(["左转", "右转", "点头"].enumerated()), id: \.offset) { index, title in
                     let done = index < practice.completed
                     Label(title, systemImage: done ? "checkmark.circle.fill" : ["arrow.left", "arrow.right", "arrow.down"][index])
-                        .font(.system(size: 10, weight: .medium))
+                        .harborFont(10, weight: .medium)
                         .foregroundStyle(done ? Color.green : index == practice.completed ? .primary : .secondary)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity)
@@ -418,9 +418,9 @@ struct AgentReplyChoiceCard: View {
             }
 
             HStack {
-                Text(practiceInstruction).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(2)
+                Text(practiceInstruction).harborFont(10).foregroundStyle(.secondary).lineLimit(2)
                 Spacer(minLength: 3)
-                if practice.passed { Button("完成", action: dismiss).buttonStyle(.bordered) }
+                if practice.passed { Button("完成", action: dismiss).buttonStyle(HarborSystemButtonStyle(.bordered)) }
             }
             .frame(minHeight: 23)
         }
@@ -431,7 +431,7 @@ struct AgentReplyChoiceCard: View {
             select(index)
         } label: {
             Text(AgentMarkdownFormatting.inline(options[index].title)).notchReadableText()
-                .font(.system(size: 11, weight: .medium))
+                .harborFont(11, weight: .medium)
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
                 .padding(.horizontal, 5)
@@ -468,7 +468,7 @@ struct AgentReplyChoiceCard: View {
     private func receive(_ action: AgentReplyHeadGesture.Action) {
         guard usesMotion else { return }
         if isPractice {
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+            withAnimation(reduceMotion ? nil : HarborMotion.snappy) {
                 practice.recognize(action)
             }
             if practice.passed { motionTested = true }
@@ -529,7 +529,7 @@ private struct AgentMotionLiveAngles: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.caption2).foregroundStyle(.secondary)
             Text(degrees.map { String(format: "%+.0f°", abs($0) < 0.5 ? 0 : $0) } ?? "—")
-                .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                .harborFont(14, weight: .semibold, design: .monospaced)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
         }
@@ -559,7 +559,7 @@ private struct AgentMotionSuccessMark: View {
         .frame(width: 46, height: 46)
         .accessibilityHidden(true)
         .onAppear {
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.45)) { drawn = true }
+            withAnimation(reduceMotion ? nil : HarborMotion.smooth) { drawn = true }
         }
     }
 }

@@ -283,7 +283,10 @@ final class ClipboardHistoryArchive: @unchecked Sendable {
                 pngData: pngData,
                 thumbnailData: thumbnail,
                 pixelWidth: size.width,
-                pixelHeight: size.height
+                pixelHeight: size.height,
+                recognizedText: image.recognizedText.flatMap {
+                    $0.utf8.count <= ClipboardImageOCR.maximumTextBytes ? $0 : nil
+                }
             )
             let kind = ClipboardHistoryEntry.Kind.image(content)
             return makeEntry(
@@ -529,7 +532,8 @@ final class ClipboardHistoryArchive: @unchecked Sendable {
                         pngAsset: pngName,
                         thumbnailAsset: thumbnailAsset,
                         pixelWidth: content.pixelWidth,
-                        pixelHeight: content.pixelHeight
+                        pixelHeight: content.pixelHeight,
+                        recognizedText: content.recognizedText
                     ),
                     files: nil
                 ),
@@ -896,6 +900,7 @@ final class ClipboardHistoryArchive: @unchecked Sendable {
         let thumbnailAsset: String?
         let pixelWidth: Int
         let pixelHeight: Int
+        let recognizedText: String?
     }
 
     private struct StoredFile: Codable {

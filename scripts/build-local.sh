@@ -36,13 +36,14 @@ helper="$app/Contents/XPCServices/BoringNotchXPCHelper.xpc"
 plutil -replace CFBundleName -string 'Notch Harbor Helper' "$helper/Contents/Info.plist"
 
 node "$repo_dir/scripts/build-folia-rail.mjs" "$folia_source" "$folia_deps" "$resources/FoliaRail.html"
+cp "$repo_dir/THIRD_PARTY/NotoFonts/NotoSansSC.ttf" "$repo_dir/THIRD_PARTY/NotoFonts/NotoSerifSC.ttf" "$resources/"
 cp "$repo_dir/LICENSE" "$repo_dir/THIRD_PARTY_LICENSES" "$resources/"
-for component in AgentNotch Folia Lucide Maccy PowerFlow Shima SiriGlass apple-ble; do
+for component in AgentNotch Folia Lucide Maccy Pow PowerFlow Shima SiriGlass apple-ble SimpleIcons LobeIcons ColorThiefSwift NotoFonts; do
   destination="$resources/ThirdParty/$component"
   mkdir -p "$destination"
-  for file in LICENSE NOTICE.md UPSTREAM_NOTICE CONTRIBUTORS.md; do
+  for file in LICENSE NOTICE.md UPSTREAM_NOTICE CONTRIBUTORS.md OFL-Serif.txt; do
     source="$repo_dir/THIRD_PARTY/$component/$file"
-    if [[ -f "$source" ]]; then cp "$source" "$destination/"; fi
+    if [[ -f "$source" ]]; then cp -f "$source" "$destination/"; fi
   done
 done
 for package in react react-dom scheduler framer-motion motion-dom motion-utils tslib @chenglou/pretext; do

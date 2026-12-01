@@ -58,6 +58,11 @@ assert(estimate(.nan) == 10)
 assert(estimate(10,.distantPast) == 10)
 assert(estimate(10,Date(timeIntervalSince1970:1001)) == 10)
 assert(estimate(98) == 100)
+let loopAnchor = Date(timeIntervalSince1970: 990)
+assert(PlaybackPositionClock.position(elapsed: 98, anchor: loopAnchor, rate: 1, playing: true,
+    duration: 100, repeatOne: true, now: now) == 8)
+assert(PlaybackPositionClock.position(elapsed: 100, anchor: loopAnchor, rate: 1, playing: false,
+    duration: 100, repeatOne: true, now: now) == 100)
 // Re-anchoring an unrelated metadata update preserves the running position.
 let carried=PlaybackPositionClock.position(elapsed:10,anchor:Date(timeIntervalSince1970:980),rate:1,playing:true,duration:100,now:Date(timeIntervalSince1970:990))
 assert(estimate(carried) == 30)
@@ -69,6 +74,9 @@ var previous = PlaybackState(bundleIdentifier: "synthetic", isPlaying: true, cur
 let metadata = PlaybackPositionClock.merge(previous: previous, elapsed: nil, stamp: now,
     now: now, sameTrack: true, playing: true, rate: 1)
 assert(metadata.elapsed == 30 && metadata.anchor == previous.lastUpdated)
+let duplicate = PlaybackPositionClock.merge(previous: previous, elapsed: 30, stamp: nil,
+    now: now, sameTrack: true, playing: true, rate: 1)
+assert(duplicate.elapsed == 30 && duplicate.anchor == previous.lastUpdated)
 let paused = PlaybackPositionClock.merge(previous: previous, elapsed: nil, stamp: previous.lastUpdated,
     now: now, sameTrack: true, playing: false, rate: 0)
 assert(paused.elapsed == 40 && paused.anchor == now)
@@ -98,6 +106,23 @@ assert(PlaybackState.preferSystem(browser, over: song, previouslySystem: false))
 assert(!PlaybackState.preferSystem(sameProvider, over: song, previouslySystem: false))
 assert(!PlaybackState.preferSystem(pausedBrowser, over: song, previouslySystem: true))
 assert(PlaybackState.preferSystem(pausedBrowser, over: untouched, previouslySystem: true))
+typealias Source = MusicSourceRouting.Candidate
+let browserSource = Source(state: browser, direct: false)
+let musicSource = Source(state: song, direct: true)
+let duplicateSource = Source(state: sameProvider, direct: false)
+let sources = MusicSourceRouting.available([browserSource, musicSource, duplicateSource, Source(state: untouched, direct: true)])
+assert(sources.map(\.id) == ["com.apple.safari", "com.netease.163music"])
+assert(sources.last?.direct == true)
+assert(MusicSourceRouting.selected(in: sources, pinned: nil, previous: musicSource.id, preferred: browserSource.id)?.id == musicSource.id)
+assert(MusicSourceRouting.selected(in: sources, pinned: browserSource.id, previous: musicSource.id, preferred: nil)?.id == browserSource.id)
+let onePaused = MusicSourceRouting.available([Source(state: pausedBrowser, direct: false), musicSource])
+assert(MusicSourceRouting.selected(in: onePaused, pinned: nil, previous: browserSource.id, preferred: nil)?.id == musicSource.id)
+assert(MusicSourceRouting.selected(in: onePaused, pinned: browserSource.id, previous: musicSource.id, preferred: nil)?.id == browserSource.id)
+assert(MusicSourceRouting.selected(in: [musicSource], pinned: browserSource.id, previous: browserSource.id, preferred: nil)?.id == musicSource.id)
+var samePaused = song
+samePaused.isPlaying = false
+assert(MusicSourceRouting.available([duplicateSource, Source(state: samePaused, direct: true)]).first?.direct == false)
+print("PASS: distinct sources, same-app deduplication, manual selection, pause and exit fallback")
 assert(PlaybackState(bundleIdentifier: "com.apple.Safari", mediaType: "MRMediaRemoteMediaTypeMusic").isSong)
 assert(abs(PlaybackPositionClock.timestamp("2026-11-16T02:00:00.125Z")!
     .timeIntervalSince(PlaybackPositionClock.timestamp("2026-11-16T02:00:00Z")!) - 0.125) < 0.0001)

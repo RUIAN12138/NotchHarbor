@@ -7,7 +7,9 @@
 
 import AppKit
 import Defaults
+import ImageIO
 import NaturalLanguage
+import Pow
 import SwiftUI
 
 private enum ClipboardFilter: String, CaseIterable, Identifiable {
@@ -152,32 +154,31 @@ struct ClipboardHistoryView: View {
     private var header: some View {
         HStack(spacing: 6) {
             Text("剪贴板")
-                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .harborFont(13, weight: .semibold, design: .rounded)
                 .sharedGlassForeground()
 
             Text("\(store.items.count)")
-                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .harborFont(10, weight: .semibold, design: .rounded)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1)
                 .background(Capsule().fill(Color.primary.opacity(0.07)))
 
             if store.isPaused {
-                Image(systemName: "pause.circle.fill")
-                    .font(.system(size: 10))
+                HarborIcon(systemName: "pause.circle.fill")
+                    .harborFont(10)
                     .foregroundStyle(.secondary)
                     .accessibilityLabel("记录已暂停")
             }
 
             Spacer(minLength: 6)
 
-            filterMenu
-            moreMenu
+            clipboardMenu
         }
         .frame(height: 21)
     }
 
-    private var filterMenu: some View {
+    private var clipboardMenu: some View {
         Menu {
             ForEach(ClipboardFilter.allCases) { option in
                 Button {
@@ -191,19 +192,7 @@ struct ClipboardHistoryView: View {
                 .help("只看\(option.title)")
                 .accessibilityLabel("只看\(option.title)")
             }
-        } label: {
-            menuCapsule("line.3.horizontal.decrease")
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("筛选剪贴板分类")
-        .accessibilityLabel("筛选剪贴板分类")
-        .accessibilityValue(filter.title)
-    }
-
-    private var moreMenu: some View {
-        Menu {
+            Divider()
             if let statusText { Text(statusText) }
             Button {
                 if store.isPaused {
@@ -246,16 +235,17 @@ struct ClipboardHistoryView: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("更多剪贴板操作")
-        .accessibilityLabel("更多剪贴板操作")
+        .help("剪贴板筛选与管理")
+        .accessibilityLabel("剪贴板筛选与管理")
+        .accessibilityValue(filter.title)
     }
 
     private func menuCapsule(_ systemName: String) -> some View {
         ZStack {
             NotchControlSurface(shape: Capsule())
-                .frame(width: 32, height: 22)
-            Image(systemName: systemName)
-                .font(.system(size: 11, weight: .semibold))
+                .frame(width: 32, height: 26)
+            HarborIcon(systemName: systemName)
+                .harborFont(11, weight: .semibold)
         }
         .frame(width: 32, height: 26)
         .contentShape(Rectangle())
@@ -271,10 +261,20 @@ struct ClipboardHistoryView: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: cardSpacing) {
-                        ForEach(items) { entry in
-                            card(for: entry).id(entry.id)
+                        ForEach(Array(items.enumerated()), id: \.element.id) { index, entry in
+                            card(for: entry)
+                                .id(entry.id)
+                                // Only the newest card gets the lift-and-fade.
+                                // Running it on every row made the whole strip
+                                // twitch on each copy, which read as a broken
+                                // refresh rather than an arrival.
+                                .transition(index == 0 ? AnyTransition.harborListRow(index: 0) : .opacity)
                         }
                     }
+                    // Keyed on the count: adding or removing a card animates,
+                    // while an in-place change (pin, OCR filling in, shelf
+                    // state) repaints instantly instead of replaying entrances.
+                    .harborAnimation(HarborMotion.snappy, value: items.count)
                     .padding(.horizontal, 1)
                     .background(ClipboardWheelScrollBridge(
                         savedOffset: { [category = filter.rawValue] in savedOffset(for: items, category: category) },
@@ -291,7 +291,16 @@ struct ClipboardHistoryView: View {
                 .reservesHorizontalNotchScrolling()
                 .onChange(of: copiedEntryID) { _, id in
                     guard let id, previewID != id else { return }
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                    withAnimation(reduceMotion ? nil : HarborMotion.snappy) {
+                        proxy.scrollTo(id, anchor: .leading)
+                    }
+                }
+                // A copy made in another app lands at the head, which is off
+                // screen whenever the strip is scrolled. Without this the page
+                // looked frozen: the new card was there, just never in view.
+                .onChange(of: items.first?.id) { _, id in
+                    guard let id, id != copiedEntryID, !cardHover.scrolling else { return }
+                    withAnimation(reduceMotion ? nil : HarborMotion.snappy) {
                         proxy.scrollTo(id, anchor: .leading)
                     }
                 }
@@ -322,19 +331,9 @@ struct ClipboardHistoryView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 4) {
-            Image(systemName: store.isPaused ? "pause.circle" : "doc.on.clipboard")
-                .font(.system(size: 22, weight: .light))
-                .foregroundStyle(.secondary)
-            Text(emptyMessage)
-                .font(.system(size: 12, weight: .medium, design: .rounded))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: 58)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(emptyMessage)
+        HarborEmptyState(symbol: store.isPaused ? "pause.circle" : "doc.on.clipboard",
+                         title: emptyMessage)
+            .frame(height: 74)
     }
 
     private func card(for entry: ClipboardHistoryEntry) -> some View {
@@ -348,24 +347,24 @@ struct ClipboardHistoryView: View {
 
                 HStack(spacing: 4) {
                     Text(entry.kindLabel)
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .harborFont(10, weight: .semibold, design: .rounded)
                         .foregroundStyle(.primary.opacity(0.85))
                         .sharedGlassForeground()
                     if entry.isPinned {
-                        Image(systemName: "pin.fill")
-                            .font(.system(size: 9, weight: .medium))
+                        HarborIcon(systemName: "pin.fill")
+                            .harborFont(9, weight: .medium)
                             .foregroundStyle(.secondary)
                             .accessibilityHidden(true)
                     }
                     Spacer(minLength: 2)
                     if copiedEntryID == entry.id {
                         Label("已复制", systemImage: "checkmark")
-                            .font(.system(size: 9, weight: .semibold))
+                            .harborFont(9, weight: .semibold)
                             .foregroundStyle(.primary)
                             .transition(.opacity)
                     } else if store.hasSelectedText(entry) {
                         Label("已选", systemImage: "checkmark")
-                            .font(.system(size: 9, weight: .semibold))
+                            .harborFont(9, weight: .semibold)
                             .foregroundStyle(.secondary)
                     }
                     if shelfBusyEntryID == entry.id {
@@ -388,12 +387,15 @@ struct ClipboardHistoryView: View {
                     .strokeBorder(Color.primary.opacity(previewID == entry.id ? 0.24 : 0.10), lineWidth: 0.75)
                     .allowsHitTesting(false)
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: previewID == entry.id)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: copiedEntryID == entry.id)
+            .animation(reduceMotion ? nil : HarborMotion.snappy, value: previewID == entry.id)
+            .animation(reduceMotion ? nil : HarborMotion.snappy, value: copiedEntryID == entry.id)
+            .harborShine(shape: RoundedRectangle(cornerRadius: 12, style: .continuous),
+                         active: copiedEntryID == entry.id, intensity: 0.22, duration: 0.38)
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(NotchControlStyle())
         .overlay {
+            let layout = previewID == entry.id ? ClipboardPreviewLayout(entry: entry) : nil
             ClipboardCardDragSource(
                 onClick: { copyCard(entry, whole: $0) },
                 prepareDrag: { whole in
@@ -409,7 +411,8 @@ struct ClipboardHistoryView: View {
                                                            preview: renderer.nsImage)
                 },
                 onDrop: { store.markUsed(entry) },
-                preview: previewID == entry.id ? hoverPreview(for: entry) : nil,
+                preview: layout.map { hoverPreview(for: entry, layout: $0) },
+                previewSize: layout?.size,
                 animatesPreview: !reduceMotion,
                 onPreviewClosed: { closePreview(entry.id) }
             )
@@ -453,15 +456,15 @@ struct ClipboardHistoryView: View {
         .accessibilityHint(store.hasSelectedText(entry) ? "点击复制选中文字" : "点击复制整条")
     }
 
-    private func hoverPreview(for entry: ClipboardHistoryEntry) -> some View {
-        ClipboardExpandedPreview(entry: entry, selection: store.textSelection(for: entry),
+    private func hoverPreview(for entry: ClipboardHistoryEntry, layout: ClipboardPreviewLayout) -> some View {
+        ClipboardExpandedPreview(entry: entry, layout: layout, selection: store.textSelection(for: entry),
                                  onCopy: { copy(entry) }, onSelect: { range, toggles in
             if let pending = vm.clipboardPendingSelectionID, pending != entry.id {
                 store.clearTextSelection(id: pending)
             }
             store.selectText(from: entry, range: range, toggles: toggles)
             vm.clipboardPendingSelectionID = store.hasSelectedText(entry) ? entry.id : nil
-        }, onClearSelection: clearSelection)
+        }, onClearSelection: clearSelection, onRecognizeImage: { store.recognizeImageText(for: entry.id) })
             .environment(\.colorScheme, previewColorScheme ?? colorScheme)
             .preferredColorScheme(previewColorScheme)
             .onHover { inside in
@@ -492,6 +495,7 @@ struct ClipboardHistoryView: View {
             showPreviewTask?.cancel()
             if let previewID, previewID != id { closePreview(previewID) }
             guard previewID != id else { return }
+            store.recognizeImageText(for: id)
             showPreviewTask = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(170))
                 guard !Task.isCancelled, cardHover.id == id, !cardHover.scrolling,
@@ -549,7 +553,7 @@ struct ClipboardHistoryView: View {
         switch entry.kind {
         case .text:
             Text(entry.previewText).notchReadableText()
-                .font(.system(size: 11, weight: .regular, design: .rounded))
+                .harborFont(11, weight: .regular, design: .rounded)
                 .foregroundStyle(.primary.opacity(0.9))
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
@@ -565,8 +569,8 @@ struct ClipboardHistoryView: View {
                     .clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             } else {
-                Image(systemName: "photo")
-                    .font(.system(size: 18, weight: .light))
+                HarborIcon(systemName: "photo")
+                    .harborFont(18, weight: .light)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -574,18 +578,18 @@ struct ClipboardHistoryView: View {
         case .files:
             let names = entry.fileDisplayNames
             HStack(alignment: .center, spacing: 4) {
-                Image(systemName: names.count > 1 ? "doc.on.doc" : "doc")
-                    .font(.system(size: 15, weight: .light))
+                HarborIcon(systemName: names.count > 1 ? "doc.on.doc" : "doc")
+                    .harborFont(15, weight: .light)
                     .foregroundStyle(.secondary)
                 ForEach(Array(names.prefix(1).enumerated()), id: \.offset) { _, name in
                     Text(name).notchReadableText()
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .harborFont(11, weight: .medium, design: .rounded)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
                 if names.count > 1 {
                     Text("等 \(names.count) 个文件")
-                        .font(.system(size: 10, weight: .regular, design: .rounded))
+                        .harborFont(10, weight: .regular, design: .rounded)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -668,7 +672,7 @@ private struct ClipboardDragGhost: View {
         switch entry.kind {
         case .text:
             Text(verbatim: String((item.string(forType: .string) ?? "").prefix(240)))
-                .font(.system(size: 15, weight: .semibold))
+                .harborFont(15, weight: .semibold)
                 .lineLimit(3)
                 .frame(maxWidth: 228, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
@@ -708,6 +712,7 @@ private struct ClipboardCardDragSource<Preview: View>: NSViewRepresentable {
     let prepareDrag: (Bool) -> Payload?
     let onDrop: () -> Void
     let preview: Preview?
+    let previewSize: CGSize?
     let animatesPreview: Bool
     let onPreviewClosed: () -> Void
 
@@ -718,11 +723,11 @@ private struct ClipboardCardDragSource<Preview: View>: NSViewRepresentable {
         view.prepareDrag = prepareDrag
         view.onDrop = onDrop
         view.onPreviewClosed = onPreviewClosed
-        view.updatePreview(preview, animates: animatesPreview)
+        view.updatePreview(preview, size: previewSize, animates: animatesPreview)
     }
 
     static func dismantleNSView(_ view: DragView, coordinator: ()) {
-        view.updatePreview(nil, animates: false)
+        view.updatePreview(nil, size: nil, animates: false)
     }
 
     final class DragView: NSView, NSDraggingSource, NSPopoverDelegate {
@@ -746,8 +751,8 @@ private struct ClipboardCardDragSource<Preview: View>: NSViewRepresentable {
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override var mouseDownCanMoveWindow: Bool { false }
 
-        func updatePreview(_ preview: Preview?, animates: Bool) {
-            guard let preview else {
+        func updatePreview(_ preview: Preview?, size: CGSize?, animates: Bool) {
+            guard let preview, let size else {
                 let previous = hoverPopover
                 hoverPopover = nil
                 previous?.animates = animates
@@ -756,6 +761,7 @@ private struct ClipboardCardDragSource<Preview: View>: NSViewRepresentable {
             }
             if let host = hoverPopover?.contentViewController as? NSHostingController<Preview> {
                 host.rootView = preview
+                if let popover = hoverPopover, popover.contentSize != size { popover.contentSize = size }
                 return
             }
 
@@ -767,11 +773,11 @@ private struct ClipboardCardDragSource<Preview: View>: NSViewRepresentable {
             popover.behavior = .applicationDefined
             popover.animates = animates
             popover.contentViewController = host
+            popover.contentSize = size
             popover.delegate = self
             hoverPopover = popover
             DispatchQueue.main.async { [weak self, weak popover] in
                 guard let self, let popover, self.hoverPopover === popover, self.window != nil else { return }
-                popover.contentSize = host.sizeThatFits(in: CGSize(width: 368, height: 440))
                 popover.show(relativeTo: self.bounds, of: self, preferredEdge: .minY)
             }
         }
@@ -838,28 +844,265 @@ enum NotchPreviewPaper {
     }
 }
 
+// === CLIPBOARD_PREVIEW_LAYOUT_BEGIN ===
+/// Typesets recognised image text: paragraph reflow from the OCR pass, then
+/// block styles (short headings, bullet/numbered items, body copy) without
+/// changing a single character, so selection ranges still copy verbatim.
+private enum ClipboardOCRDisplay {
+    static let bodyFont = NSFont.systemFont(ofSize: 13)
+    static let headingFont = NSFont.systemFont(ofSize: 14.5, weight: .semibold)
+
+    static func attributed(_ text: String, dark: Bool) -> NSAttributedString {
+        let ink = dark
+            ? NSColor(srgbRed: 0.91, green: 0.93, blue: 0.97, alpha: 1)
+            : NSColor(srgbRed: 0.12, green: 0.16, blue: 0.22, alpha: 1)
+        let secondary = ink.withAlphaComponent(dark ? 0.72 : 0.66)
+        // Every character of the recognised text survives typesetting, blank
+        // lines included, so UTF-16 ranges measured on the plain string stay
+        // valid here and selection still copies verbatim.
+        let styled = NSMutableAttributedString(string: text, attributes: [.font: bodyFont, .foregroundColor: ink])
+        guard !text.isEmpty else { return styled }
+        let source = text as NSString
+
+        let filled = blocks(in: source).compactMap { block -> (block: NSRange, trimmed: NSRange)? in
+            guard let trimmed = trimmedRange(in: block, source: source) else { return nil }
+            return (block, trimmed)
+        }
+
+        for (index, chunk) in filled.enumerated() {
+            let blockText = source.substring(with: chunk.trimmed)
+            let isHeading = heading(blockText, index: index, total: filled.count)
+            let isItem = item(blockText)
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = isHeading ? 4.5 : 4
+            paragraph.minimumLineHeight = isHeading ? 21 : 19
+            paragraph.paragraphSpacing = isHeading ? 5 : 8
+            if isItem {
+                paragraph.headIndent = 15
+                paragraph.firstLineHeadIndent = 0
+                paragraph.paragraphSpacing = 3
+            }
+            if index == filled.count - 1 { paragraph.paragraphSpacing = 0 }
+            styled.addAttribute(.paragraphStyle, value: paragraph, range: chunk.block)
+            styled.addAttributes([
+                .font: isHeading ? headingFont : bodyFont,
+                .foregroundColor: isHeading ? ink : (isItem ? secondary : ink),
+            ], range: chunk.trimmed)
+        }
+        return styled
+    }
+
+    /// Blocks end at a blank line; the separator keeps its characters so the
+    /// styled string mirrors the source one for one.
+    private static func blocks(in source: NSString) -> [NSRange] {
+        var blocks: [NSRange] = []
+        var cursor = 0
+        while cursor < source.length {
+            let separator = source.range(of: "\n\n", options: [],
+                                         range: NSRange(location: cursor, length: source.length - cursor))
+            let end = separator.location == NSNotFound ? source.length : separator.location
+            if end > cursor { blocks.append(NSRange(location: cursor, length: end - cursor)) }
+            cursor = separator.location == NSNotFound ? source.length : NSMaxRange(separator)
+        }
+        return blocks
+    }
+
+    private static func trimmedRange(in range: NSRange, source: NSString) -> NSRange? {
+        let whitespace = CharacterSet.whitespacesAndNewlines
+        let first = source.rangeOfCharacter(from: whitespace.inverted, range: range)
+        let last = source.rangeOfCharacter(from: whitespace.inverted, options: .backwards, range: range)
+        guard first.location != NSNotFound, last.location != NSNotFound else { return nil }
+        let start = first.location
+        let end = NSMaxRange(last)
+        return end > start ? NSRange(location: start, length: end - start) : nil
+    }
+
+    static func height(_ text: String, width: CGFloat, limit: CGFloat) -> CGFloat {
+        guard !text.isEmpty else { return 26 }
+        let sample = String(text.prefix(700))
+        guard sample.endIndex == text.endIndex else { return limit }
+        let rect = attributed(sample, dark: true).boundingRect(
+            with: CGSize(width: max(1, width), height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading]
+        )
+        return min(limit, max(26, ceil(rect.height) + 6))
+    }
+
+    private static func heading(_ block: String, index: Int, total: Int) -> Bool {
+        guard block.count <= 26, !block.contains("\n") else { return false }
+        guard !block.hasPrefix("http"), !item(block) else { return false }
+        // A heading does not end a sentence.
+        let terminators: Set<Character> = ["。", "．", ".", "！", "!", "？", "?", "，", ",", "、", "；", ";", "：", ":"]
+        if let last = block.last, terminators.contains(last) { return false }
+        if total == 1 { return false }
+        return index == 0 || index < total - 1
+    }
+
+    private static func item(_ block: String) -> Bool {
+        guard let first = block.first else { return false }
+        if "•·▪◦–—*".contains(first) { return true }
+        let scalars = Array("①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳")
+        if scalars.contains(first) { return true }
+        return block.range(of: #"^([0-9]{1,2}[.、)）]|[（(][0-9]{1,2}[）)])"#, options: .regularExpression) != nil
+    }
+}
+
+struct ClipboardPreviewLayout {
+    static let widths: ClosedRange<CGFloat> = 176...352
+    static let heights: ClosedRange<CGFloat> = 66...344
+    /// The picture's opening height inside an image preview; the wheel can
+    /// trade this against the OCR text afterwards.
+    static let imageCap: CGFloat = 168
+    static let padding: CGFloat = 10
+    static let chromeHeight: CGFloat = 50
+    static let spacing: CGFloat = 6
+    static let font = NSFont.systemFont(ofSize: 13)
+
+    let size: CGSize
+    let bodyHeight: CGFloat
+    let imageHeight: CGFloat
+    let textHeight: CGFloat
+
+    var contentWidth: CGFloat { size.width - 2 * Self.padding }
+
+    init(text: String? = nil, imageSize: CGSize? = nil, fileNames: [String] = [], recognized: Bool = false) {
+        let source = text ?? ""
+        let limit = Self.widths.upperBound - 2 * Self.padding
+        let width = Self.clamp(max(Self.naturalWidth(source, limit: limit),
+                                   fileNames.prefix(8).map { Self.naturalWidth($0, limit: limit) + 21 }.max() ?? 0,
+                                   imageSize.map { $0.width * min(1, Self.imageCap / max(1, $0.height)) } ?? 0)
+                               + 2 * Self.padding, to: Self.widths)
+        let contentWidth = width - 2 * Self.padding
+        let bodyBudget = Self.heights.upperBound - Self.chromeHeight
+        if let imageSize {
+            imageHeight = max(1, min(Self.imageCap, imageSize.height,
+                                     contentWidth * imageSize.height / max(1, imageSize.width)))
+            textHeight = source.isEmpty ? 17 : Self.measuredTextHeight(source, width: contentWidth,
+                limit: bodyBudget - imageHeight - Self.spacing, recognized: recognized)
+            bodyHeight = imageHeight + Self.spacing + textHeight
+        } else if !fileNames.isEmpty {
+            imageHeight = 0
+            textHeight = 0
+            bodyHeight = min(bodyBudget, fileNames.prefix(14).reduce(CGFloat(0)) { total, name in
+                total + Self.measuredTextHeight(name, width: contentWidth - 21, limit: bodyBudget) + 4
+            })
+        } else {
+            imageHeight = 0
+            textHeight = Self.measuredTextHeight(source, width: contentWidth, limit: bodyBudget)
+            bodyHeight = textHeight
+        }
+        size = CGSize(width: width, height: Self.clamp(Self.chromeHeight + bodyHeight, to: Self.heights))
+    }
+
+    private static func clamp(_ value: CGFloat, to range: ClosedRange<CGFloat>) -> CGFloat {
+        min(range.upperBound, max(range.lowerBound, ceil(value)))
+    }
+
+    private static func naturalWidth(_ text: String, limit: CGFloat) -> CGFloat {
+        let sample = text.prefix(320)
+        if sample.endIndex != text.endIndex { return limit }
+        return sample.split(whereSeparator: \.isNewline).reduce(0) { widest, line in
+            let raw = (String(line) as NSString).size(withAttributes: [.font: font]).width
+            return max(widest, min(limit, 12 + raw * 1.18))
+        }
+    }
+
+    private static func measuredTextHeight(_ text: String, width: CGFloat, limit: CGFloat,
+                                           recognized: Bool = false) -> CGFloat {
+        if recognized {
+            return ClipboardOCRDisplay.height(text, width: (width - 12) / 1.17, limit: max(26, limit))
+        }
+        let sample = text.prefix(700)
+        guard sample.endIndex == text.endIndex else { return limit }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.minimumLineHeight = 20
+        paragraph.lineSpacing = 5
+        let rect = (String(sample) as NSString).boundingRect(
+            with: CGSize(width: max(1, (width - 12) / 1.17), height: limit),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font, .paragraphStyle: paragraph]
+        )
+        return clamp(rect.height + 8, to: 26...max(26, limit))
+    }
+}
+// === CLIPBOARD_PREVIEW_LAYOUT_END ===
+
+private extension ClipboardPreviewLayout {
+    init(entry: ClipboardHistoryEntry) {
+        switch entry.kind {
+        case .text(let payload): self.init(text: payload.text)
+        case .image(let payload):
+            self.init(text: payload.recognizedText,
+                      imageSize: CGSize(width: payload.pixelWidth, height: payload.pixelHeight),
+                      recognized: true)
+        case .files: self.init(fileNames: entry.fileDisplayNames)
+        }
+    }
+}
+
+/// Hover previews used to draw the list thumbnail, which is capped at 192 px,
+/// so a 330 pt popover upscaled it into mush. Decode a preview-sized copy from
+/// the full capture instead, cached per entry and pixel width.
+private enum ClipboardPreviewImage {
+    private static let cache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 8
+        cache.totalCostLimit = 96 * 1024 * 1024
+        return cache
+    }()
+
+    static func image(for content: ClipboardImageContent, id: UUID, width: CGFloat) -> NSImage? {
+        let pixel = max(1, Int((width * 2).rounded(.up)))
+        let key = "\(id.uuidString)#\(pixel)" as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+
+        func fallback() -> NSImage? { content.thumbnailData.flatMap(NSImage.init(data:)) }
+        guard let source = CGImageSourceCreateWithData(content.pngData as CFData, nil) else { return fallback() }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: pixel,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return fallback()
+        }
+        let image = NSImage(cgImage: decoded,
+                            size: NSSize(width: CGFloat(decoded.width) / 2, height: CGFloat(decoded.height) / 2))
+        cache.setObject(image, forKey: key, cost: decoded.bytesPerRow * decoded.height)
+        return image
+    }
+}
+
 private struct ClipboardExpandedPreview: View {
     let entry: ClipboardHistoryEntry
+    let layout: ClipboardPreviewLayout
     let selection: [NSRange]
     let onCopy: () -> Bool
     let onSelect: (NSRange, Bool) -> Void
     let onClearSelection: () -> Void
+    let onRecognizeImage: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @State private var presented = false
     @State private var copyFailed = false
+    /// Height share between the picture and its recognised text. Scrolling
+    /// inside the preview trades space instead of resizing the panel.
+    @State private var imageShare: CGFloat = 1
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: ClipboardPreviewLayout.spacing) {
             HStack(spacing: 7) {
-                Image(systemName: icon)
-                    .font(.system(size: 11, weight: .semibold))
+                HarborIcon(systemName: icon)
+                    .harborFont(11, weight: .semibold)
                     .frame(width: 24, height: 24)
                     .background(.primary.opacity(0.07), in: .rect(cornerRadius: 7))
                     .accessibilityHidden(true)
                 Text(entry.kindLabel).font(.caption.weight(.semibold))
                 Spacer()
-                if case .text = entry.kind {
+                if copyFailed {
+                    Text("复制失败").font(.caption2).foregroundStyle(.red)
+                } else if entry.selectableText?.isEmpty == false {
                     Label(selection.isEmpty ? "点选或拖选" : "离开后复制",
                           systemImage: selection.isEmpty ? "cursorarrow" : "checkmark")
                         .font(.caption2.weight(.medium))
@@ -869,30 +1112,36 @@ private struct ClipboardExpandedPreview: View {
                         .background(.primary.opacity(selection.isEmpty ? 0.045 : 0.10), in: Capsule())
                 }
             }
-            .padding(.bottom, 2)
-            if copyFailed {
-                Text("复制失败，内容可能已不可用")
-                    .font(.caption).foregroundStyle(.red)
-            }
+            .frame(height: 24)
             switch entry.kind {
             case .text(let data):
                 ClipboardSelectableText(text: data.text, selection: selection,
-                                        select: onSelect, clear: onClearSelection)
+                                        select: onSelect, clear: onClearSelection, height: layout.textHeight)
                     .accessibilityHint("点选词语或拖选一段；离开灵动岛后复制，点空白处清除")
             case .image(let data):
-                if let image = NSImage(data: data.pngData) {
+                if let image = ClipboardPreviewImage.image(for: data, id: entry.id, width: layout.contentWidth) {
                     copyTarget {
                         Image(nsImage: image)
                             .resizable()
+                            .interpolation(.high)
                             .scaledToFit()
-                            .frame(maxWidth: 340, maxHeight: 270)
+                            .frame(maxWidth: layout.contentWidth, maxHeight: displayedImageHeight)
                             .clipShape(.rect(cornerRadius: 8))
                             .accessibilityLabel(entry.title)
                     }
                 }
-                Text(entry.title).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                if let text = data.recognizedText, !text.isEmpty {
+                    ClipboardSelectableText(text: text, selection: selection, select: onSelect,
+                                            clear: onClearSelection, height: displayedTextHeight,
+                                            typeset: true)
+                        .accessibilityHint("点选图片中的文字或链接，离开灵动岛后复制")
+                } else {
+                    Text(data.recognizedText == nil ? "正在识别图片文字…" : "未识别到文字或链接")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .frame(height: displayedTextHeight, alignment: .topLeading)
+                }
             case .files:
-                readable {
+                ScrollView(.vertical) {
                     LazyVStack(alignment: .leading, spacing: 6) {
                         ForEach(Array(entry.fileDisplayNames.enumerated()), id: \.offset) { _, name in
                             copyTarget {
@@ -900,30 +1149,42 @@ private struct ClipboardExpandedPreview: View {
                                     Text(verbatim: name)
                                         .fixedSize(horizontal: false, vertical: true)
                                 } icon: {
-                                    Image(systemName: "doc").foregroundStyle(.secondary)
+                                    HarborIcon(systemName: "doc").foregroundStyle(.secondary)
                                 }
-                                .font(.system(size: 13))
+                                .harborFont(13)
                             }
                             .accessibilityHint("复制此条中的所有文件")
                         }
                     }
                 }
+                .scrollIndicators(.never)
+                .frame(height: layout.bodyHeight, alignment: .topLeading)
             }
         }
-        .frame(width: 340, alignment: .leading)
-        .padding(14)
+        .frame(width: layout.contentWidth, alignment: .leading)
+        .padding(ClipboardPreviewLayout.padding)
+        .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
         .background {
-            if case .text = entry.kind {
+            if entry.selectableText?.isEmpty == false {
                 Rectangle().fill(.clear).contentShape(Rectangle())
                     .onTapGesture { onClearSelection() }
                     .accessibilityHidden(true)
             }
         }
         .background(NotchPreviewPaper.color(for: colorScheme))
+        .background {
+            if canTuneSplit {
+                ClipboardPreviewWheel { deltaY, precise in
+                    tuneSplit(deltaY, precise: precise)
+                }
+            }
+        }
+        .help(canTuneSplit ? "滚轮调节图片与文字的高度比例" : "")
         .scaleEffect(reduceMotion || presented ? 1 : 0.95, anchor: .top)
         .offset(y: reduceMotion || presented ? 0 : -4)
         .onAppear {
-            withAnimation(reduceMotion ? nil : .spring(response: 0.23, dampingFraction: 0.82)) {
+            if case .image(let data) = entry.kind, data.recognizedText == nil { onRecognizeImage() }
+            withAnimation(reduceMotion ? nil : HarborMotion.reversible) {
                 presented = true
             }
         }
@@ -932,13 +1193,46 @@ private struct ClipboardExpandedPreview: View {
 
     private func copy() { copyFailed = !onCopy() }
 
+    private var canTuneSplit: Bool {
+        guard case .image(let data) = entry.kind else { return false }
+        return data.recognizedText?.isEmpty == false
+    }
+
+    /// The tallest the picture may grow: the body minus a readable text strip.
+    private var splitCeiling: CGFloat {
+        max(layout.imageHeight, layout.bodyHeight - 40 - ClipboardPreviewLayout.spacing)
+    }
+
+    private var displayedImageHeight: CGFloat {
+        guard canTuneSplit else { return layout.imageHeight }
+        return min(splitCeiling, max(20, layout.imageHeight * imageShare))
+    }
+
+    private var displayedTextHeight: CGFloat {
+        guard canTuneSplit else { return layout.textHeight }
+        return max(20, layout.bodyHeight - displayedImageHeight - ClipboardPreviewLayout.spacing)
+    }
+
+    /// Positive wheel deltas raise the picture. At either limit the event is
+    /// handed back so the text view can scroll normally.
+    private func tuneSplit(_ deltaY: CGFloat, precise: Bool) -> Bool {
+        guard canTuneSplit, deltaY.isFinite, deltaY != 0 else { return false }
+        let minimum: CGFloat = 0.24
+        let maximum = max(2.2, splitCeiling / max(1, layout.imageHeight))
+        if deltaY < 0, imageShare <= minimum { return false }
+        if deltaY > 0, imageShare >= maximum { return false }
+        let step = deltaY * (precise ? 0.0055 : 0.028)
+        imageShare = min(maximum, max(minimum, imageShare + step))
+        return true
+    }
+
     private func copyTarget<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         Button(action: copy) {
             content()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(NotchControlStyle())
         .help("点击复制此条")
     }
 
@@ -950,14 +1244,40 @@ private struct ClipboardExpandedPreview: View {
         }
     }
 
-    private func readable<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        let payload = content()
-        return ViewThatFits(in: .vertical) {
-            payload.fixedSize(horizontal: false, vertical: true)
-            ScrollView(.vertical) { payload }
-                .scrollIndicators(.never)
+}
+
+/// Wheel inside the preview trades height between the picture and the text.
+/// It only consumes the event when the split can still move, so the text view
+/// keeps its own scrolling once either limit is reached.
+private struct ClipboardPreviewWheel: NSViewRepresentable {
+    let onScroll: (CGFloat, Bool) -> Bool
+
+    func makeNSView(context: Context) -> WheelView { WheelView() }
+    func updateNSView(_ view: WheelView, context: Context) { view.onScroll = onScroll }
+    static func dismantleNSView(_ view: WheelView, coordinator: ()) { view.stop() }
+
+    final class WheelView: NSView {
+        var onScroll: ((CGFloat, Bool) -> Bool)?
+        private var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                guard let self, let window = self.window, event.window === window else { return event }
+                let point = self.convert(event.locationInWindow, from: nil)
+                guard self.bounds.width > 1, self.bounds.height > 1, self.bounds.contains(point) else { return event }
+                return self.onScroll?(event.scrollingDeltaY, event.hasPreciseScrollingDeltas) == true ? nil : event
+            }
         }
-        .frame(maxHeight: 240, alignment: .topLeading)
+
+        func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
     }
 }
 
@@ -1038,6 +1358,8 @@ private struct ClipboardSelectableText: NSViewRepresentable {
     let selection: [NSRange]
     let select: (NSRange, Bool) -> Void
     let clear: () -> Void
+    var height: CGFloat = 240
+    var typeset = false
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
@@ -1066,7 +1388,9 @@ private struct ClipboardSelectableText: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let view = scroll.documentView as? WordPicker else { return }
         let dark = colorScheme == .dark
-        if view.string != text || view.darkPalette != dark { view.installTokenText(text, dark: dark) }
+        if view.string != text || view.darkPalette != dark || view.isTypeset != typeset {
+            view.installTokenText(text, dark: dark, typeset: typeset)
+        }
         view.pending = selection
         view.selectRange = select
         view.clearSelection = clear
@@ -1074,7 +1398,7 @@ private struct ClipboardSelectableText: NSViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
-        return CGSize(width: width, height: 240)
+        return CGSize(width: width, height: height)
     }
 
     final class WordPicker: NSTextView {
@@ -1088,6 +1412,7 @@ private struct ClipboardSelectableText: NSViewRepresentable {
         }
         private var pointerTracking: NSTrackingArea?
         private(set) var darkPalette = false
+        fileprivate var isTypeset = false
         private var cachedScope: NSRange?
         private var cachedBlocks: [NSRange] = []
 
@@ -1098,33 +1423,43 @@ private struct ClipboardSelectableText: NSViewRepresentable {
             }
         }
 
-        fileprivate func installTokenText(_ original: String, dark: Bool) {
+        fileprivate func installTokenText(_ original: String, dark: Bool, typeset: Bool = false) {
             darkPalette = dark
+            isTypeset = typeset
             appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.lineSpacing = 5
-            paragraph.minimumLineHeight = 20
-            let styled = NSMutableAttributedString(string: original, attributes: [
-                .font: NSFont.systemFont(ofSize: 13),
-                .foregroundColor: dark
-                    ? NSColor(srgbRed: 0.91, green: 0.93, blue: 0.97, alpha: 1)
-                    : NSColor(srgbRed: 0.12, green: 0.16, blue: 0.22, alpha: 1),
-                .paragraphStyle: paragraph
-            ])
+            let styled: NSMutableAttributedString
+            if typeset {
+                styled = NSMutableAttributedString(attributedString: ClipboardOCRDisplay.attributed(original, dark: dark))
+            } else {
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.lineSpacing = 5
+                paragraph.minimumLineHeight = 20
+                styled = NSMutableAttributedString(string: original, attributes: [
+                    .font: NSFont.systemFont(ofSize: 13),
+                    .foregroundColor: dark
+                        ? NSColor(srgbRed: 0.91, green: 0.93, blue: 0.97, alpha: 1)
+                        : NSColor(srgbRed: 0.12, green: 0.16, blue: 0.22, alpha: 1),
+                    .paragraphStyle: paragraph
+                ])
+            }
             let source = original as NSString
+            // Typesetting must not shift characters; if it ever does, skip the
+            // spacing pass rather than handing AppKit an out-of-bounds range.
+            let styledSource = styled.string as NSString
             // Space neighboring tokens without inserting characters into
             // the string. Long previews still use the same block gutters;
             // avoid an eager full-text token pass for very large clips.
-            if source.length <= 24_000, source.length > 0 {
+            if source.length <= 24_000, source.length > 0, styledSource.length == source.length {
                 let tokens = ClipboardTextTokens(text: original)
                     .blocks(in: NSRange(location: 0, length: source.length))
                 styled.beginEditing()
-                for token in tokens where NSMaxRange(token) < source.length {
+                for token in tokens where NSMaxRange(token) < styledSource.length {
                     let end = NSMaxRange(token)
-                    let next = source.rangeOfComposedCharacterSequence(at: end)
-                    if source.substring(with: next).rangeOfCharacter(from: .newlines) != nil { continue }
+                    guard end > 0 else { continue }
+                    let next = styledSource.rangeOfComposedCharacterSequence(at: end)
+                    if styledSource.substring(with: next).rangeOfCharacter(from: .newlines) != nil { continue }
                     styled.addAttribute(.kern, value: 6.5,
-                                        range: source.rangeOfComposedCharacterSequence(at: end - 1))
+                                        range: styledSource.rangeOfComposedCharacterSequence(at: end - 1))
                 }
                 styled.endEditing()
             }
@@ -1242,14 +1577,28 @@ private struct ClipboardSelectableText: NSViewRepresentable {
 }
 
 
-/// Uses AppKit's scroll position and clipping; never copies or changes selection.
+/// Wheel handling for the horizontal card strip.
+///
+/// A mouse wheel only produces vertical deltas, so it never moved a
+/// `ScrollView(.horizontal)` — that was the "滚轮滑不动" bug. The strip now
+/// owns the wheel: both axes are folded into one horizontal delta, and every
+/// event inside the strip is claimed so nothing else (page swipe, panel) can
+/// eat it first.
 enum ClipboardWheelNavigation {
-    static func targetX(current: CGFloat, deltaY: CGFloat, precise: Bool,
-                        minimum: CGFloat, maximum: CGFloat) -> CGFloat? {
-        guard current.isFinite, deltaY.isFinite, minimum.isFinite, maximum.isFinite,
-              maximum > minimum, deltaY != 0 else { return nil }
-        let delta = precise ? deltaY : min(80, max(-80, deltaY * 12))
-        return min(maximum, max(minimum, current - delta))
+    /// Sign convention: positive delta moves the strip towards older cards,
+    /// matching `clip.bounds.minX -= delta`.
+    static func delta(x: CGFloat, y: CGFloat, precise: Bool) -> CGFloat? {
+        // A trackpad can produce both axes; the dominant one wins so a
+        // deliberate horizontal swipe is not diluted by a little vertical drift.
+        let vector = precise ? (abs(x) >= abs(y) ? x : y) : y
+        guard vector.isFinite, vector != 0 else { return nil }
+        let scaled = precise ? vector * 1.6 : min(120, max(-120, vector * 14))
+        return -scaled
+    }
+
+    static func clamp(_ target: CGFloat, minimum: CGFloat, maximum: CGFloat) -> CGFloat {
+        guard minimum.isFinite, maximum.isFinite, maximum > minimum else { return minimum }
+        return min(maximum, max(minimum, target))
     }
 }
 
@@ -1273,6 +1622,8 @@ private struct ClipboardWheelScrollBridge: NSViewRepresentable {
         var onScrollingChanged: ((Bool) -> Void)?
         private var monitor: Any?
         private var idleTimer: Timer?
+        private var glideTimer: Timer?
+        private var glideTarget: CGFloat?
         private weak var observedClip: NSClipView?
         private var positionTrackingQueued = false
 
@@ -1288,25 +1639,25 @@ private struct ClipboardWheelScrollBridge: NSViewRepresentable {
                       let scroll = self.enclosingScrollView,
                       let document = scroll.documentView else { return event }
                 let clip = scroll.contentView
-                guard clip.bounds.contains(clip.convert(event.locationInWindow, from: nil)) else { return event }
+                guard clip.bounds.width > 0,
+                      clip.bounds.contains(clip.convert(event.locationInWindow, from: nil)) else { return event }
+                let originX = document.bounds.minX
+                let available = max(document.bounds.width, document.frame.width) - clip.bounds.width
+                // Nothing to scroll: hand the event back instead of eating it.
+                guard available > 0.5 else { return event }
+                guard let delta = ClipboardWheelNavigation.delta(
+                        x: event.scrollingDeltaX, y: event.scrollingDeltaY,
+                        precise: event.hasPreciseScrollingDeltas) else { return event }
 
-                // Leave the full trackpad stroke, including its momentum, to AppKit.
-                if event.hasPreciseScrollingDeltas {
-                    if abs(event.scrollingDeltaX) > 0.2 { self.markScrolling() }
-                    return event
-                }
-                guard abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX),
-                      let target = ClipboardWheelNavigation.targetX(
-                        current: clip.bounds.minX, deltaY: event.scrollingDeltaY,
-                        precise: false,
-                        minimum: document.bounds.minX,
-                        maximum: document.bounds.maxX - clip.bounds.width
-                      ) else { return event }
-                if target != clip.bounds.minX {
-                    self.markScrolling()
-                    clip.scroll(to: NSPoint(x: target, y: clip.bounds.minY))
-                    scroll.reflectScrolledClipView(clip)
-                }
+                // Momentum keeps travelling, but at a lower gain: the glide
+                // already carries the stroke, so full momentum would double it.
+                let momentum = !event.momentumPhase.isEmpty
+                let base = self.glideTarget ?? clip.bounds.minX
+                self.glideTarget = ClipboardWheelNavigation.clamp(
+                    base + (momentum ? delta * 0.55 : delta),
+                    minimum: originX, maximum: originX + available)
+                self.markScrolling()
+                self.startGlide()
                 return nil
             }
         }
@@ -1314,6 +1665,47 @@ private struct ClipboardWheelScrollBridge: NSViewRepresentable {
             super.layout()
             preparePositionTracking()
         }
+
+        // MARK: - Glide
+
+        private func startGlide() {
+            guard glideTimer == nil else { return }
+            let timer = Timer(timeInterval: 1.0 / 90.0, target: self, selector: #selector(glideStep),
+                              userInfo: nil, repeats: true)
+            timer.tolerance = 1.0 / 300.0
+            glideTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+            glideStep()
+        }
+
+        @objc private func glideStep() {
+            guard let scroll = enclosingScrollView, let target = glideTarget else { finishGlide(); return }
+            let clip = scroll.contentView
+            let current = clip.bounds.minX
+            let remaining = target - current
+            guard abs(remaining) > 0.4 else {
+                if remaining != 0 { scrollHorizontally(to: target, in: scroll) }
+                finishGlide()
+                return
+            }
+            // Critically-damped-ish easing: fast start, no overshoot, no snap.
+            scrollHorizontally(to: current + remaining * 0.34, in: scroll)
+        }
+
+        private func scrollHorizontally(to x: CGFloat, in scroll: NSScrollView) {
+            let clip = scroll.contentView
+            guard abs(clip.bounds.minX - x) > 0.01 else { return }
+            clip.scroll(to: NSPoint(x: x, y: clip.bounds.minY))
+            scroll.reflectScrolledClipView(clip)
+        }
+
+        private func finishGlide() {
+            glideTimer?.invalidate()
+            glideTimer = nil
+            glideTarget = nil
+        }
+
+        // MARK: - Position tracking
 
         func preparePositionTracking() {
             guard window != nil, observedClip == nil, !positionTrackingQueued else { return }
@@ -1330,6 +1722,7 @@ private struct ClipboardWheelScrollBridge: NSViewRepresentable {
                 let available = max(0, document.bounds.width - clip.bounds.width)
                 let restoredX = start + min(max(savedOffset(), 0), available)
                 if restoredX != clip.bounds.minX {
+                    self.finishGlide()
                     clip.scroll(to: NSPoint(x: restoredX, y: clip.bounds.minY))
                     scroll.reflectScrolledClipView(clip)
                 }
@@ -1349,6 +1742,7 @@ private struct ClipboardWheelScrollBridge: NSViewRepresentable {
         }
 
         func stop() {
+            finishGlide()
             if let clip = observedClip {
                 NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: clip)
             }
@@ -1360,10 +1754,10 @@ private struct ClipboardWheelScrollBridge: NSViewRepresentable {
 
         private func markScrolling() {
             if let idleTimer {
-                idleTimer.fireDate = Date(timeIntervalSinceNow: 0.16)
+                idleTimer.fireDate = Date(timeIntervalSinceNow: 0.24)
                 return
             }
-            let timer = Timer(timeInterval: 0.16, target: self, selector: #selector(finishScrolling),
+            let timer = Timer(timeInterval: 0.24, target: self, selector: #selector(finishScrolling),
                               userInfo: nil, repeats: false)
             idleTimer = timer
             RunLoop.main.add(timer, forMode: .common)

@@ -96,6 +96,8 @@ extension Defaults.Keys {
     static let notchWeatherCity = Key<String>("notchWeatherCity", default: "")
     static let notchCalendarAlerts = Key<Bool>("notchCalendarAlerts", default: true)
     static let notchCalendarAlertLeadMinutes = Key<[Int]>("notchCalendarAlertLeadMinutes", default: [10])
+    /// Pages the user removed from the rail; raw values of NotchPage.
+    static let hiddenNotchPages = Key<[Int]>("hiddenNotchPages", default: [])
     static let enableHaptics = Key<Bool>("enableHaptics", default: true)
     static let openNotchOnHover = Key<Bool>("openNotchOnHover", default: true)
     static let systemIslandCompanionEnabled = Key<Bool>("systemIslandCompanionEnabled", default: true)
@@ -117,6 +119,7 @@ extension Defaults.Keys {
     // MARK: Appearance
     static let collapsedShellStyle = Key<CollapsedShellStyle>("collapsedShellStyle", default: .hidden)
     static let restingExtension = Key<Double>("restingExtension", default: 16)
+    static let splitIslandEnabled = Key<Bool>("splitIslandEnabled", default: true)
     static let lyricLineCount = Key<Int>("lyricLineCount", default: 2)
     static let largerPanel = Key<Bool>("largerPanel", default: false)
     static let appAppearance = Key<HarborAppearance>("notchHarborAppearance", default: .system)

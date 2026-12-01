@@ -43,6 +43,41 @@ enum SystemIslandHoverGeometry {
         let centeredY = y - radius
         return curvedX * curvedX + centeredY * centeredY <= radius * radius
     }
+    // iOS 27 gives a second Live Activity its own detached island. The pill
+    // and its hit region must come from one formula or clicks land off-target.
+    enum SplitIsland {
+        static let gap: CGFloat = 5
+        /// Native reads as one black mass broken into pieces: the detached
+        /// circle is exactly as tall as the island, never a smaller chip.
+        static let minimumDiameter: CGFloat = 26
+        static let maximumDiameter: CGFloat = 36
+
+        static func diameter(for height: CGFloat) -> CGFloat {
+            guard height.isFinite, height > 0 else { return 28 }
+            return min(maximumDiameter, max(minimumDiameter, height))
+        }
+
+        static func frame(screen: CGRect, centerWidth: CGFloat, height: CGFloat,
+                          span: CGFloat, side: CGFloat) -> CGRect {
+            let diameter = diameter(for: height)
+            guard screen.width.isFinite, screen.height.isFinite,
+                  centerWidth.isFinite, span.isFinite, screen.width > 0,
+                  screen.height > diameter,
+                  screen.width > centerWidth + 2 * (span + gap + diameter) else { return .null }
+            let x = side < 0
+                ? screen.midX - centerWidth / 2 - span - gap - diameter
+                : screen.midX + centerWidth / 2 + span + gap
+            // The pill shares the menu bar with other apps' status items. We
+            // cannot read their frames without Accessibility access, so keep a
+            // hard margin from the screen edge and refuse to draw at all rather
+            // than shift far enough to collide with the notch itself.
+            let margin: CGFloat = 14
+            let clamped = min(max(x, screen.minX + margin), screen.maxX - margin - diameter)
+            guard abs(clamped - x) <= 24 else { return .null }
+            return CGRect(x: clamped, y: screen.maxY - diameter, width: diameter, height: diameter)
+        }
+    }
+
     static func agentWings(screen: CGRect, centerWidth: CGFloat, height: CGFloat) -> AgentWings {
         guard screen.width.isFinite, screen.height.isFinite, screen.minX.isFinite, screen.minY.isFinite,
               centerWidth.isFinite, height.isFinite, centerWidth >= 0, height > 0,

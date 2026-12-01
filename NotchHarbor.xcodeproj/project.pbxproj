@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		32F44ABCD898000000000002 /* Pow in Frameworks */ = {isa = PBXBuildFile; productRef = 32F44ABCD898000000000001 /* Pow */; };
+		C01A11000000000000000001 /* ColorThief.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01A11000000000000000002; };
+		C01A11000000000000000003 /* MMCQ.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01A11000000000000000004; };
 		DEC017333333333333333101 /* WeatherAnimations in Resources */ = {isa = PBXBuildFile; fileRef = DEC017333333333333333102; };
 		DEC017222222222222222111 /* AgentReplyMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEC017222222222222222112; };
 		DEC019222222222222222111 /* AgentVoiceReply.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEC019222222222222222112; };
@@ -19,6 +22,9 @@
 		CD12A1100000000000000011 /* AgentUsageMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD12A1100000000000000012; };
 		CD12A1100000000000000013 /* MenuPowerTelemetry.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD12A1100000000000000014; };
 		CD12A1100000000000000015 /* MenuPowerFlowDetail.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD12A1100000000000000016; };
+		CD12A11000000000000000A1 /* HardwareMonitorWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD12A11000000000000000A2; };
+		CD12A11000000000000000B1 /* HarborWaveforms.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD12A11000000000000000B2; };
+		CD12A11000000000000000E1 /* HarborDesign.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD12A11000000000000000E2; };
 		CD0011111111111111111101 /* UnifiedActivities.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD0011111111111111111102; };
 		DEC017111111111111111101 /* AgentConversationHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEC017111111111111111102; };
 		CD0077777777777777777701 /* ClipboardHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD0077777777777777777702 /* ClipboardHistoryStore.swift */; };
@@ -193,6 +199,8 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		C01A11000000000000000002 /* ColorThief.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColorThief.swift; sourceTree = "<group>"; };
+		C01A11000000000000000004 /* MMCQ.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MMCQ.swift; sourceTree = "<group>"; };
 		DEC017333333333333333102 /* WeatherAnimations */ = {isa = PBXFileReference; lastKnownFileType = folder; path = WeatherAnimations; sourceTree = "<group>"; };
 		DEC017222222222222222112 /* AgentReplyMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentReplyMotion.swift; sourceTree = "<group>"; };
 		DEC019222222222222222112 /* AgentVoiceReply.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentVoiceReply.swift; sourceTree = "<group>"; };
@@ -205,6 +213,9 @@
 		CD12A1100000000000000012 /* AgentUsageMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentUsageMenu.swift; sourceTree = "<group>"; };
 		CD12A1100000000000000014 /* MenuPowerTelemetry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuPowerTelemetry.swift; sourceTree = "<group>"; };
 		CD12A1100000000000000016 /* MenuPowerFlowDetail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuPowerFlowDetail.swift; sourceTree = "<group>"; };
+		CD12A11000000000000000A2 /* HardwareMonitorWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HardwareMonitorWidgets.swift; sourceTree = "<group>"; };
+		CD12A11000000000000000B2 /* HarborWaveforms.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarborWaveforms.swift; sourceTree = "<group>"; };
+		CD12A11000000000000000E2 /* HarborDesign.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarborDesign.swift; sourceTree = "<group>"; };
 		CD0011111111111111111102 /* UnifiedActivities.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnifiedActivities.swift; sourceTree = "<group>"; };
 		DEC017111111111111111102 /* AgentConversationHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentConversationHistory.swift; sourceTree = "<group>"; };
 		1100290B2E847E2800035A57 /* NSItemProvider+LoadHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NSItemProvider+LoadHelpers.swift"; sourceTree = "<group>"; };
@@ -369,6 +380,7 @@
 				14D0321D2C68F3350096E6A1 /* Sparkle in Frameworks */,
 				111BEA6F2ED166E20079DD4E /* MacroVisionKit in Frameworks */,
 				11F748732EC9DA9300F841DB /* Lottie in Frameworks */,
+				32F44ABCD898000000000002 /* Pow in Frameworks */,
 				14D0321A2C68F32E0096E6A1 /* LaunchAtLogin in Frameworks */,
 				111BEA512ECFBF7F0079DD4E /* MacroVisionKit in Frameworks */,
 				B18654392C6F4990000B926A /* KeyboardShortcuts in Frameworks */,
@@ -713,6 +725,8 @@
 				118EBE262E92DE7400D54B5A /* NSMenu+AssociatedObject.swift */,
 				1100290B2E847E2800035A57 /* NSItemProvider+LoadHelpers.swift */,
 				14C08BC02C8E03AD000F8AA0 /* NSImage+Extensions.swift */,
+				C01A11000000000000000002 /* ColorThief.swift */,
+				C01A11000000000000000004 /* MMCQ.swift */,
 				B17266DE2C64DFA00031BA0D /* BundleInfos.swift */,
 				B1B112922C6A577E00093D8F /* MouseTracker.swift */,
 				B1CE8CFD2C6F659400DD9871 /* KeyboardShortcutsHelper.swift */,
@@ -747,6 +761,9 @@
 				CD12A1100000000000000012 /* AgentUsageMenu.swift */,
 				CD12A1100000000000000014 /* MenuPowerTelemetry.swift */,
 				CD12A1100000000000000016 /* MenuPowerFlowDetail.swift */,
+				CD12A11000000000000000A2 /* HardwareMonitorWidgets.swift */,
+				CD12A11000000000000000B2 /* HarborWaveforms.swift */,
+				CD12A11000000000000000E2 /* HarborDesign.swift */,
 				CD0011111111111111111102 /* UnifiedActivities.swift */,
 				DEC017111111111111111102 /* AgentConversationHistory.swift */,
 				DEC017222222222222222112 /* AgentReplyMotion.swift */,
@@ -854,6 +871,7 @@
 				B1628B912CC260C0003D8DF3 /* SwiftUIIntrospect */,
 				1194E8842EA57D23009C82D6 /* SkyLightWindow */,
 				11F748722EC9DA9300F841DB /* Lottie */,
+				32F44ABCD898000000000001 /* Pow */,
 				111BE95C2ECD71E10079DD4E /* AsyncXPCConnection */,
 				111BEA502ECFBF7F0079DD4E /* MacroVisionKit */,
 				111BEA5E2ED07A340079DD4E /* MacroVisionKit */,
@@ -999,6 +1017,9 @@
 				CD12A1100000000000000011 /* AgentUsageMenu.swift in Sources */,
 				CD12A1100000000000000013 /* MenuPowerTelemetry.swift in Sources */,
 				CD12A1100000000000000015 /* MenuPowerFlowDetail.swift in Sources */,
+				CD12A11000000000000000A1 /* HardwareMonitorWidgets.swift in Sources */,
+				CD12A11000000000000000B1 /* HarborWaveforms.swift in Sources */,
+				CD12A11000000000000000E1 /* HarborDesign.swift in Sources */,
 				CD0011111111111111111101 /* UnifiedActivities.swift in Sources */,
 				DEC017111111111111111101 /* AgentConversationHistory.swift in Sources */,
 				DEC017222222222222222111 /* AgentReplyMotion.swift in Sources */,
@@ -1010,6 +1031,8 @@
 				CD0077777777777777777703 /* ClipboardHistoryView.swift in Sources */,
 				5917FD112E57891600E87F1C /* MediaKeyInterceptor.swift in Sources */,
 				14C08BC12C8E03AD000F8AA0 /* NSImage+Extensions.swift in Sources */,
+				C01A11000000000000000001 /* ColorThief.swift in Sources */,
+				C01A11000000000000000003 /* MMCQ.swift in Sources */,
 				149E0B9A2C737D40006418B1 /* WebcamView.swift in Sources */,
 				1471639A2C5D35FF0068B555 /* MusicManager.swift in Sources */,
 				B1B112932C6A577E00093D8F /* MouseTracker.swift in Sources */,
@@ -1468,8 +1491,8 @@
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/EmergeTools/Pow";
 			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 1.0.4;
+				kind = revision;
+				revision = 1b4b1dda28c50b95f0872927ee2226fe8b58950e;
 			};
 		};
 		B1628B902CC260C0003D8DF3 /* XCRemoteSwiftPackageReference "swiftui-introspect" */ = {
@@ -1499,6 +1522,11 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		32F44ABCD898000000000001 /* Pow */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 9A987A112C73CAA1005CA465 /* XCRemoteSwiftPackageReference "Pow" */;
+			productName = Pow;
+		};
 		111BE95C2ECD71E10079DD4E /* AsyncXPCConnection */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 111BE95B2ECD71E10079DD4E /* XCRemoteSwiftPackageReference "AsyncXPCConnection" */;

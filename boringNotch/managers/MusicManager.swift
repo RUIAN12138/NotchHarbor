@@ -5,6 +5,7 @@
 //  Created by Harsh Vardhan  Goswami  on 03/08/24.
 //
 import AppKit
+import Carbon
 import Combine
 import Defaults
 import OSLog
@@ -16,6 +17,13 @@ let defaultImage: NSImage = .init(
 )!
 
 class MusicManager: ObservableObject {
+    struct Source: Identifiable, Equatable {
+        let id: String
+        let bundleIdentifier: String
+        let title: String
+        let isPlaying: Bool
+    }
+
     // MARK: - Properties
     static let shared = MusicManager()
     private var cancellables = Set<AnyCancellable>()
@@ -24,6 +32,8 @@ class MusicManager: ObservableObject {
     private var lyricsTask: Task<Void, Never>?
     private var timelineResyncTask: Task<Void, Never>?
     private var isMusicViewportVisible = false
+    private var lastAvailablePlayback: PlaybackState?
+    private var isDesktopLyricsVisible = false
     private var lyricsRequestID = UUID()
     private var lyricsTrackKey: String?
     private var lyricsAttemptAt = Date.distantPast
@@ -39,7 +49,12 @@ class MusicManager: ObservableObject {
     private var preferredController: (any MediaControllerProtocol)?
     private var systemState: PlaybackState?
     private var preferredState: PlaybackState?
+    private var supplementalControllers: [MediaControllerType: any MediaControllerProtocol] = [:]
+    private var supplementalStates: [MediaControllerType: PlaybackState] = [:]
+    private var supplementalObservers: [MediaControllerType: AnyCancellable] = [:]
+    private var pinnedSourceID: String?
     private var controllerGeneration = UUID()
+    private var lastAppliedState: PlaybackState?
 
     // Published properties for UI
     @Published var songTitle: String = "I'm Handsome"
@@ -47,11 +62,14 @@ class MusicManager: ObservableObject {
     @Published var albumArt: NSImage = defaultImage
     @Published var isPlaying = false
     @Published private(set) var hasPanelMedia = false
+    @Published private(set) var sources: [Source] = []
+    @Published private(set) var selectedSourceID: String?
     @Published private(set) var isSong = false
     @Published var album: String = "Self Love"
     @Published var isPlayerIdle: Bool = true
     @Published var animations: BoringAnimations = .init()
     @Published var avgColor: NSColor = .white
+    @Published private(set) var artworkAccentColor: NSColor = .white
     @Published var bundleIdentifier: String? = nil
     @Published var songDuration: TimeInterval = 0
     @Published var elapsedTime: TimeInterval = 0
@@ -94,6 +112,31 @@ class MusicManager: ObservableObject {
 
     // MARK: - Initialization
     init() {
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] note in
+                guard let self, let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      let bundle = app.bundleIdentifier else { return }
+                if self.lastAvailablePlayback?.bundleIdentifier == bundle {
+                    self.lastAvailablePlayback = nil
+                    self.lastAppliedState = nil
+                }
+                if self.systemState?.bundleIdentifier == bundle { self.systemState = nil }
+                if self.preferredState?.bundleIdentifier == bundle { self.preferredState = nil }
+                self.refreshSupplementalSources()
+                self.selectPlayback()
+            }
+            .store(in: &cancellables)
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] note in
+                guard let self,
+                      let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      let bundle = app.bundleIdentifier,
+                      Self.supplementalApps.values.contains(bundle) else { return }
+                self.refreshSupplementalSources()
+            }
+            .store(in: &cancellables)
         // Listen for changes to the default controller preference
         NotificationCenter.default.publisher(for: Notification.Name.mediaControllerChanged)
             .receive(on: DispatchQueue.main)
@@ -134,6 +177,9 @@ class MusicManager: ObservableObject {
         timelineResyncTask?.cancel()
         cancellables.removeAll()
         controllerCancellables.removeAll()
+        supplementalObservers.removeAll()
+        supplementalControllers.removeAll()
+        supplementalStates.removeAll()
         flipWorkItem?.cancel()
         transitionWorkItem?.cancel()
 
@@ -164,7 +210,45 @@ class MusicManager: ObservableObject {
         activeController = preferredController ?? systemController
         if let systemController { observe(systemController, system: true) }
         if let preferredController { observe(preferredController, system: false) }
+        refreshSupplementalSources()
         forceUpdate()
+    }
+
+    private static let supplementalApps: [MediaControllerType: String] = [
+        .appleMusic: "com.apple.Music", .spotify: "com.spotify.client",
+    ]
+
+    @MainActor
+    private func refreshSupplementalSources() {
+        let preference = Defaults[.mediaController]
+        for (kind, bundle) in Self.supplementalApps {
+            let isPreferred = kind == preference
+                || (kind == .appleMusic && preferredController is AppleMusicController)
+                || (kind == .spotify && preferredController is SpotifyController)
+            let isRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty
+            if isPreferred || !isRunning {
+                supplementalObservers[kind] = nil
+                supplementalControllers[kind] = nil
+                supplementalStates[kind] = nil
+                continue
+            }
+            guard supplementalControllers[kind] == nil else { continue }
+            // Existing automation permission can be reused without prompting
+            // or launching an application during passive media detection.
+            let target = NSAppleEventDescriptor(bundleIdentifier: bundle)
+            guard AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false) == noErr else {
+                continue
+            }
+            let controller: any MediaControllerProtocol = kind == .appleMusic ? AppleMusicController() : SpotifyController()
+            supplementalControllers[kind] = controller
+            supplementalObservers[kind] = controller.playbackStatePublisher
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self, weak controller] state in
+                    guard let self, let controller, self.supplementalControllers[kind] === controller else { return }
+                    self.supplementalStates[kind] = state
+                    self.selectPlayback()
+                }
+        }
     }
 
     @MainActor
@@ -182,20 +266,62 @@ class MusicManager: ObservableObject {
 
     @MainActor
     private func selectPlayback() {
-        if let systemController, let systemState, PlaybackState.preferSystem(
-            systemState, over: preferredState, previouslySystem: activeController === systemController
-        ) {
-            activeController = systemController
-            updateFromPlaybackState(systemState)
-        } else if let preferredController, let preferredState {
-            activeController = preferredController
-            updateFromPlaybackState(preferredState)
+        typealias Candidate = MusicSourceRouting.Candidate
+        var routes: [String: any MediaControllerProtocol] = [:]
+        var candidates: [Candidate] = []
+        if let systemState { candidates.append(Candidate(state: systemState, direct: false)) }
+        if let preferredState, let preferredController {
+            let candidate = Candidate(state: preferredState, direct: true)
+            candidates.append(candidate)
+            routes[candidate.id] = preferredController
         }
+        for (kind, state) in supplementalStates {
+            let candidate = Candidate(state: state, direct: true)
+            candidates.append(candidate)
+            routes[candidate.id] = supplementalControllers[kind]
+        }
+        let available = MusicSourceRouting.available(candidates)
+        let summaries = available.map { Source(id: $0.id, bundleIdentifier: $0.state.bundleIdentifier,
+                                                title: $0.state.title, isPlaying: $0.state.isPlaying) }
+        if summaries != sources { sources = summaries }
+        if let pinnedSourceID, !available.contains(where: { $0.id == pinnedSourceID }) { self.pinnedSourceID = nil }
+        let preferredID = preferredState.map { Candidate(state: $0, direct: true).id }
+        let selected = MusicSourceRouting.selected(in: available, pinned: pinnedSourceID,
+                                                   previous: selectedSourceID, preferred: preferredID)
+        if selectedSourceID != selected?.id { selectedSourceID = selected?.id }
+        let route = selected.flatMap { $0.direct ? routes[$0.id] : systemController }
+        let previousController = activeController
+        activeController = route ?? preferredController ?? systemController
+        let state = selected?.state ?? PlaybackState(bundleIdentifier: "", title: "", artist: "", album: "")
+        if lastAppliedState != state || previousController !== activeController {
+            lastAppliedState = state
+            updateFromPlaybackState(state)
+            if previousController !== activeController { updateTimelineResyncSchedule() }
+        }
+    }
+
+    @MainActor
+    func selectSource(_ id: String) {
+        guard sources.contains(where: { $0.id == id }) else { return }
+        pinnedSourceID = id
+        selectPlayback()
+        Task { @MainActor [weak self] in await self?.refreshTimelinePosition() }
     }
 
     // MARK: - Update Methods
     @MainActor
     private func updateFromPlaybackState(_ state: PlaybackState) {
+        if state.hasPanelMedia {
+            lastAvailablePlayback = state
+        } else if var previous = lastAvailablePlayback,
+                  !previous.bundleIdentifier.isEmpty,
+                  !NSRunningApplication.runningApplications(withBundleIdentifier: previous.bundleIdentifier).isEmpty {
+            previous.isPlaying = false
+            previous.currentTime = elapsedTime
+            previous.lastUpdated = Date()
+            updateFromPlaybackState(previous)
+            return
+        }
         if hasPanelMedia != state.hasPanelMedia { hasPanelMedia = state.hasPanelMedia }
         let kindChanged = isSong != state.isSong
         if kindChanged { isSong = state.isSong }
@@ -337,9 +463,7 @@ class MusicManager: ObservableObject {
 
     func setFavorite(_ favorite: Bool) {
         guard canFavoriteTrack else { return }
-        guard let controller = activeController else { return }
-
-        Task { @MainActor in
+        sendMediaCommand { controller in
             await controller.setFavorite(favorite)
             try? await Task.sleep(for: .milliseconds(150))
             await controller.updatePlaybackInfo()
@@ -590,9 +714,21 @@ class MusicManager: ObservableObject {
         guard isMusicViewportVisible != visible else { return }
         isMusicViewportVisible = visible
         if visible {
+            refreshSupplementalSources()
             Task { @MainActor [weak self] in
                 await self?.refreshTimelinePosition()
             }
+        }
+        updateTimelineResyncSchedule()
+    }
+
+    @MainActor
+    func setDesktopLyricsVisible(_ visible: Bool) {
+        guard isDesktopLyricsVisible != visible else { return }
+        isDesktopLyricsVisible = visible
+        if visible {
+            refreshLyrics()
+            Task { @MainActor [weak self] in await self?.refreshTimelinePosition() }
         }
         updateTimelineResyncSchedule()
     }
@@ -611,8 +747,8 @@ class MusicManager: ObservableObject {
         timelineResyncTask?.cancel()
         timelineResyncTask = nil
         let needsBackgroundPoll = activeController is AppleMusicController || activeController is SpotifyController
-        guard isPlaying, isMusicViewportVisible || needsBackgroundPoll else { return }
-        let interval: Duration = isMusicViewportVisible ? .milliseconds(2000) : .seconds(5)
+        guard isPlaying, isMusicViewportVisible || isDesktopLyricsVisible || needsBackgroundPoll else { return }
+        let interval: Duration = (isMusicViewportVisible || isDesktopLyricsVisible) ? .milliseconds(2000) : .seconds(5)
         timelineResyncTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: interval)
@@ -695,78 +831,72 @@ class MusicManager: ObservableObject {
     public func estimatedPlaybackPosition(at date: Date = Date()) -> TimeInterval {
         PlaybackPositionClock.position(elapsed: elapsedTime, anchor: timestampDate,
                                        rate: playbackRate, playing: isPlaying,
-                                       duration: songDuration, now: date)
+                                       duration: songDuration, repeatOne: repeatMode == .one, now: date)
     }
 
     func calculateAverageColor() {
         let artwork = albumArt
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let color = ColorThief.getColor(from: artwork, quality: 16)?.makeNSColor()
+            DispatchQueue.main.async {
+                guard let self, self.albumArt === artwork else { return }
+                self.artworkAccentColor = color ?? self.avgColor
+            }
+        }
         artwork.averageColor { [weak self] color in
             DispatchQueue.main.async {
                 guard let self, self.albumArt === artwork else { return }
                 withAnimation(.smooth) {
                     self.avgColor = color ?? .white
+                    if color == nil { self.artworkAccentColor = .white }
                 }
             }
         }
     }
 
     // MARK: - Public Methods for controlling playback
-    func playPause() {
-        Task {
-            await activeController?.togglePlay()
+    private var commandController: (any MediaControllerProtocol)? {
+        if selectedSourceID == nil && hasPanelMedia {
+            // The paused card may outlive its independently routable session.
+            guard activeController === systemController else { return nil }
+        }
+        if let systemController, activeController === systemController, hasPanelMedia {
+            let live = MusicSourceRouting.Candidate(state: systemController.playbackState, direct: false).id
+            let shown = selectedSourceID ?? lastAvailablePlayback.map { MusicSourceRouting.Candidate(state: $0, direct: false).id }
+            guard live == shown else { return nil }
+        }
+        return activeController
+    }
+
+    private func sendMediaCommand(_ action: @escaping (any MediaControllerProtocol) async -> Void) {
+        guard let controller = commandController else { return }
+        let source = selectedSourceID
+        Task { @MainActor [weak self, weak controller] in
+            guard let self, let controller, self.selectedSourceID == source,
+                  self.commandController === controller else { return }
+            await action(controller)
         }
     }
 
-    func play() {
-        Task {
-            await activeController?.play()
-        }
-    }
-
-    func pause() {
-        Task {
-            await activeController?.pause()
-        }
-    }
-
-    func toggleShuffle() {
-        Task {
-            await activeController?.toggleShuffle()
-        }
-    }
-
-    func toggleRepeat() {
-        Task {
-            await activeController?.toggleRepeat()
-        }
-    }
-    
-    func togglePlay() {
-        Task {
-            await activeController?.togglePlay()
-        }
-    }
-
-    func nextTrack() {
-        Task {
-            await activeController?.nextTrack()
-        }
-    }
-
-    func previousTrack() {
-        Task {
-            await activeController?.previousTrack()
-        }
-    }
+    func playPause() { togglePlay() }
+    func play() { sendMediaCommand { await $0.play() } }
+    func pause() { sendMediaCommand { await $0.pause() } }
+    func toggleShuffle() { sendMediaCommand { await $0.toggleShuffle() } }
+    func toggleRepeat() { sendMediaCommand { await $0.toggleRepeat() } }
+    func togglePlay() { sendMediaCommand { await $0.togglePlay() } }
+    func nextTrack() { sendMediaCommand { await $0.nextTrack() } }
+    func previousTrack() { sendMediaCommand { await $0.previousTrack() } }
 
     func seek(to position: TimeInterval) {
+        guard let controller = commandController else { return }
         let clamped = songDuration.isFinite && songDuration > 0 ? min(max(0, position), songDuration) : max(0, position)
-        Task { @MainActor [weak self] in
-            if let self {
-                self.elapsedTime = clamped
-                self.timestampDate = Date()
-            }
-            await self?.activeController?.seek(to: clamped)
+        let source = selectedSourceID
+        Task { @MainActor [weak self, weak controller] in
+            guard let self, let controller, self.selectedSourceID == source,
+                  self.commandController === controller else { return }
+            self.elapsedTime = clamped
+            self.timestampDate = Date()
+            await controller.seek(to: clamped)
         }
     }
     func skip(seconds: TimeInterval) {
@@ -775,11 +905,7 @@ class MusicManager: ObservableObject {
     }
     
     func setVolume(to level: Double) {
-        if let controller = activeController {
-            Task {
-                await controller.setVolume(level)
-            }
-        }
+        sendMediaCommand { await $0.setVolume(level) }
     }
     func openMusicApp() {
         guard let bundleID = bundleIdentifier else {

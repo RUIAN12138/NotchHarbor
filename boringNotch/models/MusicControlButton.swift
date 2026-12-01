@@ -5,7 +5,9 @@
 //  Created by Alexander on 2025-11-16.
 //
 
+import Combine
 import Defaults
+import Foundation
 
 enum MusicControlButton: String, CaseIterable, Identifiable, Codable, Defaults.Serializable {
     case shuffle
@@ -96,5 +98,43 @@ enum MusicControlButton: String, CaseIterable, Identifiable, Codable, Defaults.S
 
     var prefersLargeScale: Bool {
         self == .playPause
+    }
+}
+
+/// Live mirror of the stored music transport layout.
+///
+/// `@Default` on its own is enough inside the settings window, but the notch
+/// panel lives in a window that spends most of its life collapsed or hidden.
+/// When the stored layout changes while that panel is not on screen, SwiftUI has
+/// nothing to invalidate, so the panel keeps rendering the layout it was built
+/// with until the next relaunch — which reads as "改了个摆设".
+///
+/// One long-lived subscription owned by this singleton fixes that. It must not
+/// live inside `body`: a per-body `onReceive` is torn down and re-created on
+/// every invalidation, and whenever the upstream replays its current value on
+/// subscribe that becomes an endless rebuild loop (measured at 100% CPU).
+@MainActor
+final class MusicSlotLayout: ObservableObject {
+    static let shared = MusicSlotLayout()
+
+    @Published private(set) var slots: [MusicControlButton]
+
+    private var observation: Task<Void, Never>?
+
+    private init() {
+        slots = Defaults[.musicControlSlots]
+        observation = Task { [weak self] in
+            // `initial: false` keeps the first render from re-assigning the
+            // value it already has.
+            for await value in Defaults.updates(.musicControlSlots, initial: false) {
+                guard let self, !Task.isCancelled else { return }
+                guard value != self.slots else { continue }
+                self.slots = value
+            }
+        }
+    }
+
+    deinit {
+        observation?.cancel()
     }
 }

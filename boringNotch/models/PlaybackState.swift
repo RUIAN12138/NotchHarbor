@@ -66,6 +66,46 @@ struct PlaybackState {
     }
 }
 
+/// MediaRemote exposes its current owner, while a dedicated integration can
+/// keep reporting a different application independently.
+enum MusicSourceRouting {
+    struct Candidate {
+        let state: PlaybackState
+        let direct: Bool
+
+        var id: String {
+            let bundle = state.bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+            return bundle.isEmpty ? "@system" : bundle.lowercased()
+        }
+    }
+
+    static func available(_ candidates: [Candidate]) -> [Candidate] {
+        var sources: [String: Candidate] = [:]
+        for candidate in candidates where candidate.state.hasPanelMedia {
+            if let existing = sources[candidate.id] {
+                // Prefer the app-specific route for the same state. A playing
+                // snapshot beats a paused snapshot from the other controller.
+                if existing.state.isPlaying != candidate.state.isPlaying {
+                    guard candidate.state.isPlaying else { continue }
+                } else if existing.direct && !candidate.direct {
+                    continue
+                }
+            }
+            sources[candidate.id] = candidate
+        }
+        return sources.values.sorted { $0.id < $1.id }
+    }
+
+    static func selected(in sources: [Candidate], pinned: String?, previous: String?, preferred: String?) -> Candidate? {
+        if let pinned, let choice = sources.first(where: { $0.id == pinned }) { return choice }
+        let playing = sources.filter { $0.state.isPlaying }
+        let eligible = playing.isEmpty ? sources : playing
+        return eligible.first { $0.id == previous }
+            ?? eligible.first { $0.id == preferred }
+            ?? eligible.first
+    }
+}
+
 extension PlaybackState: Equatable {
     static func == (lhs: PlaybackState, rhs: PlaybackState) -> Bool {
         return lhs.bundleIdentifier == rhs.bundleIdentifier
@@ -104,7 +144,9 @@ enum PlaybackPositionClock {
         -> (elapsed: Double, anchor: Date) {
         if let elapsed, elapsed.isFinite, elapsed >= 0 {
             let observed = stamp.map { min($0, now) } ?? now
-            if !sameTrack || observed >= previous.lastUpdated {
+            let repeatsUntimedSample = stamp == nil && elapsed == previous.currentTime
+                && previous.isPlaying == playing && previous.playbackRate == rate
+            if !sameTrack || (observed >= previous.lastUpdated && !repeatsUntimedSample) {
                 return (elapsed, observed)
             }
         }
@@ -112,19 +154,23 @@ enum PlaybackPositionClock {
         if previous.isPlaying != playing || previous.playbackRate != rate {
             return (position(elapsed: previous.currentTime, anchor: previous.lastUpdated,
                              rate: previous.playbackRate, playing: previous.isPlaying,
-                             duration: previous.duration, now: now), now)
+                             duration: previous.duration, repeatOne: previous.repeatMode == .one, now: now), now)
         }
         return (previous.currentTime, previous.lastUpdated)
     }
 
     static func position(elapsed: Double, anchor: Date, rate: Double, playing: Bool,
-                         duration: Double, now: Date) -> Double {
+                         duration: Double, repeatOne: Bool = false, now: Date) -> Double {
         let base = elapsed.isFinite ? max(0, elapsed) : 0
         let delta = now.timeIntervalSince(anchor)
         let advances = playing && rate.isFinite && rate > 0 && anchor != .distantPast && delta.isFinite
         let estimate = advances ? base + max(0, delta) * rate : base
         let finite = estimate.isFinite ? max(0, estimate) : base
-        return duration.isFinite && duration > 0 ? min(finite, duration) : finite
+        guard duration.isFinite, duration > 0 else { return finite }
+        if advances && repeatOne && finite >= duration {
+            return finite.truncatingRemainder(dividingBy: duration)
+        }
+        return min(finite, duration)
     }
 }
 

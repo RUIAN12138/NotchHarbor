@@ -156,8 +156,8 @@ struct WeatherAlertArtwork: View {
                         } catch { return }
                     }
             } else {
-                Image(systemName: asset.symbol)
-                    .font(.system(size: 20, weight: .medium))
+                HarborIcon(systemName: asset.symbol)
+                    .harborFont(20, weight: .medium)
                     .foregroundStyle(.primary)
             }
         }

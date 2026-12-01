@@ -7,24 +7,409 @@
 //
 
 import Combine
+import CoreText
 import Defaults
+import Pow
 import SwiftUI
 import WebKit
+
+private struct MusicPageSignalKey: EnvironmentKey {
+    static let defaultValue: MusicSpectrumSignal? = nil
+}
+
+extension EnvironmentValues {
+    var musicPageSignal: MusicSpectrumSignal? {
+        get { self[MusicPageSignalKey.self] }
+        set { self[MusicPageSignalKey.self] = newValue }
+    }
+}
+
+private final class LyricsDragSurface: NSView {
+    var onDragBegin: (() -> Void)?
+    override func mouseDown(with event: NSEvent) {
+        onDragBegin?()
+        window?.performDrag(with: event)
+    }
+}
+
+private struct LyricsDragArea: NSViewRepresentable {
+    let onDragBegin: () -> Void
+    func makeNSView(context: Context) -> LyricsDragSurface {
+        let view = LyricsDragSurface()
+        view.onDragBegin = onDragBegin
+        return view
+    }
+    func updateNSView(_ view: LyricsDragSurface, context: Context) { view.onDragBegin = onDragBegin }
+}
+
+private final class DesktopLyricsPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown {
+            NSApp.activate(ignoringOtherApps: true)
+            makeKey()
+        }
+        super.sendEvent(event)
+    }
+}
+
+@MainActor
+final class DesktopLyricsController: NSObject, ObservableObject, NSWindowDelegate {
+    static let shared = DesktopLyricsController()
+    static let autoOpenKey = "desktopLyricsAutoOpen"
+    static let lineCountKey = "desktopLyricsLineCount"
+    @Published private(set) var isVisible = false
+    @Published private(set) var isEditing = false
+    @Published private(set) var controlsAbove = false
+    private var panel: NSPanel?
+    private var playbackObserver: AnyCancellable?
+    private var displayObserver: AnyCancellable?
+    private var dragTracking: Task<Void, Never>?
+
+    private static var desktopLevel: NSWindow.Level {
+        NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
+    }
+
+    func start() {
+        guard playbackObserver == nil else { return }
+        for name in ["NotoSansSC", "NotoSerifSC"] {
+            if let url = Bundle.main.url(forResource: name, withExtension: "ttf") {
+                CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+            }
+        }
+        playbackObserver = MusicManager.shared.$isPlaying.removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] playing in
+                Task { @MainActor in
+                    if playing && UserDefaults.standard.bool(forKey: Self.autoOpenKey) {
+                        self?.show()
+                    }
+                }
+            }
+        displayObserver = NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in Task { @MainActor in self?.keepOnScreen() } }
+    }
+
+    func autoOpenSettingChanged(_ enabled: Bool) {
+        if enabled && MusicManager.shared.isPlaying { show() }
+    }
+
+    func toggle() {
+        if isVisible {
+            dragTracking?.cancel()
+            dragTracking = nil
+            setEditing(false)
+            panel?.orderOut(nil)
+            isVisible = false
+            MusicManager.shared.setDesktopLyricsVisible(false)
+            return
+        }
+        show()
+    }
+
+    func subtitleButtonPressed() {
+        if !isVisible || !isEditing { setEditing(true) }
+        else { toggle() }
+    }
+
+    private static func availableFrame(_ screen: NSScreen) -> NSRect {
+        var frame = screen.visibleFrame.insetBy(dx: 12, dy: 12)
+        if (CFPreferencesCopyAppValue("autohide" as CFString, "com.apple.dock" as CFString) as? Bool) == true {
+            let position = CFPreferencesCopyAppValue("orientation" as CFString, "com.apple.dock" as CFString) as? String ?? "bottom"
+            let tile = (CFPreferencesCopyAppValue("tilesize" as CFString, "com.apple.dock" as CFString) as? NSNumber)?.doubleValue ?? 48
+            let magnifies = (CFPreferencesCopyAppValue("magnification" as CFString, "com.apple.dock" as CFString) as? Bool) == true
+            let large = (CFPreferencesCopyAppValue("largesize" as CFString, "com.apple.dock" as CFString) as? NSNumber)?.doubleValue ?? tile
+            let dimension = position == "bottom" ? frame.height : frame.width
+            let reserve = min(max(0, dimension - 200), max(54, CGFloat(magnifies ? max(tile, large) : tile) + 12))
+            switch position {
+            case "left": frame.origin.x += reserve; frame.size.width -= reserve
+            case "right": frame.size.width -= reserve
+            default: frame.origin.y += reserve; frame.size.height -= reserve
+            }
+        }
+        return frame
+    }
+
+    private static func constrained(_ rect: NSRect, to frame: NSRect) -> NSRect {
+        let width = min(rect.width, max(1, frame.width))
+        let height = min(rect.height, max(1, frame.height))
+        return NSRect(x: min(max(rect.minX, frame.minX), frame.maxX - width),
+                      y: min(max(rect.minY, frame.minY), frame.maxY - height),
+                      width: width, height: height)
+    }
+
+    // The empty area opposite the controls may extend beyond the usable screen.
+    // This lets the lyric viewport reach the Dock edge while the controls flip above it.
+    private static func placementFrame(_ frame: NSRect) -> NSRect {
+        frame.insetBy(dx: 0, dy: -80)
+    }
+
+    private static func controlsShouldBeAbove(_ current: Bool, distance: CGFloat) -> Bool {
+        current ? distance < 50 : distance < 12
+    }
+
+    func keepOnScreen() {
+        guard let panel, isVisible, let screen = NSScreen.screens.max(by: { left, right in
+            let l = left.frame.intersection(panel.frame), r = right.frame.intersection(panel.frame)
+            return max(0, l.width) * max(0, l.height) < max(0, r.width) * max(0, r.height)
+        }) else { return }
+        let next = Self.constrained(panel.frame, to: Self.placementFrame(Self.availableFrame(screen)))
+        if next != panel.frame { panel.setFrame(next, display: true) }
+        updateControlsPlacement()
+        UserDefaults.standard.set(NSStringFromPoint(next.origin), forKey: "desktopLyricsWindowOrigin")
+    }
+
+    private func updateControlsPlacement() {
+        guard let panel, let screen = NSScreen.screens.max(by: { left, right in
+            let l = left.frame.intersection(panel.frame), r = right.frame.intersection(panel.frame)
+            return max(0, l.width) * max(0, l.height) < max(0, r.width) * max(0, r.height)
+        }) else { return }
+        let distance = panel.frame.minY - Self.availableFrame(screen).minY
+        // Separate thresholds keep the toolbar from oscillating near the Dock.
+        let above = Self.controlsShouldBeAbove(controlsAbove, distance: distance)
+        if above != controlsAbove { controlsAbove = above }
+    }
+
+    func trackDragUntilRelease() {
+        dragTracking?.cancel()
+        dragTracking = Task { @MainActor [weak self] in
+            repeat {
+                do { try await Task.sleep(for: .milliseconds(100)) }
+                catch { return }
+            } while NSEvent.pressedMouseButtons & 1 != 0
+            guard let self, self.isVisible, self.isEditing else { return }
+            self.keepOnScreen()
+            self.dragTracking = nil
+        }
+    }
+
+    private func show() {
+        guard !isVisible else { return }
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
+        let frame = Self.availableFrame(screen)
+        let width = min(900, max(300, frame.width - 80))
+        var bounds = NSRect(x: frame.midX - width / 2, y: frame.minY + 52, width: width, height: 268)
+        if let saved = UserDefaults.standard.string(forKey: "desktopLyricsWindowOrigin") {
+            let point = NSPointFromString(saved)
+            let candidate = NSRect(origin: point, size: bounds.size)
+            if NSScreen.screens.contains(where: { $0.visibleFrame.intersection(candidate).width >= 120 && $0.visibleFrame.intersection(candidate).height >= 40 }) {
+                bounds.origin = point
+            }
+        }
+        let targetScreen = NSScreen.screens.max { left, right in
+            let l = left.frame.intersection(bounds), r = right.frame.intersection(bounds)
+            return max(0, l.width) * max(0, l.height) < max(0, r.width) * max(0, r.height)
+        } ?? screen
+        bounds = Self.constrained(bounds, to: Self.placementFrame(Self.availableFrame(targetScreen)))
+        let window: NSPanel
+        if let existing = panel {
+            window = existing
+            window.setFrame(bounds, display: true)
+        } else {
+            window = DesktopLyricsPanel(contentRect: bounds, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            window.becomesKeyOnlyIfNeeded = false
+            window.delegate = self
+            window.isOpaque = false
+            window.backgroundColor = .clear
+            window.hasShadow = false
+            window.ignoresMouseEvents = true
+            window.level = UserDefaults.standard.object(forKey: "desktopLyricsPinned") as? Bool == false ? Self.desktopLevel : .floating
+            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+            window.contentView = NSHostingView(rootView: DesktopLyricsView())
+            panel = window
+        }
+        MusicManager.shared.setDesktopLyricsVisible(true)
+        isVisible = true
+        setEditing(true)
+        window.orderFrontRegardless()
+    }
+
+    func setPinned(_ pinned: Bool) { panel?.level = pinned ? .floating : Self.desktopLevel }
+
+    func setEditing(_ editing: Bool) {
+        if editing && !isVisible { show() }
+        guard let panel else { return }
+        isEditing = editing
+
+        panel.ignoresMouseEvents = !editing
+        if editing { keepOnScreen() }
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        guard isEditing, let panel else { return }
+        updateControlsPlacement()
+        UserDefaults.standard.set(NSStringFromPoint(panel.frame.origin), forKey: "desktopLyricsWindowOrigin")
+    }
+}
+
+private struct DesktopLyricsView: View {
+    @ObservedObject private var controller = DesktopLyricsController.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("desktopLyricsPinned") private var pinned = true
+    @AppStorage("desktopLyricsFont") private var font = 27
+    @AppStorage("desktopLyricsFontFamily") private var fontFamily = "system"
+    @AppStorage("desktopLyricsHorizontal") private var horizontal = false
+    @AppStorage(DesktopLyricsController.lineCountKey) private var count = 2
+    @AppStorage(DesktopLyricsController.autoOpenKey) private var automatic = false
+
+    @ObservedObject private var musicManager = MusicManager.shared
+    @AppStorage("desktopLyricsInk") private var ink = ""
+    private var inkSelection: Binding<Color> {
+        Binding(get: {
+            guard let rgb = Int(ink.dropFirst(), radix: 16) else { return .white }
+            return Color(.sRGB, red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
+        }, set: { color in
+            guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return }
+            ink = String(format: "#%02X%02X%02X", Int(round(rgb.redComponent * 255)), Int(round(rgb.greenComponent * 255)), Int(round(rgb.blueComponent * 255)))
+        })
+    }
+    private var desktopOptions: some View {
+        let adjustment = musicManager.lyricAdjustmentMilliseconds
+        let trackKey = musicManager.lyricTimingTrackKey
+        let timing = String(format: "%+.2f 秒", Double(adjustment) / 1000)
+        return Menu {
+            Section("显示方式") {
+                Button { count = 1 } label: { optionLabel("单行", selected: count == 1) }
+                Button { count = 2; horizontal = false } label: { optionLabel("双行上下", selected: count == 2 && !horizontal) }
+                Button { count = 2; horizontal = true } label: { optionLabel("双行左右", selected: count == 2 && horizontal) }
+            }
+            Section("字体") {
+                Button { fontFamily = "system" } label: { optionLabel("系统字体", selected: fontFamily == "system") }
+                Button { fontFamily = "noto-sans" } label: { optionLabel("思源黑体", selected: fontFamily == "noto-sans") }
+                Button { fontFamily = "noto-serif" } label: { optionLabel("思源宋体", selected: fontFamily == "noto-serif") }
+                if !ink.isEmpty { Button("恢复专辑配色") { ink = "" } }
+            }
+            if let trackKey {
+                Section("歌词校准 · \(timing)") {
+                    Button("提前 0.25 秒") {
+                        musicManager.adjustLyricTiming(to: adjustment - MusicLyricCalibration.step, for: trackKey)
+                    }
+                    .disabled(adjustment <= -MusicLyricCalibration.limit)
+                    Button("延后 0.25 秒") {
+                        musicManager.adjustLyricTiming(to: adjustment + MusicLyricCalibration.step, for: trackKey)
+                    }
+                    .disabled(adjustment >= MusicLyricCalibration.limit)
+                    Button("恢复原始时间") { musicManager.adjustLyricTiming(to: 0, for: trackKey) }
+                        .disabled(adjustment == 0)
+                }
+            }
+            Divider()
+            Toggle("置顶", isOn: $pinned)
+            Toggle("播放时开启", isOn: $automatic)
+        } label: {
+            HarborIcon(systemName: "ellipsis")
+                .harborFont(12, weight: .semibold)
+                .frame(width: 24, height: 22)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("桌面歌词选项")
+        .accessibilityLabel("桌面歌词选项")
+    }
+
+    @ViewBuilder
+    private func optionLabel(_ title: LocalizedStringKey, selected: Bool) -> some View {
+        if selected { Label(title, systemImage: "checkmark") }
+        else { Text(title) }
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+          // Keep the lyric viewport stable when the controls are hidden so locking
+          // does not shift the chosen lyric position or restart its animation.
+          let toolbarHeight: CGFloat = min(80, geometry.size.height / 3)
+          let lyricHeight = max(0, geometry.size.height - 2 * toolbarHeight)
+          ZStack(alignment: .top) {
+            Group {
+                if controller.isEditing && musicManager.syncedLyrics.isEmpty {
+                    Text(musicManager.isFetchingLyrics ? "正在匹配歌词…" : "桌面歌词预览")
+                        .font(fontFamily == "system" ? .system(size: CGFloat(font), weight: .semibold)
+                              : .custom(fontFamily == "noto-sans" ? "Noto Sans SC" : "Noto Serif SC", size: CGFloat(font)).weight(.semibold))
+                        .foregroundStyle(inkSelection.wrappedValue)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    MusicLyricsFocusView(desktop: true)
+                }
+            }
+                .padding(.horizontal, 20)
+                .frame(width: geometry.size.width, height: lyricHeight)
+                .shadow(color: .black.opacity(0.85), radius: 3, y: 1)
+                .overlay { if controller.isEditing { LyricsDragArea(onDragBegin: { controller.trackDragUntilRelease() }).help("拖动歌词调整位置") } }
+                .offset(y: toolbarHeight)
+            if controller.isEditing {
+                HStack(spacing: 7) {
+                    HStack(spacing: 4) {
+                        Button { font = max(14, font - 1) } label: {
+                            HarborIcon(systemName: "minus").frame(width: 22, height: 22)
+                        }
+                        .disabled(font <= 14)
+                        .help("缩小歌词字号").accessibilityLabel("缩小歌词字号")
+                        Text("\(font)").monospacedDigit().frame(width: 20)
+                            .accessibilityLabel("歌词字号 \(font)")
+                        Button { font = min(42, font + 1) } label: {
+                            HarborIcon(systemName: "plus").frame(width: 22, height: 22)
+                        }
+                        .disabled(font >= 42)
+                        .help("放大歌词字号").accessibilityLabel("放大歌词字号")
+                    }
+                    Divider().frame(height: 14)
+                    ColorPicker("歌词颜色", selection: inkSelection, supportsOpacity: false)
+                        .labelsHidden().help("歌词颜色")
+                    desktopOptions
+                    Divider().frame(height: 14)
+                    Button { controller.setEditing(false) } label: {
+                        HarborIcon(systemName: "lock.open").frame(width: 22, height: 22)
+                    }
+                    .help("锁定位置；点击音乐页字幕按钮可解锁").accessibilityLabel("锁定歌词位置")
+                    Button { controller.toggle() } label: {
+                        HarborIcon(systemName: "xmark").frame(width: 22, height: 22)
+                    }
+                    .help("关闭桌面歌词").accessibilityLabel("关闭桌面歌词")
+                }
+                .fixedSize()
+                .controlSize(.small).harborFont(11, weight: .medium)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(.white.opacity(0.12), lineWidth: 0.5)
+                        .allowsHitTesting(false)
+                }
+                .shadow(color: .black.opacity(0.16), radius: 10, y: 3)
+                .padding(.horizontal, 12).padding(.vertical, 3)
+                .frame(width: geometry.size.width, height: toolbarHeight, alignment: .center)
+                .offset(y: controller.controlsAbove ? 0 : toolbarHeight + lyricHeight)
+            }
+          }
+          .animation(reduceMotion ? nil : HarborMotion.reversible, value: controller.controlsAbove)
+        }
+        .onChange(of: pinned) { _, value in controller.setPinned(value) }
+        .onChange(of: ink) { _, _ in FoliaWebViewHost.desktop.forceSyncOnAttach() }
+        .onChange(of: font) { _, _ in FoliaWebViewHost.desktop.forceSyncOnAttach() }
+        .onChange(of: fontFamily) { _, _ in FoliaWebViewHost.desktop.forceSyncOnAttach() }
+        .onChange(of: horizontal) { _, _ in FoliaWebViewHost.desktop.forceSyncOnAttach() }
+    }
+}
 
 // MARK: - Music Player Components
 
 struct MusicPlayerView: View {
     @EnvironmentObject var vm: BoringViewModel
     @ObservedObject private var music = MusicManager.shared
+    @ObservedObject private var desktopLyrics = DesktopLyricsController.shared
     @Default(.playerColorTinting) private var playerColorTinting
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.notchTextContrast) private var contrast
     let albumArtNamespace: Namespace.ID
     let viewportHeight: CGFloat
     var hasUnidentifiedAudio = false
     var body: some View {
         Group {
-            if music.hasPanelMedia && (music.isPlaying || !hasUnidentifiedAudio) {
+            if music.hasPanelMedia {
                 MusicControlsView(albumArtNamespace: albumArtNamespace, viewportHeight: max(1, viewportHeight - 4))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
@@ -34,8 +419,23 @@ struct MusicPlayerView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: music.hasPanelMedia)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: hasUnidentifiedAudio)
+        .overlay(alignment: .topTrailing) {
+            HStack(spacing: 3) {
+                Button(action: { desktopLyrics.subtitleButtonPressed() }) {
+                    HarborIcon(systemName: "captions.bubble.fill")
+                        .harborFont(12, weight: .medium)
+                        .frame(width: 26, height: 26)
+                        .background(.primary.opacity(desktopLyrics.isVisible ? 0.22 : 0.08), in: Circle())
+                }
+                .buttonStyle(NotchControlStyle())
+                .help(!desktopLyrics.isVisible ? "启动桌面歌词" : desktopLyrics.isEditing ? "关闭桌面歌词" : "解锁桌面歌词")
+                .accessibilityLabel(!desktopLyrics.isVisible ? "启动桌面歌词" : desktopLyrics.isEditing ? "关闭桌面歌词" : "解锁桌面歌词")
+
+            }
+        }
+        .environment(\.notchTextContrast, contrast == .bright ? .bright : .translucent)
+        .animation(reduceMotion ? nil : HarborMotion.snappy, value: music.hasPanelMedia)
+        .animation(reduceMotion ? nil : HarborMotion.snappy, value: hasUnidentifiedAudio)
         .onAppear {
             if !UserDefaults.standard.bool(forKey: "lyricsFocusedMusicConfigured") {
                 Defaults[.enableLyrics] = true
@@ -60,7 +460,7 @@ struct MusicPlayerView: View {
             ], center: UnitPoint(x: min(0.32, 64 / max(1, geometry.size.width)), y: 0.38),
                startRadius: 0, endRadius: min(310, max(geometry.size.height * 0.85, geometry.size.width * 0.56)))
             .opacity(!playerColorTinting || music.isPlayerIdle || reduceTransparency || music.usingAppIconForArtwork ? 0 : 1)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.42), value: music.avgColor)
+            .animation(reduceMotion ? nil : HarborMotion.smooth, value: music.avgColor)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -72,17 +472,19 @@ private struct MusicStandbyView: View {
 
     var body: some View {
         HStack(spacing: 9) {
-            Image(systemName: hasUnidentifiedAudio ? "waveform" : "music.note")
-                .font(.system(size: 15, weight: .medium))
+            HarborIcon(systemName: hasUnidentifiedAudio ? "waveform" : "music.note")
+                .harborFont(15, weight: .medium)
                 .frame(width: 29, height: 29)
                 .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(hasUnidentifiedAudio ? LocalizedStringKey("未知播放器") : "尚未播放")
-                    .font(.system(size: 13, weight: .semibold))
+                    .notchReadableText()
+                    .harborFont(13, weight: .semibold)
                 Text(hasUnidentifiedAudio ? LocalizedStringKey("正在播放系统音频") : "在播放器或浏览器中开始播放")
-                    .font(.system(size: 11))
+                    .notchReadableText()
+                    .harborFont(11)
                     .foregroundStyle(.secondary)
             }
             .lineLimit(1)
@@ -111,11 +513,11 @@ struct AlbumArtView: View {
 
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(NotchControlStyle())
         .accessibilityLabel("打开播放应用")
         // simple scale animation instead of custom PhaseAnimator
         .scaleEffect(musicManager.isPlaying ? 1.03 : 1.0)
-        .animation(.spring(response: 0.4, dampingFraction: 0.75, blendDuration: 0), value: musicManager.isPlaying)
+        .harborAnimation(HarborMotion.reversible, value: musicManager.isPlaying)
     }
 
     private func artwork(cornerRadius: CGFloat) -> some View {
@@ -129,7 +531,7 @@ struct AlbumArtView: View {
                 // keep a simple opacity transition when artwork updates
                 .id(musicManager.albumArt) // ensure SwiftUI considers this a content change
                 .transition(.opacity)
-                .animation(.easeInOut(duration: 0.28), value: musicManager.albumArt)
+                .harborAnimation(HarborMotion.smooth, value: musicManager.albumArt)
         }
         .aspectRatio(1, contentMode: .fit)
         .drawingGroup(opaque: false)
@@ -153,7 +555,7 @@ struct AlbumArtView: View {
                     )
                     .scaleEffect(1.06)
                     .allowsHitTesting(false)
-                    .animation(.easeInOut(duration: 0.25), value: musicManager.isPlaying)
+                    .harborAnimation(HarborMotion.quick, value: musicManager.isPlaying)
             } else {
                 EmptyView()
             }
@@ -164,6 +566,7 @@ struct AlbumArtView: View {
 @MainActor
 private enum BundleAppDisplayNameCache {
     private static var names: [String: String] = [:]
+    private static var icons: [String: NSImage] = [:]
 
     static func displayName(for bundleIdentifier: String) -> String {
         if let cached = names[bundleIdentifier] { return cached }
@@ -175,6 +578,107 @@ private enum BundleAppDisplayNameCache {
         names[bundleIdentifier] = name
         return name
     }
+
+    static func icon(for bundle: String) -> NSImage? {
+        if let icon = icons[bundle] { return icon }
+        guard !bundle.isEmpty, let icon = AppIconAsNSImage(for: bundle) else { return nil }
+        icons[bundle] = icon
+        return icon
+    }
+}
+
+private struct MusicSourcePicker: View {
+    @ObservedObject var music: MusicManager
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let sources = music.sources
+        let ids = sources.map(\.id)
+        HarborSelectionTrack(items: ids, selection: music.selectedSourceID ?? "", height: 25, spacing: 2) {
+            Capsule().fill(.white.opacity(0.18))
+                .overlay { Capsule().strokeBorder(.white.opacity(0.36), lineWidth: 0.6) }
+        } item: { id in
+            if let source = sources.first(where: { $0.id == id }) { sourceButton(source) }
+        }
+        .frame(width: 27 * CGFloat(ids.count) - 2)
+        .padding(2)
+        .background(.black.opacity(0.42), in: Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("播放源")
+    }
+
+    private func sourceButton(_ source: MusicManager.Source) -> some View {
+        let name = BundleAppDisplayNameCache.displayName(for: source.bundleIdentifier)
+        let label = name.isEmpty ? "系统播放器" : name
+        let selected = source.id == music.selectedSourceID
+        return Button {
+            music.selectSource(source.id)
+        } label: {
+            Group {
+                if let icon = BundleAppDisplayNameCache.icon(for: source.bundleIdentifier) {
+                    Image(nsImage: icon).resizable().scaledToFit()
+                        .frame(width: 15, height: 15)
+                        .harborIconMotion("media-source")
+                } else {
+                    HarborIcon(systemName: "play.rectangle")
+                        .harborFont(12, weight: .semibold)
+                }
+            }
+            .opacity(selected || source.isPlaying ? 1 : 0.7)
+            .frame(width: 25, height: 25)
+            .overlay(alignment: .bottomTrailing) {
+                if source.isPlaying {
+                    Circle().fill(.green).frame(width: 4, height: 4)
+                        .overlay { Circle().strokeBorder(.black.opacity(0.8), lineWidth: 0.5) }
+                        .padding(3)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(NotchControlStyle())
+        .harborShine(shape: Capsule(), active: selected, intensity: 0.24, duration: 0.3)
+        .help(source.title.isEmpty ? label : "\(label) · \(source.title)")
+        .accessibilityLabel(label)
+        .accessibilityValue(source.isPlaying ? "正在播放" : "已暂停")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// Small live ornament using the existing audio envelope, with no idle clock.
+/// The per-column Canvas approach follows DSWaveformImage's SwiftUI renderer.
+private struct MusicLiveMark: View {
+    @ObservedObject var signal: MusicSpectrumSignal
+    let playing: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Group {
+          if playing && signal.audible {
+            TimelineView(.animation(minimumInterval: 1.0 / 20, paused: !signal.audible || reduceMotion)) { _ in
+                let levels = signal.lightResponse()
+                Canvas { context, size in
+                    let count = 7
+                    for index in 0..<count {
+                        let level = reduceMotion || !signal.audible ? Float(0.22) : levels[1 + index * 2]
+                        let height = 2 + min(1, max(0, CGFloat(level))) * (size.height - 2)
+                        let rect = CGRect(x: CGFloat(index) * 3, y: (size.height - height) / 2, width: 1.65, height: height)
+                        context.fill(Path(roundedRect: rect, cornerRadius: 0.83), with: .color(.white.opacity(0.78)))
+                    }
+                }
+            }
+          } else {
+            Image("HarborMusicDisc")
+                .resizable().scaledToFit()
+                .frame(width: 14, height: 14)
+                .foregroundStyle(.white.opacity(0.67))
+          }
+        }
+        .frame(width: 20, height: 14)
+        .animation(reduceMotion ? nil : HarborMotion.snappy, value: playing && signal.audible)
+        .notchReadableText()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
 }
 
 struct MusicControlsView: View {
@@ -183,9 +687,10 @@ struct MusicControlsView: View {
     @ObservedObject var musicManager = MusicManager.shared
     @EnvironmentObject private var vm: BoringViewModel
     @Environment(\.usesSharedGlassShell) private var usesSharedGlassShell
+    @Environment(\.musicPageSignal) private var musicSignal
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dragging: Bool = false
-    @Default(.musicControlSlots) private var slotConfig
-    @Default(.musicControlSlotLimit) private var slotLimit
+    @StateObject private var slotLayout = MusicSlotLayout.shared
     @Default(.enableLyrics) private var lyricsEnabled
 
     var body: some View {
@@ -208,11 +713,17 @@ struct MusicControlsView: View {
                 GeometryReader { geometry in
                     transportControls(in: geometry.size.width)
                         .frame(width: geometry.size.width, height: controlsHeight, alignment: .center)
+                        .overlay(alignment: .leading) {
+                            if let musicSignal, geometry.size.width > transportWidth + 96 {
+                                MusicLiveMark(signal: musicSignal, playing: musicManager.isPlaying)
+                                    .padding(.leading, 8)
+                            }
+                        }
                 }
                 .frame(height: controlsHeight)
             }
         }
-        .buttonStyle(PlainButtonStyle())
+        .buttonStyle(NotchControlStyle())
         .onChange(of: showsProgress) { _, visible in
             if !visible { cancelScrub() }
         }
@@ -247,8 +758,14 @@ struct MusicControlsView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: height, alignment: .topLeading)
+
+            if musicManager.sources.count > 1 {
+                MusicSourcePicker(music: musicManager)
+                    .transition(.opacity.combined(with: .offset(x: 5)))
+            }
         }
         .frame(height: height)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: musicManager.sources.count > 1)
     }
 
     private var nonLyricTrackStage: some View {
@@ -257,7 +774,7 @@ struct MusicControlsView: View {
             if !trimmedTitle.isEmpty {
                 Text(trimmedTitle)
                     .notchReadableText()
-                    .font(.system(size: 16, weight: .bold))
+                    .harborFont(16, weight: .bold)
                     .foregroundStyle(.primary)
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
@@ -266,13 +783,13 @@ struct MusicControlsView: View {
             if !albumText.isEmpty && albumText != "Self Love" && albumText != "Unknown" {
                 Text(albumText)
                     .notchReadableText()
-                    .font(.system(size: 12, weight: .medium))
+                    .harborFont(12, weight: .medium)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             } else if !sourceSubtitle.isEmpty {
                 Text(sourceSubtitle)
                     .notchReadableText()
-                    .font(.system(size: 12, weight: .medium))
+                    .harborFont(12, weight: .medium)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
@@ -281,7 +798,8 @@ struct MusicControlsView: View {
     }
 
     private var scrubTrackIdentity: [String] {
-        [musicManager.bundleIdentifier ?? "", musicManager.songTitle, musicManager.artistName, musicManager.album]
+        [musicManager.selectedSourceID ?? "", musicManager.bundleIdentifier ?? "", musicManager.songTitle,
+         musicManager.artistName, musicManager.album]
     }
 
     private func cancelScrub() {
@@ -293,70 +811,41 @@ struct MusicControlsView: View {
         HStack(spacing: 7) {
             if trimmedTitle.isEmpty {
                 Text(musicManager.isPlaying ? "正在播放" : "已暂停")
-                    .font(.system(size: 13, weight: .semibold))
+                    .notchReadableText()
+                    .harborFont(13, weight: .semibold)
             } else {
                 Text(trimmedTitle).notchReadableText()
-                    .font(.system(size: 14, weight: .semibold))
+                    .harborFont(14, weight: .semibold)
                     .layoutPriority(1)
             }
             if !sourceSubtitle.isEmpty {
                 Text(sourceSubtitle).notchReadableText()
-                    .font(.system(size: 11, weight: .medium))
+                    .harborFont(11, weight: .medium)
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 3)
-            if lyricsEnabled && !musicManager.syncedLyrics.isEmpty {
-                lyricTimingMenu
-            }
+
         }
         .foregroundStyle(.primary)
         .lineLimit(1)
         .truncationMode(.tail)
     }
 
-    private var lyricTimingMenu: some View {
-        let adjustment = musicManager.lyricAdjustmentMilliseconds
-        let trackKey = musicManager.lyricTimingTrackKey
-        let value = adjustment == 0 ? "原始时间" : String(format: "%+.2f 秒", Double(adjustment) / 1000)
-        return Menu {
-            Text(value)
-            Button {
-                musicManager.adjustLyricTiming(to: adjustment - MusicLyricCalibration.step, for: trackKey)
-            } label: {
-                Label("歌词提前 0.25 秒", systemImage: "arrow.left")
-            }
-            .disabled(adjustment <= -MusicLyricCalibration.limit)
-            Button {
-                musicManager.adjustLyricTiming(to: adjustment + MusicLyricCalibration.step, for: trackKey)
-            } label: {
-                Label("歌词延后 0.25 秒", systemImage: "arrow.right")
-            }
-            .disabled(adjustment >= MusicLyricCalibration.limit)
-            Divider()
-            Button("恢复原始时间") {
-                musicManager.adjustLyricTiming(to: 0, for: trackKey)
-            }
-            .disabled(adjustment == 0)
-        } label: {
-            Image(systemName: adjustment == 0 ? "stopwatch" : "stopwatch.fill")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(adjustment == 0 ? Color.secondary : Color.primary)
-                .frame(width: 22, height: 19)
-                .contentShape(Rectangle())
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("校准这首歌的歌词")
-        .accessibilityLabel("校准歌词")
-        .accessibilityValue(value)
-    }
-
     private var transportWidth: CGFloat {
         let slots = activeSlots
-        let buttons = slots.reduce(CGFloat.zero) { $0 + ($1 == .playPause ? 32 : 25) }
+        let buttons = slots.reduce(CGFloat.zero) { $0 + slotWidth(for: $1) }
         return buttons + CGFloat(max(0, slots.count - 1)) * 2
     }
+
+    private func slotWidth(for slot: MusicControlButton) -> CGFloat {
+        switch slot {
+        case .playPause: return 32
+        case .none: return Self.emptySlotWidth
+        default: return 25
+        }
+    }
+
+    private static let emptySlotWidth: CGFloat = 16
 
     @ViewBuilder
     private func transportControls(in width: CGFloat) -> some View {
@@ -381,7 +870,8 @@ struct MusicControlsView: View {
             timestampDate: musicManager.timestampDate,
             elapsedTime: musicManager.elapsedTime,
             playbackRate: musicManager.playbackRate,
-            isPlaying: musicManager.isPlaying
+            isPlaying: musicManager.isPlaying,
+            repeatOne: musicManager.repeatMode == .one
         ) { newValue in
             guard scrubTrackIdentity == track, vm.notchState == .open, !vm.systemIslandPresentationActive else { return }
             musicManager.seek(to: newValue)
@@ -422,16 +912,18 @@ struct MusicControlsView: View {
         .fixedSize(horizontal: true, vertical: false)
     }
 
+    /// The settings page writes exactly the layout shown in its preview, so the
+    /// island mirrors it one-to-one — empty slots become gaps instead of being
+    /// filtered out, and controls that the current media cannot use stay in
+    /// place instead of silently disappearing. Any implicit pruning here made a
+    /// customised layout look like it had never been applied.
     private var activeSlots: [MusicControlButton] {
-        let sanitizedLimit = min(
-            max(slotLimit, MusicControlButton.minSlotCount),
+        let configured = slotLayout.slots
+        let limit = min(
+            max(configured.count, MusicControlButton.minSlotCount),
             MusicControlButton.maxSlotCount
         )
-        let slots = Array(slotConfig.prefix(sanitizedLimit)).filter { $0 != .none }
-        guard !musicManager.isSong else { return slots }
-        let mediaSlots = slots.filter { $0 != .shuffle && $0 != .repeatMode && $0 != .favorite }
-            .filter { hasKnownDuration || ($0 != .goBackward && $0 != .goForward) }
-        return mediaSlots.isEmpty ? [.playPause] : mediaSlots
+        return Array(configured.prefix(limit))
     }
 
     @ViewBuilder
@@ -471,7 +963,9 @@ struct MusicControlsView: View {
                 MusicManager.shared.skip(seconds: 15)
             }
         case .none:
-            Color.clear.frame(height: 1)
+            Color.clear
+                .frame(width: Self.emptySlotWidth, height: 1)
+                .allowsHitTesting(false)
         }
     }
 
@@ -529,14 +1023,14 @@ private struct AirPodsOutputControls: View {
         VStack(alignment: .leading, spacing: 7) {
             if let shownVolume {
                 HStack(spacing: 6) {
-                    Label("输出音量", systemImage: "speaker.wave.2")
+                    HarborLabel("输出音量", systemImage: "speaker.wave.2")
                     Spacer(minLength: 4)
-                    Button { adjust(-1) } label: { Image(systemName: "minus") }
+                    Button { adjust(-1) } label: { HarborIcon(systemName: "minus") }
                         .accessibilityLabel("降低 AirPods 音量")
                         .disabled(shownVolume <= 0)
                     Text(shownVolume, format: .percent.precision(.fractionLength(0)))
                         .monospacedDigit().frame(minWidth: 34)
-                    Button { adjust(1) } label: { Image(systemName: "plus") }
+                    Button { adjust(1) } label: { HarborIcon(systemName: "plus") }
                         .accessibilityLabel("提高 AirPods 音量")
                         .disabled(shownVolume >= 1)
                 }
@@ -548,12 +1042,12 @@ private struct AirPodsOutputControls: View {
                     NSWorkspace.shared.open(url)
                 }
             } label: {
-                Label("打开系统声音设置", systemImage: "gearshape")
+                HarborLabel("打开系统声音设置", systemImage: "gearshape")
             }
             .font(.caption)
             .help("在系统设置或控制中心管理设备和聆听模式")
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(HarborSystemButtonStyle(.borderless))
         .onAppear(perform: refresh)
         .onChange(of: volume.rawVolume) { _, _ in refresh() }
     }
@@ -584,24 +1078,30 @@ private struct MusicDeckButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: prominent ? 12 : 10.5, weight: prominent ? .bold : .semibold))
+            HarborIcon(systemName: icon, hovered: hovering)
+                .harborFont(prominent ? 12 : 10.5, weight: prominent ? .bold : .semibold)
                 .foregroundStyle(.primary.opacity(prominent || active || hovering ? 1 : 0.76))
+                .notchReadableText()
                 .contentTransition(reduceMotion ? .identity : .symbolEffect)
                 .offset(x: icon == "play.fill" ? 0.65 : 0)
                 .frame(width: prominent ? 28 : 22, height: prominent ? 22 : 20)
+                .frame(width: prominent ? 32 : 25, height: 24)
+                // The glass covers the target, not just the glyph. Drawn on the
+                // inner frame it was 6 pt narrower and 4 pt shorter than the
+                // area the pointer actually clicked.
                 .background {
                     if prominent || active || hovering {
                         NotchControlSurface(shape: Capsule(), emphasized: prominent || active, isHovered: hovering)
                             .allowsHitTesting(false)
                     }
                 }
-                .frame(width: prominent ? 32 : 25, height: 24)
                 .contentShape(Rectangle())
         }
         .buttonStyle(NotchControlStyle())
+        .changeEffect(.pulse(shape: Capsule(), style: Color.white.opacity(0.20), drawingMode: .stroke),
+                      value: icon, isEnabled: prominent && !reduceMotion)
         .onHover { value in
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) { hovering = value }
+            withAnimation(reduceMotion ? nil : HarborMotion.snappy) { hovering = value }
         }
         .help(label)
         .accessibilityLabel(label)
@@ -649,7 +1149,7 @@ struct VolumeControlView: View {
         .popover(isPresented: $showVolumeSlider, arrowEdge: .bottom) {
             VStack(spacing: 6) {
                 HStack {
-                    Label("播放器音量", systemImage: volumeIcon)
+                    HarborLabel("播放器音量", systemImage: volumeIcon)
                     Spacer(minLength: 8)
                     Text(volumeSliderValue, format: .percent.precision(.fractionLength(0)))
                         .monospacedDigit()
@@ -675,6 +1175,7 @@ struct VolumeControlView: View {
             }
             .padding(12)
             .frame(width: 174)
+            .harborPopoverChrome(fillsSurface: true)
         }
         .onChange(of: showVolumeSlider) { _, shown in vm.isMusicVolumePopoverActive = shown }
         .onReceive(musicManager.$volume) { volume in
@@ -762,15 +1263,15 @@ struct NotchHomeView: View {
         let warnings = activities.weatherWarnings.filter { $0.expires > Date().timeIntervalSince1970 }
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
-                Label("天气", systemImage: "cloud.sun")
+                HarborLabel("天气", systemImage: "cloud.sun")
                     .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
                 if !weatherCity.isEmpty {
                     Button(action: refreshWeather) {
-                        Image(systemName: "arrow.clockwise").font(.caption2)
+                        HarborIcon(systemName: "arrow.clockwise").font(.caption2)
                             .frame(width: 18, height: 18).contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(NotchControlStyle())
                     .help("立即刷新天气")
                     .accessibilityLabel("立即刷新天气")
                 }
@@ -778,7 +1279,7 @@ struct NotchHomeView: View {
             if let weather = activities.currentWeather {
                 Link(destination: URL(string: "https://open-meteo.com/")!) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Image(systemName: weather.symbol).font(.system(size: 18, weight: .medium))
+                        HarborIcon(systemName: weather.symbol).harborFont(18, weight: .medium)
                             .foregroundStyle(Color.accentColor)
                         Text(weather.detail).notchReadableText().font(.caption.weight(.semibold))
                             .lineLimit(2).fixedSize(horizontal: false, vertical: true)
@@ -789,7 +1290,7 @@ struct NotchHomeView: View {
                         }
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(NotchControlStyle())
                 .help("天气数据：Open-Meteo")
             } else {
                 Text(weatherCity.isEmpty ? "在设置中填写城市" : (activities.weatherRefreshMessage ?? "等待天气数据"))
@@ -815,12 +1316,12 @@ private struct WeatherWarningsButton: View {
 
     var body: some View {
         Button { open.toggle() } label: {
-            Label("气象预警 \(warnings.count)", systemImage: "exclamationmark.triangle")
+            HarborLabel("气象预警 \(warnings.count)", systemImage: "exclamationmark.triangle")
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.orange)
                 .lineLimit(1)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(NotchControlStyle())
         .accessibilityIdentifier("notch-weather-warnings")
         .popover(isPresented: $open, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 9) {
@@ -844,7 +1345,7 @@ private struct WeatherWarningsButton: View {
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(NotchControlStyle())
                             }
                         }
                     }
@@ -867,11 +1368,18 @@ private func albumLyricInk(_ color: NSColor) -> NSColor {
 }
 
 private struct MusicLyricsFocusView: View {
-    @Default(.lyricLineCount) private var lineCount
+    var desktop: Bool = false
+    @AppStorage("desktopLyricsInk") private var customInk = ""
+    @AppStorage("desktopLyricsFont") private var desktopFont = 27
+    @AppStorage("desktopLyricsFontFamily") private var desktopFontFamily = "system"
+    @Default(.lyricLineCount) private var notchLineCount
+    @AppStorage(DesktopLyricsController.lineCountKey) private var desktopLineCount = 2
+    private var lineCount: Int { desktop ? min(2, max(1, desktopLineCount)) : notchLineCount }
     @ObservedObject private var music = MusicManager.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.notchTextContrast) private var contrast
     @State private var lineHeights: [Int: CGFloat] = [:]
-    @State private var foliaRendered = FoliaWebViewHost.shared.hasRenderedOnce
+    @State private var foliaRendered = false
     @State private var foliaFailed = false
 
     private var plainLyricLines: [String] {
@@ -908,7 +1416,8 @@ private struct MusicLyricsFocusView: View {
         if music.syncedLyrics.isEmpty {
             if music.isFetchingLyrics {
                 Text("正在匹配同步歌词…")
-                    .font(.system(size: 13, weight: .medium))
+                    .notchReadableText()
+                    .harborFont(13, weight: .medium)
                     .foregroundStyle(.white.opacity(0.78))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             } else if !plainLyricLines.isEmpty {
@@ -917,7 +1426,7 @@ private struct MusicLyricsFocusView: View {
                         ForEach(Array(plainLyricLines.enumerated()), id: \.offset) { _, line in
                             Text(line)
                                 .notchReadableText()
-                                .font(.system(size: 14.5, weight: .semibold))
+                                .harborFont(desktop ? CGFloat(desktopFont) : 14.5, weight: .semibold)
                                 .foregroundStyle(.white.opacity(0.88))
                                 .fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -937,20 +1446,23 @@ private struct MusicLyricsFocusView: View {
                 ))
             } else {
                 Text("暂无带时间轴的歌词")
-                    .font(.system(size: 13, weight: .medium))
+                    .notchReadableText()
+                    .harborFont(13, weight: .medium)
                     .foregroundStyle(.white.opacity(0.72))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
         } else {
-            let syncTrigger = "\(music.lyricsTimingRevision)|\(music.elapsedTime)|\(music.timestampDate.timeIntervalSinceReferenceDate)|\(music.isPlaying)|\(music.playbackRate)|\(lineCount)"
+            let syncTrigger = "\(music.lyricsTimingRevision)|\(music.elapsedTime)|\(music.timestampDate.timeIntervalSinceReferenceDate)|\(music.isPlaying)|\(music.playbackRate)|\(music.repeatMode.rawValue)|\(lineCount)"
             ZStack {
                 if !foliaRendered || foliaFailed { nativeRail }
                 if !foliaFailed, let url = Bundle.main.url(forResource: "FoliaRail", withExtension: "html") {
                     FoliaLyricsRail(
                         file: url,
+                        host: desktop ? .desktop : .shared,
                         music: music,
                         reduceMotion: reduceMotion,
                         lineCount: lineCount,
+                        strongContrast: !desktop && contrast != .standard,
                         syncTrigger: syncTrigger
                     ) { rendered in
                         foliaRendered = rendered
@@ -993,7 +1505,7 @@ private struct MusicLyricsFocusView: View {
                                 if index >= 0 { music.seek(toLyric: music.syncedLyrics[index].time) }
                             } label: {
                                 lyricText(label, active: active, progress: fraction)
-                                    .font(.system(size: active ? (isCredit ? 12.5 : 15.5) : 12.5, weight: active ? .bold : .semibold))
+                                    .harborFont(desktop ? CGFloat(desktopFont) * (active ? 1 : 0.78) : (active ? (isCredit ? 12.5 : 15.5) : 12.5), weight: active ? .bold : .semibold)
                                     .shadow(color: Color(red: 0.12, green: 0.16, blue: 0.24).opacity(0.68), radius: 1.5, y: 1)
                                     .lineLimit(active ? nil : 3)
                                     .multilineTextAlignment(.leading)
@@ -1003,7 +1515,7 @@ private struct MusicLyricsFocusView: View {
                                         lineHeights[index] = height
                                     }
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(NotchControlStyle())
                             .scaleEffect(active ? 1 : 0.88, anchor: .topLeading)
                             .opacity(active ? 1 : distance < 0 ? 0.42 : (distance == 1 ? 0.78 : 0.48))
                             .blur(radius: reduceMotion || active ? 0 : 0.5)
@@ -1015,14 +1527,14 @@ private struct MusicLyricsFocusView: View {
                         }
                     } else {
                         Text(displayed)
-                            .font(.system(size: 15, weight: .semibold))
+                            .harborFont(15, weight: .semibold)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.top, 7)
                     }
                 }
                 .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
-                .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: current)
+                .animation(reduceMotion ? nil : HarborMotion.reversible, value: current)
             }
             .mask(LinearGradient(
                 stops: [
@@ -1036,19 +1548,26 @@ private struct MusicLyricsFocusView: View {
             ))
             .accessibilityValue(displayed)
         }
-        .id(music.songTitle + "|" + music.artistName)
+        .id([music.selectedSourceID ?? "", music.songTitle, music.artistName])
         .accessibilityLabel("歌词")
     }
 
     @ViewBuilder
     private func lyricText(_ label: String, active: Bool, progress: Double) -> some View {
+        let color: Color = {
+            if desktop, let rgb = Int(customInk.dropFirst(), radix: 16), customInk.hasPrefix("#") {
+                return Color(.sRGB, red: Double((rgb >> 16) & 255) / 255,
+                             green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
+            }
+            return Color(nsColor: albumLyricInk(music.avgColor))
+        }()
         if #available(macOS 15.0, *), active, !reduceMotion {
-            Text(label).notchReadableText().foregroundStyle(Color(nsColor: albumLyricInk(music.avgColor)))
+            Text(label).notchReadableText().foregroundStyle(color)
                 .textRenderer(MonetLineSweep(progress: progress))
         } else if active {
-            Text(label).notchReadableText().foregroundStyle(Color(nsColor: albumLyricInk(music.avgColor)))
+            Text(label).notchReadableText().foregroundStyle(color)
         } else {
-            Text(label).notchReadableText().foregroundStyle(.white)
+            Text(label).notchReadableText().foregroundStyle(desktop ? color : .white)
         }
     }
 }
@@ -1081,6 +1600,13 @@ private struct MonetLineSweep: TextRenderer {
 @MainActor
 private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     static let shared = FoliaWebViewHost()
+    static let desktop = FoliaWebViewHost(isDesktop: true)
+    private let isDesktop: Bool
+
+    init(isDesktop: Bool = false) {
+        self.isDesktop = isDesktop
+        super.init()
+    }
 
     private(set) var webView: WKWebView?
     private var loadedFileURL: URL?
@@ -1093,6 +1619,7 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
 
     private var lineCount = 2
     private var reduced = false
+    private var strongContrast = false
     private var lastKey: String?
     private var lastRawElapsed: Double?
     private var lastTimestampDate: Date?
@@ -1100,6 +1627,9 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
     private var lastRate: Double?
     private var lastReduced: Bool?
     private var lastAlbumInk: String?
+    private var lastStrongContrast: Bool?
+    private var renderedTrackKey: String?
+    private var selectedSourceID: String?
 
     func ensureWebView(for file: URL) -> WKWebView {
         if let existing = webView, loadedFileURL == file {
@@ -1113,7 +1643,7 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
         let web = WKWebView(frame: .zero, configuration: config)
         web.setValue(false, forKey: "drawsBackground")
         web.navigationDelegate = self
-        web.loadFileURL(file, allowingReadAccessTo: file)
+        web.loadFileURL(file, allowingReadAccessTo: file.deletingLastPathComponent())
         webView = web
         loadedFileURL = file
         ready = false
@@ -1146,11 +1676,13 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
         inFlight = false
         pendingSync = false
         lastKey = nil
+        renderedTrackKey = nil
     }
 
-    func update(lineCount: Int, reduced: Bool, reportRender: @escaping (Bool) -> Void) {
+    func update(lineCount: Int, reduced: Bool, strongContrast: Bool, reportRender: @escaping (Bool) -> Void) {
         self.lineCount = lineCount
         self.reduced = reduced
+        self.strongContrast = strongContrast
         self.reportRender = reportRender
         if hasRenderedOnce {
             reportRender(true)
@@ -1188,6 +1720,11 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
             sync(force: true)
         } else if message.name == "foliaSeek", let time = message.body as? Double, time.isFinite {
             let music = MusicManager.shared
+            // A click on the previous source's rail can arrive one frame after
+            // the switch; only honor a line the current track actually owns.
+            let shownTrackKey = renderedTrackKey
+            let liveTrackKey = music.lyricTimingTrackKey ?? "\(music.songTitle)|\(music.artistName)"
+            guard shownTrackKey == liveTrackKey, selectedSourceID == music.selectedSourceID else { return }
             if music.syncedLyrics.contains(where: { abs($0.time - time) < 0.01 }) {
                 music.seek(toLyric: time)
             }
@@ -1211,16 +1748,22 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
         let rich = music.richSyncedLyrics
         let lyrics = music.syncedLyrics
         let trackKey = music.lyricTimingTrackKey ?? "\(music.songTitle)|\(music.artistName)"
-        let key = "\(trackKey)|\(music.lyricsTimingRevision)|\(music.songDuration)|\(lineCount)"
+        let desktopFont = UserDefaults.standard.object(forKey: "desktopLyricsFont") as? Int ?? 27
+        let fontFamily = isDesktop ? UserDefaults.standard.string(forKey: "desktopLyricsFontFamily") ?? "system" : "system"
+        let horizontal = isDesktop && UserDefaults.standard.bool(forKey: "desktopLyricsHorizontal") && lineCount == 2
+        let key = "\(isDesktop ? desktopFont : 0)|\(fontFamily)|\(horizontal)|\(trackKey)|\(music.lyricsTimingRevision)|\(music.songDuration)|\(music.repeatMode.rawValue)|\(lineCount)"
         let changed = force || lastKey != key
         let rgb = albumLyricInk(music.avgColor).usingColorSpace(.sRGB)
         let channels = [rgb?.redComponent, rgb?.greenComponent, rgb?.blueComponent].map {
             Int((min(1, max(0, $0 ?? 1)) * 255).rounded())
         }
-        let albumInk = String(format: "#%02x%02x%02x", channels[0], channels[1], channels[2])
+        let customInk = isDesktop ? UserDefaults.standard.string(forKey: "desktopLyricsInk") ?? "" : ""
+        let albumInk = customInk.isEmpty ? String(format: "#%02x%02x%02x", channels[0], channels[1], channels[2]) : customInk
         let anchorChanged = lastRawElapsed != rawElapsed || lastTimestampDate != timestampDate
             || lastPlaying != playing || lastRate != rate
-        guard changed || anchorChanged || lastReduced != reduced || lastAlbumInk != albumInk else { return }
+        guard changed || anchorChanged || lastReduced != reduced || lastAlbumInk != albumInk
+            || lastStrongContrast != strongContrast else { return }
+        let sentContrast = strongContrast
 
         var payload: [String: Any] = [
             "key": key,
@@ -1230,9 +1773,15 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
             "anchorWallMs": anchorWallMs,
             "rate": rate,
             "playing": playing,
+            "repeatOne": music.repeatMode == .one,
             "reduced": reduced,
             "albumInk": albumInk,
+            "strongContrast": sentContrast,
             "lineCount": lineCount,
+            "desktop": isDesktop,
+            "desktopFont": desktopFont,
+            "fontFamily": fontFamily,
+            "horizontal": horizontal,
             "duration": music.songDuration.isFinite ? music.songDuration : 0,
         ]
         if changed {
@@ -1256,6 +1805,9 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
 
         inFlight = true
         pendingSync = false
+        let sentTrackKey = trackKey
+        let sentLines = changed
+        self.selectedSourceID = music.selectedSourceID
         web.callAsyncJavaScript("window.updateFolia(snapshot)", arguments: ["snapshot": payload],
                                 in: nil, in: .page) { [weak self] result in
             guard let self else { return }
@@ -1268,6 +1820,8 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
                 self.lastRate = rate
                 self.lastReduced = payload["reduced"] as? Bool
                 self.lastAlbumInk = albumInk
+                self.lastStrongContrast = sentContrast
+                if sentLines { self.renderedTrackKey = sentTrackKey }
             }
             if self.pendingSync {
                 self.pendingSync = false
@@ -1280,9 +1834,11 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
 @MainActor
 private struct FoliaLyricsRail: NSViewRepresentable {
     let file: URL
+    let host: FoliaWebViewHost
     let music: MusicManager
     let reduceMotion: Bool
     let lineCount: Int
+    let strongContrast: Bool
     let syncTrigger: String
     let reportRender: (Bool) -> Void
 
@@ -1297,19 +1853,17 @@ private struct FoliaLyricsRail: NSViewRepresentable {
 
     func makeNSView(context: Context) -> ContainerView {
         let container = ContainerView(frame: .zero)
-        let host = FoliaWebViewHost.shared
         let web = host.ensureWebView(for: file)
         web.removeFromSuperview()
         web.frame = container.bounds
         web.autoresizingMask = [.width, .height]
         container.addSubview(web)
-        host.update(lineCount: lineCount, reduced: reduceMotion, reportRender: reportRender)
+        host.update(lineCount: lineCount, reduced: reduceMotion, strongContrast: strongContrast, reportRender: reportRender)
         host.forceSyncOnAttach()
         return container
     }
 
     func updateNSView(_ container: ContainerView, context: Context) {
-        let host = FoliaWebViewHost.shared
         let web = host.ensureWebView(for: file)
         if web.superview !== container {
             web.removeFromSuperview()
@@ -1317,7 +1871,7 @@ private struct FoliaLyricsRail: NSViewRepresentable {
             container.addSubview(web)
         }
         _ = syncTrigger
-        host.update(lineCount: lineCount, reduced: reduceMotion, reportRender: reportRender)
+        host.update(lineCount: lineCount, reduced: reduceMotion, strongContrast: strongContrast, reportRender: reportRender)
     }
 
     static func dismantleNSView(_ container: ContainerView, coordinator: ()) {
@@ -1335,6 +1889,7 @@ struct MusicSliderView: View {
     let elapsedTime: Double
     let playbackRate: Double
     let isPlaying: Bool
+    let repeatOne: Bool
     var onValueChange: (Double) -> Void
 
     @State private var scrubValue: Double = 0
@@ -1399,6 +1954,7 @@ struct MusicSliderView: View {
             rate: playbackRate,
             playing: isPlaying,
             duration: safeDuration,
+            repeatOne: repeatOne,
             now: date
         )
         guard estimated.isFinite else { return 0 }
@@ -1408,7 +1964,7 @@ struct MusicSliderView: View {
     private func timeLabel(_ seconds: Double) -> some View {
         Text(timeString(from: seconds)).notchReadableText()
             .foregroundStyle(.white)
-            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+            .harborFont(10, weight: .semibold).monospacedDigit()
             .lineLimit(1)
             .fixedSize()
             .shadow(color: .black.opacity(0.70), radius: 2)
@@ -1522,7 +2078,7 @@ struct CustomSlider: View {
                     dragging = false
                 }
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.13), value: engaging)
+            .animation(reduceMotion ? nil : HarborMotion.snappy, value: engaging)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityName)

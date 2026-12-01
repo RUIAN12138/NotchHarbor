@@ -53,6 +53,11 @@ def matches_session(name, identity):
         r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', name.lower())
 
 
+def is_root_lifecycle(payload):
+    root, turn = payload.get('root_turn_id'), payload.get('turn_id')
+    return not (isinstance(root, str) and isinstance(turn, str) and root and turn and root != turn)
+
+
 def activity_details(path, lifecycle=None, tail_bytes=131072):
     steps = {}
     tokens = None
@@ -79,7 +84,7 @@ def activity_details(path, lifecycle=None, tail_bytes=131072):
                     kind = payload.get('type')
                     if lifecycle is not None and row.get('type') == 'event_msg' and kind in (
                         'task_started', 'task_complete', 'turn_aborted'
-                    ):
+                    ) and is_root_lifecycle(payload):
                         timestamp = row.get('timestamp')
                         if isinstance(timestamp, str):
                             date = datetime.fromisoformat(timestamp)
@@ -140,7 +145,7 @@ def latest_codex_lifecycle(stream, size):
             try:
                 row = json.loads(line)
                 kind = row.get('payload', {}).get('type')
-                if row.get('type') == 'event_msg' and kind in ('task_started', 'task_complete', 'turn_aborted'):
+                if row.get('type') == 'event_msg' and kind in ('task_started', 'task_complete', 'turn_aborted') and is_root_lifecycle(row.get('payload', {})):
                     timestamp = datetime.fromisoformat(row['timestamp'])
                     if timestamp.tzinfo:
                         return kind, timestamp.timestamp()

@@ -353,8 +353,8 @@ struct DeviceArt: View {
             // Keep the footprint while the system lookup runs, without flashing a stale glyph.
             Color.clear.frame(width: size, height: size)
         } else {
-            Image(systemName: caseArtwork ? "airpods.chargingcase" : alert.symbol)
-                .font(.system(size: size * 0.55, weight: .regular))
+            HarborIcon(systemName: caseArtwork ? "airpods.chargingcase" : alert.symbol)
+                .harborFont(size * 0.55, weight: .regular)
                 .foregroundStyle(.white)
                 .frame(width: size, height: size)
         }
@@ -429,13 +429,13 @@ struct HeadphoneBatteryRing: View {
                         .rotationEffect(.degrees(-90))
                 }
                 if charging == true {
-                    Image(systemName: "bolt.fill")
-                        .font(.system(size: size * 0.40, weight: .regular))
+                    HarborIcon(systemName: "bolt.fill")
+                        .harborFont(size * 0.40, weight: .regular)
                         .foregroundStyle(.green)
                 }
             }.padding(stroke / 2).frame(width: size, height: size)
             if showsValue {
-                Text(value).notchReadableText().font(.system(size: size * 0.43, weight: .regular))
+                Text(value).notchReadableText().harborFont(size * 0.43, weight: .regular)
                     .monospacedDigit().foregroundStyle(.primary)
             }
         }
@@ -469,7 +469,7 @@ struct HeadphoneConnectionCard: View {
                 }
             }
             if alert.isPreview {
-                Text("模拟预览").notchReadableText().font(.system(size: 9)).foregroundStyle(.secondary)
+                Text("模拟预览").notchReadableText().harborFont(9).foregroundStyle(.secondary)
             }
         }
         .multilineTextAlignment(.center)

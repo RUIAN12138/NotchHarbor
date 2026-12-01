@@ -2,7 +2,7 @@ import Foundation
 import IOKit
 
 // SMC reader adapted from PowerFlow by Dylan (MIT). See THIRD_PARTY/PowerFlow.
-private final class MenuSMCReader {
+final class MenuSMCReader {
     private var connection: io_connect_t = 0
 
     init?() {

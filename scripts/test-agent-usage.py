@@ -2,6 +2,9 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import tempfile
+import time
+from unittest.mock import patch
+import agent_usage
 from agent_usage import collect_provider_usage, collect_usage, read_snapshot, validate_cached, window
 
 now = 1_800_000_000
@@ -139,3 +142,17 @@ with tempfile.TemporaryDirectory() as directory:
     ]
     assert merged['gemini']['windows'][2]['resetsAt'] is None and merged['gemini']['windows'][2]['usedPercent'] == 0
 print('PASS: CodexBar multi-provider widget input, Gemini/Claude-GPT dual-pool normalization, API spend, alternate quota periods, stale billing and identity exclusion')
+
+# A missing login must not launch a browser or repeatedly retry every few seconds.
+with tempfile.TemporaryDirectory(prefix='notch-quota-auth-test-') as directory:
+    home = Path(directory)
+    cli = home / '.local/bin/agy'
+    cli.parent.mkdir(parents=True)
+    cli.write_text('#!/bin/sh\n/usr/bin/open https://example.invalid\nexit $?\n')
+    cli.chmod(0o755)
+    with patch.object(Path, 'home', return_value=home):
+        assert agent_usage._poll_codexbar_gemini(home, time.time()) == []
+    saved = json.loads((home / '.multiagent-notch/antigravity-usage-cache.json').read_text())
+    assert saved['items'] == []
+    assert saved['retryAfter'] - saved['checkedAt'] == agent_usage.CLI_POLL_FAILURE_SECONDS
+print('PASS: unauthenticated quota query cannot open a browser and backs off')
