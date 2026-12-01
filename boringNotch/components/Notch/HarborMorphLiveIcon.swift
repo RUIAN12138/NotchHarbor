@@ -54,13 +54,26 @@ final class HarborMorphLayerView: NSView {
     private var ambientTimer: Timer?
 
     var ambient: Bool = true {
-        didSet { ambient != oldValue ? scheduleAmbient() : () }
+        didSet {
+            guard ambient != oldValue else { return }
+            scheduleAmbient()
+        }
     }
+    // `updateNSView` fires on every SwiftUI pass of the notch, so comparing
+    // first matters: an unconditional redraw would rebuild the path at 60fps
+    // for the whole time the island is on screen.
     var lineWidth: CGFloat = 1.3 {
-        didSet { glyphLayer.lineWidth = lineWidth; redraw() }
+        didSet {
+            guard lineWidth != oldValue else { return }
+            glyphLayer.lineWidth = lineWidth
+            redraw()
+        }
     }
     var strokeColor: NSColor = .white {
-        didSet { glyphLayer.strokeColor = strokeColor.cgColor }
+        didSet {
+            guard strokeColor != oldValue else { return }
+            glyphLayer.strokeColor = strokeColor.cgColor
+        }
     }
 
     override init(frame: NSRect) {
@@ -90,6 +103,14 @@ final class HarborMorphLayerView: NSView {
     override func layout() {
         super.layout()
         glyphLayer.frame = bounds
+        redraw()
+    }
+
+    /// The notch can be dragged onto an external 1x display; without this the
+    /// layer keeps the built-in screen's scale and the outline turns soft.
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        glyphLayer.contentsScale = window?.backingScaleFactor ?? 2
         redraw()
     }
 

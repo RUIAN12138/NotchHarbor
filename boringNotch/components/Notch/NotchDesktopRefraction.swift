@@ -96,6 +96,24 @@ final class RefractionHost: NSView {
         let samplingRect: CGRect
         let backingScale: CGFloat
 
+        /// The notch animates open and closed over a couple of hundred
+        /// milliseconds, so an exact rect comparison tore down and rebuilt a
+        /// whole ScreenCaptureKit stream on nearly every frame of that
+        /// animation — thousands of window enumerations for one hover. The
+        /// glass samples a blurred backdrop, so a few points of drift are
+        /// invisible and not worth a new stream.
+        static func == (lhs: Location, rhs: Location) -> Bool {
+            guard lhs.windowNumber == rhs.windowNumber,
+                  lhs.displayID == rhs.displayID,
+                  lhs.backingScale == rhs.backingScale else { return false }
+            let drift: CGFloat = 6
+            let growth: CGFloat = 12
+            return abs(lhs.samplingRect.minX - rhs.samplingRect.minX) <= drift
+                && abs(lhs.samplingRect.minY - rhs.samplingRect.minY) <= drift
+                && abs(lhs.samplingRect.width - rhs.samplingRect.width) <= growth
+                && abs(lhs.samplingRect.height - rhs.samplingRect.height) <= growth
+        }
+
         init?(window: NSWindow, previewRegion: CGRect?) {
             guard let screen = window.screen,
                   let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
