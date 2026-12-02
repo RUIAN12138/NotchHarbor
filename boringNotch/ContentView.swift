@@ -1990,6 +1990,23 @@ struct ContentView: View {
         }
     }
 
+    /// Swiping a completion card away is a decision, not a pause: the queued
+    /// notice is consumed and no hover or head-motion replay is left behind, so
+    /// the card does not come back when the island reopens.
+    private func dismissCompletionPopupForGood(_ alert: IslandActivity) {
+        _ = activities.consumeAgentCompletionPopup(alert.id)
+        completionHoverReplay = nil
+        playedCompletionReplayID = alert.agentAttentionKey ?? alert.id
+        headMotionWakingReply = false
+        completionReply = nil
+        agentHaloAwaitingPopupID = nil
+        agentHaloReadyAt = nil
+        withAnimation(shellAnimationForClose) {
+            isHovering = false
+            vm.close()
+        }
+    }
+
     private func dismissAgentPopup(_ alert: IslandActivity) {
         let key = alert.agentAttentionKey ?? alert.id
         guard activeTransientAgentPopupID == key, vm.compactAlertPresented, vm.notchState == .open else { return }
@@ -2589,7 +2606,11 @@ struct ContentView: View {
             }
             gestureProgress = .zero
             if isCompactPopup, let alert = alertDetail, activeTransientAgentPopupID != nil {
-                dismissAgentPopup(alert)
+                if alert.isCompletedAgentSession {
+                    dismissCompletionPopupForGood(alert)
+                } else {
+                    dismissAgentPopup(alert)
+                }
             } else {
                 withAnimation(shellAnimationForClose) {
                     isHovering = false
