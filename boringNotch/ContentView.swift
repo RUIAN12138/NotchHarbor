@@ -583,15 +583,24 @@ struct ContentView: View {
         if next != satelliteSideByKey { satelliteSideByKey = next }
     }
 
-    /// A satellite is a droplet pinched off the island's edge: it is born as a
-    /// sliver pressed against the notch and stretches out to its own circle. A
-    /// fade plus a uniform scale reads as "popped in from nowhere" — which is
-    /// exactly the seam this replaces.
+    /// A satellite grows out of the island, the way the system detaches a Live
+    /// Activity: at progress 0 it sits at the notch's own centre — a small black
+    /// bead inside an equally black island, so there is no seam to see — and
+    /// then travels out to its own edge while filling its circle. Removing
+    /// reverses the same travel, so it slides back inside the island instead of
+    /// blinking off screen.
     private func splitIslandTransition(_ side: CGFloat) -> AnyTransition {
-        let born = SplitIslandDroplet(side: side, progress: 0)
-        let grown = SplitIslandDroplet(side: side, progress: 1)
+        let born = SplitIslandDroplet(side: side, progress: 0, travel: splitIslandTravel)
+        let grown = SplitIslandDroplet(side: side, progress: 1, travel: splitIslandTravel)
         return .asymmetric(insertion: .modifier(active: born, identity: grown),
                            removal: .modifier(active: born, identity: grown))
+    }
+
+    /// Distance from the notch's centre to a satellite's resting centre.
+    private var splitIslandTravel: CGFloat {
+        vm.runningAgentCenterWidth / 2 + splitIslandSpan
+            + SystemIslandHoverGeometry.SplitIsland.gap
+            + SystemIslandHoverGeometry.SplitIsland.diameter(for: vm.runningAgentHeight) / 2
     }
 
     private var splitIslandSpan: CGFloat { vm.splitIslandSpan ?? 4 }
@@ -604,15 +613,20 @@ struct ContentView: View {
     private struct SplitIslandDroplet: ViewModifier {
         let side: CGFloat
         let progress: CGFloat
+        /// How far the bead sits from its resting place at progress 0.
+        let travel: CGFloat
 
         func body(content: Content) -> some View {
             let p = min(1, max(0, progress))
             let anchor: UnitPoint = side < 0 ? .trailing : .leading
             content
-                .scaleEffect(x: 0.12 + 0.88 * p, y: 0.84 + 0.16 * p, anchor: anchor)
-                .offset(x: -side * 9 * (1 - p))
-                .opacity(0.45 + 0.55 * p)
-                .blur(radius: 2.4 * (1 - p))
+                // A vertical lens rather than a flat sliver: it keeps the
+                // island's height as it emerges, then rounds out.
+                .scaleEffect(x: 0.42 + 0.58 * p, y: 0.62 + 0.38 * p, anchor: anchor)
+                .offset(x: -side * travel * (1 - p))
+                // No fade: the bead is solid black on solid black, so the only
+                // thing the eye sees is it leaving the island's body.
+                .blur(radius: 0.9 * (1 - p))
         }
     }
 
@@ -988,7 +1002,7 @@ struct ContentView: View {
             // satellite updates its badge instead of replacing the island with
             // a cross-fade. Low-bounce spring: a satellite leaving is as smooth
             // as one arriving.
-            .animation(reduceMotion ? nil : HarborMotion.reversible,
+            .animation(reduceMotion ? nil : HarborMotion.settle,
                        value: satelliteActivities.map(\.groupKey))
             .animation(reduceMotion ? nil : HarborMotion.reversible,
                        value: satelliteSideByKey)
