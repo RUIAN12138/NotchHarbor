@@ -285,6 +285,7 @@ enum HarborWaveGeometry {
 /// so the wave reads as one continuous scroll. That single detail is what
 /// separates a live chart from a screenshot that changes once a second.
 struct HarborWaveChart: View {
+
     let points: [HarborWavePoint]
     let domain: ClosedRange<Double>
     let tint: Color
@@ -313,13 +314,34 @@ struct HarborWaveChart: View {
             guard coordinates.count > 1 else { return }
             let curve = HarborWaveGeometry.path(coordinates)
 
-            if showsPeak, let peak = HarborWaveGeometry.stats(frame.samples).peak,
-               let peakY = HarborWaveGeometry.y(for: peak, domain: domain, in: size) {
-                var marker = Path()
-                marker.move(to: CGPoint(x: 0, y: peakY))
-                marker.addLine(to: CGPoint(x: size.width, y: peakY))
-                context.stroke(marker, with: .color(tint.opacity(0.20)),
-                               style: StrokeStyle(lineWidth: 0.7, dash: [1.5, 3]))
+            // Peak marker: the highest sample of the window, its time written
+            // next to the dot so a spike can be matched to what happened then.
+            if showsPeak,
+               let peakIndex = frame.samples.indices.max(by: {
+                   frame.samples[$0].value < frame.samples[$1].value
+               }),
+               peakIndex < coordinates.count {
+                let marker = coordinates[peakIndex]
+
+                var level = Path()
+                level.move(to: CGPoint(x: 0, y: marker.y))
+                level.addLine(to: CGPoint(x: size.width, y: marker.y))
+                context.stroke(level, with: .color(tint.opacity(0.16)),
+                               style: StrokeStyle(lineWidth: 0.6, dash: [1.5, 3]))
+
+                var riser = Path()
+                riser.move(to: CGPoint(x: marker.x, y: 0))
+                riser.addLine(to: CGPoint(x: marker.x, y: size.height))
+                context.stroke(riser, with: .color(tint.opacity(0.12)),
+                               style: StrokeStyle(lineWidth: 0.6, dash: [1.5, 3]))
+
+                context.fill(Path(ellipseIn: CGRect(x: marker.x - 2.7, y: marker.y - 2.7,
+                                                   width: 5.4, height: 5.4)),
+                             with: .color(tint.opacity(0.18)))
+                context.fill(Path(ellipseIn: CGRect(x: marker.x - 1.3, y: marker.y - 1.3,
+                                                   width: 2.6, height: 2.6)),
+                             with: .color(tint.opacity(0.92)))
+
             }
 
             let top = coordinates.map(\.y).min() ?? 0
@@ -448,6 +470,10 @@ struct HarborWaveBlock: View {
     @AppStorage(HarborWaveMetric.key) private var pinnedRaw = HarborWaveMetric.cpu.rawValue
     @State private var hovered: HarborWaveMetric?
 
+    /// Memory has its own card at the bottom of the page, so the block keeps
+    /// the three waves that have nowhere else to live.
+    private static let metrics: [HarborWaveMetric] = HarborWaveMetric.allCases.filter { $0 != .memory }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 5) {
@@ -459,7 +485,7 @@ struct HarborWaveBlock: View {
                     .lineLimit(1)
             }
             .padding(.bottom, 3)
-            ForEach(Array(HarborWaveMetric.allCases.enumerated()), id: \.element) { index, metric in
+            ForEach(Array(Self.metrics.enumerated()), id: \.element) { index, metric in
                 if index > 0 {
                     Rectangle().fill(.primary.opacity(0.05))
                         .frame(height: 1)
@@ -494,6 +520,8 @@ struct HarborWaveBlock: View {
         let total = history.latest?.memoryTotal ?? 0
         let latest = raw.last?.value
         let isPinned = menuMetricRaw == HarborMenuMetric.wave.rawValue && pinnedRaw == metric.rawValue
+        let domain = HarborWaveGeometry.adaptiveDomain(
+            samples, base: metric.domain, minimumSpan: Self.previewSpan(metric))
         return VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 5) {
                 HarborIcon(systemName: metric.symbol)
@@ -529,14 +557,14 @@ struct HarborWaveBlock: View {
                     .frame(width: 7, alignment: .leading)
             }
             if raw.count > 1 {
-                HarborWaveChart(points: samples, domain: metric.domain, tint: metric.tint,
+                HarborWaveChart(points: samples, domain: domain, tint: metric.tint,
                                 showsPeak: true)
-                    .frame(height: 21)
+                    .frame(height: 26)
             } else {
                 Text("等待传感器")
                     .harborFont(8, weight: .medium)
                     .foregroundStyle(.quaternary)
-                    .frame(height: 21, alignment: .center)
+                    .frame(height: 26, alignment: .center)
                     .frame(maxWidth: .infinity)
             }
         }
@@ -554,6 +582,16 @@ struct HarborWaveBlock: View {
         .accessibilityLabel(Text(metric.title))
         .accessibilityValue(Text(metric.text(latest, totalMemory: total) + metric.unit))
         .accessibilityAddTraits(.isButton)
+    }
+
+    /// Tight floors for the popover: a 26 pt wave has to show the shape of a
+    /// quiet window, not a flat line pinned to the top of a 0–100 % axis.
+    private static func previewSpan(_ metric: HarborWaveMetric) -> Double {
+        switch metric {
+        case .cpu, .gpu: 6            // percentage points
+        case .memory: 0.025           // 2.5 % of physical memory
+        case .temperature: 2.5        // °C
+        }
     }
 
     /// 点一下就把这条波形钉到菜单栏：这是这张卡片唯一有意义的操作，比再开

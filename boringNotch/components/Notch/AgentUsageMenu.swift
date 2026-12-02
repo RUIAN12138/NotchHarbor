@@ -739,7 +739,6 @@ struct AgentUsagePopover: View {
         case .power:
             VStack(alignment: .leading, spacing: 9) {
                 MenuPowerFlowDetail(sample: sample, measured: measured, animates: !reduceMotion)
-                HarborHardwareRings()
                 HarborHardwareInfoBar()
                 HarborWaveBlock()
                 MenuMemoryTrend(readApps: readMemoryApps)
@@ -1489,27 +1488,24 @@ private struct MenuMemoryTrend: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// The same canvas the hardware waves use: one path, an area that fades to
+    /// the baseline, the window peak dotted and the newest sample at the edge.
+    /// Swift Charts drew this from 0…total, so a 12 GB reading on a 16 GB
+    /// machine was a flat line three quarters up an invisible axis.
     private func chart(_ current: MenuMemorySnapshot) -> some View {
-        let tint = Color.blue
-        return Chart {
-            ForEach(points) { point in
-                AreaMark(x: .value("时间", point.date), y: .value("已用", point.used))
-                    .interpolationMethod(.monotone)
-                    .foregroundStyle(.linearGradient(colors: [tint.opacity(0.32), tint.opacity(0.02)],
-                                                     startPoint: .top, endPoint: .bottom))
-                LineMark(x: .value("时间", point.date), y: .value("已用", point.used))
-                    .interpolationMethod(.monotone)
-                    .foregroundStyle(tint)
-                    .lineStyle(StrokeStyle(lineWidth: 1.5, lineCap: .round))
-            }
-            PointMark(x: .value("时间", current.date), y: .value("已用", current.used))
-                .foregroundStyle(tint)
-                .symbolSize(21)
-        }
-        .chartXScale(domain: current.date.addingTimeInterval(-MenuMemoryMonitor.history)...current.date.addingTimeInterval(1))
-        .chartYScale(domain: 0...current.total)
-        .chartXAxis(.hidden)
-        .chartYAxis(.hidden)
+        HarborWaveChart(points: points.map { HarborWavePoint(date: $0.date, value: $0.used) },
+                        domain: memoryDomain(current), tint: .blue,
+                        lineWidth: 1.5, showsPeak: true)
+    }
+
+    private func memoryDomain(_ current: MenuMemorySnapshot) -> ClosedRange<Double> {
+        let values = points.map(\.used)
+        guard let low = values.min(), let high = values.max() else { return 0...max(1, current.total) }
+        let floor = 0.2 * 1_073_741_824
+        let span = max(floor, high - low)
+        let lower = max(0, min(low - span * 0.22, high - span * 0.9))
+        let upper = min(current.total, max(high + span * 0.22, lower + span))
+        return lower...max(upper, lower + 1)
     }
 
     private func format(_ bytes: Double) -> String {
