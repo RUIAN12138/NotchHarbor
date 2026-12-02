@@ -664,7 +664,12 @@ struct AgentUsagePopover: View {
                 page = .overview
             }
         }
-        .task {
+        // Only the pages that show watts pay for watts. This loop used to run
+        // at 1 Hz from the moment the popover appeared, so opening the menu on
+        // 额度 still did an SMC read and a registry lookup every second for a
+        // number nobody was looking at.
+        .task(id: showsPower) {
+            guard showsPower else { return }
             let telemetry = MenuPowerTelemetry.shared
             while !Task.isCancelled {
                 let reading = await telemetry.read()
@@ -676,6 +681,9 @@ struct AgentUsagePopover: View {
             }
         }
     }
+
+    /// 概览里只有一行读数，功率页才是完整波形；两页都要实时，其余页面不需要。
+    private var showsPower: Bool { page == .overview || page == .power }
 
     /// Only a tab the user actually picked is worth remembering; restoring on
     /// appear must not overwrite the stamp with 概览, or the memory dies.
@@ -1396,6 +1404,24 @@ private struct MenuMemoryTrend: View {
         var id: String { path }
         let path: String
         let bytes: UInt64
+        /// Shares since the previous pass. Optional so an older helper that
+        /// predates these fields still decodes.
+        var cpu: Double?
+        var gpu: Double?
+
+        private enum CodingKeys: String, CodingKey { case path, bytes, cpu, gpu }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            path = try container.decode(String.self, forKey: .path)
+            bytes = try container.decode(UInt64.self, forKey: .bytes)
+            cpu = try container.decodeIfPresent(Double.self, forKey: .cpu)
+            gpu = try container.decodeIfPresent(Double.self, forKey: .gpu)
+        }
+
+        /// One number for the row: a bundle that leans on Metal costs real watts
+        /// while its CPU time sits near zero, so both are counted.
+        var load: Double { (cpu ?? 0) + (gpu ?? 0) }
     }
 
     let readApps: () async -> Data
@@ -1403,6 +1429,12 @@ private struct MenuMemoryTrend: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var apps: [AppUsage] = []
     @State private var measuredApps = false
+    @AppStorage("menuRankExpanded") private var rankExpanded = false
+    /// Five rows answer "who is heavy right now"; the rest is a detail the user
+    /// asks for once and then expects to stay asked.
+    private var visibleApps: [AppUsage] {
+        rankExpanded ? Array(apps.prefix(10)) : Array(apps.prefix(5))
+    }
     private var points: [MenuMemorySnapshot] { monitor.points }
     private var motion: Animation? { reduceMotion ? nil : .smooth(duration: 0.26) }
 
@@ -1430,19 +1462,34 @@ private struct MenuMemoryTrend: View {
                 Text("暂无内存读数").font(.caption).foregroundStyle(.secondary)
             }
             Divider()
-            HStack {
-                Text("内存占用最多的应用").font(.caption.weight(.semibold))
+            HStack(spacing: 4) {
+                Text("占用排行").font(.caption.weight(.semibold))
                 Spacer()
                 Text("物理内存").font(.caption2).foregroundStyle(.secondary)
+                if apps.count > 5 {
+                    Button {
+                        harborAnimate(HarborMotion.snappy) { rankExpanded.toggle() }
+                    } label: {
+                        HarborIcon(systemName: rankExpanded ? "chevron.up" : "chevron.down")
+                            .harborFont(9, weight: .semibold)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 15, height: 13)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(NotchControlStyle())
+                    .help(rankExpanded ? "收起" : "显示前 10 名")
+                    .accessibilityLabel(rankExpanded ? "收起排行" : "展开排行")
+                    .accessibilityIdentifier("menu-rank-expand")
+                }
             }
             if apps.isEmpty {
                 Text(measuredApps ? "暂无应用读数" : "正在读取…")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            ForEach(apps) { app in
+            ForEach(visibleApps) { app in
                 appRow(app)
             }
-            .animation(motion, value: apps)
+            .animation(motion, value: visibleApps)
         }
         .padding(9)
         .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
@@ -1475,6 +1522,15 @@ private struct MenuMemoryTrend: View {
                 .resizable().frame(width: 16, height: 16).accessibilityHidden(true)
             Text(verbatim: name).harborFont(11, weight: .medium).lineLimit(1)
             Spacer(minLength: 0)
+            if app.load >= 0.01 {
+                Text(app.load.formatted(.percent.precision(.fractionLength(0))))
+                    .harborFont(9, weight: .semibold, design: .rounded)
+                    .monospacedDigit()
+                    .foregroundStyle(app.load >= 0.5 ? Color.orange : .secondary)
+                    .contentTransition(.numericText())
+                    .help("最近一次采样的处理器与图形占用")
+                    .accessibilityLabel("处理器与图形占用")
+            }
             Capsule().fill(.primary.opacity(0.08))
                 .overlay(alignment: .leading) {
                     Capsule().fill(.blue.opacity(0.65)).frame(width: 38 * ratio)

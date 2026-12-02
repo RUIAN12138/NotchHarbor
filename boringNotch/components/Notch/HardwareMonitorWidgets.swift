@@ -46,23 +46,43 @@ actor HarborHardwareTelemetry {
     private let gpuTemperatureKeys = ["Tg0D", "Tg05", "Tg0P", "TG0P"]
     private let fanKeys = ["F0Ac", "F1Ac"]
 
+    /// Not every metric deserves the panel's cadence. CPU and memory are Mach
+    /// counters and cost nothing, but temperatures and fan speed are SMC round
+    /// trips — six keys plus four, per tick — and a die sensor cannot move
+    /// meaningfully inside a couple of seconds anyway. They are refreshed on a
+    /// slower beat and reused in between, the way a panel should sample per
+    /// metric rather than as one block.
+    private static let thermalInterval: TimeInterval = 4
+    private var thermal: (at: Date, cpu: Double?, gpu: Double?, fan: Double?)?
+
     deinit {
         if gpuService != IO_OBJECT_NULL { IOObjectRelease(gpuService) }
     }
 
     func sample() -> HarborHardwareSample? {
         let memory = MenuMemorySnapshot.read()
+        let thermal = thermalReadings()
         return HarborHardwareSample(
             cpu: cpuLoad(),
             gpu: gpuUtilization(),
             memoryUsed: memory?.used ?? 0,
             memoryTotal: memory?.total ?? Double(ProcessInfo.processInfo.physicalMemory),
             pressure: memory?.pressure ?? .unknown,
-            cpuTemperature: cpuTemperature(),
-            gpuTemperature: gpuTemperature(),
-            fanRPM: fanSpeed(),
+            cpuTemperature: thermal.cpu,
+            gpuTemperature: thermal.gpu,
+            fanRPM: thermal.fan,
             diskFree: freeDiskBytes(),
             swapUsed: swapUsedBytes())
+    }
+
+    private func thermalReadings() -> (cpu: Double?, gpu: Double?, fan: Double?) {
+        if let thermal,
+           Date().timeIntervalSince(thermal.at) < Self.thermalInterval {
+            return (thermal.cpu, thermal.gpu, thermal.fan)
+        }
+        let reading = (cpu: cpuTemperature(), gpu: gpuTemperature(), fan: fanSpeed())
+        thermal = (Date(), reading.cpu, reading.gpu, reading.fan)
+        return reading
     }
 
     // MARK: CPU

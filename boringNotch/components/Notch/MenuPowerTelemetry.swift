@@ -190,10 +190,27 @@ struct MenuPowerSample: Equatable, Sendable {
 
     struct Flow: Equatable {
         let fromAdapter: Double
+        /// Positive only when the pack is helping the adapter carry the load —
+        /// a small charger with a heavy workload is a real state, and the
+        /// diagram used to fold it into "battery discharging", which read as if
+        /// the machine were unplugged.
+        let fromBattery: Double
         let toSystem: Double
         let toBattery: Double
 
-        var hasFlow: Bool { fromAdapter > 0 || toSystem > 0 || toBattery != 0 }
+        var hasFlow: Bool { fromAdapter > 0 || fromBattery > 0 || toSystem > 0 || toBattery > 0 }
+
+        /// Charger cannot cover the load on its own, so the battery makes up
+        /// the difference while staying plugged in.
+        var isSupplementing: Bool { fromAdapter > 0 && fromBattery > 0 }
+
+        /// Share of the load carried by the adapter, used to split the flow
+        /// line by wattage rather than by a fixed proportion.
+        var adapterShare: Double {
+            let total = fromAdapter + fromBattery
+            guard total > 0.01 else { return 1 }
+            return min(1, max(0, fromAdapter / total))
+        }
     }
 
     var flow: Flow {
@@ -202,9 +219,14 @@ struct MenuPowerSample: Equatable, Sendable {
             return value
         }
         let batteryFlow = activeWatts(battery)
+        // Discharge is the pack feeding the machine: unplugged that is the only
+        // source, plugged in it means the adapter is not enough. Both draw the
+        // same arrow, which is why it is derived once here.
+        let discharging = max(0, -batteryFlow)
         return Flow(fromAdapter: pluggedIn ? max(0, activeWatts(adapter)) : 0,
+                    fromBattery: discharging,
                     toSystem: max(0, activeWatts(system)),
-                    toBattery: pluggedIn ? batteryFlow : min(0, batteryFlow))
+                    toBattery: pluggedIn ? max(0, batteryFlow) : 0)
     }
 }
 

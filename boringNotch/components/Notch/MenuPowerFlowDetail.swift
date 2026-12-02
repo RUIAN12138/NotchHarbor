@@ -22,6 +22,17 @@ struct MenuPowerFlowDetail: View {
                     .frame(maxWidth: .infinity, minHeight: 70)
             } else {
                 diagram
+                if let flow = sample?.flow, flow.isSupplementing {
+                    Label {
+                        Text("充电器 \(flow.fromAdapter.formatted(.number.precision(.fractionLength(1)))) W 供电，"
+                             + "电池补 \(flow.fromBattery.formatted(.number.precision(.fractionLength(1)))) W")
+                    } icon: {
+                        Image(systemName: "bolt.badge.clock").imageScale(.small)
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(supplementTint)
+                    .help("适配器功率不足以带动当前负载，电池同时放电补足差额")
+                }
                 if sample?.isLive == false {
                     Label("系统采样", systemImage: "clock")
                         .font(.caption2)
@@ -59,10 +70,11 @@ struct MenuPowerFlowDetail: View {
                 node("MenuPowerInput", sample?.pluggedIn == false ? "未接电" : "充电器",
                      watts: sample?.adapter, active: (flow?.fromAdapter ?? 0) > 0)
                     .position(x: 46, y: 26)
-                node("MenuPowerBattery", batteryLabel(flow?.toBattery ?? 0),
-                     watts: sample?.battery.map(abs), active: (flow?.toBattery ?? 0) != 0)
+                node("MenuPowerBattery", batteryLabel(flow),
+                     watts: sample?.battery.map(abs),
+                     active: (flow?.toBattery ?? 0) > 0 || (flow?.fromBattery ?? 0) > 0)
                     .position(x: 46, y: 76)
-                node("MenuPowerLoad", "本机耗电", watts: sample?.system,
+                node("MenuPowerLoad", "整机功耗", watts: sample?.system,
                      active: (flow?.toSystem ?? 0) > 0, featured: true)
                     .position(x: width - 31, y: 67)
             }
@@ -70,10 +82,14 @@ struct MenuPowerFlowDetail: View {
         .frame(height: 101)
     }
 
-    private func batteryLabel(_ flow: Double) -> LocalizedStringKey {
-        if flow > 0 { return "电池充电" }
-        if flow < 0 { return "电池供电" }
-        return sample?.battery == nil ? "电池" : "电池待机"
+    private func batteryLabel(_ flow: MenuPowerSample.Flow?) -> LocalizedStringKey {
+        guard let flow else { return sample?.battery == nil ? "电池" : "电池待机" }
+        if flow.toBattery > 0 { return "电池充电" }
+        // Plugged in yet still discharging: the charger is too small for the
+        // current load, so the pack is topping it up rather than running alone.
+        if sample?.pluggedIn == false { return "电池供电" }
+        if flow.fromBattery > 0 { return "电池补电" }
+        return "电池待机"
     }
 
     private func node(_ icon: String, _ title: LocalizedStringKey, watts: Double?,
@@ -113,9 +129,24 @@ struct MenuPowerFlowDetail: View {
     private func drawFlow(in context: GraphicsContext, route: PowerFlowRoute) {
         let active = route.watts != 0
         let style = StrokeStyle(lineWidth: active ? route.thickness : 1.5, lineCap: .round)
-        let path = route.path
-        context.stroke(path, with: .color(active ? tint.opacity(0.34) : .primary.opacity(0.10)), style: style)
+        context.stroke(route.path,
+                       with: .color(active ? tint.opacity(0.34) : .primary.opacity(0.10)), style: style)
 
+        // The load line is the sum of two sources. Splitting it at the wattage
+        // ratio shows at a glance how much of the work the charger is really
+        // carrying, which a single uniform line cannot.
+        guard route.isLoad, let flow = sample?.flow, flow.isSupplementing else { return }
+        let share = CGFloat(flow.adapterShare)
+        let path = route.path
+        context.stroke(path.trimmedPath(from: 0, to: share),
+                       with: .color(tint.opacity(0.34)), style: style)
+        context.stroke(path.trimmedPath(from: share, to: 1),
+                       with: .color(supplementTint.opacity(0.46)), style: style)
+    }
+
+    private var supplementTint: Color {
+        colorScheme == .dark ? Color(red: 1.0, green: 0.71, blue: 0.31)
+            : Color(red: 0.80, green: 0.45, blue: 0.02)
     }
 
 }
@@ -124,6 +155,7 @@ private struct PowerFlowRoute {
     let start: CGPoint
     let end: CGPoint
     let watts: Double
+    var isLoad = false
 
     var thickness: CGFloat { 2.4 + min(4, sqrt(abs(watts)) * 0.45) }
 
@@ -145,8 +177,10 @@ private struct PowerFlowRoute {
         let junction = CGPoint(x: width * 0.59, y: 51)
         return [
             .init(start: CGPoint(x: 92, y: 26), end: junction, watts: flow?.fromAdapter ?? 0),
-            .init(start: CGPoint(x: 92, y: 76), end: junction, watts: -(flow?.toBattery ?? 0)),
-            .init(start: junction, end: CGPoint(x: width - 50, y: junction.y), watts: flow?.toSystem ?? 0)
+            .init(start: CGPoint(x: 92, y: 76), end: junction,
+                  watts: (flow?.fromBattery ?? 0) - (flow?.toBattery ?? 0)),
+            .init(start: junction, end: CGPoint(x: width - 50, y: junction.y),
+                  watts: flow?.toSystem ?? 0, isLoad: true)
         ]
     }
 }
@@ -297,7 +331,7 @@ final class PowerFlowAnimationView: NSView {
             }
         }
 
-        let battery = flow?.toBattery ?? 0
+        let battery = (flow?.toBattery ?? 0) - (flow?.fromBattery ?? 0)
         let sign = battery == 0 ? 0 : battery > 0 ? 1 : -1
         batteryRing.strokeColor = color.cgColor
         if sign != batterySign {
