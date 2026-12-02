@@ -748,7 +748,7 @@ struct AgentUsagePopover: View {
             VStack(alignment: .leading, spacing: 9) {
                 MenuPowerFlowDetail(sample: sample, measured: measured, animates: !reduceMotion)
                 HarborPowerBreakdown(total: sample?.system)
-                HarborHardwareRings()
+                HarborMetricRows()
                 HarborHardwareInfoBar()
                 MenuMemoryTrend(readApps: readMemoryApps)
             }
@@ -1306,9 +1306,9 @@ private struct MenuVitalsLine: View {
         let memoryValue = memory(sample)
         Button(action: openDetail) {
             HStack(spacing: 2) {
-                reading("CPU", value: cpu, tint: HarborHardwareRings.cpuTint)
-                reading("GPU", value: gpu, tint: HarborHardwareRings.gpuTint)
-                reading("内存", value: memoryValue, tint: HarborHardwareRings.memoryTint)
+                reading("CPU", value: cpu, tint: HarborMetricTint.cpu)
+                reading("GPU", value: gpu, tint: HarborMetricTint.gpu)
+                reading("内存", value: memoryValue, tint: HarborMetricTint.memory)
                 HarborIcon(systemName: "chevron.right")
                     .harborFont(8, weight: .semibold)
                     .foregroundStyle(.tertiary)

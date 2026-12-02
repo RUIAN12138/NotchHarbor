@@ -70,9 +70,9 @@ enum HarborWaveMetric: String, CaseIterable, Identifiable, Sendable {
 
     var tint: Color {
         switch self {
-        case .cpu: HarborHardwareRings.cpuTint
-        case .gpu: HarborHardwareRings.gpuTint
-        case .memory: HarborHardwareRings.memoryTint
+        case .cpu: HarborMetricTint.cpu
+        case .gpu: HarborMetricTint.gpu
+        case .memory: HarborMetricTint.memory
         case .temperature: Color(nsColor: NSColor(name: nil) { appearance in
             let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             return NSColor(srgbRed: isDark ? 0.98 : 0.84, green: isDark ? 0.66 : 0.45,

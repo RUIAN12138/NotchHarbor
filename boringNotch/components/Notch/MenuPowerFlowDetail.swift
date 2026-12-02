@@ -421,8 +421,10 @@ struct HarborPowerBreakdown: View {
                 }
             }
             .padding(8)
-            .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: HarborIOS.Radius.card, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: HarborIOS.Radius.card, style: .continuous).strokeBorder(.primary.opacity(0.055)))
+            .background(.primary.opacity(colorScheme == .dark ? 0.065 : 0.035),
+                        in: RoundedRectangle(cornerRadius: HarborIOS.Radius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: HarborIOS.Radius.card, style: .continuous)
+                .strokeBorder(.primary.opacity(colorScheme == .dark ? 0.075 : 0.055)))
             .accessibilityElement(children: .combine)
             .accessibilityLabel("功率构成，GPU \(split.gpu.formatted(.number.precision(.fractionLength(1)))) 瓦，其余 \(split.rest.formatted(.number.precision(.fractionLength(1)))) 瓦")
         }

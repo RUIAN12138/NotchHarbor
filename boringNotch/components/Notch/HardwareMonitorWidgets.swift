@@ -222,41 +222,61 @@ final class HarborHardwareMonitor: ObservableObject {
     }
 }
 
-// MARK: - Rings
+// MARK: - Metric rows
 
-/// Four ring cards (CPU / GPU / memory / temperature) plus a compact info bar.
-/// Layout and information hierarchy follow Status Trio's hardware summary
-/// (lingyired/status-trio, Apache-2.0): one glass card per metric, ring in the
-/// card, value in the middle, label underneath, and the leftover readings in a
-/// single low-weight bar so the block never grows taller.
-struct HarborHardwareRings: View {
+/// Tints shared by the rings, the wave charts and the rows below.
+enum HarborMetricTint {
+    // Dark and light variants of the same hue: the pastel values that read
+    // well on the black panel wash out on the light one.
+    static let cpu = dynamic(dark: (0.36, 0.62, 1.00), light: (0.09, 0.44, 0.95))
+    static let gpu = dynamic(dark: (0.68, 0.47, 1.00), light: (0.47, 0.21, 0.90))
+    static let memory = dynamic(dark: (0.28, 0.83, 0.62), light: (0.05, 0.60, 0.44))
+
+    static func dynamic(dark: (Double, Double, Double),
+                        light: (Double, Double, Double)) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let rgb = isDark ? dark : light
+            return NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
+        })
+    }
+}
+
+/// CPU / GPU / memory as three aligned rows in one card.
+///
+/// Replaced the three ring cards: at a 272 pt popover three rings spent half the
+/// width on empty circle, so the numbers were the smallest thing on screen. The
+/// row layout follows Tremor's ProgressBar rows (tremorlabs/tremor, Apache-2.0)
+/// — label, thin pill track, tabular value — with the two-minute range kept from
+/// Status Trio's summary.
+struct HarborMetricRows: View {
     @ObservedObject private var monitor = HarborHardwareMonitor.shared
-    // Read, not observed: the rings already repaint on the monitor's 1 s tick,
-    // and a second publisher at the same cadence doubled the layout passes
-    // (15 % → 23 % CPU) for numbers that only need to be a second fresh.
+    @Environment(\.colorScheme) private var colorScheme
+    // Read, not observed: the rows already repaint on the monitor's 1 s tick,
+    // and a second publisher at the same cadence doubled the layout passes.
     private var history: HarborWaveHistory { HarborWaveHistory.shared }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let sample = monitor.sample
-        HStack(spacing: 6) {
-            ring("CPU", text: percentText(sample?.cpu), unit: "%",
-                 fraction: sample?.cpu ?? 0, tint: Self.cpuTint, spoken: "CPU 负载",
-                 detail: spread(.cpu))
-            ring("GPU", text: percentText(sample?.gpu), unit: "%",
-                 fraction: sample?.gpu ?? 0, tint: Self.gpuTint, spoken: "GPU 占用",
-                 detail: spread(.gpu))
-            ring("内存", text: memoryText(sample), unit: "G",
-                 fraction: sample?.memoryFraction ?? 0, tint: Self.memoryTint, spoken: "内存已用",
-                 detail: pressureLine)
-            // A ring permanently showing a dash reads as a broken sensor; when
-            // the machine exposes no die temperature the grid becomes three.
-            if let temperature = sample?.cpuTemperature {
-                ring("温度", text: temperatureText(temperature), unit: "°",
-                     fraction: temperatureFraction(temperature),
-                     tint: Self.heat(temperature), spoken: "CPU 温度")
-            }
+        VStack(spacing: 10) {
+            row("CPU", text: percentText(sample?.cpu), unit: "%",
+                fraction: sample?.cpu ?? 0, tint: HarborMetricTint.cpu,
+                range: spread(.cpu), spoken: "CPU 负载")
+            row("GPU", text: percentText(sample?.gpu), unit: "%",
+                fraction: sample?.gpu ?? 0, tint: HarborMetricTint.gpu,
+                range: spread(.gpu), spoken: "GPU 占用")
+            row("内存", text: memoryText(sample), unit: "G",
+                fraction: sample?.memoryFraction ?? 0, tint: HarborMetricTint.memory,
+                range: pressureLine, spoken: "内存已用")
         }
+        .padding(9)
+        // 3.5 % white on a black panel is invisible; the light panel needs the
+        // opposite weight, so the fill follows the appearance.
+        .background(.primary.opacity(colorScheme == .dark ? 0.065 : 0.035),
+                    in: RoundedRectangle(cornerRadius: HarborIOS.Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: HarborIOS.Radius.card, style: .continuous)
+            .strokeBorder(.primary.opacity(colorScheme == .dark ? 0.075 : 0.055)))
         .onAppear {
             monitor.start()
             history.activate()
@@ -266,36 +286,63 @@ struct HarborHardwareRings: View {
             history.deactivate()
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("硬件监控")
+        .accessibilityLabel("处理器与内存")
     }
 
-    // Dark and light variants of the same hue: the pastel values that read
-    // well on the black panel wash out on the light one.
-    static let cpuTint = Self.dynamic(dark: (0.36, 0.62, 1.00), light: (0.09, 0.44, 0.95))
-    static let gpuTint = Self.dynamic(dark: (0.68, 0.47, 1.00), light: (0.47, 0.21, 0.90))
-    static let memoryTint = Self.dynamic(dark: (0.28, 0.83, 0.62), light: (0.05, 0.60, 0.44))
-
-    private static func dynamic(dark: (Double, Double, Double),
-                                light: (Double, Double, Double)) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            let rgb = isDark ? dark : light
-            return NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
-        })
+    private func row(_ title: LocalizedStringKey, text: String, unit: String?,
+                     fraction: Double, tint: Color, range: String, spoken: String) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .harborFont(10.5, weight: .medium)
+                .foregroundStyle(.secondary)
+                .frame(width: 26, alignment: .leading)
+            track(fraction: fraction, tint: tint)
+            HStack(alignment: .firstTextBaseline, spacing: 1) {
+                Text(text)
+                    .harborFont(14, weight: .semibold, relativeTo: .subheadline, design: .rounded)
+                    .monospacedDigit()
+                if let unit {
+                    Text(unit)
+                        .harborFont(8, weight: .semibold, relativeTo: .caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .frame(width: 42, alignment: .trailing)
+            Text(verbatim: range)
+                .harborFont(8.5, weight: .medium, design: .rounded)
+                .monospacedDigit()
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .frame(width: 48, alignment: .trailing)
+        }
+        .frame(height: 20)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken)
+        .accessibilityValue(text + (unit ?? ""))
     }
 
-    private func ring(_ title: LocalizedStringKey, text: String, unit: String?,
-                      fraction: Double, tint: Color, spoken: String,
-                      detail: String = "") -> some View {
-        HarborMetricRing(title: title, text: text, unit: unit,
-                         fraction: fraction, tint: tint,
-                         animates: !reduceMotion, detail: detail,
-                         spoken: spoken, spokenValue: text + (unit ?? ""))
+    private func track(fraction: Double, tint: Color) -> some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let filled = min(1, max(0, fraction))
+            ZStack(alignment: .leading) {
+                Capsule().fill(.primary.opacity(0.08))
+                if filled > 0.004 {
+                    Capsule()
+                        .fill(tint)
+                        .frame(width: max(3, width * filled))
+                }
+            }
+            .animation(reduceMotion ? nil : HarborMotion.smooth, value: filled)
+        }
+        .frame(height: 6)
     }
 
     /// Two-minute range. A bare 31% cannot say whether it is a spike or the
-    /// norm; the spread answers that in 7 pt, without a second card repeating
-    /// the same three numbers as a "min · avg · max" triplet nobody parses.
+    /// norm; the spread answers that in 8 pt.
     private func spread(_ metric: HarborWaveMetric) -> String {
         let values = (history.series[metric] ?? []).map(\.value).filter(\.isFinite)
         guard let low = values.min(), let high = values.max(), values.count > 1 else { return "" }
@@ -318,120 +365,6 @@ struct HarborHardwareRings: View {
         guard let sample, sample.memoryTotal > 0 else { return "—" }
         let gigabytes = sample.memoryUsed / 1_073_741_824
         return gigabytes.formatted(.number.precision(.fractionLength(gigabytes < 10 ? 1 : 0)))
-    }
-
-    private func temperatureText(_ value: Double?) -> String {
-        guard let value else { return "—" }
-        return "\(value.rounded().formatted())"
-    }
-
-    /// Readable range for a laptop die: 30 °C is cold, 100 °C is throttling.
-    private func temperatureFraction(_ value: Double?) -> Double {
-        guard let value else { return 0 }
-        return min(1, max(0, (value - 30) / 70))
-    }
-
-    /// Cool teal → amber → red, darkened for the light panel.
-    static func heat(_ value: Double?) -> Color {
-        guard let value else { return .secondary }
-        return Color(nsColor: NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            let stops: [(Double, (Double, Double, Double))] = isDark
-                ? [(40, (0.30, 0.82, 0.72)), (60, (0.94, 0.73, 0.30)), (80, (1.00, 0.48, 0.36))]
-                : [(40, (0.04, 0.58, 0.52)), (60, (0.80, 0.52, 0.02)), (80, (0.86, 0.20, 0.12))]
-            func color(_ rgb: (Double, Double, Double)) -> NSColor {
-                NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
-            }
-            guard let upperIndex = stops.firstIndex(where: { value <= $0.0 }) else {
-                return color(stops[2].1)
-            }
-            guard upperIndex > 0 else { return color(stops[0].1) }
-            let lower = stops[upperIndex - 1]
-            let upper = stops[upperIndex]
-            let t = min(1, max(0, (value - lower.0) / (upper.0 - lower.0)))
-            return color(lower.1).blended(withFraction: t, of: color(upper.1)) ?? color(upper.1)
-        })
-    }
-}
-
-/// One ring: full-circle track, clockwise progress with a round cap, value in
-/// the middle and the metric name underneath. Four of these have to fit a
-/// 276 pt popover, so the diameter and type sizes are fixed rather than derived
-/// from the container.
-struct HarborMetricRing: View {
-    let title: LocalizedStringKey
-    let text: String
-    let unit: String?
-    let fraction: Double
-    let tint: Color
-    var animates: Bool = true
-    var detail: String = ""
-    var spoken: String = ""
-    var spokenValue: String = ""
-
-    private let diameter: CGFloat = 46
-    private let lineWidth: CGFloat = 4.5
-
-    var body: some View {
-        VStack(spacing: 5) {
-            ZStack {
-                // Both strokes share the same inset circle: `strokeBorder`
-                // insets by half the line width while `stroke` centres on the
-                // path, and mixing them left the progress arc 4.5 pt outside
-                // its own track.
-                Circle()
-                    .inset(by: lineWidth / 2)
-                    .stroke(.primary.opacity(0.10), lineWidth: lineWidth)
-                // A round-capped zero-length trim still paints one dot, which
-                // read as a stray purple pixel at 0 % GPU. Draw the arc only
-                // once there is a visible amount of it.
-                if fraction > 0.006 {
-                    Circle()
-                        .inset(by: lineWidth / 2)
-                        .trim(from: 0, to: min(1, fraction))
-                        .stroke(tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                        .animation(animates ? HarborMotion.smooth : nil, value: fraction)
-                }
-                HStack(alignment: .firstTextBaseline, spacing: 0) {
-                    Text(text)
-                        .harborFont(13, weight: .semibold, relativeTo: .subheadline, design: .rounded)
-                        .monospacedDigit()
-                        // numericText rolls force the whole glass layer to
-                        // repaint at 60 Hz; a 1 s value can just snap.
-                    if let unit {
-                        Text(unit)
-                            .harborFont(8, weight: .semibold, relativeTo: .caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .padding(.horizontal, 3)
-            }
-            .frame(width: diameter, height: diameter)
-            VStack(spacing: 1) {
-                Text(title)
-                    .harborFont(8.5, weight: .medium, relativeTo: .caption2)
-                    .foregroundStyle(.secondary)
-                if !detail.isEmpty {
-                    Text(verbatim: detail)
-                        .harborFont(7.5, weight: .medium, relativeTo: .caption2)
-                        .monospacedDigit()
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                }
-            }
-            .lineLimit(1)
-        }
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity)
-        .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: HarborIOS.Radius.card, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: HarborIOS.Radius.card, style: .continuous).strokeBorder(.primary.opacity(0.055)))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(spoken)
-        .accessibilityValue(spokenValue)
     }
 }
 
