@@ -675,6 +675,8 @@ struct AgentUsagePopover: View {
                 let reading = await telemetry.read()
                 guard !Task.isCancelled else { return }
                 if sample != reading { sample = reading }
+                // Same reading as the headline, so the sparkline adds no cost.
+                if page == .power { HarborPowerTrace.shared.append(reading?.system, gpu: HarborGPURail.shared.watts) }
                 if !measured { measured = true }
                 do { try await Task.sleep(for: .seconds(1)) }
                 catch { break }
@@ -755,7 +757,10 @@ struct AgentUsagePopover: View {
             // The breakdown view renders nothing until the first rail sample
             // lands, so the sampler has to hang off the page, not the card.
             .onAppear { HarborGPURail.shared.start() }
-            .onDisappear { HarborGPURail.shared.stop() }
+            .onDisappear {
+                HarborGPURail.shared.stop()
+                HarborPowerTrace.shared.clear()
+            }
         }
     }
 

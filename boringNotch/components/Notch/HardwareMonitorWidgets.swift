@@ -262,21 +262,16 @@ struct HarborMetricRows: View {
         VStack(spacing: 10) {
             row("CPU", text: percentText(sample?.cpu), unit: "%",
                 fraction: sample?.cpu ?? 0, tint: HarborMetricTint.cpu,
-                range: spread(.cpu), spoken: "CPU 负载")
+                band: band(.cpu), range: spread(.cpu), spoken: "CPU 负载")
             row("GPU", text: percentText(sample?.gpu), unit: "%",
                 fraction: sample?.gpu ?? 0, tint: HarborMetricTint.gpu,
-                range: spread(.gpu), spoken: "GPU 占用")
+                band: band(.gpu), range: spread(.gpu), spoken: "GPU 占用")
             row("内存", text: memoryText(sample), unit: "G",
                 fraction: sample?.memoryFraction ?? 0, tint: HarborMetricTint.memory,
-                range: pressureLine, spoken: "内存已用")
+                band: nil, range: pressureLine, spoken: "内存已用")
         }
-        .padding(9)
-        // 3.5 % white on a black panel is invisible; the light panel needs the
-        // opposite weight, so the fill follows the appearance.
-        .background(.primary.opacity(colorScheme == .dark ? 0.065 : 0.035),
-                    in: RoundedRectangle(cornerRadius: HarborIOS.Radius.card, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: HarborIOS.Radius.card, style: .continuous)
-            .strokeBorder(.primary.opacity(colorScheme == .dark ? 0.075 : 0.055)))
+        .padding(11)
+        .harborMenuCard()
         .onAppear {
             monitor.start()
             history.activate()
@@ -290,13 +285,14 @@ struct HarborMetricRows: View {
     }
 
     private func row(_ title: LocalizedStringKey, text: String, unit: String?,
-                     fraction: Double, tint: Color, range: String, spoken: String) -> some View {
+                     fraction: Double, tint: Color, band: ClosedRange<Double>?,
+                     range: String, spoken: String) -> some View {
         HStack(spacing: 8) {
             Text(title)
                 .harborFont(10.5, weight: .medium)
                 .foregroundStyle(.secondary)
                 .frame(width: 26, alignment: .leading)
-            track(fraction: fraction, tint: tint)
+            track(fraction: fraction, band: band, tint: tint)
             HStack(alignment: .firstTextBaseline, spacing: 1) {
                 Text(text)
                     .harborFont(14, weight: .semibold, relativeTo: .subheadline, design: .rounded)
@@ -324,12 +320,24 @@ struct HarborMetricRows: View {
         .accessibilityValue(text + (unit ?? ""))
     }
 
-    private func track(fraction: Double, tint: Color) -> some View {
+    /// Bullet chart: a low-opacity band for the two-minute envelope, a solid
+    /// capsule for the current reading. The band is what tells a 46 % that
+    /// spiked from 12 % apart from a steady 46 %, which a plain progress bar
+    /// cannot (and it needs no second line chart to do it).
+    private func track(fraction: Double, band: ClosedRange<Double>?, tint: Color) -> some View {
         GeometryReader { geometry in
             let width = geometry.size.width
             let filled = min(1, max(0, fraction))
             ZStack(alignment: .leading) {
-                Capsule().fill(.primary.opacity(0.08))
+                Capsule().fill(.primary.opacity(0.07))
+                if let band, band.upperBound - band.lowerBound > 0.008 {
+                    let low = min(1, max(0, band.lowerBound))
+                    let high = min(1, max(0, band.upperBound))
+                    Capsule()
+                        .fill(tint.opacity(0.22))
+                        .frame(width: max(2, width * (high - low)))
+                        .offset(x: width * low)
+                }
                 if filled > 0.004 {
                     Capsule()
                         .fill(tint)
@@ -339,6 +347,12 @@ struct HarborMetricRows: View {
             .animation(reduceMotion ? nil : HarborMotion.smooth, value: filled)
         }
         .frame(height: 6)
+    }
+
+    private func band(_ metric: HarborWaveMetric) -> ClosedRange<Double>? {
+        let values = (history.series[metric] ?? []).map(\.value).filter(\.isFinite)
+        guard let low = values.min(), let high = values.max(), values.count > 3 else { return nil }
+        return low...high
     }
 
     /// Two-minute range. A bare 31% cannot say whether it is a spike or the
