@@ -52,6 +52,12 @@ struct MenuPowerFlowDetail: View {
             let width = geometry.size.width
             let flow = sample?.flow
             let moving = animates && flow?.hasFlow == true
+            let carried = sample?.pluggedIn == false || (flow?.fromBattery ?? 0) > 0
+            // The load badge takes the colour of whichever source carries most
+            // of it, so a 78/22 split still reads as "charger-led".
+            let loadTint: Color? = carried
+                && !((flow?.isSupplementing ?? false) && (flow?.adapterShare ?? 0) >= 0.5)
+                ? supplementTint : nil
 
             ZStack(alignment: .topLeading) {
                 ZStack {
@@ -61,7 +67,8 @@ struct MenuPowerFlowDetail: View {
                         }
                     }
                     if moving, let flow {
-                        PowerFlowAnimation(flow: flow, color: NSColor(tint), dark: colorScheme == .dark)
+                        PowerFlowAnimation(flow: flow, color: NSColor(carried ? supplementTint : tint),
+                                           dark: colorScheme == .dark)
                     }
                 }
                 .allowsHitTesting(false)
@@ -72,10 +79,12 @@ struct MenuPowerFlowDetail: View {
                     .position(x: 46, y: 26)
                 node("MenuPowerBattery", batteryLabel(flow),
                      watts: sample?.battery.map(abs),
-                     active: (flow?.toBattery ?? 0) > 0 || (flow?.fromBattery ?? 0) > 0)
+                     active: (flow?.toBattery ?? 0) > 0 || (flow?.fromBattery ?? 0) > 0,
+                     activeTint: carried ? supplementTint : nil)
                     .position(x: 46, y: 76)
                 node("MenuPowerLoad", "整机功耗", watts: sample?.system,
-                     active: (flow?.toSystem ?? 0) > 0, featured: true)
+                     active: (flow?.toSystem ?? 0) > 0, featured: true,
+                     activeTint: loadTint)
                     .position(x: width - 31, y: 67)
             }
         }
@@ -93,17 +102,18 @@ struct MenuPowerFlowDetail: View {
     }
 
     private func node(_ icon: String, _ title: LocalizedStringKey, watts: Double?,
-                      active: Bool, featured: Bool = false) -> some View {
+                      active: Bool, featured: Bool = false, activeTint: Color? = nil) -> some View {
         let badgeSize: CGFloat = featured ? 34 : 28
+        let accent = activeTint ?? tint
         let layout = featured ? AnyLayout(VStackLayout(spacing: 4))
                               : AnyLayout(HStackLayout(spacing: 7))
         return layout {
             Image(icon).resizable().frame(width: featured ? 19 : 14, height: featured ? 19 : 14)
                 .harborIconMotion(icon)
-                .foregroundStyle(active ? tint : .secondary)
+                .foregroundStyle(active ? accent : .secondary)
                 .frame(width: badgeSize, height: badgeSize)
-                .background(active ? tint.opacity(colorScheme == .dark ? 0.14 : 0.095) : .primary.opacity(0.055), in: Circle())
-                .overlay(Circle().strokeBorder(active ? tint.opacity(0.24) : .primary.opacity(0.08)))
+                .background(active ? accent.opacity(colorScheme == .dark ? 0.14 : 0.095) : .primary.opacity(0.055), in: Circle())
+                .overlay(Circle().strokeBorder(active ? accent.opacity(0.24) : .primary.opacity(0.08)))
                 .accessibilityHidden(true)
 
             VStack(alignment: featured ? .center : .leading, spacing: 1) {
@@ -129,8 +139,13 @@ struct MenuPowerFlowDetail: View {
     private func drawFlow(in context: GraphicsContext, route: PowerFlowRoute) {
         let active = route.watts != 0
         let style = StrokeStyle(lineWidth: active ? route.thickness : 1.5, lineCap: .round)
+        // Stored energy is spent, not delivered: while the pack carries the
+        // load its branch (and the load it feeds) borrows the warm tint so the
+        // source is readable at a glance instead of matching the charger.
+        let carried = sample?.pluggedIn == false || (sample?.flow.fromBattery ?? 0) > 0
+        let stroke = (route.isBattery || route.isLoad) && carried ? supplementTint : tint
         context.stroke(route.path,
-                       with: .color(active ? tint.opacity(0.34) : .primary.opacity(0.10)), style: style)
+                       with: .color(active ? stroke.opacity(0.34) : .primary.opacity(0.10)), style: style)
 
         // The load line is the sum of two sources. Splitting it at the wattage
         // ratio shows at a glance how much of the work the charger is really
@@ -156,6 +171,7 @@ private struct PowerFlowRoute {
     let end: CGPoint
     let watts: Double
     var isLoad = false
+    var isBattery = false
 
     var thickness: CGFloat { 2.4 + min(4, sqrt(abs(watts)) * 0.45) }
 
@@ -178,7 +194,7 @@ private struct PowerFlowRoute {
         return [
             .init(start: CGPoint(x: 92, y: 26), end: junction, watts: flow?.fromAdapter ?? 0),
             .init(start: CGPoint(x: 92, y: 76), end: junction,
-                  watts: (flow?.fromBattery ?? 0) - (flow?.toBattery ?? 0)),
+                  watts: (flow?.fromBattery ?? 0) - (flow?.toBattery ?? 0), isBattery: true),
             .init(start: junction, end: CGPoint(x: width - 50, y: junction.y),
                   watts: flow?.toSystem ?? 0, isLoad: true)
         ]
