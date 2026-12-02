@@ -231,17 +231,24 @@ final class HarborHardwareMonitor: ObservableObject {
 /// single low-weight bar so the block never grows taller.
 struct HarborHardwareRings: View {
     @ObservedObject private var monitor = HarborHardwareMonitor.shared
+    // Read, not observed: the rings already repaint on the monitor's 1 s tick,
+    // and a second publisher at the same cadence doubled the layout passes
+    // (15 % → 23 % CPU) for numbers that only need to be a second fresh.
+    private var history: HarborWaveHistory { HarborWaveHistory.shared }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let sample = monitor.sample
         HStack(spacing: 6) {
             ring("CPU", text: percentText(sample?.cpu), unit: "%",
-                 fraction: sample?.cpu ?? 0, tint: Self.cpuTint, spoken: "CPU 负载")
+                 fraction: sample?.cpu ?? 0, tint: Self.cpuTint, spoken: "CPU 负载",
+                 detail: spread(.cpu))
             ring("GPU", text: percentText(sample?.gpu), unit: "%",
-                 fraction: sample?.gpu ?? 0, tint: Self.gpuTint, spoken: "GPU 占用")
+                 fraction: sample?.gpu ?? 0, tint: Self.gpuTint, spoken: "GPU 占用",
+                 detail: spread(.gpu))
             ring("内存", text: memoryText(sample), unit: "G",
-                 fraction: sample?.memoryFraction ?? 0, tint: Self.memoryTint, spoken: "内存已用")
+                 fraction: sample?.memoryFraction ?? 0, tint: Self.memoryTint, spoken: "内存已用",
+                 detail: pressureLine)
             // A ring permanently showing a dash reads as a broken sensor; when
             // the machine exposes no die temperature the grid becomes three.
             if let temperature = sample?.cpuTemperature {
@@ -250,8 +257,14 @@ struct HarborHardwareRings: View {
                      tint: Self.heat(temperature), spoken: "CPU 温度")
             }
         }
-        .onAppear { monitor.start() }
-        .onDisappear { monitor.stop() }
+        .onAppear {
+            monitor.start()
+            history.activate()
+        }
+        .onDisappear {
+            monitor.stop()
+            history.deactivate()
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("硬件监控")
     }
@@ -272,11 +285,28 @@ struct HarborHardwareRings: View {
     }
 
     private func ring(_ title: LocalizedStringKey, text: String, unit: String?,
-                      fraction: Double, tint: Color, spoken: String) -> some View {
+                      fraction: Double, tint: Color, spoken: String,
+                      detail: String = "") -> some View {
         HarborMetricRing(title: title, text: text, unit: unit,
                          fraction: fraction, tint: tint,
-                         animates: !reduceMotion,
+                         animates: !reduceMotion, detail: detail,
                          spoken: spoken, spokenValue: text + (unit ?? ""))
+    }
+
+    /// Two-minute range. A bare 31% cannot say whether it is a spike or the
+    /// norm; the spread answers that in 7 pt, without a second card repeating
+    /// the same three numbers as a "min · avg · max" triplet nobody parses.
+    private func spread(_ metric: HarborWaveMetric) -> String {
+        let values = (history.series[metric] ?? []).map(\.value).filter(\.isFinite)
+        guard let low = values.min(), let high = values.max(), values.count > 1 else { return "" }
+        let lower = Int(low.rounded())
+        let upper = Int(high.rounded())
+        return lower == upper ? "" : "\(lower)–\(upper)"
+    }
+
+    private var pressureLine: String {
+        guard let percent = history.latest?.pressurePercent else { return "" }
+        return "压力 \(percent)%"
     }
 
     private func percentText(_ value: Double?) -> String {
@@ -335,6 +365,7 @@ struct HarborMetricRing: View {
     let fraction: Double
     let tint: Color
     var animates: Bool = true
+    var detail: String = ""
     var spoken: String = ""
     var spokenValue: String = ""
 
@@ -350,7 +381,7 @@ struct HarborMetricRing: View {
                 // its own track.
                 Circle()
                     .inset(by: lineWidth / 2)
-                    .stroke(.primary.opacity(0.07), lineWidth: lineWidth)
+                    .stroke(.primary.opacity(0.10), lineWidth: lineWidth)
                 // A round-capped zero-length trim still paints one dot, which
                 // read as a stray purple pixel at 0 % GPU. Draw the arc only
                 // once there is a visible amount of it.
@@ -379,10 +410,20 @@ struct HarborMetricRing: View {
                 .padding(.horizontal, 3)
             }
             .frame(width: diameter, height: diameter)
-            Text(title)
-                .harborFont(8.5, weight: .medium, relativeTo: .caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            VStack(spacing: 1) {
+                Text(title)
+                    .harborFont(8.5, weight: .medium, relativeTo: .caption2)
+                    .foregroundStyle(.secondary)
+                if !detail.isEmpty {
+                    Text(verbatim: detail)
+                        .harborFont(7.5, weight: .medium, relativeTo: .caption2)
+                        .monospacedDigit()
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+            }
+            .lineLimit(1)
         }
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity)
@@ -396,26 +437,27 @@ struct HarborMetricRing: View {
 
 // MARK: - Info bar
 
-/// One line carrying the readings that do not deserve a ring: fan, memory
-/// pressure, free disk and swap. Fixed cell widths keep a unit change from
-/// shifting the neighbouring cells.
+/// One line carrying the readings that do not deserve a ring: fan, free disk
+/// and swap. Memory pressure moved under the memory ring, where the number it
+/// qualifies lives. Fixed cell widths keep a unit change from shifting the
+/// neighbouring cells.
 struct HarborHardwareInfoBar: View {
     @ObservedObject private var monitor = HarborHardwareMonitor.shared
 
     var body: some View {
         let sample = monitor.sample
+        // A cell with no sensor behind it used to render "≋ —", which reads as
+        // a broken gauge; cells appear only when they have a number.
+        let cells: [(String, String, String?, String, String)] = [
+            ("wind", fanValue(sample?.fanRPM), sample?.fanRPM == nil ? nil : "RPM", "风扇", fanValue(sample?.fanRPM)),
+            ("internaldrive", diskValue(sample?.diskFree), sample?.diskFree == nil ? nil : "GB", "磁盘可用", diskValue(sample?.diskFree)),
+            ("arrow.left.arrow.right", swapValue(sample?.swapUsed), sample?.swapUsed == nil ? nil : "MB", "交换空间已用", swapValue(sample?.swapUsed))
+        ].filter { $0.2 != nil || $0.1 != "—" }
         HStack(spacing: 0) {
-            cell("wind", value: fanValue(sample?.fanRPM), unit: sample?.fanRPM == nil ? nil : "RPM",
-                 spoken: "风扇", spokenValue: fanValue(sample?.fanRPM))
-            divider
-            cell("memorychip", value: pressureText(sample?.pressure), unit: nil,
-                 spoken: "内存压力", spokenValue: pressureText(sample?.pressure))
-            divider
-            cell("internaldrive", value: diskValue(sample?.diskFree), unit: sample?.diskFree == nil ? nil : "GB",
-                 spoken: "磁盘可用", spokenValue: diskValue(sample?.diskFree))
-            divider
-            cell("arrow.left.arrow.right", value: swapValue(sample?.swapUsed), unit: sample?.swapUsed == nil ? nil : "MB",
-                 spoken: "交换空间已用", spokenValue: swapValue(sample?.swapUsed))
+            ForEach(Array(cells.enumerated()), id: \.offset) { index, item in
+                if index > 0 { divider }
+                cell(item.0, value: item.1, unit: item.2, spoken: item.3, spokenValue: item.4)
+            }
         }
         .frame(height: 26)
         .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: HarborIOS.Radius.tile, style: .continuous))

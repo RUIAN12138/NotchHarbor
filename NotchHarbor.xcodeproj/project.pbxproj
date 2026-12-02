@@ -26,7 +26,6 @@
 		CD12A1100000000000000015 /* MenuPowerFlowDetail.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD12A1100000000000000016; };
 		CD12A11000000000000000A1 /* HardwareMonitorWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD12A11000000000000000A2; };
 		CD12A11000000000000000B1 /* HarborWaveforms.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD12A11000000000000000B2; };
-		CD12A11000000000000000C1 /* HarborMonitorRows.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD12A11000000000000000C2; };
 		CD12A11000000000000000E1 /* HarborDesign.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD12A11000000000000000E2; };
 		CD0011111111111111111101 /* UnifiedActivities.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD0011111111111111111102; };
 		DEC017111111111111111101 /* AgentConversationHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEC017111111111111111102; };
@@ -217,7 +216,6 @@
 		CD12A1100000000000000016 /* MenuPowerFlowDetail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuPowerFlowDetail.swift; sourceTree = "<group>"; };
 		CD12A11000000000000000A2 /* HardwareMonitorWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HardwareMonitorWidgets.swift; sourceTree = "<group>"; };
 		CD12A11000000000000000B2 /* HarborWaveforms.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarborWaveforms.swift; sourceTree = "<group>"; };
-		CD12A11000000000000000C2 /* HarborMonitorRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarborMonitorRows.swift; sourceTree = "<group>"; };
 		CD12A11000000000000000E2 /* HarborDesign.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarborDesign.swift; sourceTree = "<group>"; };
 		CD0011111111111111111102 /* UnifiedActivities.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnifiedActivities.swift; sourceTree = "<group>"; };
 		DEC017111111111111111102 /* AgentConversationHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentConversationHistory.swift; sourceTree = "<group>"; };
@@ -753,7 +751,6 @@
 				CD12A1100000000000000016 /* MenuPowerFlowDetail.swift */,
 				CD12A11000000000000000A2 /* HardwareMonitorWidgets.swift */,
 				CD12A11000000000000000B2 /* HarborWaveforms.swift */,
-				CD12A11000000000000000C2 /* HarborMonitorRows.swift */,
 				CD12A11000000000000000E2 /* HarborDesign.swift */,
 				CD0011111111111111111102 /* UnifiedActivities.swift */,
 				AABBCCDD0000000000000002 /* HarborMorphArt.swift */,
@@ -1013,7 +1010,6 @@
 				CD12A1100000000000000015 /* MenuPowerFlowDetail.swift in Sources */,
 				CD12A11000000000000000A1 /* HardwareMonitorWidgets.swift in Sources */,
 				CD12A11000000000000000B1 /* HarborWaveforms.swift in Sources */,
-				CD12A11000000000000000C1 /* HarborMonitorRows.swift in Sources */,
 				CD12A11000000000000000E1 /* HarborDesign.swift in Sources */,
 				CD0011111111111111111101 /* UnifiedActivities.swift in Sources */,
 				DEC017111111111111111101 /* AgentConversationHistory.swift in Sources */,

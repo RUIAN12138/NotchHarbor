@@ -749,7 +749,6 @@ struct AgentUsagePopover: View {
                 MenuPowerFlowDetail(sample: sample, measured: measured, animates: !reduceMotion)
                 HarborHardwareRings()
                 HarborHardwareInfoBar()
-                HarborMonitorRows()
                 MenuMemoryTrend(readApps: readMemoryApps)
             }
         }
@@ -1473,6 +1472,10 @@ private struct MenuMemoryTrend: View {
                 }
                 chart(current)
                     .frame(height: 39)
+                    // The area fill is drawn against the plot rect, not the
+                    // 39 pt slot, and without this it ran down behind the
+                    // ranking rows below.
+                    .clipped()
                     .accessibilityLabel("最近 60 秒内存趋势")
             } else {
                 Text("暂无内存读数").font(.caption).foregroundStyle(.secondary)
@@ -1545,6 +1548,7 @@ private struct MenuMemoryTrend: View {
                 .harborFont(9, weight: .semibold, design: .rounded)
                 .monospacedDigit()
                 .foregroundStyle(app.load >= 0.5 ? Color.orange : .secondary)
+                .frame(minWidth: 27, alignment: .trailing)
                 // numericText rolls force the whole glass layer to
                 // repaint at 60 Hz; a 1 s value can just snap.
                 .help("最近一次采样的处理器与图形占用")
@@ -1582,9 +1586,18 @@ private struct MenuMemoryTrend: View {
                 .symbolSize(21)
         }
         .chartXScale(domain: current.date.addingTimeInterval(-MenuMemoryMonitor.history)...current.date.addingTimeInterval(1))
-        .chartYScale(domain: 0...current.total)
+        // Against 0…total a settled machine draws a solid 39 pt slab of blue
+        // that hides the only thing a sparkline is for. Zoom to the data.
+        .chartYScale(domain: Self.band(for: points))
         .chartXAxis(.hidden)
         .chartYAxis(.hidden)
+    }
+
+    static func band(for points: [MenuMemorySnapshot]) -> ClosedRange<Double> {
+        let values = points.map(\.used)
+        guard let low = values.min(), let high = values.max() else { return 0...1 }
+        let pad = max(0.4 * 1_073_741_824, (high - low) * 0.5)
+        return max(0, low - pad)...(high + pad)
     }
 
     private func format(_ bytes: Double) -> String {
