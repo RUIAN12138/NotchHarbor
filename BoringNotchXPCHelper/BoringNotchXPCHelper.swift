@@ -11,85 +11,6 @@ import ApplicationServices
 import IOKit
 import CoreGraphics
 
-/// IOReport's `Energy Model` group is nearly useless on macOS 27 — the kernel
-/// only refreshes the CPU/DRAM/ANE counters for a sampler holding the private
-/// entitlement `com.apple.private.pmgr.nrg.reporting`. `GPU Energy` comes from
-/// the GPU driver and still counts, so this helper serves that one rail. It has
-/// to live here: the app itself is sandboxed and gets nothing back.
-private enum GPUEnergyRail {
-    private typealias CopyChannelsFn = @convention(c) (CFString, CFString?, UInt64, UInt64, UInt64) -> CFMutableDictionary?
-    private typealias SubscribeFn = @convention(c) (UnsafeMutableRawPointer?, CFMutableDictionary, UnsafeMutablePointer<CFMutableDictionary?>?, UInt64, CFTypeRef?) -> UnsafeMutableRawPointer?
-    private typealias SamplesFn = @convention(c) (UnsafeMutableRawPointer, CFMutableDictionary, CFTypeRef?) -> CFDictionary?
-    private typealias DeltaFn = @convention(c) (CFDictionary, CFDictionary, CFTypeRef?) -> CFDictionary?
-    private typealias NameFn = @convention(c) (CFDictionary) -> CFString?
-    private typealias IntFn = @convention(c) (CFDictionary, Int32) -> Int64
-
-    private static let link: (subscription: UnsafeMutableRawPointer, channels: CFMutableDictionary)? = {
-        guard let library = dlopen("/usr/lib/libIOReport.dylib", RTLD_NOW) else { return nil }
-        func symbol<T>(_ name: String, as type: T.Type) -> T? {
-            guard let pointer = dlsym(library, name) else { return nil }
-            return unsafeBitCast(pointer, to: T.self)
-        }
-        guard let copy = symbol("IOReportCopyChannelsInGroup", as: CopyChannelsFn.self),
-              let subscribe = symbol("IOReportCreateSubscription", as: SubscribeFn.self),
-              let channels = copy("Energy Model" as CFString, nil, 0, 0, 0)
-        else { return nil }
-        // The subscribed dictionary is the one samples must be taken against;
-        // re-copying the group each tick yields channels the subscription does
-        // not know about.
-        var subscribed: CFMutableDictionary?
-        guard let subscription = subscribe(nil, channels, &subscribed, 0, nil),
-              let subscribed
-        else { return nil }
-        return (subscription, subscribed)
-    }()
-
-    private static var functions: (samples: SamplesFn, delta: DeltaFn, name: NameFn, value: IntFn)? = {
-        guard let library = dlopen("/usr/lib/libIOReport.dylib", RTLD_NOW) else { return nil }
-        func symbol<T>(_ name: String, as type: T.Type) -> T? {
-            guard let pointer = dlsym(library, name) else { return nil }
-            return unsafeBitCast(pointer, to: T.self)
-        }
-        guard let samples = symbol("IOReportCreateSamples", as: SamplesFn.self),
-              let delta = symbol("IOReportCreateSamplesDelta", as: DeltaFn.self),
-              let name = symbol("IOReportChannelGetChannelName", as: NameFn.self),
-              let value = symbol("IOReportSimpleGetIntegerValue", as: IntFn.self)
-        else { return nil }
-        return (samples, delta, name, value)
-    }()
-
-    private static var previous: CFDictionary?
-    private static var previousAt: Date?
-    private static let lock = NSLock()
-
-    /// Watts since the previous call. The first call only primes the baseline,
-    /// which keeps a long idle gap from being divided by a two second interval.
-    static func watts() -> Double? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let link, let functions,
-              let current = functions.samples(link.subscription, link.channels, nil)
-        else { return nil }
-        defer { previous = current }
-        guard let previous, let since = previousAt else {
-            previousAt = Date()
-            return nil
-        }
-        let interval = Date().timeIntervalSince(since)
-        guard interval > 0.5,
-              let difference = functions.delta(previous, current, nil),
-              let array = (difference as NSDictionary)["IOReportChannels"] as? NSArray
-        else { return nil }
-        previousAt = Date()
-        for case let channel as NSDictionary in array {
-            guard (functions.name(channel) as String?) == "GPU Energy" else { continue }
-            return Double(functions.value(channel, 0)) / 1_000_000_000 / interval
-        }
-        return nil
-    }
-
-}
-
 class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
     @objc func agentInteraction(_ request: Data, with reply: @escaping (Data) -> Void) {
         AgentMessagingService.shared.perform(request, reply: reply)
@@ -142,93 +63,17 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
         }
     }
 
-    /// Last pass's CPU times per bundle, so the next pass can report a delta.
-    /// Kept on the service because an XPC call is stateless while a sample is
-    /// not: "which app is using the processor" can only be answered relative to
-    /// a previous reading.
-    private var cpuPass: (at: Date, times: [String: UInt64])?
-    private var gpuPass: (at: Date, times: [String: UInt64])?
-    private let rankingQueue = DispatchQueue(label: "com.notchharbor.app-ranking")
-
-    /// Cumulative GPU time per process, read from every IOAccelerator client.
-    /// `AppUsage` carries the accumulated microsecond-free clock per queue and
-    /// `IOUserClientCreator` names the owning process, which is the only public
-    /// path to per-app graphics cost. Adapted from Status Trio's
-    /// ApplicationGPUClientReader (Apache-2.0).
-    static func gpuTimeByProcess() -> [pid_t: UInt64] {
-        var iterator: io_iterator_t = 0
-        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"),
-                                           &iterator) == kIOReturnSuccess else { return [:] }
-        defer { IOObjectRelease(iterator) }
-        var totals: [pid_t: UInt64] = [:]
-        while true {
-            let accelerator = IOIteratorNext(iterator)
-            guard accelerator != IO_OBJECT_NULL else { break }
-            var children: io_iterator_t = 0
-            if IORegistryEntryGetChildIterator(accelerator, kIOServicePlane, &children) == kIOReturnSuccess {
-                while true {
-                    let child = IOIteratorNext(children)
-                    guard child != IO_OBJECT_NULL else { break }
-                    if let time = gpuTime(ofClient: child), time > 0,
-                       let raw = creatorString(ofClient: child),
-                       let pid = processID(fromCreator: raw) {
-                        totals[pid, default: 0] &+= time
-                    }
-                    IOObjectRelease(child)
-                }
-                IOObjectRelease(children)
-            }
-            IOObjectRelease(accelerator)
-        }
-        return totals
-    }
-
-    private static func gpuTime(ofClient client: io_object_t) -> UInt64? {
-        guard let usage = IORegistryEntryCreateCFProperty(
-            client, "AppUsage" as CFString, kCFAllocatorDefault, 0
-        )?.takeRetainedValue() as? [Any] else { return nil }
-        var total: UInt64 = 0
-        for element in usage {
-            guard let entry = element as? [String: Any],
-                  let value = (entry["accumulatedGPUTime"] as? NSNumber)?.uint64Value else { continue }
-            total &+= value
-        }
-        return total
-    }
-
-    private static func creatorString(ofClient client: io_object_t) -> String? {
-        IORegistryEntryCreateCFProperty(
-            client, "IOUserClientCreator" as CFString, kCFAllocatorDefault, 0
-        )?.takeRetainedValue() as? String
-    }
-
-    /// `IOUserClientCreator` reads as "pid 1234, process Name"; the name can
-    /// contain commas, so only the leading pid is parsed.
-    static func processID(fromCreator raw: String) -> pid_t? {
-        guard raw.hasPrefix("pid ") else { return nil }
-        let digits = raw.dropFirst(4).prefix { $0.isNumber }
-        return pid_t(digits)
-    }
-
     @objc func appMemoryRanking(with reply: @escaping (Data) -> Void) {
-        rankingQueue.async { [self] in
+        DispatchQueue.global(qos: .utility).async {
             struct Usage: Encodable {
                 let path: String
                 let bytes: UInt64
-                /// Share of one core over the interval between two passes.
-                let cpu: Double
-                /// Share of the GPU's time, same interval. CPU time alone is a
-                /// poor cost proxy once a bundle leans on Metal.
-                let gpu: Double
             }
             let limit = proc_listallpids(nil, 0)
             guard limit > 0 else { reply(Data()); return }
             var pids = [pid_t](repeating: 0, count: Int(limit) + 128)
             let count = pids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) }
             var totals: [String: UInt64] = [:]
-            var cpuTimes: [String: UInt64] = [:]
-            var gpuTimes: [String: UInt64] = [:]
-            let gpuByPid = Self.gpuTimeByProcess()
             var pathBuffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
             for pid in pids.prefix(max(0, Int(count))) where pid > 0 {
                 guard proc_pidpath(pid, &pathBuffer, UInt32(pathBuffer.count)) > 0,
@@ -240,45 +85,13 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
                         proc_pid_rusage(pid, RUSAGE_INFO_V4, $0)
                     }
                 }
-                guard status == 0 else { continue }
-                let key = String(path[..<path.index(before: bundleEnd)])
-                if usage.ri_phys_footprint > 0 {
-                    totals[key, default: 0] += usage.ri_phys_footprint
-                }
-                // Helper- and daemon-less bundles report 0; user and system time
-                // are the only cost figures an unprivileged process can read.
-                let cpu = usage.ri_user_time + usage.ri_system_time
-                if cpu > 0 { cpuTimes[key, default: 0] += cpu }
-                if let gpu = gpuByPid[pid], gpu > 0 { gpuTimes[key, default: 0] += gpu }
+                guard status == 0, usage.ri_phys_footprint > 0 else { continue }
+                totals[String(path[..<path.index(before: bundleEnd)]), default: 0] += usage.ri_phys_footprint
             }
-
-            let now = Date()
-            let elapsed = cpuPass.map { now.timeIntervalSince($0.at) } ?? 0
-            let previous = cpuPass?.times ?? [:]
-            let previousGPU = gpuPass?.times ?? [:]
-            cpuPass = (now, cpuTimes)
-            gpuPass = (now, gpuTimes)
-
-            func share(_ now: [String: UInt64], _ before: [String: UInt64], _ key: String) -> Double {
-                guard elapsed > 0.25, let current = now[key], let prior = before[key],
-                      current >= prior else { return 0 }
-                // Nanoseconds of device time over seconds of wall time, as a
-                // fraction of one device; clamped because a burst can exceed 1.
-                return min(4, Double(current - prior) / 1e9 / elapsed)
-            }
-
-            let rows = totals.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
-                .prefix(10)
-                .map { Usage(path: $0.key, bytes: $0.value,
-                             cpu: share(cpuTimes, previous, $0.key),
-                             gpu: share(gpuTimes, previousGPU, $0.key)) }
+            let rows = totals.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }.prefix(4)
+                .map { Usage(path: $0.key, bytes: $0.value) }
             reply((try? JSONEncoder().encode(rows)) ?? Data())
         }
-    }
-
-    @objc func gpuPowerWatts(with reply: @escaping (NSNumber?) -> Void) {
-        guard let watts = GPUEnergyRail.watts() else { return reply(nil) }
-        reply(NSNumber(value: watts))
     }
 
     @objc func isAccessibilityAuthorized(with reply: @escaping (Bool) -> Void) {

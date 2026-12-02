@@ -190,27 +190,10 @@ struct MenuPowerSample: Equatable, Sendable {
 
     struct Flow: Equatable {
         let fromAdapter: Double
-        /// Positive only when the pack is helping the adapter carry the load —
-        /// a small charger with a heavy workload is a real state, and the
-        /// diagram used to fold it into "battery discharging", which read as if
-        /// the machine were unplugged.
-        let fromBattery: Double
         let toSystem: Double
         let toBattery: Double
 
-        var hasFlow: Bool { fromAdapter > 0 || fromBattery > 0 || toSystem > 0 || toBattery > 0 }
-
-        /// Charger cannot cover the load on its own, so the battery makes up
-        /// the difference while staying plugged in.
-        var isSupplementing: Bool { fromAdapter > 0 && fromBattery > 0 }
-
-        /// Share of the load carried by the adapter, used to split the flow
-        /// line by wattage rather than by a fixed proportion.
-        var adapterShare: Double {
-            let total = fromAdapter + fromBattery
-            guard total > 0.01 else { return 1 }
-            return min(1, max(0, fromAdapter / total))
-        }
+        var hasFlow: Bool { fromAdapter > 0 || toSystem > 0 || toBattery != 0 }
     }
 
     var flow: Flow {
@@ -219,14 +202,9 @@ struct MenuPowerSample: Equatable, Sendable {
             return value
         }
         let batteryFlow = activeWatts(battery)
-        // Discharge is the pack feeding the machine: unplugged that is the only
-        // source, plugged in it means the adapter is not enough. Both draw the
-        // same arrow, which is why it is derived once here.
-        let discharging = max(0, -batteryFlow)
         return Flow(fromAdapter: pluggedIn ? max(0, activeWatts(adapter)) : 0,
-                    fromBattery: discharging,
                     toSystem: max(0, activeWatts(system)),
-                    toBattery: pluggedIn ? max(0, batteryFlow) : 0)
+                    toBattery: pluggedIn ? batteryFlow : min(0, batteryFlow))
     }
 }
 
@@ -301,11 +279,6 @@ struct MenuMemorySnapshot: Identifiable, Sendable {
     let used: Double
     let total: Double
     let pressure: Pressure
-    /// Activity-Monitor style percentage. `kern.memorystatus_level` reports how
-    /// much memory is still available, so pressure is 100 minus it; this is the
-    /// same source macmon and Stats read, and it is the number people recognise.
-    /// Adapted from Status Trio's MemoryReader (Apache-2.0).
-    let pressurePercent: Int?
 
     static func read() -> Self? {
         let host = mach_host_self()
@@ -329,15 +302,8 @@ struct MenuMemorySnapshot: Identifiable, Sendable {
         var pressure: Int32 = 0
         var size = MemoryLayout<Int32>.size
         let pressureStatus = sysctlbyname("kern.memorystatus_vm_pressure_level", &pressure, &size, nil, 0)
-
-        var available: Int32 = 0
-        var availableSize = MemoryLayout<Int32>.size
-        let availableStatus = sysctlbyname("kern.memorystatus_level", &available, &availableSize, nil, 0)
-        let percent = availableStatus == 0 && (0...100).contains(available) ? 100 - Int(available) : nil
-
         return Self(date: Date(), used: used, total: total,
-                    pressure: pressureStatus == 0 ? Pressure(rawValue: pressure) ?? .unknown : .unknown,
-                    pressurePercent: percent)
+                    pressure: pressureStatus == 0 ? Pressure(rawValue: pressure) ?? .unknown : .unknown)
     }
 }
 
@@ -347,45 +313,5 @@ actor MenuMemoryTelemetry {
 
     func read() -> MenuMemorySnapshot? {
         MenuMemorySnapshot.read()
-    }
-}
-
-// MARK: - GPU power rail
-
-/// Polls the helper for the one rail the system still tells us about.
-///
-/// Since macOS 27 the kernel only recomputes IOReport's `Energy Model` counters
-/// (CPU, DRAM, ANE) for a sampler holding the private entitlement
-/// `com.apple.private.pmgr.nrg.reporting`; everyone else reads a stale cache.
-/// Measured here over a 2 s window: every channel came back 0 except
-/// `GPU Energy`, published by the GPU driver and never gated. So the page can
-/// honestly say "GPU measured, the rest as the remainder of the SMC total"
-/// instead of inventing four numbers.
-final class HarborGPURail: ObservableObject {
-    static let shared = HarborGPURail()
-
-    @Published private(set) var watts: Double?
-
-    private var task: Task<Void, Never>?
-
-    private init() {}
-
-    func start() {
-        guard task == nil else { return }
-        task = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                if let watts = await XPCHelperClient.shared.gpuPowerWatts(),
-                   watts.isFinite, watts >= 0 {
-                    self?.watts = watts
-                }
-                do { try await Task.sleep(for: .seconds(2)) } catch { return }
-            }
-        }
-    }
-
-    func stop() {
-        task?.cancel()
-        task = nil
-        watts = nil
     }
 }

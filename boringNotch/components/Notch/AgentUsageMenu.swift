@@ -664,28 +664,18 @@ struct AgentUsagePopover: View {
                 page = .overview
             }
         }
-        // Only the pages that show watts pay for watts. This loop used to run
-        // at 1 Hz from the moment the popover appeared, so opening the menu on
-        // 额度 still did an SMC read and a registry lookup every second for a
-        // number nobody was looking at.
-        .task(id: showsPower) {
-            guard showsPower else { return }
+        .task {
             let telemetry = MenuPowerTelemetry.shared
             while !Task.isCancelled {
                 let reading = await telemetry.read()
                 guard !Task.isCancelled else { return }
                 if sample != reading { sample = reading }
-                // Same reading as the headline, so the sparkline adds no cost.
-                if page == .power { HarborPowerTrace.shared.append(reading?.system, gpu: HarborGPURail.shared.watts) }
                 if !measured { measured = true }
                 do { try await Task.sleep(for: .seconds(1)) }
                 catch { break }
             }
         }
     }
-
-    /// 概览里只有一行读数，功率页才是完整波形；两页都要实时，其余页面不需要。
-    private var showsPower: Bool { page == .overview || page == .power }
 
     /// Only a tab the user actually picked is worth remembering; restoring on
     /// appear must not overwrite the stamp with 概览, or the memory dies.
@@ -749,17 +739,10 @@ struct AgentUsagePopover: View {
         case .power:
             VStack(alignment: .leading, spacing: 9) {
                 MenuPowerFlowDetail(sample: sample, measured: measured, animates: !reduceMotion)
-                HarborPowerBreakdown(total: sample?.system)
-                HarborMetricRows()
+                HarborHardwareRings()
                 HarborHardwareInfoBar()
+                HarborWaveBlock()
                 MenuMemoryTrend(readApps: readMemoryApps)
-            }
-            // The breakdown view renders nothing until the first rail sample
-            // lands, so the sampler has to hang off the page, not the card.
-            .onAppear { HarborGPURail.shared.start() }
-            .onDisappear {
-                HarborGPURail.shared.stop()
-                HarborPowerTrace.shared.clear()
             }
         }
     }
@@ -1258,7 +1241,7 @@ private struct MenuPowerSection: View {
                 Divider().frame(height: 23)
                 metric(icon: "MenuPowerBattery", title: batteryTitle, detail: batteryTitle, watts: sample?.battery.map(abs))
                 Divider().frame(height: 23)
-                metric(icon: "MenuPowerLoad", title: "整机", detail: "整机功耗", watts: sample?.system)
+                metric(icon: "MenuPowerLoad", title: "本机", detail: "本机耗电", watts: sample?.system)
             }
         }
     }
@@ -1311,9 +1294,9 @@ private struct MenuVitalsLine: View {
         let memoryValue = memory(sample)
         Button(action: openDetail) {
             HStack(spacing: 2) {
-                reading("CPU", value: cpu, tint: HarborMetricTint.cpu)
-                reading("GPU", value: gpu, tint: HarborMetricTint.gpu)
-                reading("内存", value: memoryValue, tint: HarborMetricTint.memory)
+                reading("CPU", value: cpu, tint: HarborHardwareRings.cpuTint)
+                reading("GPU", value: gpu, tint: HarborHardwareRings.gpuTint)
+                reading("内存", value: memoryValue, tint: HarborHardwareRings.memoryTint)
                 HarborIcon(systemName: "chevron.right")
                     .harborFont(8, weight: .semibold)
                     .foregroundStyle(.tertiary)
@@ -1361,21 +1344,6 @@ private struct MenuVitalsLine: View {
         guard let sample, sample.memoryTotal > 0 else { return "—" }
         let gigabytes = sample.memoryUsed / 1_073_741_824
         return gigabytes.formatted(.number.precision(.fractionLength(gigabytes < 10 ? 1 : 0))) + "G"
-    }
-}
-
-/// `NSWorkspace.icon(forFile:)` hits the disk and the IconServices cache on
-/// every call, and the ranking redraws every time a sample lands. One lookup per
-/// bundle is enough for the life of the panel.
-@MainActor
-enum AppIconCache {
-    private static var storage: [String: NSImage] = [:]
-
-    static func icon(for path: String) -> NSImage {
-        if let cached = storage[path] { return cached }
-        let image = NSWorkspace.shared.icon(forFile: path)
-        storage[path] = image
-        return image
     }
 }
 
@@ -1428,24 +1396,6 @@ private struct MenuMemoryTrend: View {
         var id: String { path }
         let path: String
         let bytes: UInt64
-        /// Shares since the previous pass. Optional so an older helper that
-        /// predates these fields still decodes.
-        var cpu: Double?
-        var gpu: Double?
-
-        private enum CodingKeys: String, CodingKey { case path, bytes, cpu, gpu }
-
-        init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            path = try container.decode(String.self, forKey: .path)
-            bytes = try container.decode(UInt64.self, forKey: .bytes)
-            cpu = try container.decodeIfPresent(Double.self, forKey: .cpu)
-            gpu = try container.decodeIfPresent(Double.self, forKey: .gpu)
-        }
-
-        /// One number for the row: a bundle that leans on Metal costs real watts
-        /// while its CPU time sits near zero, so both are counted.
-        var load: Double { (cpu ?? 0) + (gpu ?? 0) }
     }
 
     let readApps: () async -> Data
@@ -1453,12 +1403,6 @@ private struct MenuMemoryTrend: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var apps: [AppUsage] = []
     @State private var measuredApps = false
-    @AppStorage("menuRankExpanded") private var rankExpanded = false
-    /// Five rows answer "who is heavy right now"; the rest is a detail the user
-    /// asks for once and then expects to stay asked.
-    private var visibleApps: [AppUsage] {
-        rankExpanded ? Array(apps.prefix(10)) : Array(apps.prefix(5))
-    }
     private var points: [MenuMemorySnapshot] { monitor.points }
     private var motion: Animation? { reduceMotion ? nil : .smooth(duration: 0.26) }
 
@@ -1473,8 +1417,7 @@ private struct MenuMemoryTrend: View {
                     Text("\(format(current.used)) GB")
                         .harborFont(22, weight: .semibold, design: .rounded)
                         .monospacedDigit()
-                        // numericText rolls force the whole glass layer to
-                        // repaint at 60 Hz; a 1 s value can just snap.
+                        .contentTransition(.numericText())
                         .animation(motion, value: current.used)
                     Text("/ \(format(current.total)) GB").font(.caption).foregroundStyle(.secondary)
                     Spacer()
@@ -1482,43 +1425,24 @@ private struct MenuMemoryTrend: View {
                 }
                 chart(current)
                     .frame(height: 39)
-                    // The area fill is drawn against the plot rect, not the
-                    // 39 pt slot, and without this it ran down behind the
-                    // ranking rows below.
-                    .clipped()
                     .accessibilityLabel("最近 60 秒内存趋势")
             } else {
                 Text("暂无内存读数").font(.caption).foregroundStyle(.secondary)
             }
             Divider()
-            HStack(spacing: 4) {
-                Text("占用排行").font(.caption.weight(.semibold))
+            HStack {
+                Text("内存占用最多的应用").font(.caption.weight(.semibold))
                 Spacer()
                 Text("物理内存").font(.caption2).foregroundStyle(.secondary)
-                if apps.count > 5 {
-                    Button {
-                        harborAnimate(HarborMotion.snappy) { rankExpanded.toggle() }
-                    } label: {
-                        HarborIcon(systemName: rankExpanded ? "chevron.up" : "chevron.down")
-                            .harborFont(9, weight: .semibold)
-                            .foregroundStyle(.secondary)
-                            .frame(width: 15, height: 13)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(NotchControlStyle())
-                    .help(rankExpanded ? "收起" : "显示前 10 名")
-                    .accessibilityLabel(rankExpanded ? "收起排行" : "展开排行")
-                    .accessibilityIdentifier("menu-rank-expand")
-                }
             }
             if apps.isEmpty {
                 Text(measuredApps ? "暂无应用读数" : "正在读取…")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            ForEach(visibleApps) { app in
+            ForEach(apps) { app in
                 appRow(app)
             }
-            .animation(motion, value: visibleApps)
+            .animation(motion, value: apps)
         }
         .padding(9)
         .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
@@ -1547,22 +1471,10 @@ private struct MenuMemoryTrend: View {
         let capacity = max(1, apps.first?.bytes ?? 1)
         let ratio = min(1, Double(app.bytes) / Double(capacity))
         return HStack(spacing: 6) {
-            Image(nsImage: AppIconCache.icon(for: app.path))
+            Image(nsImage: NSWorkspace.shared.icon(forFile: app.path))
                 .resizable().frame(width: 16, height: 16).accessibilityHidden(true)
             Text(verbatim: name).harborFont(11, weight: .medium).lineLimit(1)
             Spacer(minLength: 0)
-            // Always shown: a row of pure memory numbers cannot tell a settled
-            // app from one that is quietly burning a core, and hiding the chip
-            // below 1% made the whole metric look absent.
-            Text(app.load.formatted(.percent.precision(.fractionLength(app.load < 0.01 ? 1 : 0))))
-                .harborFont(9, weight: .semibold, design: .rounded)
-                .monospacedDigit()
-                .foregroundStyle(app.load >= 0.5 ? Color.orange : .secondary)
-                .frame(minWidth: 27, alignment: .trailing)
-                // numericText rolls force the whole glass layer to
-                // repaint at 60 Hz; a 1 s value can just snap.
-                .help("最近一次采样的处理器与图形占用")
-                .accessibilityLabel("处理器与图形占用")
             Capsule().fill(.primary.opacity(0.08))
                 .overlay(alignment: .leading) {
                     Capsule().fill(.blue.opacity(0.65)).frame(width: 38 * ratio)
@@ -1571,8 +1483,7 @@ private struct MenuMemoryTrend: View {
                 .accessibilityHidden(true)
             Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: app.bytes), countStyle: .memory))
                 .font(.caption2.weight(.semibold)).monospacedDigit()
-                // numericText rolls force the whole glass layer to
-                // repaint at 60 Hz; a 1 s value can just snap.
+                .contentTransition(.numericText())
                 .frame(minWidth: 43, alignment: .trailing)
         }
         .accessibilityElement(children: .combine)
@@ -1596,18 +1507,9 @@ private struct MenuMemoryTrend: View {
                 .symbolSize(21)
         }
         .chartXScale(domain: current.date.addingTimeInterval(-MenuMemoryMonitor.history)...current.date.addingTimeInterval(1))
-        // Against 0…total a settled machine draws a solid 39 pt slab of blue
-        // that hides the only thing a sparkline is for. Zoom to the data.
-        .chartYScale(domain: Self.band(for: points))
+        .chartYScale(domain: 0...current.total)
         .chartXAxis(.hidden)
         .chartYAxis(.hidden)
-    }
-
-    static func band(for points: [MenuMemorySnapshot]) -> ClosedRange<Double> {
-        let values = points.map(\.used)
-        guard let low = values.min(), let high = values.max() else { return 0...1 }
-        let pad = max(0.4 * 1_073_741_824, (high - low) * 0.5)
-        return max(0, low - pad)...(high + pad)
     }
 
     private func format(_ bytes: Double) -> String {

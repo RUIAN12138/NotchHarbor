@@ -77,16 +77,6 @@ final class XPCHelperClient {
         }) ?? Data()
     }
 
-    /// GPU watts as measured by the helper's IOReport subscription. The app is
-    /// sandboxed and gets nothing from that API itself.
-    @MainActor
-    func gpuPowerWatts() async -> Double? {
-        let service = ensureRemoteService()
-        return try? await service.withContinuation { service, continuation in
-            service.gpuPowerWatts { continuation.resume(returning: $0?.doubleValue) }
-        }
-    }
-
     @MainActor
     func pendingCodexApprovals() async -> Data {
         (try? await ensureRemoteService().withContinuation { service, continuation in

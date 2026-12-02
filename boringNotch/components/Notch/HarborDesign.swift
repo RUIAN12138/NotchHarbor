@@ -236,23 +236,16 @@ struct HarborEmptyState: View {
 struct HarborMenuCardSurface: ViewModifier {
     var radius: CGFloat = 12
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
-        // 5 % white over a black panel is within a couple of levels of the panel
-        // itself, so every card looked like a floating label instead of a
-        // surface. The fill is appearance-dependent: heavier on dark, lighter on
-        // light, and solid when transparency is reduced.
-        let fill: Double = reduceTransparency ? 0.10 : (colorScheme == .dark ? 0.072 : 0.05)
-        let stroke: Double = colorScheme == .dark ? 0.085 : 0.055
         content
             .background(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(.primary.opacity(fill))
+                    .fill(.primary.opacity(reduceTransparency ? 0.09 : 0.05))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(.primary.opacity(stroke), lineWidth: 1)
+                    .strokeBorder(.primary.opacity(0.055), lineWidth: 1)
             )
     }
 }

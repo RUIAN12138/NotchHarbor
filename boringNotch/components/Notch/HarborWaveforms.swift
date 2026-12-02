@@ -70,9 +70,9 @@ enum HarborWaveMetric: String, CaseIterable, Identifiable, Sendable {
 
     var tint: Color {
         switch self {
-        case .cpu: HarborMetricTint.cpu
-        case .gpu: HarborMetricTint.gpu
-        case .memory: HarborMetricTint.memory
+        case .cpu: HarborHardwareRings.cpuTint
+        case .gpu: HarborHardwareRings.gpuTint
+        case .memory: HarborHardwareRings.memoryTint
         case .temperature: Color(nsColor: NSColor(name: nil) { appearance in
             let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             return NSColor(srgbRed: isDark ? 0.98 : 0.84, green: isDark ? 0.66 : 0.45,
@@ -299,9 +299,6 @@ struct HarborWaveChart: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var shown: [HarborWavePoint] = []
     @State private var tweenFrom: [HarborWavePoint] = []
-    /// The previous values, aligned to `points`, resolved once per tween: the
-    /// per-frame dictionary build used to cost more than the drawing itself.
-    @State private var tweenFromValues: [Double] = []
     @State private var tweenWindow: ClosedRange<Date>?
     @State private var progress: Double = 1
     @State private var ticker: Task<Void, Never>?
@@ -396,11 +393,12 @@ struct HarborWaveChart: View {
     /// same ratio so the whole curve travels left smoothly.
     private func currentFrame() -> (samples: [HarborWavePoint], window: ClosedRange<Date>) {
         let natural = HarborWaveGeometry.window(of: points)
-        guard progress < 1, let oldWindow = tweenWindow, tweenFromValues.count == points.count
-        else { return (points, natural) }
+        guard progress < 1, let oldWindow = tweenWindow else { return (points, natural) }
         let p = progress
-        let samples = points.enumerated().map { index, sample -> HarborWavePoint in
-            let from = tweenFromValues[index]
+        var lookup: [Date: Double] = [:]
+        for sample in tweenFrom { lookup[sample.date] = sample.value }
+        let samples = points.map { sample -> HarborWavePoint in
+            let from = lookup[sample.date] ?? sample.value
             return HarborWavePoint(date: sample.date, value: from + (sample.value - from) * p)
         }
         let start = oldWindow.lowerBound.addingTimeInterval(
@@ -423,18 +421,12 @@ struct HarborWaveChart: View {
             return
         }
         tweenFrom = previous
-        var lookup: [Date: Double] = [:]
-        lookup.reserveCapacity(previous.count)
-        for sample in previous { lookup[sample.date] = sample.value }
-        tweenFromValues = points.map { lookup[$0.date] ?? $0.value }
         tweenWindow = HarborWaveGeometry.window(of: previous)
         progress = 0
-        // 12 frames over ~0.29 s: the curve still slides, but the popover no
-        // longer re-lays-out 20 times per second per row.
-        let steps = 12
+        let steps = 20
         ticker = Task { @MainActor in
             for step in 1...steps {
-                try? await Task.sleep(for: .milliseconds(24))
+                try? await Task.sleep(for: .milliseconds(16))
                 if Task.isCancelled { return }
                 let t = Double(step) / Double(steps)
                 progress = 1 - pow(1 - t, 3)
@@ -442,6 +434,164 @@ struct HarborWaveChart: View {
             tweenWindow = nil
             progress = 1
         }
+    }
+}
+
+// MARK: - Popover block
+
+/// Four rows: label, live value, wave. Lives under the ring row on the power
+/// page and drives the same history the menu bar reads.
+struct HarborWaveBlock: View {
+    @ObservedObject private var history = HarborWaveHistory.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(HarborMenuMetric.key) private var menuMetricRaw = HarborMenuMetric.quota.rawValue
+    @AppStorage(HarborWaveMetric.key) private var pinnedRaw = HarborWaveMetric.cpu.rawValue
+    @State private var hovered: HarborWaveMetric?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 5) {
+                Text("硬件波形").harborFont(9.5, weight: .semibold)
+                Spacer()
+                Text("近 2 分钟 · 点按上菜单栏")
+                    .harborFont(8, weight: .medium)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+            .padding(.bottom, 3)
+            ForEach(Array(HarborWaveMetric.allCases.enumerated()), id: \.element) { index, metric in
+                if index > 0 {
+                    Rectangle().fill(.primary.opacity(0.05))
+                        .frame(height: 1)
+                        .padding(.leading, 17)
+                }
+                row(metric)
+            }
+            HStack(spacing: 0) {
+                Text("2 分钟前")
+                Spacer()
+                Text("现在")
+            }
+            .harborFont(7.5, weight: .medium)
+            .foregroundStyle(.quaternary)
+            .padding(.top, 2)
+            .padding(.horizontal, 2)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 5)
+        .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder(.primary.opacity(0.055), lineWidth: 1))
+        .onAppear { history.activate() }
+        .onDisappear { history.deactivate() }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("硬件波形")
+    }
+
+    private func row(_ metric: HarborWaveMetric) -> some View {
+        let raw = history.series[metric] ?? []
+        let samples = smoothed(raw)
+        let total = history.latest?.memoryTotal ?? 0
+        let latest = raw.last?.value
+        let isPinned = menuMetricRaw == HarborMenuMetric.wave.rawValue && pinnedRaw == metric.rawValue
+        return VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 5) {
+                HarborIcon(systemName: metric.symbol)
+                    .harborFont(9.5, weight: .medium)
+                    .foregroundStyle(metric.tint)
+                    .frame(width: 12)
+                    .accessibilityHidden(true)
+                Text(metric.title)
+                    .harborFont(9.5, weight: .medium)
+                    .foregroundStyle(.secondary)
+                if isPinned {
+                    HarborIcon(systemName: "menubar.arrow.up.rectangle")
+                        .harborFont(7.5, weight: .semibold)
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
+                Spacer(minLength: 4)
+                if let peak = HarborWaveGeometry.stats(samples).peak, !raw.isEmpty {
+                    Text("峰 " + metric.text(peak, totalMemory: total) + metric.unit)
+                        .harborFont(8, weight: .medium)
+                        .foregroundStyle(.tertiary)
+                        .monospacedDigit()
+                }
+                Text(metric.text(latest, totalMemory: total))
+                    .harborFont(10.5, weight: .semibold, design: .rounded)
+                    .monospacedDigit()
+                    .foregroundStyle(ink(metric, latest))
+                    .contentTransition(.numericText())
+                    .animation(reduceMotion ? nil : HarborMotion.snappy, value: latest)
+                Text(metric.unit)
+                    .harborFont(8, weight: .medium)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 7, alignment: .leading)
+            }
+            if raw.count > 1 {
+                HarborWaveChart(points: samples, domain: metric.domain, tint: metric.tint,
+                                showsPeak: true)
+                    .frame(height: 21)
+            } else {
+                Text("等待传感器")
+                    .harborFont(8, weight: .medium)
+                    .foregroundStyle(.quaternary)
+                    .frame(height: 21, alignment: .center)
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .padding(.vertical, 2)
+        .padding(.horizontal, 2)
+        .background(.primary.opacity(hovered == metric ? 0.05 : 0),
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .contentShape(Rectangle())
+        .onHover { inside in
+            hovered = inside ? metric : (hovered == metric ? nil : hovered)
+        }
+        .onTapGesture { pin(metric) }
+        .help("点按：把这条波形放到菜单栏")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(metric.title))
+        .accessibilityValue(Text(metric.text(latest, totalMemory: total) + metric.unit))
+        .accessibilityAddTraits(.isButton)
+    }
+
+    /// 点一下就把这条波形钉到菜单栏：这是这张卡片唯一有意义的操作，比再开
+    /// 一层设置窗口快得多。
+    private func pin(_ metric: HarborWaveMetric) {
+        menuMetricRaw = HarborMenuMetric.wave.rawValue
+        pinnedRaw = metric.rawValue
+    }
+
+    /// Three-sample moving average. GPU load flips between idle and a burst
+    /// inside a single second, which drew a 1-second-wide comb; averaging
+    /// neighbours keeps the shape but stops the line from reading as noise.
+    private func smoothed(_ samples: [HarborWavePoint]) -> [HarborWavePoint] {
+        guard samples.count > 2 else { return samples }
+        var out = samples
+        for index in 1..<(samples.count - 1) {
+            let value = (samples[index - 1].value + samples[index].value + samples[index + 1].value) / 3
+            out[index] = HarborWavePoint(date: samples[index].date, value: value)
+        }
+        return out
+    }
+
+    /// Above the comfort zone the number itself changes colour, the way iOS
+    /// marks a reading that needs attention — the wave stays the metric's own
+    /// tint so the four rows remain distinguishable at a glance.
+    private func ink(_ metric: HarborWaveMetric, _ value: Double?) -> Color {
+        guard let value else { return .secondary }
+        switch metric {
+        case .cpu, .gpu:
+            if value >= 90 { return .red }
+            if value >= 75 { return .orange }
+        case .memory:
+            if value >= 92 { return .orange }
+        case .temperature:
+            if value >= 85 { return .red }
+            if value >= 72 { return .orange }
+        }
+        return .primary
     }
 }
 
