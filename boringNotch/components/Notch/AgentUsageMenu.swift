@@ -749,7 +749,7 @@ struct AgentUsagePopover: View {
                 MenuPowerFlowDetail(sample: sample, measured: measured, animates: !reduceMotion)
                 HarborHardwareRings()
                 HarborHardwareInfoBar()
-                HarborWaveBlock()
+                HarborMonitorRows()
                 MenuMemoryTrend(readApps: readMemoryApps)
             }
         }
@@ -1355,6 +1355,21 @@ private struct MenuVitalsLine: View {
     }
 }
 
+/// `NSWorkspace.icon(forFile:)` hits the disk and the IconServices cache on
+/// every call, and the ranking redraws every time a sample lands. One lookup per
+/// bundle is enough for the life of the panel.
+@MainActor
+enum AppIconCache {
+    private static var storage: [String: NSImage] = [:]
+
+    static func icon(for path: String) -> NSImage {
+        if let cached = storage[path] { return cached }
+        let image = NSWorkspace.shared.icon(forFile: path)
+        storage[path] = image
+        return image
+    }
+}
+
 @MainActor
 final class MenuMemoryMonitor: ObservableObject {
     static let shared = MenuMemoryMonitor()
@@ -1449,7 +1464,8 @@ private struct MenuMemoryTrend: View {
                     Text("\(format(current.used)) GB")
                         .harborFont(22, weight: .semibold, design: .rounded)
                         .monospacedDigit()
-                        .contentTransition(.numericText())
+                        // numericText rolls force the whole glass layer to
+                        // repaint at 60 Hz; a 1 s value can just snap.
                         .animation(motion, value: current.used)
                     Text("/ \(format(current.total)) GB").font(.caption).foregroundStyle(.secondary)
                     Spacer()
@@ -1518,7 +1534,7 @@ private struct MenuMemoryTrend: View {
         let capacity = max(1, apps.first?.bytes ?? 1)
         let ratio = min(1, Double(app.bytes) / Double(capacity))
         return HStack(spacing: 6) {
-            Image(nsImage: NSWorkspace.shared.icon(forFile: app.path))
+            Image(nsImage: AppIconCache.icon(for: app.path))
                 .resizable().frame(width: 16, height: 16).accessibilityHidden(true)
             Text(verbatim: name).harborFont(11, weight: .medium).lineLimit(1)
             Spacer(minLength: 0)
@@ -1529,7 +1545,8 @@ private struct MenuMemoryTrend: View {
                 .harborFont(9, weight: .semibold, design: .rounded)
                 .monospacedDigit()
                 .foregroundStyle(app.load >= 0.5 ? Color.orange : .secondary)
-                .contentTransition(.numericText())
+                // numericText rolls force the whole glass layer to
+                // repaint at 60 Hz; a 1 s value can just snap.
                 .help("最近一次采样的处理器与图形占用")
                 .accessibilityLabel("处理器与图形占用")
             Capsule().fill(.primary.opacity(0.08))
@@ -1540,7 +1557,8 @@ private struct MenuMemoryTrend: View {
                 .accessibilityHidden(true)
             Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: app.bytes), countStyle: .memory))
                 .font(.caption2.weight(.semibold)).monospacedDigit()
-                .contentTransition(.numericText())
+                // numericText rolls force the whole glass layer to
+                // repaint at 60 Hz; a 1 s value can just snap.
                 .frame(minWidth: 43, alignment: .trailing)
         }
         .accessibilityElement(children: .combine)

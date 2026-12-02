@@ -301,6 +301,11 @@ struct MenuMemorySnapshot: Identifiable, Sendable {
     let used: Double
     let total: Double
     let pressure: Pressure
+    /// Activity-Monitor style percentage. `kern.memorystatus_level` reports how
+    /// much memory is still available, so pressure is 100 minus it; this is the
+    /// same source macmon and Stats read, and it is the number people recognise.
+    /// Adapted from Status Trio's MemoryReader (Apache-2.0).
+    let pressurePercent: Int?
 
     static func read() -> Self? {
         let host = mach_host_self()
@@ -324,8 +329,15 @@ struct MenuMemorySnapshot: Identifiable, Sendable {
         var pressure: Int32 = 0
         var size = MemoryLayout<Int32>.size
         let pressureStatus = sysctlbyname("kern.memorystatus_vm_pressure_level", &pressure, &size, nil, 0)
+
+        var available: Int32 = 0
+        var availableSize = MemoryLayout<Int32>.size
+        let availableStatus = sysctlbyname("kern.memorystatus_level", &available, &availableSize, nil, 0)
+        let percent = availableStatus == 0 && (0...100).contains(available) ? 100 - Int(available) : nil
+
         return Self(date: Date(), used: used, total: total,
-                    pressure: pressureStatus == 0 ? Pressure(rawValue: pressure) ?? .unknown : .unknown)
+                    pressure: pressureStatus == 0 ? Pressure(rawValue: pressure) ?? .unknown : .unknown,
+                    pressurePercent: percent)
     }
 }
 

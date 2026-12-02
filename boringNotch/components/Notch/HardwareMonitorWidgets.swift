@@ -11,6 +11,7 @@ struct HarborHardwareSample: Equatable {
     var memoryUsed: Double
     var memoryTotal: Double
     var pressure: MenuMemorySnapshot.Pressure
+    var pressurePercent: Int?
     var cpuTemperature: Double?
     var gpuTemperature: Double?
     var fanRPM: Double?
@@ -68,6 +69,7 @@ actor HarborHardwareTelemetry {
             memoryUsed: memory?.used ?? 0,
             memoryTotal: memory?.total ?? Double(ProcessInfo.processInfo.physicalMemory),
             pressure: memory?.pressure ?? .unknown,
+            pressurePercent: memory?.pressurePercent,
             cpuTemperature: thermal.cpu,
             gpuTemperature: thermal.gpu,
             fanRPM: thermal.fan,
@@ -240,9 +242,13 @@ struct HarborHardwareRings: View {
                  fraction: sample?.gpu ?? 0, tint: Self.gpuTint, spoken: "GPU 占用")
             ring("内存", text: memoryText(sample), unit: "G",
                  fraction: sample?.memoryFraction ?? 0, tint: Self.memoryTint, spoken: "内存已用")
-            ring("温度", text: temperatureText(sample?.cpuTemperature), unit: "°",
-                 fraction: temperatureFraction(sample?.cpuTemperature),
-                 tint: Self.heat(sample?.cpuTemperature), spoken: "CPU 温度")
+            // A ring permanently showing a dash reads as a broken sensor; when
+            // the machine exposes no die temperature the grid becomes three.
+            if let temperature = sample?.cpuTemperature {
+                ring("温度", text: temperatureText(temperature), unit: "°",
+                     fraction: temperatureFraction(temperature),
+                     tint: Self.heat(temperature), spoken: "CPU 温度")
+            }
         }
         .onAppear { monitor.start() }
         .onDisappear { monitor.stop() }
@@ -360,7 +366,8 @@ struct HarborMetricRing: View {
                     Text(text)
                         .harborFont(13, weight: .semibold, relativeTo: .subheadline, design: .rounded)
                         .monospacedDigit()
-                        .contentTransition(.numericText())
+                        // numericText rolls force the whole glass layer to
+                        // repaint at 60 Hz; a 1 s value can just snap.
                     if let unit {
                         Text(unit)
                             .harborFont(8, weight: .semibold, relativeTo: .caption2)
@@ -430,7 +437,8 @@ struct HarborHardwareInfoBar: View {
             Text(value)
                 .harborFont(10.5, weight: .medium, relativeTo: .caption, design: .rounded)
                 .monospacedDigit()
-                .contentTransition(.numericText())
+                // numericText rolls force the whole glass layer to
+                // repaint at 60 Hz; a 1 s value can just snap.
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
             if let unit {
