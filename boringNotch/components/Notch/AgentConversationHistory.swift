@@ -31,6 +31,17 @@ enum AgentConversationSource: String, Hashable, Sendable {
             .appending(path: directory, directoryHint: .isDirectory)
     }
 
+    /// Antigravity ships two clients that write the same transcript format in
+    /// different folders: the IDE under `antigravity/brain` and the CLI under
+    /// `antigravity-cli/brain`. Hook state carries whichever one produced the
+    /// turn, so both have to be searched or half the sessions look empty.
+    var additionalDirectories: [URL] {
+        guard self == .antigravity, let account = getpwuid(getuid()),
+              let home = account.pointee.pw_dir else { return [] }
+        return [URL(fileURLWithPath: String(cString: home))
+            .appending(path: ".gemini/antigravity-cli/brain", directoryHint: .isDirectory)]
+    }
+
     func matchesFile(_ name: String, id: UUID) -> Bool {
         let id = id.uuidString.lowercased()
         let name = name.lowercased()
@@ -62,23 +73,31 @@ enum AgentConversationHistory {
     static func read(
         bookmark: Data?, source: AgentConversationSource, id: UUID, before: UInt64?, knownFile: URL?, limit: Int = 6
     ) throws -> (file: URL, page: AgentConversationPage) {
-        let root: URL
+        var roots: [URL] = []
+        var scopedRoot: URL?
         if let bookmark {
             var stale = false
-            root = try URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutUI],
-                           relativeTo: nil, bookmarkDataIsStale: &stale)
+            let root = try URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutUI],
+                               relativeTo: nil, bookmarkDataIsStale: &stale)
             guard !stale, root.startAccessingSecurityScopedResource() else { throw AccessError.noAccess }
+            roots = [root]
+            scopedRoot = root
         } else {
             guard let directory = source.defaultDirectory else { throw AccessError.noAccess }
-            root = directory
+            roots = [directory] + source.additionalDirectories
         }
-        defer { if bookmark != nil { root.stopAccessingSecurityScopedResource() } }
-        let resolved = root.resolvingSymlinksInPath().standardizedFileURL
-        let verifiedHint = knownFile.flatMap { candidate in
-            matches(candidate, within: resolved, source: source, id: id) ? candidate : nil
+        defer { scopedRoot?.stopAccessingSecurityScopedResource() }
+
+        for root in roots {
+            let resolved = root.resolvingSymlinksInPath().standardizedFileURL
+            let verifiedHint = knownFile.flatMap { candidate in
+                matches(candidate, within: resolved, source: source, id: id) ? candidate : nil
+            }
+            if let file = try verifiedHint ?? find(in: resolved, source: source, id: id) {
+                return (file, try page(file: file, source: source, before: before, limit: limit))
+            }
         }
-        guard let file = try verifiedHint ?? find(in: resolved, source: source, id: id) else { throw AccessError.noSession }
-        return (file, try page(file: file, source: source, before: before, limit: limit))
+        throw AccessError.noSession
     }
 
     static func find(in root: URL, source: AgentConversationSource, id: UUID) throws -> URL? {

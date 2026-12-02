@@ -26,6 +26,7 @@
 		<string>/.claude/projects/</string>
 		<string>/.gemini/tmp/</string>
 		<string>/.gemini/antigravity/brain/</string>
+		<string>/.gemini/antigravity-cli/brain/</string>
 	</array>
 	<key>com.apple.security.network.client</key>
 	<true/>
