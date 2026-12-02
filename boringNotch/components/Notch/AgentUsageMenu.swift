@@ -1249,7 +1249,7 @@ private struct MenuPowerSection: View {
                 Divider().frame(height: 23)
                 metric(icon: "MenuPowerBattery", title: batteryTitle, detail: batteryTitle, watts: sample?.battery.map(abs))
                 Divider().frame(height: 23)
-                metric(icon: "MenuPowerLoad", title: "本机", detail: "本机耗电", watts: sample?.system)
+                metric(icon: "MenuPowerLoad", title: "整机", detail: "整机功耗", watts: sample?.system)
             }
         }
     }
@@ -1522,15 +1522,16 @@ private struct MenuMemoryTrend: View {
                 .resizable().frame(width: 16, height: 16).accessibilityHidden(true)
             Text(verbatim: name).harborFont(11, weight: .medium).lineLimit(1)
             Spacer(minLength: 0)
-            if app.load >= 0.01 {
-                Text(app.load.formatted(.percent.precision(.fractionLength(0))))
-                    .harborFont(9, weight: .semibold, design: .rounded)
-                    .monospacedDigit()
-                    .foregroundStyle(app.load >= 0.5 ? Color.orange : .secondary)
-                    .contentTransition(.numericText())
-                    .help("最近一次采样的处理器与图形占用")
-                    .accessibilityLabel("处理器与图形占用")
-            }
+            // Always shown: a row of pure memory numbers cannot tell a settled
+            // app from one that is quietly burning a core, and hiding the chip
+            // below 1% made the whole metric look absent.
+            Text(app.load.formatted(.percent.precision(.fractionLength(app.load < 0.01 ? 1 : 0))))
+                .harborFont(9, weight: .semibold, design: .rounded)
+                .monospacedDigit()
+                .foregroundStyle(app.load >= 0.5 ? Color.orange : .secondary)
+                .contentTransition(.numericText())
+                .help("最近一次采样的处理器与图形占用")
+                .accessibilityLabel("处理器与图形占用")
             Capsule().fill(.primary.opacity(0.08))
                 .overlay(alignment: .leading) {
                     Capsule().fill(.blue.opacity(0.65)).frame(width: 38 * ratio)

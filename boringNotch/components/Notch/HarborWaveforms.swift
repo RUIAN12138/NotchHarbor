@@ -299,6 +299,9 @@ struct HarborWaveChart: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var shown: [HarborWavePoint] = []
     @State private var tweenFrom: [HarborWavePoint] = []
+    /// The previous values, aligned to `points`, resolved once per tween: the
+    /// per-frame dictionary build used to cost more than the drawing itself.
+    @State private var tweenFromValues: [Double] = []
     @State private var tweenWindow: ClosedRange<Date>?
     @State private var progress: Double = 1
     @State private var ticker: Task<Void, Never>?
@@ -393,12 +396,11 @@ struct HarborWaveChart: View {
     /// same ratio so the whole curve travels left smoothly.
     private func currentFrame() -> (samples: [HarborWavePoint], window: ClosedRange<Date>) {
         let natural = HarborWaveGeometry.window(of: points)
-        guard progress < 1, let oldWindow = tweenWindow else { return (points, natural) }
+        guard progress < 1, let oldWindow = tweenWindow, tweenFromValues.count == points.count
+        else { return (points, natural) }
         let p = progress
-        var lookup: [Date: Double] = [:]
-        for sample in tweenFrom { lookup[sample.date] = sample.value }
-        let samples = points.map { sample -> HarborWavePoint in
-            let from = lookup[sample.date] ?? sample.value
+        let samples = points.enumerated().map { index, sample -> HarborWavePoint in
+            let from = tweenFromValues[index]
             return HarborWavePoint(date: sample.date, value: from + (sample.value - from) * p)
         }
         let start = oldWindow.lowerBound.addingTimeInterval(
@@ -421,12 +423,18 @@ struct HarborWaveChart: View {
             return
         }
         tweenFrom = previous
+        var lookup: [Date: Double] = [:]
+        lookup.reserveCapacity(previous.count)
+        for sample in previous { lookup[sample.date] = sample.value }
+        tweenFromValues = points.map { lookup[$0.date] ?? $0.value }
         tweenWindow = HarborWaveGeometry.window(of: previous)
         progress = 0
-        let steps = 20
+        // 12 frames over ~0.29 s: the curve still slides, but the popover no
+        // longer re-lays-out 20 times per second per row.
+        let steps = 12
         ticker = Task { @MainActor in
             for step in 1...steps {
-                try? await Task.sleep(for: .milliseconds(16))
+                try? await Task.sleep(for: .milliseconds(24))
                 if Task.isCancelled { return }
                 let t = Double(step) / Double(steps)
                 progress = 1 - pow(1 - t, 3)
@@ -529,8 +537,12 @@ struct HarborWaveBlock: View {
                     .frame(width: 7, alignment: .leading)
             }
             if raw.count > 1 {
+                // Four rows share one popover: tweening every curve re-laid
+                // the panel out ~48 times a second and cost more CPU than the
+                // rest of the menu combined, so the block draws each sample
+                // once and the menu-bar waveform keeps the animation.
                 HarborWaveChart(points: samples, domain: metric.domain, tint: metric.tint,
-                                showsPeak: true)
+                                showsPeak: true, animates: false)
                     .frame(height: 21)
             } else {
                 Text("等待传感器")
