@@ -310,6 +310,10 @@ struct ContentView: View {
     @State private var playedCompletionReplayID: String?
     @State private var completionHoverResumeAt = Date.distantPast
     @State private var completionHoverReplay: AgentCompletionHoverReplay?
+    /// Which edge each satellite grew from, keyed by its group. Held so a
+    /// satellite that loses its neighbour keeps its side instead of flying
+    /// across the notch to take the freed slot.
+    @State private var satelliteSideByKey: [String: CGFloat] = [:]
     @State private var completionReply: AgentInteraction.CompletionReply?
     @State private var replyPullOffset: CGFloat = 0
     private var isTestingAgentHeadMotion: Bool {
@@ -566,6 +570,17 @@ struct ContentView: View {
                              open: { openActivity(activity) })
             .offset(x: splitIslandOffset(side))
             .transition(splitIslandTransition(side))
+    }
+
+    /// Sticky sides for the satellites. The first one takes the trailing edge,
+    /// the next the leading one, and a survivor keeps its edge when its
+    /// neighbour leaves, so nothing migrates across the notch.
+    private func assignSatelliteSides(_ keys: [String]) {
+        var next = satelliteSideByKey.filter { keys.contains($0.key) }
+        for key in keys where next[key] == nil {
+            next[key] = next.values.contains(1) ? -1 : 1
+        }
+        if next != satelliteSideByKey { satelliteSideByKey = next }
     }
 
     /// A satellite is a droplet pinched off the island's edge: it is born as a
@@ -963,16 +978,20 @@ struct ContentView: View {
             }
         }
         .overlay(alignment: .top) {
-            if !satelliteActivities.isEmpty {
-                ForEach(Array(satelliteActivities.enumerated()), id: \.element.id) { index, activity in
-                    splitIsland(activity, side: index == 0 ? 1 : -1)
-                }
-                // Per-agent identity, so folding a second state into the same
-                // satellite updates its badge instead of replacing the island
-                // with a cross-fade.
-                .animation(reduceMotion ? nil : HarborMotion.bouncy,
-                           value: satelliteActivities.map(\.groupKey))
+            // Mounted even when empty: a conditional subtree is torn down in one
+            // frame, which is why satellites used to blink out of existence
+            // instead of folding back into the island.
+            ForEach(Array(satelliteActivities.enumerated()), id: \.element.groupKey) { index, activity in
+                splitIsland(activity, side: satelliteSideByKey[activity.groupKey] ?? (index == 0 ? 1 : -1))
             }
+            // Per-agent identity, so folding a second state into the same
+            // satellite updates its badge instead of replacing the island with
+            // a cross-fade. Low-bounce spring: a satellite leaving is as smooth
+            // as one arriving.
+            .animation(reduceMotion ? nil : HarborMotion.reversible,
+                       value: satelliteActivities.map(\.groupKey))
+            .animation(reduceMotion ? nil : HarborMotion.reversible,
+                       value: satelliteSideByKey)
         }
         .overlay(alignment: .top) {
             if vm.notchState == .closed && spotlightGuide.isWaitingForInitialClick && !vm.systemIslandPresentationActive {
@@ -1206,6 +1225,7 @@ struct ContentView: View {
         }
         .onChange(of: satelliteActivities.count, initial: true) { _, count in
             if vm.splitIslandCount != count { vm.splitIslandCount = count }
+            assignSatelliteSides(satelliteActivities.map(\.groupKey))
         }
         .onChange(of: vm.runningAgentVisible) { _, visible in
             if visible { presentProactiveAlert() }
