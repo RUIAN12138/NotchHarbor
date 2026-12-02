@@ -370,3 +370,99 @@ final class PowerFlowAnimationView: NSView {
         }
     }
 }
+
+// MARK: - Breakdown
+
+/// Splits the system total into what we can actually measure and what is left.
+///
+/// Only the GPU reports its own energy on macOS 27 (see `HarborGPURail`), so the
+/// bar has two truthful segments instead of four guessed ones: GPU measured, and
+/// everything else as the remainder of the SMC system total.
+struct HarborPowerBreakdown: View {
+    let total: Double?
+
+    @ObservedObject private var rail = HarborGPURail.shared
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var gpuTint: Color {
+        colorScheme == .dark ? Color(red: 0.45, green: 0.62, blue: 1.00)
+            : Color(red: 0.22, green: 0.36, blue: 0.86)
+    }
+
+    private var restTint: Color {
+        colorScheme == .dark ? Color(red: 0.42, green: 0.86, blue: 0.80).opacity(0.50)
+            : Color(red: 0.10, green: 0.48, blue: 0.45).opacity(0.38)
+    }
+
+    private var split: (gpu: Double, rest: Double)? {
+        guard let total, total > 0.3, let gpu = rail.watts, gpu.isFinite else { return nil }
+        let measured = min(total, max(0, gpu))
+        return (measured, max(0, total - measured))
+    }
+
+    var body: some View {
+        if let split {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 4) {
+                    Text("功率构成")
+                        .harborFont(10, weight: .semibold)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    Text("GPU 实测")
+                        .harborFont(8.5, weight: .medium)
+                        .foregroundStyle(.tertiary)
+                        .help("CPU、内存、屏幕等部件的能量计数自 macOS 27 起需要私有授权，只能作为总功耗的余量给出")
+                }
+                bar(split)
+                HStack(spacing: 10) {
+                    legend(gpuTint, "GPU", split.gpu, share: split.gpu / max(0.001, split.gpu + split.rest))
+                    legend(restTint, "其余部件", split.rest, share: split.rest / max(0.001, split.gpu + split.rest))
+                    Spacer(minLength: 0)
+                }
+            }
+            .padding(8)
+            .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: HarborIOS.Radius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: HarborIOS.Radius.card, style: .continuous).strokeBorder(.primary.opacity(0.055)))
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("功率构成，GPU \(split.gpu.formatted(.number.precision(.fractionLength(1)))) 瓦，其余 \(split.rest.formatted(.number.precision(.fractionLength(1)))) 瓦")
+        }
+    }
+
+    private func bar(_ split: (gpu: Double, rest: Double)) -> some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let sum = max(0.001, split.gpu + split.rest)
+            let gpuWidth = max(5, width * split.gpu / sum)
+            HStack(spacing: 2) {
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .fill(gpuTint)
+                    .frame(width: min(width - 7, gpuWidth))
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .fill(restTint)
+            }
+            .animation(HarborMotion.smooth, value: split.gpu)
+        }
+        .frame(height: 7)
+    }
+
+    private func legend(_ tint: Color, _ title: String, _ watts: Double, share: Double) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(tint).frame(width: 5, height: 5)
+            Text(verbatim: title)
+                .harborFont(8.5, weight: .medium)
+                .foregroundStyle(.secondary)
+                .help("CPU、屏幕、内存与 IO 的合计，等于整机功耗减去 GPU 实测")
+            Text(verbatim: watts.formatted(.number.precision(.fractionLength(1))) + " W")
+                .harborFont(8.5, weight: .semibold, design: .rounded)
+                .monospacedDigit()
+                .foregroundStyle(.primary.opacity(0.75))
+            Text(verbatim: Int((share * 100).rounded()).formatted() + "%")
+                .harborFont(8, weight: .medium, design: .rounded)
+                .monospacedDigit()
+                .foregroundStyle(.tertiary)
+        }
+        .lineLimit(1)
+        .fixedSize()
+        .help(Text(verbatim: title))
+    }
+}

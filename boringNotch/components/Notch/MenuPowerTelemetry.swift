@@ -349,3 +349,43 @@ actor MenuMemoryTelemetry {
         MenuMemorySnapshot.read()
     }
 }
+
+// MARK: - GPU power rail
+
+/// Polls the helper for the one rail the system still tells us about.
+///
+/// Since macOS 27 the kernel only recomputes IOReport's `Energy Model` counters
+/// (CPU, DRAM, ANE) for a sampler holding the private entitlement
+/// `com.apple.private.pmgr.nrg.reporting`; everyone else reads a stale cache.
+/// Measured here over a 2 s window: every channel came back 0 except
+/// `GPU Energy`, published by the GPU driver and never gated. So the page can
+/// honestly say "GPU measured, the rest as the remainder of the SMC total"
+/// instead of inventing four numbers.
+final class HarborGPURail: ObservableObject {
+    static let shared = HarborGPURail()
+
+    @Published private(set) var watts: Double?
+
+    private var task: Task<Void, Never>?
+
+    private init() {}
+
+    func start() {
+        guard task == nil else { return }
+        task = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                if let watts = await XPCHelperClient.shared.gpuPowerWatts(),
+                   watts.isFinite, watts >= 0 {
+                    self?.watts = watts
+                }
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            }
+        }
+    }
+
+    func stop() {
+        task?.cancel()
+        task = nil
+        watts = nil
+    }
+}

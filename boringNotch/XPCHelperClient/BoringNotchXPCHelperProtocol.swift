@@ -24,6 +24,8 @@ import Foundation
     func isScreenBrightnessAvailable(with reply: @escaping (Bool) -> Void)
     func currentScreenBrightness(with reply: @escaping (NSNumber?) -> Void)
     func setScreenBrightness(_ value: Float, with reply: @escaping (Bool) -> Void)
+    // GPU power rail (IOReport, unsandboxed helper only)
+    func gpuPowerWatts(with reply: @escaping (NSNumber?) -> Void)
 }
 
 struct AgentInteractionRequest: Codable {

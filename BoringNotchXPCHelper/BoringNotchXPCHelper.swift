@@ -11,6 +11,85 @@ import ApplicationServices
 import IOKit
 import CoreGraphics
 
+/// IOReport's `Energy Model` group is nearly useless on macOS 27 — the kernel
+/// only refreshes the CPU/DRAM/ANE counters for a sampler holding the private
+/// entitlement `com.apple.private.pmgr.nrg.reporting`. `GPU Energy` comes from
+/// the GPU driver and still counts, so this helper serves that one rail. It has
+/// to live here: the app itself is sandboxed and gets nothing back.
+private enum GPUEnergyRail {
+    private typealias CopyChannelsFn = @convention(c) (CFString, CFString?, UInt64, UInt64, UInt64) -> CFMutableDictionary?
+    private typealias SubscribeFn = @convention(c) (UnsafeMutableRawPointer?, CFMutableDictionary, UnsafeMutablePointer<CFMutableDictionary?>?, UInt64, CFTypeRef?) -> UnsafeMutableRawPointer?
+    private typealias SamplesFn = @convention(c) (UnsafeMutableRawPointer, CFMutableDictionary, CFTypeRef?) -> CFDictionary?
+    private typealias DeltaFn = @convention(c) (CFDictionary, CFDictionary, CFTypeRef?) -> CFDictionary?
+    private typealias NameFn = @convention(c) (CFDictionary) -> CFString?
+    private typealias IntFn = @convention(c) (CFDictionary, Int32) -> Int64
+
+    private static let link: (subscription: UnsafeMutableRawPointer, channels: CFMutableDictionary)? = {
+        guard let library = dlopen("/usr/lib/libIOReport.dylib", RTLD_NOW) else { return nil }
+        func symbol<T>(_ name: String, as type: T.Type) -> T? {
+            guard let pointer = dlsym(library, name) else { return nil }
+            return unsafeBitCast(pointer, to: T.self)
+        }
+        guard let copy = symbol("IOReportCopyChannelsInGroup", as: CopyChannelsFn.self),
+              let subscribe = symbol("IOReportCreateSubscription", as: SubscribeFn.self),
+              let channels = copy("Energy Model" as CFString, nil, 0, 0, 0)
+        else { return nil }
+        // The subscribed dictionary is the one samples must be taken against;
+        // re-copying the group each tick yields channels the subscription does
+        // not know about.
+        var subscribed: CFMutableDictionary?
+        guard let subscription = subscribe(nil, channels, &subscribed, 0, nil),
+              let subscribed
+        else { return nil }
+        return (subscription, subscribed)
+    }()
+
+    private static var functions: (samples: SamplesFn, delta: DeltaFn, name: NameFn, value: IntFn)? = {
+        guard let library = dlopen("/usr/lib/libIOReport.dylib", RTLD_NOW) else { return nil }
+        func symbol<T>(_ name: String, as type: T.Type) -> T? {
+            guard let pointer = dlsym(library, name) else { return nil }
+            return unsafeBitCast(pointer, to: T.self)
+        }
+        guard let samples = symbol("IOReportCreateSamples", as: SamplesFn.self),
+              let delta = symbol("IOReportCreateSamplesDelta", as: DeltaFn.self),
+              let name = symbol("IOReportChannelGetChannelName", as: NameFn.self),
+              let value = symbol("IOReportSimpleGetIntegerValue", as: IntFn.self)
+        else { return nil }
+        return (samples, delta, name, value)
+    }()
+
+    private static var previous: CFDictionary?
+    private static var previousAt: Date?
+    private static let lock = NSLock()
+
+    /// Watts since the previous call. The first call only primes the baseline,
+    /// which keeps a long idle gap from being divided by a two second interval.
+    static func watts() -> Double? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let link, let functions,
+              let current = functions.samples(link.subscription, link.channels, nil)
+        else { return nil }
+        defer { previous = current }
+        guard let previous, let since = previousAt else {
+            previousAt = Date()
+            return nil
+        }
+        let interval = Date().timeIntervalSince(since)
+        guard interval > 0.5,
+              let difference = functions.delta(previous, current, nil),
+              let array = (difference as NSDictionary)["IOReportChannels"] as? NSArray
+        else { return nil }
+        previousAt = Date()
+        for case let channel as NSDictionary in array {
+            guard (functions.name(channel) as String?) == "GPU Energy" else { continue }
+            return Double(functions.value(channel, 0)) / 1_000_000_000 / interval
+        }
+        return nil
+    }
+
+}
+
 class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
     @objc func agentInteraction(_ request: Data, with reply: @escaping (Data) -> Void) {
         AgentMessagingService.shared.perform(request, reply: reply)
@@ -195,6 +274,11 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
                              gpu: share(gpuTimes, previousGPU, $0.key)) }
             reply((try? JSONEncoder().encode(rows)) ?? Data())
         }
+    }
+
+    @objc func gpuPowerWatts(with reply: @escaping (NSNumber?) -> Void) {
+        guard let watts = GPUEnergyRail.watts() else { return reply(nil) }
+        reply(NSNumber(value: watts))
     }
 
     @objc func isAccessibilityAuthorized(with reply: @escaping (Bool) -> Void) {

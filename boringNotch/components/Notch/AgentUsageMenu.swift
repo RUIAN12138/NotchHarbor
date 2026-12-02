@@ -747,10 +747,15 @@ struct AgentUsagePopover: View {
         case .power:
             VStack(alignment: .leading, spacing: 9) {
                 MenuPowerFlowDetail(sample: sample, measured: measured, animates: !reduceMotion)
+                HarborPowerBreakdown(total: sample?.system)
                 HarborHardwareRings()
                 HarborHardwareInfoBar()
                 MenuMemoryTrend(readApps: readMemoryApps)
             }
+            // The breakdown view renders nothing until the first rail sample
+            // lands, so the sampler has to hang off the page, not the card.
+            .onAppear { HarborGPURail.shared.start() }
+            .onDisappear { HarborGPURail.shared.stop() }
         }
     }
 
