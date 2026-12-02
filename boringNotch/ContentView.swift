@@ -564,12 +564,14 @@ struct ContentView: View {
     /// its budget inside the shell's modifier chain.
     @ViewBuilder
     private func splitIsland(_ activity: IslandActivity, side: CGFloat) -> some View {
-        NotchSatelliteIsland(activity: activity,
-                             height: vm.runningAgentHeight,
-                             side: side,
-                             open: { openActivity(activity) })
+        let height = vm.runningAgentHeight
+        let diameter = SystemIslandHoverGeometry.SplitIsland.diameter(for: height)
+        return NotchSatelliteIsland(activity: activity,
+                                    height: height,
+                                    side: side,
+                                    open: { openActivity(activity) })
             .offset(x: splitIslandOffset(side))
-            .transition(splitIslandTransition(side))
+            .transition(splitIslandTransition(side, diameter: diameter, height: height))
     }
 
     /// Sticky sides for the satellites. The first one takes the trailing edge,
@@ -589,9 +591,14 @@ struct ContentView: View {
     /// then travels out to its own edge while filling its circle. Removing
     /// reverses the same travel, so it slides back inside the island instead of
     /// blinking off screen.
-    private func splitIslandTransition(_ side: CGFloat) -> AnyTransition {
-        let born = SplitIslandDroplet(side: side, progress: 0, travel: splitIslandTravel)
-        let grown = SplitIslandDroplet(side: side, progress: 1, travel: splitIslandTravel)
+    private func splitIslandTransition(_ side: CGFloat, diameter: CGFloat,
+                                       height: CGFloat) -> AnyTransition {
+        let born = SplitIslandDroplet(side: side, progress: 0, travel: splitIslandTravel,
+                                      centerWidth: vm.runningAgentCenterWidth,
+                                      diameter: diameter, height: height)
+        let grown = SplitIslandDroplet(side: side, progress: 1, travel: splitIslandTravel,
+                                       centerWidth: vm.runningAgentCenterWidth,
+                                       diameter: diameter, height: height)
         return .asymmetric(insertion: .modifier(active: born, identity: grown),
                            removal: .modifier(active: born, identity: grown))
     }
@@ -610,23 +617,41 @@ struct ContentView: View {
     /// the notch side with no travel and a softened edge — and `progress == 1`
     /// is the resting circle. Only scale, offset, opacity and blur animate, so
     /// the black surface never changes colour or detaches from the edge mid-air.
+    /// The satellite is drawn as one continuous black body with the island:
+    /// it is born tangent to the island's edge as a lens, grows outward while a
+    /// black neck — a stretched capsule behind it — keeps the two silhouettes
+    /// joined, and the neck pinches off only as the bead reaches its own slot.
+    /// No fade anywhere: the seam is removed by shape, not by opacity.
     private struct SplitIslandDroplet: ViewModifier {
         let side: CGFloat
         let progress: CGFloat
-        /// How far the bead sits from its resting place at progress 0.
+        /// Distance from the notch's centre to the satellite's resting centre.
         let travel: CGFloat
+        let centerWidth: CGFloat
+        let diameter: CGFloat
+        let height: CGFloat
 
         func body(content: Content) -> some View {
             let p = min(1, max(0, progress))
             let anchor: UnitPoint = side < 0 ? .trailing : .leading
+            let edge = centerWidth / 2
+            let scaleX = 0.14 + 0.86 * p
+            let scaleY = 0.52 + 0.48 * p
+            // Visible travel: from the island's edge to its own slot.
+            let slide = max(0, travel - edge)
+            let gapToIsland = max(0, slide * p - diameter * scaleX / 2)
+            let neck = gapToIsland * pow(1 - p, 0.55)
+
             content
-                // A vertical lens rather than a flat sliver: it keeps the
-                // island's height as it emerges, then rounds out.
-                .scaleEffect(x: 0.42 + 0.58 * p, y: 0.62 + 0.38 * p, anchor: anchor)
-                .offset(x: -side * travel * (1 - p))
-                // No fade: the bead is solid black on solid black, so the only
-                // thing the eye sees is it leaving the island's body.
-                .blur(radius: 0.9 * (1 - p))
+                .scaleEffect(x: scaleX, y: scaleY, anchor: anchor)
+                .offset(x: -side * slide * (1 - p))
+                .background(alignment: side < 0 ? .trailing : .leading) {
+                    Capsule()
+                        .fill(.black)
+                        .frame(width: neck, height: height * (0.58 - 0.18 * p))
+                        .offset(x: side < 0 ? neck : -neck)
+                        .opacity(neck > 0.5 ? 1 : 0)
+                }
         }
     }
 
