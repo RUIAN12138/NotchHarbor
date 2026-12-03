@@ -446,8 +446,8 @@ struct HarborWaveChart: View {
         tweenFrom = previous
         tweenWindow = HarborWaveGeometry.window(of: previous)
         progress = 0
-        // Twelve frames over a third of a second reads as a smooth scroll and
-        // keeps the whole panel from re-rendering twenty times a second.
+        // Twelve frames over a third of a second reads as a smooth scroll; the
+        // step count itself is cheap, the panel redraw per frame is what costs.
         let steps = 12
         let frameMs = 320 / steps
         ticker = Task { @MainActor in

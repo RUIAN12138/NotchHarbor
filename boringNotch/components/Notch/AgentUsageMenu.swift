@@ -1397,13 +1397,38 @@ private struct MenuMemoryTrend: View {
         let bytes: UInt64
     }
 
+    /// Name and icon resolved once per refresh. `NSWorkspace.icon(forFile:)` is
+    /// a LaunchServices round trip and `Bundle(path:)` reads an Info.plist; the
+    /// row body used to pay for both every time a new reading arrived.
+    private struct AppEntry: Identifiable, Equatable {
+        var id: String { path }
+        let path: String
+        let name: String
+        let bytes: UInt64
+        let icon: NSImage
+
+        static func == (left: AppEntry, right: AppEntry) -> Bool {
+            left.path == right.path && left.bytes == right.bytes
+        }
+    }
+
+    @MainActor
+    private enum AppIconCache {
+        private static var icons: [String: NSImage] = [:]
+        static func icon(for path: String) -> NSImage {
+            if let cached = icons[path] { return cached }
+            let icon = NSWorkspace.shared.icon(forFile: path)
+            icons[path] = icon
+            return icon
+        }
+    }
+
     let readApps: () async -> Data
     @ObservedObject private var monitor = MenuMemoryMonitor.shared
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var apps: [AppUsage] = []
+    @State private var entries: [AppEntry] = []
     @State private var measuredApps = false
     private var points: [MenuMemorySnapshot] { monitor.points }
-    private var motion: Animation? { reduceMotion ? nil : .smooth(duration: 0.26) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -1436,10 +1461,12 @@ private struct MenuMemoryTrend: View {
                 Text(measuredApps ? "暂无应用读数" : "正在读取…")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            ForEach(apps) { app in
-                appRow(app)
+            // No layout animation here: the byte counts move every couple of
+            // seconds, so a 0.26 s animation would relayout five rows on every
+            // refresh for a change nobody can follow.
+            ForEach(entries) { entry in
+                appRow(entry)
             }
-            .animation(motion, value: apps)
         }
         .padding(9)
         .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
@@ -1452,6 +1479,14 @@ private struct MenuMemoryTrend: View {
                 guard !Task.isCancelled else { return }
                 if let rows = try? JSONDecoder().decode([AppUsage].self, from: data), rows != apps {
                     apps = rows
+                    entries = rows.map { row in
+                        let bundle = Bundle(path: row.path)
+                        let name = bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+                            ?? bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String
+                            ?? URL(fileURLWithPath: row.path).deletingPathExtension().lastPathComponent
+                        return AppEntry(path: row.path, name: name, bytes: row.bytes,
+                                        icon: AppIconCache.icon(for: row.path))
+                    }
                 }
                 measuredApps = true
                 do { try await Task.sleep(for: .seconds(2)) }
@@ -1460,17 +1495,13 @@ private struct MenuMemoryTrend: View {
         }
     }
 
-    private func appRow(_ app: AppUsage) -> some View {
-        let bundle = Bundle(path: app.path)
-        let name = bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
-            ?? bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String
-            ?? URL(fileURLWithPath: app.path).deletingPathExtension().lastPathComponent
-        let capacity = max(1, apps.first?.bytes ?? 1)
+    private func appRow(_ app: AppEntry) -> some View {
+        let capacity = max(1, entries.first?.bytes ?? 1)
         let ratio = min(1, Double(app.bytes) / Double(capacity))
         return HStack(spacing: 6) {
-            Image(nsImage: NSWorkspace.shared.icon(forFile: app.path))
+            Image(nsImage: app.icon)
                 .resizable().frame(width: 16, height: 16).accessibilityHidden(true)
-            Text(verbatim: name).harborFont(11, weight: .medium).lineLimit(1)
+            Text(verbatim: app.name).harborFont(11, weight: .medium).lineLimit(1)
             Spacer(minLength: 0)
             Capsule().fill(.primary.opacity(0.08))
                 .overlay(alignment: .leading) {
