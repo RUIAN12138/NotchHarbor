@@ -1416,8 +1416,6 @@ private struct MenuMemoryTrend: View {
                     Text("\(format(current.used)) GB")
                         .harborFont(22, weight: .semibold, design: .rounded)
                         .monospacedDigit()
-                        .contentTransition(.numericText())
-                        .animation(motion, value: current.used)
                     Text("/ \(format(current.total)) GB").font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Text("近 60 秒").font(.caption2).foregroundStyle(.secondary)
@@ -1482,7 +1480,6 @@ private struct MenuMemoryTrend: View {
                 .accessibilityHidden(true)
             Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: app.bytes), countStyle: .memory))
                 .font(.caption2.weight(.semibold)).monospacedDigit()
-                .contentTransition(.numericText())
                 .frame(minWidth: 43, alignment: .trailing)
         }
         .accessibilityElement(children: .combine)

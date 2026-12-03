@@ -95,8 +95,6 @@ struct MenuPowerFlowDetail: View {
                     Text(watts?.formatted(.number.precision(.fractionLength(1))) ?? "—")
                         .harborFont(featured ? 17 : 13, weight: .semibold, design: .rounded)
                         .monospacedDigit()
-                        .contentTransition(.numericText())
-                        .animation(animates ? HarborMotion.snappy : nil, value: watts)
                     if watts != nil {
                         Text("W").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
                     }

@@ -431,7 +431,8 @@ struct HarborWaveChart: View {
 
     private func tween(from previous: [HarborWavePoint]) {
         ticker?.cancel()
-        guard animates, !reduceMotion, previous.last?.date != points.last?.date || progress < 1 else {
+        guard animates, !reduceMotion,
+              previous.last?.date != points.last?.date || progress < 1 else {
             progress = 1
             tweenWindow = nil
             return
@@ -445,10 +446,13 @@ struct HarborWaveChart: View {
         tweenFrom = previous
         tweenWindow = HarborWaveGeometry.window(of: previous)
         progress = 0
-        let steps = 20
+        // Twelve frames over a third of a second reads as a smooth scroll and
+        // keeps the whole panel from re-rendering twenty times a second.
+        let steps = 12
+        let frameMs = 320 / steps
         ticker = Task { @MainActor in
             for step in 1...steps {
-                try? await Task.sleep(for: .milliseconds(16))
+                try? await Task.sleep(for: .milliseconds(frameMs))
                 if Task.isCancelled { return }
                 let t = Double(step) / Double(steps)
                 progress = 1 - pow(1 - t, 3)
@@ -465,7 +469,6 @@ struct HarborWaveChart: View {
 /// page and drives the same history the menu bar reads.
 struct HarborWaveBlock: View {
     @ObservedObject private var history = HarborWaveHistory.shared
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(HarborMenuMetric.key) private var menuMetricRaw = HarborMenuMetric.quota.rawValue
     @AppStorage(HarborWaveMetric.key) private var pinnedRaw = HarborWaveMetric.cpu.rawValue
     @State private var hovered: HarborWaveMetric?
@@ -549,8 +552,6 @@ struct HarborWaveBlock: View {
                     .harborFont(10.5, weight: .semibold, design: .rounded)
                     .monospacedDigit()
                     .foregroundStyle(ink(metric, latest))
-                    .contentTransition(.numericText())
-                    .animation(reduceMotion ? nil : HarborMotion.snappy, value: latest)
                 Text(metric.unit)
                     .harborFont(8, weight: .medium)
                     .foregroundStyle(.secondary)

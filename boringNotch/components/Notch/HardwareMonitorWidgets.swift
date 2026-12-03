@@ -50,7 +50,26 @@ actor HarborHardwareTelemetry {
         if gpuService != IO_OBJECT_NULL { IOObjectRelease(gpuService) }
     }
 
+    private var cachedSample: HarborHardwareSample?
+    private var cachedSecond = -1
+    private var smcCachedAt: Date?
+    private var smcCached: (cpu: Double?, gpu: Double?, fan: Double?)?
+
+    /// Two independent consumers poll at 1 s and 1.2 s. Both land in the same
+    /// wall-clock second most of the time, and serving them one reading per
+    /// second means the second caller gets an identical sample — which the
+    /// monitor's equality check turns into no publish at all, so the page is
+    /// re-rendered once a second instead of twice.
     func sample() -> HarborHardwareSample? {
+        let second = Int(Date().timeIntervalSince1970)
+        if second == cachedSecond, let cachedSample { return cachedSample }
+        let reading = readSample()
+        cachedSample = reading
+        cachedSecond = second
+        return reading
+    }
+
+    private func readSample() -> HarborHardwareSample? {
         let memory = MenuMemorySnapshot.read()
         return HarborHardwareSample(
             cpu: cpuLoad(),
@@ -114,22 +133,32 @@ actor HarborHardwareTelemetry {
 
     // MARK: Temperatures and fan
 
-    private func cpuTemperature() -> Double? {
-        let readings = cpuTemperatureKeys.compactMap { validTemperature(smc?.double($0)) }
-        return readings.max()
-    }
+    private func cpuTemperature() -> Double? { smcReading().cpu }
 
-    private func gpuTemperature() -> Double? {
-        gpuTemperatureKeys.compactMap { validTemperature(smc?.double($0)) }.max()
-    }
+    private func gpuTemperature() -> Double? { smcReading().gpu }
 
-    private func fanSpeed() -> Double? {
+    private func fanSpeed() -> Double? { smcReading().fan }
+
+    /// Temperatures and fan speed move on a thermal timescale, not a 1 s one:
+    /// a dozen SMC keys per tick is the single most expensive part of a
+    /// reading, so the block is reused for three seconds.
+    private func smcReading() -> (cpu: Double?, gpu: Double?, fan: Double?) {
+        if let smcCached, let smcCachedAt, Date().timeIntervalSince(smcCachedAt) < 3 {
+            return smcCached
+        }
+        let cpu = cpuTemperatureKeys.compactMap { validTemperature(smc?.double($0)) }.max()
+        let gpu = gpuTemperatureKeys.compactMap { validTemperature(smc?.double($0)) }.max()
+        var fan: Double?
         for key in fanKeys {
             if let value = smc?.double(key), value.isFinite, (200...12_000).contains(value) {
-                return value
+                fan = value
+                break
             }
         }
-        return nil
+        let reading = (cpu: cpu, gpu: gpu, fan: fan)
+        smcCached = reading
+        smcCachedAt = Date()
+        return reading
     }
 
     private func validTemperature(_ value: Double?) -> Double? {
@@ -340,7 +369,6 @@ struct HarborMetricRing: View {
                     Text(text)
                         .harborFont(13, weight: .semibold, relativeTo: .subheadline, design: .rounded)
                         .monospacedDigit()
-                        .contentTransition(.numericText())
                     if let unit {
                         Text(unit)
                             .harborFont(8, weight: .semibold, relativeTo: .caption2)
@@ -410,7 +438,6 @@ struct HarborHardwareInfoBar: View {
             Text(value)
                 .harborFont(10.5, weight: .medium, relativeTo: .caption, design: .rounded)
                 .monospacedDigit()
-                .contentTransition(.numericText())
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
             if let unit {
