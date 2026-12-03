@@ -121,39 +121,33 @@ enum GlanceCredentials {
     /// read-back succeeds — `SecItemAdd` alone returns success even if the user hit Cancel on the auth UI, and bridging
     /// `LAContext.evaluatePolicy` synchronously via a semaphore deadlocks the thread pool and crashes the process.
     /// Must succeed before `savePassword`/`readPassword`. Blocking; call from a background task.
-    nonisolated static func unlockSession(reason: String) throws {
+    nonisolated static func unlockSession(reason: String) async throws {
         if cachedKey() != nil { return }
 
-        // The existence check, not the read, decides whether a key gets created (load-bearing): a cancelled Touch ID prompt on
-        // a user-presence item reports `errSecItemNotFound`, indistinguishable from no key — deciding on the read's error would
-        // mint a fresh key (destroying the one that decrypts existing data) on every mis-tap.
-        if GlanceKeychain.exists(account: sessionKeyAccount) {
-            let context = LAContext()
-            context.localizedReason = reason
-            let data = try GlanceKeychain.read(account: sessionKeyAccount, context: context)
+        // Touch ID happens here rather than as a Keychain ACL: a sandboxed,
+        // non-team-signed build has no `keychain-access-groups`, so an
+        // `.userPresence` item fails with errSecMissingEntitlement (-34018).
+        try await KeychainManager.authenticate(reason: reason)
+
+        // The existence check, not the read, decides whether a key gets created (load-bearing): a cancelled Touch ID prompt
+        // reports `errSecItemNotFound`, indistinguishable from no key — deciding on the read's error would mint a fresh key
+        // (destroying the one that decrypts existing data) on every mis-tap.
+        if KeychainManager.exists(account: sessionKeyAccount) {
+            let data = try KeychainManager.read(account: sessionKeyAccount)
             setCachedKey(SymmetricKey(data: data))
             return
         }
 
-        // No key at all, but minting one is still destructive if data is already encrypted under a previous key (e.g. a
-        // re-signed dev build) — refuse rather than silently render it unreadable forever.
+        // No key at all, but minting one is still destructive if data is already encrypted under a previous key — refuse
+        // rather than silently render it unreadable forever.
         guard !hasSessionEncryptedData else {
-            throw GlanceCredentialError.sessionKeyUnavailable
+            throw SecureCredentialError.sessionKeyUnavailable
         }
 
         let key = SymmetricKey(size: .bits256)
-        let access = try GlanceKeychain.makeUserPresenceAccessControl()
-        try GlanceKeychain.save(
-            account: sessionKeyAccount,
-            data: key.withUnsafeBytes { Data($0) },
-            accessControl: access
-        )
-
-        // Read back through the gated path rather than trusting the write — only a real read proves authentication happened.
-        let readBackContext = LAContext()
-        readBackContext.localizedReason = reason
-        let data = try GlanceKeychain.read(account: sessionKeyAccount, context: readBackContext)
-        setCachedKey(SymmetricKey(data: data))
+        try KeychainManager.save(account: sessionKeyAccount, data: key.withUnsafeBytes { Data($0) })
+        let readBack = try KeychainManager.read(account: sessionKeyAccount)
+        setCachedKey(SymmetricKey(data: readBack))
     }
 
     /// Checked without needing the key itself, so this stays answerable precisely when the key can't be read.

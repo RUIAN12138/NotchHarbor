@@ -42,9 +42,7 @@ final class FaceUnlockCredentials {
     func unlockSession() async {
         sessionError = nil
         do {
-            try await Task.detached(priority: .userInitiated) {
-                try GlanceCredentials.unlockSession(reason: "Authenticate to set up or use glance")
-            }.value
+            try await GlanceCredentials.unlockSession(reason: "验证身份以使用面容解锁")
             isSessionUnlocked = true
         } catch {
             isSessionUnlocked = false
@@ -82,6 +80,18 @@ final class FaceUnlockCredentials {
         } catch {
             statusMessage = "Save failed: \(error.localizedDescription)"
         }
+    }
+
+    /// Clears both Keychain items and refreshes the cached flags so the pane
+    /// stops advertising a password that no longer exists.
+    func deletePassword() async {
+        do {
+            try GlanceCredentials.deletePassword()
+            statusMessage = "密码已删除"
+        } catch {
+            statusMessage = "删除失败：\(error.localizedDescription)"
+        }
+        refreshCredentialStatus()
     }
 
     // MARK: - Injection

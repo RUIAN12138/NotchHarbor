@@ -58,9 +58,34 @@ final class GlanceUnlockHost {
         credentials.refreshCredentialStatus()
         credentials.refreshAccessibilityStatus()
         _ = coordinator.isEnabled
+        if CommandLine.arguments.contains("--glance-credential-probe") {
+            Task { await self.runCredentialProbe() }
+        }
         if CommandLine.arguments.contains("--glance-overlay-probe") {
             Task { await self.runOverlayProbe() }
         }
+    }
+
+    /// Debug-only: exercises Touch ID → save → read → delete end to end, so the
+    /// credential chain can be verified without typing into the pane.
+    func runCredentialProbe() async {
+        await authorizeSession()
+        guard credentials.isSessionUnlocked else {
+            log.info("credential probe: session not unlocked")
+            return
+        }
+        await savePassword("probe-password-123")
+        let saved = credentials.hasStoredPassword
+        var readBack = "none"
+        do {
+            var bytes = try GlanceCredentials.readPassword()
+            readBack = "len=\(bytes.count)"
+            bytes.resetBytes(in: 0..<bytes.count)
+        } catch {
+            readBack = "err \(error.localizedDescription)"
+        }
+        try? GlanceCredentials.deletePassword()
+        log.info("credential probe saved=\(saved, privacy: .public) read=\(readBack, privacy: .public) cleared=\(!self.credentials.hasStoredPassword, privacy: .public)")
     }
 
     /// Debug-only: renders the notch overlay's idle → success animation without
@@ -87,6 +112,7 @@ final class GlanceUnlockHost {
         log.info("authorizeSession finished unlocked=\(GlanceCredentials.isSessionUnlocked, privacy: .public) err=\(self.credentials.sessionError ?? "none", privacy: .public)")
         GlanceEnrollmentStore.shared.reloadIfUnlocked()
         statusLine = credentials.isSessionUnlocked ? "已通过 Touch ID 验证" : (credentials.sessionError ?? "未验证")
+        log.info("session unlock unlocked=\(self.credentials.isSessionUnlocked, privacy: .public) error=\(self.credentials.sessionError ?? "none", privacy: .public)")
     }
 
     func lockSession() {

@@ -8,6 +8,7 @@
 import Foundation
 import Security
 import LocalAuthentication
+import os
 
 enum GlanceKeychainError: LocalizedError {
     case itemNotFound
@@ -35,6 +36,9 @@ enum GlanceKeychainError: LocalizedError {
 
 enum GlanceKeychain {
     nonisolated static let service = "com.jonathan.glance"
+
+    private nonisolated static let log = Logger(subsystem: "com.notchharbor.app", category: "face.keychain")
+
 
     /// Attributes-only existence check — never prompts, even for access-controlled items.
     nonisolated static func exists(account: String) -> Bool {
@@ -140,18 +144,22 @@ enum GlanceKeychain {
         }
     }
 
-    /// `.userPresence` requires Touch ID or device password, with no separate no-hardware handling needed.
-    nonisolated static func makeUserPresenceAccessControl() throws -> SecAccessControl {
-        var accessError: Unmanaged<CFError>?
-        guard let access = SecAccessControlCreateWithFlags(
-            kCFAllocatorDefault,
-            kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-            .userPresence,
-            &accessError
-        ) else {
-            let msg = (accessError?.takeRetainedValue() as Error?)?.localizedDescription ?? "unknown"
-            throw GlanceKeychainError.accessControlFailed(msg)
+    /// Sandboxed builds signed without a `keychain-access-groups` entitlement
+    /// cannot attach `.userPresence` ACLs: `SecItemAdd` fails with
+    /// errSecMissingEntitlement (-34018), which the face pane showed as
+    /// "没有所需的授权". Touch ID is therefore enforced a layer up, in
+    /// `GlanceCredentials.unlockSession`, against plain device-only items.
+    nonisolated static func authenticate(reason: String) async throws {
+        let context = LAContext()
+        context.localizedReason = reason
+        var availabilityError: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &availabilityError) else {
+            throw GlanceKeychainError.authenticationFailed
         }
-        return access
+        do {
+            _ = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+        } catch {
+            throw GlanceKeychainError.authenticationFailed
+        }
     }
 }
