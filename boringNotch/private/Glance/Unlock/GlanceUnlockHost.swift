@@ -12,6 +12,7 @@ import Foundation
 import Observation
 import LocalAuthentication
 import AVFoundation
+import AppKit
 import os
 
 @Observable
@@ -81,7 +82,9 @@ final class GlanceUnlockHost {
     // MARK: - Touch ID session
 
     func authorizeSession() async {
+        log.info("authorizeSession tapped sessionUnlocked=\(GlanceCredentials.isSessionUnlocked, privacy: .public)")
         await credentials.unlockSession()
+        log.info("authorizeSession finished unlocked=\(GlanceCredentials.isSessionUnlocked, privacy: .public) err=\(self.credentials.sessionError ?? "none", privacy: .public)")
         GlanceEnrollmentStore.shared.reloadIfUnlocked()
         statusLine = credentials.isSessionUnlocked ? "已通过 Touch ID 验证" : (credentials.sessionError ?? "未验证")
     }
@@ -94,6 +97,7 @@ final class GlanceUnlockHost {
     // MARK: - Password
 
     func savePassword(_ plaintext: String) async {
+        log.info("savePassword tapped len=\(plaintext.count, privacy: .public)")
         credentials.passwordInput = plaintext
         await credentials.savePassword()
         statusLine = credentials.hasStoredPassword ? "密码已加密保存" : credentials.statusMessage
@@ -103,6 +107,7 @@ final class GlanceUnlockHost {
 
     /// Captures `frameCount` samples and commits them as one identity, replacing any earlier capture of the same name.
     func enrollFace(name: String = "本人", frameCount: Int = 12) async {
+        log.info("enrollFace tapped sessionUnlocked=\(GlanceCredentials.isSessionUnlocked, privacy: .public)")
         guard !isEnrolling else { return }
         guard GlanceCredentials.isSessionUnlocked else {
             statusLine = "先点一下 Touch ID 验证，才能把面容写进加密库"
@@ -165,6 +170,7 @@ final class GlanceUnlockHost {
     // MARK: - Permissions
 
     func requestAccessibility() {
+        log.info("requestAccessibility tapped")
         credentials.requestAccessibility()
         credentials.refreshAccessibilityStatus()
     }

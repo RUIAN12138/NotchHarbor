@@ -198,6 +198,10 @@ extension Defaults.Keys {
     static let quickShareProvider = Key<String>("quickShareProvider", default: QuickShareProvider.defaultProvider.id)
     static let copyOnDrag = Key<Bool>("copyOnDrag", default: false)
     static let autoRemoveShelfItems = Key<Bool>("autoRemoveShelfItems", default: false)
+    /// Copying files in Finder stages them on the shelf automatically.
+    static let clipboardShelfEnabled = Key<Bool>("clipboardShelfEnabled", default: true)
+    /// Minutes a clipboard-staged file stays before it removes itself.
+    static let clipboardShelfLifetimeMinutes = Key<Int>("clipboardShelfLifetimeMinutes", default: 10)
     static let expandedDragDetection = Key<Bool>("expandedDragDetection", default: true)
     
     // MARK: Clipboard

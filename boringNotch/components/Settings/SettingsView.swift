@@ -997,6 +997,8 @@ struct Shelf: View {
     @Default(.boringShelf) private var shelfEnabled
     @Default(.quickShareProvider) var quickShareProvider
     @Default(.expandedDragDetection) var expandedDragDetection: Bool
+    @Default(.clipboardShelfEnabled) private var clipboardShelfEnabled
+    @Default(.clipboardShelfLifetimeMinutes) private var clipboardShelfLifetimeMinutes
     @StateObject private var quickShareService = QuickShareService.shared
 
     private var selectedProvider: QuickShareProvider? {
@@ -1034,6 +1036,19 @@ struct Shelf: View {
                     Text("Remove from shelf after dragging")
                 }
                 .disabled(!shelfEnabled)
+                Defaults.Toggle(key: .clipboardShelfEnabled) {
+                    Text("Stage files copied in Finder")
+                }
+                .disabled(!shelfEnabled)
+                HStack {
+                    Text("Staged files disappear after")
+                    Spacer()
+                    Stepper(value: $clipboardShelfLifetimeMinutes, in: 1...240, step: 1) {
+                        Text("\(clipboardShelfLifetimeMinutes) min")
+                            .monospacedDigit()
+                    }
+                    .disabled(!shelfEnabled || !clipboardShelfEnabled)
+                }
 
             } header: {
                 HStack {

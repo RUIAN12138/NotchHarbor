@@ -687,6 +687,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             AgentInteraction.shared.startCompletionMonitoring()
             _ = CalendarManager.shared
             GlanceUnlockHost.shared.start()
+            ClipboardShelfBridge.shared.start()
         }
         let previewRain = CommandLine.arguments.contains("--preview-rain-alert")
         if previewRain || CommandLine.arguments.contains("--preview-compact-alert") {
