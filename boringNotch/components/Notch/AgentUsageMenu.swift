@@ -564,13 +564,14 @@ struct AgentUsagePopover: View {
     }
 
     private enum Page: String, CaseIterable {
-        case overview, quota, power
+        case overview, quota, power, face
 
         var title: LocalizedStringKey {
             switch self {
             case .overview: "概览"
             case .quota: "额度"
             case .power: "功率"
+            case .face: "面容"
             }
         }
 
@@ -579,6 +580,7 @@ struct AgentUsagePopover: View {
             case .overview: "square.grid.2x2"
             case .quota: "gauge.with.dots.needle.50percent"
             case .power: "bolt"
+            case .face: "faceid"
             }
         }
     }
@@ -743,6 +745,8 @@ struct AgentUsagePopover: View {
                 HarborWaveBlock()
                 MenuMemoryTrend(readApps: readMemoryApps)
             }
+        case .face:
+            MenuFacePane()
         }
     }
 
