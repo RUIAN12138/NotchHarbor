@@ -456,6 +456,17 @@ extension IslandActivity {
         }
     }
 
+    /// Identity that survives a presentation rewriting the id. `headphoneNotice`
+    /// re-ids the same AirPods activity for the wing, so `groupKey` alone let the
+    /// head's own copy come back as a detached island — one pair of AirPods,
+    /// two beads.
+    var islandIdentity: String {
+        switch kind {
+        case "headphones", "headphone-lid": return "headphones"
+        default: return groupKey
+        }
+    }
+
     var agentCurrentAction: String {
         let fallback = title.components(separatedBy: " · ").dropFirst().joined(separator: " · ")
         guard let progress = progress else { return fallback.isEmpty ? "状态尚未更新" : fallback }
@@ -849,14 +860,17 @@ final class UnifiedActivities: ObservableObject {
         if let headActivity = head ?? primary ?? wingActivity {
             taken.insert(headActivity.id)
             claimed.insert(headActivity.groupKey)
+            claimed.insert(headActivity.islandIdentity)
         }
         let now = Date().timeIntervalSince1970
         var candidates: [IslandActivity] = []
         for activity in activities where !taken.contains(activity.id) && !activity.isCompletedAgentSession {
             guard ["agent", "music", "headphones"].contains(activity.kind),
                   activity.expires == 0 || activity.expires > now,
-                  !claimed.contains(activity.groupKey) else { continue }
+                  !claimed.contains(activity.groupKey),
+                  !claimed.contains(activity.islandIdentity) else { continue }
             taken.insert(activity.id)
+            claimed.insert(activity.islandIdentity)
             candidates.append(activity)
         }
         // A session that just finished still deserves its moment before the
