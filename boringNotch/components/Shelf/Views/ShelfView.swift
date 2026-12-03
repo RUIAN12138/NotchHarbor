@@ -132,6 +132,13 @@ struct ShelfView: View {
                 content
                     .padding(8)
             }
+            .overlay(alignment: .topTrailing) {
+                if tvm.hasStagedItems {
+                    clearStagedButton
+                        .padding(.top, 5)
+                        .padding(.trailing, 6)
+                }
+            }
             .overlay(alignment: .bottom) {
                 hintPill
             }
@@ -188,9 +195,6 @@ struct ShelfView: View {
                                 .environmentObject(quickLookService)
                                 .transition(.harborListRow(index: index))
                         }
-                        if tvm.hasStagedItems {
-                            clearStagedButton
-                        }
                     }
                     .harborAnimation(HarborMotion.snappy, value: tvm.items.count)
                 }
@@ -209,30 +213,30 @@ struct ShelfView: View {
 
     /// One tap removes every file the clipboard watcher staged on its own.
     /// Items dropped here by hand are untouched, so this can never delete
-    /// something the user deliberately put on the shelf.
+    /// something the user deliberately put on the shelf. It sits in the box's
+    /// top-right corner as a bare round control, matching the glyph-only
+    /// buttons used elsewhere in the shelf rather than adding a second label.
     private var clearStagedButton: some View {
         Button {
             harborAnimate(HarborMotion.snappy) {
                 ShelfStateViewModel.shared.clearStaged()
             }
         } label: {
-            VStack(spacing: 3) {
-                HarborIcon(systemName: "trash")
-                    .harborFont(12, weight: .medium)
-                Text("清除")
-                    .harborFont(8, weight: .medium)
-            }
-            .foregroundStyle(.secondary)
-            .frame(width: 40, height: 40)
-            .background(.primary.opacity(0.06),
-                        in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(.primary.opacity(0.07), lineWidth: 1))
+            HarborIcon(systemName: "trash")
+                .harborFont(10, weight: .medium)
+                .foregroundStyle(.secondary)
+                .frame(width: 20, height: 20)
+                .background {
+                    Circle()
+                        .fill(.primary.opacity(0.07))
+                        .overlay(Circle().strokeBorder(.primary.opacity(0.08), lineWidth: 1))
+                }
+                .contentShape(Circle())
         }
         .buttonStyle(NotchControlStyle())
         .help("清除自动暂留的文件，手动拖入的会保留")
         .accessibilityLabel("清除暂留文件")
-        .transition(.opacity.combined(with: .scale(scale: 0.94)))
+        .transition(.opacity.combined(with: .scale(scale: 0.9)))
     }
 
     @ViewBuilder
