@@ -1656,6 +1656,8 @@ struct NotchWingActivityView: View {
     let open: () -> Void
     private var action: String { activity.kind == "agent" ? activity.agentCurrentAction : activity.detail }
     private var name: String { activity.title.components(separatedBy: " · ").first ?? "Agent" }
+    /// Which agent app this satellite belongs to, used to fetch its icon.
+    private var source: String { activity.source ?? name }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -1751,7 +1753,6 @@ struct NotchSatelliteIsland: View {
 
     private var name: String { activity.title.components(separatedBy: " · ").first ?? "Agent" }
     private var diameter: CGFloat { SystemIslandHoverGeometry.SplitIsland.diameter(for: height) }
-    private var phase: AgentIslandPhase? { activity.progress?.islandPhase }
 
     var body: some View {
         Button(action: open) {
@@ -1799,22 +1800,11 @@ struct NotchSatelliteIsland: View {
             HarborIcon(systemName: "clipboard").harborFont(11, weight: .medium)
         } else if activity.kind == "headphones" {
             HarborIcon(systemName: "airpods").harborFont(12, weight: .medium)
-        } else if activity.kind == "agent", let phase {
-            if phase == .processing {
-                AgentNotchProcessingSpinner(color: .white)
-            } else if let glyph = phase.morphGlyph(tool: activity.progress?.lastTool) {
-                // The satellite drew an SF Symbol here while the outline set
-                // existed unused, which is why the island never showed the
-                // vector morphs at all.
-                HarborMorphLiveIcon(glyph: glyph,
-                                    tint: phase.tint,
-                                    lineWidth: diameter >= 26 ? 1.5 : 1.25,
-                                    ambient: true)
-            } else {
-                HarborIcon(systemName: phase.symbol)
-                    .harborFont(11, weight: .medium)
-                    .foregroundStyle(phase.tint)
-            }
+        } else if activity.kind == "agent" {
+            // A detached agent island is the agent itself, so it wears the
+            // agent's app icon the way a Live Activity wears its source icon —
+            // no tool glyphs or spinners riding on top of a face.
+            ActivityAvatar(activity: activity, size: diameter - 13)
         } else if activity.isGeneratingAgentReply {
             AgentReplyGenerationSparkle()
         } else {

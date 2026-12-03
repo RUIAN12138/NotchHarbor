@@ -540,9 +540,8 @@ struct ContentView: View {
         return vm.runningAgentWings.frame
     }
 
-    /// Extra activities iOS would detach into their own islands: at most two,
-    /// the first trailing and the second leading, so a second agent or the
-    /// playing track never has to share the notch head.
+    /// Extra activities iOS would detach into their own island: just one,
+    /// trailing by default, so the notch head never turns into a row of beads.
     private var satelliteActivities: [IslandActivity] {
         guard Defaults[.splitIslandEnabled], vm.notchState == .closed,
               !vm.compactAlertPresented, !vm.systemIslandPresentationActive,
@@ -557,7 +556,9 @@ struct ContentView: View {
                                          detail: musicManager.artistName, symbol: "music.note",
                                          priority: 0, expires: 0))
         }
-        return Array(result.prefix(2))
+        // One detached island at most: a second satellite competed with the
+        // agent's own wing for the same edge and read as clutter.
+        return Array(result.prefix(1))
     }
 
     /// Kept as its own builder: the inline version pushed the type checker past
