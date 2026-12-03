@@ -165,7 +165,7 @@ struct MenuFacePane: View {
                 }
             }
 
-            Text(host.statusLine)
+            Text(host.statusLine.isEmpty ? host.readiness : host.statusLine)
                 .harborFont(8.5, weight: .medium)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -180,10 +180,10 @@ struct MenuFacePane: View {
     @ViewBuilder
     private var scoreLine: some View {
         HStack(spacing: 6) {
-            Text(model.profile == nil ? "未录入" : "相似度")
+            Text(host.enrolledCount == 0 ? "未录入" : "相似度")
                 .harborFont(9, weight: .medium)
                 .foregroundStyle(.secondary)
-            if let score = model.reading.score, model.profile != nil {
+            if let score = model.reading.score, host.enrolledCount > 0 {
                 ProgressView(value: Double(score), total: 100)
                     .progressViewStyle(.linear)
                     .frame(height: 3)
@@ -204,9 +204,11 @@ struct MenuFacePane: View {
     }
 
     private var privacyNote: String {
+        // Locked first: the encrypted store can't be read yet, so counting now
+        // would claim "nothing enrolled" for a face that is already stored.
+        if host.isStoreLocked { return "已录入，先 Touch ID 验证才能读取" }
         if !host.accessibilityGranted { return "缺少辅助功能权限，无法代输密码" }
         if host.enrolledCount == 0 { return "画面只在内存里处理" }
-        if !host.isSessionUnlocked { return "已录入，解锁前需 Touch ID 验证" }
         return "已录入 \(host.enrolledCount) 人，密码已加密"
     }
 }

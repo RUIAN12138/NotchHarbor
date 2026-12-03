@@ -25,7 +25,7 @@ final class GlanceUnlockHost {
 
     private(set) var isEnrolling = false
     private(set) var enrollProgress: Double = 0
-    private(set) var statusLine = "待机"
+    private(set) var statusLine = ""
     private let log = Logger(subsystem: "com.notchharbor.app", category: "face.unlock")
 
     private init() {
@@ -47,6 +47,18 @@ final class GlanceUnlockHost {
     var hasPassword: Bool { credentials.hasStoredPassword }
     var isSessionUnlocked: Bool { credentials.isSessionUnlocked }
     var accessibilityGranted: Bool { credentials.accessibilityGranted }
+
+    /// What still stands between the user and a working lock-screen unlock,
+    /// in the order the steps have to happen. Shown whenever no action has
+    /// reported its own message yet.
+    var readiness: String {
+        guard isEnabled else { return hasPassword ? "已配置，打开上面的开关启用" : "先保存开机密码，再打开上面的开关" }
+        guard hasPassword else { return "还差一步：保存开机密码" }
+        if isStoreLocked || !isSessionUnlocked { return "已就绪，点 Touch ID 验证后锁屏即可用" }
+        guard enrolledCount > 0 else { return "还差一步：录入面容" }
+        guard accessibilityGranted else { return "还差一步：授权辅助功能" }
+        return "已就绪，锁屏即可用"
+    }
 
     var canUnlockNow: Bool {
         isEnabled && hasPassword && isSessionUnlocked && accessibilityGranted && enrolledCount > 0
