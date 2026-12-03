@@ -48,7 +48,8 @@ final class ClipboardShelfBridge {
         let staged = urls.compactMap { url -> ShelfItem? in
             guard FileManager.default.fileExists(atPath: url.path),
                   let bookmark = try? Bookmark(url: url) else { return nil }
-            return ShelfItem(kind: .file(bookmark: bookmark.data), isTemporary: false)
+            return ShelfItem(kind: .file(bookmark: bookmark.data), isTemporary: false,
+                             lastUsedAt: Date(), stagedAt: Date())
         }
         guard !staged.isEmpty else { return }
         ShelfStateViewModel.shared.add(staged)

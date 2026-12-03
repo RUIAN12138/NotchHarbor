@@ -13,6 +13,7 @@ import Foundation
 enum ShelfActionService {
 
     static func open(_ item: ShelfItem) {
+        noteUse(item)
         switch item.kind {
         case .file(let bookmark):
             handleBookmarkedFile(bookmark) { url in
@@ -28,6 +29,7 @@ enum ShelfActionService {
 
     static func reveal(_ item: ShelfItem) {
         guard case .file(let bookmark) = item.kind else { return }
+        noteUse(item)
         handleBookmarkedFile(bookmark) { url in
             NSWorkspace.shared.activateFileViewerSelecting([url])
         }
@@ -35,6 +37,7 @@ enum ShelfActionService {
 
     static func copyPath(_ item: ShelfItem) {
         guard case .file(let bookmark) = item.kind else { return }
+        noteUse(item)
         handleBookmarkedFile(bookmark) { url in
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(url.path, forType: .string)
@@ -55,5 +58,11 @@ enum ShelfActionService {
             }
         }
     }
-}
 
+    /// Records that the user actually reached for this item, so the shelf can
+    /// float it to the front. Hopped to the main actor because the store owns
+    /// published state.
+    private static func noteUse(_ item: ShelfItem) {
+        Task { @MainActor in ShelfStateViewModel.shared.touch(item) }
+    }
+}

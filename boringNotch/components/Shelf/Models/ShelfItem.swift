@@ -53,11 +53,27 @@ struct ShelfItem: Identifiable, Codable, Equatable, Sendable {
     let id: UUID
     var kind: ShelfItemKind
     var isTemporary: Bool
-    init(id: UUID = UUID(), kind: ShelfItemKind, isTemporary: Bool = false) {
+    /// Bumped whenever the item is actually used (added, opened, revealed,
+    /// copied). Drives the shelf's most-recently-used-first order. Optional so
+    /// stores written before this field existed still decode.
+    var lastUsedAt: Date?
+    /// When the clipboard watcher staged this item on its own. `nil` for
+    /// anything the user dropped here by hand, which is what makes
+    /// "clear staged files" safe to offer as one button.
+    var stagedAt: Date?
+    init(id: UUID = UUID(), kind: ShelfItemKind, isTemporary: Bool = false,
+         lastUsedAt: Date? = Date(), stagedAt: Date? = nil) {
         self.id = id
         self.kind = kind
         self.isTemporary = isTemporary
+        self.lastUsedAt = lastUsedAt
+        self.stagedAt = stagedAt
     }
+
+    /// Sorting key: an item with no history sorts as the oldest thing present,
+    /// so old stores don't jump above freshly added files.
+    var usageDate: Date { lastUsedAt ?? .distantPast }
+    var isStaged: Bool { stagedAt != nil }
     
     var displayName: String {
         switch kind {

@@ -181,10 +181,15 @@ struct ShelfView: View {
             } else {
                 ScrollView(.horizontal) {
                     HStack(spacing: spacing) {
-                        ForEach(Array(tvm.items.enumerated()), id: \.element.id) { index, item in
+                        // Most recently used first: the file you just opened is
+                        // the one you are most likely to reach for again.
+                        ForEach(Array(tvm.sortedItems.enumerated()), id: \.element.id) { index, item in
                             ShelfItemView(item: item)
                                 .environmentObject(quickLookService)
                                 .transition(.harborListRow(index: index))
+                        }
+                        if tvm.hasStagedItems {
+                            clearStagedButton
                         }
                     }
                     .harborAnimation(HarborMotion.snappy, value: tvm.items.count)
@@ -200,6 +205,34 @@ struct ShelfView: View {
         .onAppear {
             ShelfStateViewModel.shared.cleanupInvalidItems()
         }
+    }
+
+    /// One tap removes every file the clipboard watcher staged on its own.
+    /// Items dropped here by hand are untouched, so this can never delete
+    /// something the user deliberately put on the shelf.
+    private var clearStagedButton: some View {
+        Button {
+            harborAnimate(HarborMotion.snappy) {
+                ShelfStateViewModel.shared.clearStaged()
+            }
+        } label: {
+            VStack(spacing: 3) {
+                HarborIcon(systemName: "trash")
+                    .harborFont(12, weight: .medium)
+                Text("清除")
+                    .harborFont(8, weight: .medium)
+            }
+            .foregroundStyle(.secondary)
+            .frame(width: 40, height: 40)
+            .background(.primary.opacity(0.06),
+                        in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(.primary.opacity(0.07), lineWidth: 1))
+        }
+        .buttonStyle(NotchControlStyle())
+        .help("清除自动暂留的文件，手动拖入的会保留")
+        .accessibilityLabel("清除暂留文件")
+        .transition(.opacity.combined(with: .scale(scale: 0.94)))
     }
 
     @ViewBuilder

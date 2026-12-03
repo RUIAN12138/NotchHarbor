@@ -84,6 +84,37 @@ final class ShelfStateViewModel: ObservableObject {
         }
     }
 
+    /// Display order: most recently used first. Ties keep their stored order,
+    /// so nothing shuffles on its own.
+    var sortedItems: [ShelfItem] {
+        items.enumerated()
+            .sorted { lhs, rhs in
+                if lhs.element.usageDate != rhs.element.usageDate {
+                    return lhs.element.usageDate > rhs.element.usageDate
+                }
+                return lhs.offset < rhs.offset
+            }
+            .map(\.element)
+    }
+
+    var stagedItems: [ShelfItem] { items.filter(\.isStaged) }
+    var hasStagedItems: Bool { items.contains { $0.isStaged } }
+
+    /// Records a real use, which is what moves an item to the front.
+    func touch(_ item: ShelfItem) {
+        guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
+        items[index].lastUsedAt = Date()
+    }
+
+    /// One-tap cleanup of everything the clipboard watcher staged. Hand-dropped
+    /// items are deliberately left alone.
+    func clearStaged(removingFromDisk: Bool = false) {
+        for item in stagedItems {
+            if removingFromDisk { item.cleanupStoredData() }
+            items.removeAll { $0.id == item.id }
+        }
+    }
+
     func remove(_ item: ShelfItem) {
         item.cleanupStoredData()
         items.removeAll { $0.id == item.id }
