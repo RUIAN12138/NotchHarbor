@@ -558,8 +558,11 @@ struct HarborWaveBlock: View {
                     .frame(width: 7, alignment: .leading)
             }
             if raw.count > 1 {
+                // Only the row under the pointer interpolates. A tween is a
+                // panel-wide redraw per frame, so three idle rows doing it
+                // cost ~9 points of CPU to animate a two-pixel step.
                 HarborWaveChart(points: samples, domain: domain, tint: metric.tint,
-                                showsPeak: true)
+                                showsPeak: true, animates: hovered == metric)
                     .frame(height: 26)
             } else {
                 Text("等待传感器")

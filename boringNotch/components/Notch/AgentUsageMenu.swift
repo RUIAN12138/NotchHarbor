@@ -1428,6 +1428,7 @@ private struct MenuMemoryTrend: View {
     @State private var apps: [AppUsage] = []
     @State private var entries: [AppEntry] = []
     @State private var measuredApps = false
+    @State private var chartHovered = false
     private var points: [MenuMemorySnapshot] { monitor.points }
 
     var body: some View {
@@ -1447,6 +1448,7 @@ private struct MenuMemoryTrend: View {
                 }
                 chart(current)
                     .frame(height: 39)
+                    .onHover { chartHovered = $0 }
                     .accessibilityLabel("最近 60 秒内存趋势")
             } else {
                 Text("暂无内存读数").font(.caption).foregroundStyle(.secondary)
@@ -1523,7 +1525,7 @@ private struct MenuMemoryTrend: View {
     private func chart(_ current: MenuMemorySnapshot) -> some View {
         HarborWaveChart(points: points.map { HarborWavePoint(date: $0.date, value: $0.used) },
                         domain: memoryDomain(current), tint: .blue,
-                        lineWidth: 1.5, showsPeak: true)
+                        lineWidth: 1.5, showsPeak: true, animates: chartHovered)
     }
 
     private func memoryDomain(_ current: MenuMemorySnapshot) -> ClosedRange<Double> {
