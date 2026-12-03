@@ -686,6 +686,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor in
             AgentInteraction.shared.startCompletionMonitoring()
             _ = CalendarManager.shared
+            GlanceUnlockHost.shared.start()
         }
         let previewRain = CommandLine.arguments.contains("--preview-rain-alert")
         if previewRain || CommandLine.arguments.contains("--preview-compact-alert") {

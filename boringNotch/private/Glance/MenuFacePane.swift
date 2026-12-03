@@ -11,8 +11,24 @@ import SwiftUI
 
 struct MenuFacePane: View {
     @State private var model = FaceGlanceModel.shared
+    @State private var host = GlanceUnlockHost.shared
+    @State private var password = ""
+    @State private var showPasswordField = false
 
     var body: some View {
+        VStack(spacing: 8) {
+            cameraCard
+            unlockCard
+        }
+        .onAppear {
+            model.startSoon()
+            host.start()
+        }
+        .onDisappear { model.stop() }
+        .accessibilityElement(children: .contain)
+    }
+
+    private var cameraCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 5) {
                 HarborLabel("面容", systemImage: "faceid")
@@ -43,26 +59,28 @@ struct MenuFacePane: View {
             scoreLine
 
             HStack(spacing: 6) {
-                if let progress = model.enrollmentProgress {
-                    ProgressView(value: progress)
+                if host.isEnrolling {
+                    ProgressView(value: host.enrollProgress)
                         .progressViewStyle(.linear)
                         .frame(height: 3)
-                    Text("\(Int(progress * 100))%")
+                    Text("\(Int(host.enrollProgress * 100))%")
                         .harborFont(9, weight: .medium)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                 } else {
-                    Button(model.profile == nil ? "录入面容" : "重新录入") { model.enroll() }
+                    Button(host.enrolledCount == 0 ? "录入面容" : "重新录入") {
+                        Task { await host.enrollFace() }
+                    }
                         .buttonStyle(NotchControlStyle())
                         .harborFont(10, weight: .semibold)
                         .padding(.horizontal, 9)
                         .frame(height: 22)
                         .background(.primary.opacity(0.08),
                                     in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .disabled(!model.isScanning)
+                        .disabled(!model.isScanning || host.isEnrolling)
 
-                    if model.profile != nil {
-                        Button("清除") { model.forgetProfile() }
+                    if host.enrolledCount > 0 {
+                        Button("清除") { host.forgetFaces() }
                             .buttonStyle(NotchControlStyle())
                             .harborFont(10, weight: .medium)
                             .padding(.horizontal, 8)
@@ -79,9 +97,81 @@ struct MenuFacePane: View {
         }
         .padding(8)
         .harborMenuCard()
-        .onAppear { model.startSoon() }
-        .onDisappear { model.stop() }
-        .accessibilityElement(children: .contain)
+    }
+
+    /// Everything the lock-screen path needs: a Touch ID session, the login
+    /// password to type, and the switch that arms the notch while locked.
+    private var unlockCard: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Text("锁屏人脸解锁")
+                    .harborFont(10.5, weight: .semibold)
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { host.isEnabled },
+                    set: { host.isEnabled = $0 }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+            }
+
+            HStack(spacing: 6) {
+                Button(host.isSessionUnlocked ? "已通过 Touch ID" : "Touch ID 验证") {
+                    Task { await host.authorizeSession() }
+                }
+                .buttonStyle(NotchControlStyle())
+                .harborFont(9.5, weight: .medium)
+                .padding(.horizontal, 8)
+                .frame(height: 20)
+                .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                Button(host.hasPassword ? "更换密码" : "保存密码") {
+                    showPasswordField.toggle()
+                }
+                .buttonStyle(NotchControlStyle())
+                .harborFont(9.5, weight: .medium)
+                .padding(.horizontal, 8)
+                .frame(height: 20)
+                .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                Spacer(minLength: 0)
+
+                Button("辅助功能") { host.requestAccessibility() }
+                    .buttonStyle(NotchControlStyle())
+                    .harborFont(9, weight: .regular)
+                    .foregroundStyle(host.accessibilityGranted ? .secondary : .primary)
+            }
+
+            if showPasswordField {
+                HStack(spacing: 6) {
+                    SecureField("开机登录密码", text: $password)
+                        .textFieldStyle(.plain)
+                        .harborFont(10, weight: .regular)
+                        .padding(.horizontal, 6)
+                        .frame(height: 20)
+                        .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    Button("加密保存") {
+                        let value = password
+                        password = ""
+                        showPasswordField = false
+                        Task { await host.savePassword(value) }
+                    }
+                    .buttonStyle(NotchControlStyle())
+                    .harborFont(9.5, weight: .semibold)
+                    .padding(.horizontal, 8)
+                    .frame(height: 20)
+                    .background(.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+            }
+
+            Text(host.statusLine)
+                .harborFont(8.5, weight: .medium)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .padding(8)
+        .harborMenuCard()
     }
 
     /// The similarity is a printed number, not a promised truth: the built-in
@@ -114,7 +204,10 @@ struct MenuFacePane: View {
     }
 
     private var privacyNote: String {
-        model.profile == nil ? "画面只在内存里处理" : "已记住 \(model.profile?.sampleCount ?? 0) 帧，仅在本次运行有效"
+        if !host.accessibilityGranted { return "缺少辅助功能权限，无法代输密码" }
+        if host.enrolledCount == 0 { return "画面只在内存里处理" }
+        if !host.isSessionUnlocked { return "已录入，解锁前需 Touch ID 验证" }
+        return "已录入 \(host.enrolledCount) 人，密码已加密"
     }
 }
 
