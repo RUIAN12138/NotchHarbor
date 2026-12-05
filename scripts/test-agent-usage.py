@@ -79,7 +79,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert 'openai' not in stale
     assert not collect_provider_usage(home/'missing', now, None)
 
-    # Antigravity dual-pool (Gemini + Claude/GPT) upgrades unlabeled slots and normalizes to 'gemini'
+    # Antigravity dual-pool (Gemini + Claude/GPT) upgrades unlabeled slots and stays distinct as 'antigravity'
     widget.write_text(json.dumps(dict(entries=[
         dict(
             provider='antigravity',
@@ -92,13 +92,28 @@ with tempfile.TemporaryDirectory() as directory:
                 dict(title='Claude/GPT 5-hour', window=dict(usedPercent=60, windowMinutes=300, resetsAt=reset)),
                 dict(title='Claude/GPT weekly', window=dict(usedPercent=40, windowMinutes=10080, resetsAt=reset)),
             ],
-        )
+        ),
+        dict(
+            provider='gemini',
+            updatedAt=stamp,
+            usageRows=[dict(title='Gemini Pro', window=daily)],
+        ),
     ])))
     dual = {entry['id']: entry for entry in collect_provider_usage(home, now, None)}
-    assert 'gemini' in dual and 'antigravity' not in dual
-    labels = [w.get('label') for w in dual['gemini']['windows']]
+    assert 'antigravity' in dual and 'gemini' in dual
+    labels = [w.get('label') for w in dual['antigravity']['windows']]
     assert 'Gemini 5-hour' in labels and 'Gemini weekly' in labels
     assert 'Claude/GPT 5-hour' in labels and 'Claude/GPT weekly' in labels
+    assert dual['gemini']['windows'][0]['label'] == 'Gemini Pro'
+
+    # Antigravity local brain transcripts populate dailyActivity heatmap
+    agy_log = home / '.gemini/antigravity/brain/session-1/.system_generated/logs/transcript.jsonl'
+    agy_log.parent.mkdir(parents=True, exist_ok=True)
+    agy_log.write_text(json.dumps(dict(createdAt=stamp, totalTokens=125000)) + '\n')
+    (home / '.multiagent-notch/token-history-cache.json').unlink(missing_ok=True)
+    with_agy_heat = {entry['id']: entry for entry in collect_provider_usage(home, now, None)}
+    assert len(with_agy_heat['antigravity'].get('dailyActivity') or []) >= 1
+    assert with_agy_heat['antigravity']['tokens1Day'] >= 125000
 
     # Slot-id usageRows upgrade primary/secondary labels without duplicating windows, and CLI nested 'usage' parses cleanly
     widget.write_text(json.dumps(dict(entries=[
@@ -136,11 +151,73 @@ with tempfile.TemporaryDirectory() as directory:
     merged = {entry['id']: entry for entry in collect_provider_usage(home, now, None)}
     assert len(merged['claude']['windows']) == 2
     assert [w['label'] for w in merged['claude']['windows']] == ['Session', 'Weekly']
-    assert len(merged['gemini']['windows']) == 4
-    assert [w['label'] for w in merged['gemini']['windows']] == [
+    assert len(merged['antigravity']['windows']) == 4
+    assert [w['label'] for w in merged['antigravity']['windows']] == [
         'Gemini 5-hour', 'Gemini weekly', 'Claude/GPT 5-hour', 'Claude/GPT weekly'
     ]
-    assert merged['gemini']['windows'][2]['resetsAt'] is None and merged['gemini']['windows'][2]['usedPercent'] == 0
+    assert merged['antigravity']['windows'][2]['resetsAt'] is None and merged['antigravity']['windows'][2]['usedPercent'] == 0
+
+    # Rich token activity, cost estimation, plan name, credits, SQLite rollup & reset counter
+    import sqlite3
+    codex_dir = home / '.codex'
+    codex_dir.mkdir(parents=True, exist_ok=True)
+    sq_con = sqlite3.connect(codex_dir / 'state_5.sqlite')
+    sq_con.execute('CREATE TABLE threads (id TEXT, updated_at INTEGER, tokens_used INTEGER)')
+    sq_con.executemany(
+        'INSERT INTO threads VALUES (?, ?, ?)',
+        [
+            ('t1', now - 120 * 86400, 8_000_000_000),
+            ('t2', now - 5 * 86400, 1_500_000_000),
+            ('t3', now - 3600, 25_000_000),
+        ],
+    )
+    sq_con.commit()
+    sq_con.close()
+    older_token_stamp = datetime.fromtimestamp(now - 4 * 86400, timezone.utc).isoformat()
+    day_5d = datetime.fromtimestamp(now - 5 * 86400).astimezone().strftime('%Y-%m-%d')
+    widget.write_text(json.dumps(dict(entries=[
+        dict(
+            provider='codex',
+            updatedAt=stamp,
+            creditsRemaining=0,
+            primary=dict(usedPercent=12, windowMinutes=300, resetsAt=reset),
+            secondary=dict(usedPercent=3, windowMinutes=10080, resetsAt=reset),
+            tokenUsage=dict(
+                updatedAt=older_token_stamp,
+                last30DaysTokens=1_500_000_000,
+                last30DaysCostUSD=360.0,
+                currencyCode='USD',
+            ),
+            dailyUsage=[
+                dict(dayKey=day_5d, totalTokens=1_500_000_000, costUSD=360.0),
+            ],
+        )
+    ])))
+    override.unlink(missing_ok=True)
+    (home / '.multiagent-notch/token-history-cache.json').unlink(missing_ok=True)
+    rich = {entry['id']: entry for entry in collect_provider_usage(home, now, snapshot)}
+    c_entry = rich['codex']
+    assert c_entry['planName'] == 'Plus'
+    assert c_entry['creditsRemaining'] == 0
+    assert c_entry['tokens1Day'] == 25_000_000
+    assert c_entry['localTokens30Days'] == 1_525_000_000
+    assert c_entry['tokensAllTime'] == 9_525_000_000
+    assert c_entry['cost30DaysUSD'] >= 360.0
+    assert c_entry['cost1DayUSD'] > 0
+    assert len(c_entry['dailyActivity']) == 3
+    assert c_entry['resetCount'] == 0
+
+    next_reset = datetime.fromtimestamp(now + 2 * 86400, timezone.utc).isoformat()
+    widget.write_text(json.dumps(dict(entries=[
+        dict(
+            provider='codex',
+            updatedAt=datetime.fromtimestamp(now + 86405, timezone.utc).isoformat(),
+            primary=dict(usedPercent=0, windowMinutes=300, resetsAt=next_reset),
+            secondary=dict(usedPercent=3, windowMinutes=10080, resetsAt=reset),
+        )
+    ])))
+    after_reset = {entry['id']: entry for entry in collect_provider_usage(home, now + 86405, None)}
+    assert after_reset['codex']['resetCount'] == 1
 print('PASS: CodexBar multi-provider widget input, Gemini/Claude-GPT dual-pool normalization, API spend, alternate quota periods, stale billing and identity exclusion')
 
 # A missing login must not launch a browser or repeatedly retry every few seconds.

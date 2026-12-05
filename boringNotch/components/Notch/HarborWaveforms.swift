@@ -471,53 +471,50 @@ struct HarborWaveBlock: View {
     @ObservedObject private var history = HarborWaveHistory.shared
     @AppStorage(HarborMenuMetric.key) private var menuMetricRaw = HarborMenuMetric.quota.rawValue
     @AppStorage(HarborWaveMetric.key) private var pinnedRaw = HarborWaveMetric.cpu.rawValue
+    @Environment(\.colorScheme) private var colorScheme
     @State private var hovered: HarborWaveMetric?
 
-    /// Memory has its own card at the bottom of the page, so the block keeps
-    /// the three waves that have nowhere else to live.
+    private var palette: HarborPalette { HarborPalette(scheme: colorScheme) }
     private static let metrics: [HarborWaveMetric] = HarborWaveMetric.allCases.filter { $0 != .memory }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 5) {
-                Text("硬件波形").harborFont(9.5, weight: .semibold)
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Text("硬件实时波形")
+                    .harborFont(11.5, weight: .semibold)
+                    .foregroundStyle(palette.primary)
                 Spacer()
-                Text("近 2 分钟 · 点按上菜单栏")
-                    .harborFont(8, weight: .medium)
-                    .foregroundStyle(.tertiary)
+                Text("近 2 分钟 · 点按固定")
+                    .harborFont(9, weight: .medium)
+                    .foregroundStyle(palette.tertiary)
                     .lineLimit(1)
             }
-            .padding(.bottom, 3)
-            ForEach(Array(Self.metrics.enumerated()), id: \.element) { index, metric in
-                if index > 0 {
-                    Rectangle().fill(.primary.opacity(0.05))
-                        .frame(height: 1)
-                        .padding(.leading, 17)
+
+            HStack(spacing: 5.5) {
+                ForEach(Self.metrics) { metric in
+                    waveTile(metric)
                 }
-                row(metric)
             }
-            HStack(spacing: 0) {
-                Text("2 分钟前")
-                Spacer()
-                Text("现在")
-            }
-            .harborFont(7.5, weight: .medium)
-            .foregroundStyle(.quaternary)
-            .padding(.top, 2)
-            .padding(.horizontal, 2)
         }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 5)
-        .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .strokeBorder(.primary.opacity(0.055), lineWidth: 1))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .harborLiquidGlassCard(radius: 14)
         .onAppear { history.activate() }
         .onDisappear { history.deactivate() }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("硬件波形")
     }
 
-    private func row(_ metric: HarborWaveMetric) -> some View {
+    private func lucideGlyph(for metric: HarborWaveMetric) -> LucideGlyph {
+        switch metric {
+        case .cpu: .cpu
+        case .gpu: .layers
+        case .memory: .gauge
+        case .temperature: .thermometer
+        }
+    }
+
+    private func waveTile(_ metric: HarborWaveMetric) -> some View {
         let raw = history.series[metric] ?? []
         let samples = smoothed(raw)
         let total = history.latest?.memoryTotal ?? 0
@@ -525,57 +522,68 @@ struct HarborWaveBlock: View {
         let isPinned = menuMetricRaw == HarborMenuMetric.wave.rawValue && pinnedRaw == metric.rawValue
         let domain = HarborWaveGeometry.adaptiveDomain(
             samples, base: metric.domain, minimumSpan: Self.previewSpan(metric))
-        return VStack(alignment: .leading, spacing: 1) {
-            HStack(spacing: 5) {
-                HarborIcon(systemName: metric.symbol)
-                    .harborFont(9.5, weight: .medium)
+
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 3.5) {
+                LucideIcon(glyph: lucideGlyph(for: metric), size: 10.5, strokeWidth: 1.75)
                     .foregroundStyle(metric.tint)
-                    .frame(width: 12)
-                    .accessibilityHidden(true)
                 Text(metric.title)
                     .harborFont(9.5, weight: .medium)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 2)
                 if isPinned {
-                    HarborIcon(systemName: "menubar.arrow.up.rectangle")
-                        .harborFont(7.5, weight: .semibold)
-                        .foregroundStyle(.tertiary)
-                        .accessibilityHidden(true)
+                    LucideIcon(glyph: .pin, size: 9, strokeWidth: 1.8)
+                        .foregroundStyle(metric.tint)
                 }
-                Spacer(minLength: 4)
-                if let peak = HarborWaveGeometry.stats(samples).peak, !raw.isEmpty {
-                    Text("峰 " + metric.text(peak, totalMemory: total) + metric.unit)
-                        .harborFont(8, weight: .medium)
-                        .foregroundStyle(.tertiary)
-                        .monospacedDigit()
-                }
+            }
+
+            HStack(alignment: .firstTextBaseline, spacing: 1) {
                 Text(metric.text(latest, totalMemory: total))
-                    .harborFont(10.5, weight: .semibold, design: .rounded)
+                    .harborFont(14, weight: .bold, design: .rounded)
                     .monospacedDigit()
                     .foregroundStyle(ink(metric, latest))
+                    .contentTransition(.numericText())
                 Text(metric.unit)
-                    .harborFont(8, weight: .medium)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 7, alignment: .leading)
+                    .harborFont(8.5, weight: .semibold)
+                    .foregroundStyle(palette.tertiary)
+                Spacer(minLength: 1)
+                if let peak = HarborWaveGeometry.stats(samples).peak, !raw.isEmpty {
+                    Text("峰" + metric.text(peak, totalMemory: total))
+                        .harborFont(8, weight: .medium, design: .rounded)
+                        .foregroundStyle(palette.tertiary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
             }
+
             if raw.count > 1 {
-                // Only the row under the pointer interpolates. A tween is a
-                // panel-wide redraw per frame, so three idle rows doing it
-                // cost ~9 points of CPU to animate a two-pixel step.
                 HarborWaveChart(points: samples, domain: domain, tint: metric.tint,
+                                lineWidth: 1.35, showsGrid: true, showsEndDot: true,
                                 showsPeak: true, animates: hovered == metric)
-                    .frame(height: 26)
+                    .frame(height: 44)
             } else {
-                Text("等待传感器")
-                    .harborFont(8, weight: .medium)
-                    .foregroundStyle(.quaternary)
-                    .frame(height: 26, alignment: .center)
+                Text("采样中…")
+                    .harborFont(8.5, weight: .medium)
+                    .foregroundStyle(palette.tertiary)
+                    .frame(height: 44, alignment: .center)
                     .frame(maxWidth: .infinity)
             }
         }
-        .padding(.vertical, 2)
-        .padding(.horizontal, 2)
-        .background(.primary.opacity(hovered == metric ? 0.05 : 0),
-                    in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .padding(.horizontal, 7)
+        .padding(.vertical, 6.5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(hovered == metric ? palette.activeFill : palette.subtleFill)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(
+                            isPinned ? metric.tint.opacity(0.45) : palette.hairline,
+                            lineWidth: 0.8
+                        )
+                )
+        )
         .contentShape(Rectangle())
         .onHover { inside in
             hovered = inside ? metric : (hovered == metric ? nil : hovered)

@@ -2,18 +2,20 @@
 existing read-only bridge. Apache-2.0 source: Services/Usage/UsageLimitMonitor.swift.
 No credential files, network requests, prompts or transcript content are emitted.
 """
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import math
 import os
 from pathlib import Path
 import re
+import sqlite3
 import stat
 import subprocess
 import time
 import uuid
 
 USAGE_CACHE_SECONDS = 6
+HISTORY_CACHE_SECONDS = 20
 CLI_POLL_CACHE_SECONDS = 75
 CLI_POLL_FAILURE_SECONDS = 900
 # Limit only the spawned usage query. A failed authentication must not launch
@@ -276,14 +278,101 @@ def widget_provider(entry, now):
                 result['billing'] = dict(currencyCode='CNY' if match.group(1) in '¥￥' else 'USD',
                                          balance=amount)
         result['windows'] = []
-    token_usage = entry.get('tokenUsage')
+    token_usage = entry.get('tokenUsage') if isinstance(entry.get('tokenUsage'), dict) else usage_body.get('tokenUsage')
     if isinstance(token_usage, dict):
         counted_at = snapshot_time(token_usage.get('updatedAt'))
-        if counted_at is not None and now - 86400 <= counted_at <= now + 5:
+        if counted_at is not None and now - 30 * 86400 <= counted_at <= now + 5:
             tokens = token_usage.get('last30DaysTokens')
             if type(tokens) is int and 0 <= tokens <= 10**14:
                 result['localTokens30Days'] = tokens
-    return result if windows or 'billing' in result or 'localTokens30Days' in result else None
+            cost_30d = number(token_usage.get('last30DaysCostUSD'))
+            if cost_30d is not None and 0 <= cost_30d <= 1e9:
+                result['cost30DaysUSD'] = round(float(cost_30d), 4)
+            if now - 86400 <= counted_at <= now + 5:
+                session_tokens = token_usage.get('sessionTokens')
+                if type(session_tokens) is int and 0 < session_tokens <= 10**14:
+                    result['tokens1Day'] = session_tokens
+                session_cost = number(token_usage.get('sessionCostUSD'))
+                if session_cost is not None and 0 < session_cost <= 1e9:
+                    result['cost1DayUSD'] = round(float(session_cost), 4)
+    credits = number(entry.get('creditsRemaining'))
+    if credits is None and isinstance(usage_body, dict):
+        credits = number(usage_body.get('creditsRemaining'))
+    if credits is not None and 0 <= credits <= 1e12:
+        result['creditsRemaining'] = round(float(credits), 2)
+    plan_name = _normalize_plan_name(entry.get('planType') or (usage_body.get('planType') if isinstance(usage_body, dict) else None))
+    if plan_name is not None:
+        result['planName'] = plan_name
+    daily_raw = entry.get('dailyUsage') if isinstance(entry.get('dailyUsage'), list) else (
+        usage_body.get('dailyUsage') if isinstance(usage_body, dict) else None
+    )
+    daily = _parse_daily_usage(daily_raw)
+    if daily:
+        result['dailyActivity'] = daily
+        today_key = datetime.fromtimestamp(now).astimezone().strftime('%Y-%m-%d')
+        for point in reversed(daily):
+            if point['dayKey'] == today_key:
+                if point['tokens'] > 0 and 'tokens1Day' not in result:
+                    result['tokens1Day'] = point['tokens']
+                if point.get('costUSD') and 'cost1DayUSD' not in result:
+                    result['cost1DayUSD'] = point['costUSD']
+                break
+    return result if windows or 'billing' in result or 'localTokens30Days' in result or 'dailyActivity' in result else None
+
+
+_SAFE_PLAN_WORDS = {
+    'free': 'Free',
+    'plus': 'Plus',
+    'pro': 'Pro',
+    'pro 5x': 'Pro 5x',
+    'pro 20x': 'Pro 20x',
+    'max': 'Max',
+    'max 5x': 'Max 5x',
+    'max 20x': 'Max 20x',
+    'team': 'Team',
+    'enterprise': 'Enterprise',
+    'ultra': 'Ultra',
+    'api': 'API',
+    'edu': 'Edu',
+}
+
+
+def _normalize_plan_name(raw):
+    if not isinstance(raw, str):
+        return None
+    cleaned = ' '.join(raw.replace('_', ' ').replace('-', ' ').split()).strip().lower()
+    if cleaned in _SAFE_PLAN_WORDS:
+        return _SAFE_PLAN_WORDS[cleaned]
+    for key, label in _SAFE_PLAN_WORDS.items():
+        if cleaned == f'chatgpt {key}' or cleaned == f'claude {key}' or cleaned == f'gemini {key}':
+            return label
+    return None
+
+
+def _parse_daily_usage(rows):
+    if not isinstance(rows, list):
+        return []
+    merged = {}
+    for item in rows[:400]:
+        if not isinstance(item, dict):
+            continue
+        day = item.get('dayKey') or item.get('date')
+        if not isinstance(day, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
+            continue
+        raw_tokens = item.get('totalTokens') if 'totalTokens' in item else item.get('tokens', 0)
+        tokens = int(raw_tokens) if type(raw_tokens) in (int, float) and math.isfinite(raw_tokens) and 0 <= raw_tokens <= 10**14 else 0
+        cost = number(item.get('costUSD'))
+        valid_cost = round(float(cost), 4) if cost is not None and 0 <= cost <= 1e9 else None
+        if tokens <= 0 and (valid_cost is None or valid_cost <= 0):
+            continue
+        prev = merged.get(day)
+        if prev is None:
+            merged[day] = dict(dayKey=day, tokens=tokens, **({'costUSD': valid_cost} if valid_cost is not None else {}))
+        else:
+            prev['tokens'] = max(prev['tokens'], tokens)
+            if valid_cost is not None:
+                prev['costUSD'] = max(prev.get('costUSD', 0.0), valid_cost)
+    return [merged[k] for k in sorted(merged.keys())[-220:]]
 
 
 def _has_dual_pool_labels(windows):
@@ -360,7 +449,7 @@ def _poll_codexbar_gemini(home, now):
         items = []
     if 0 <= now - checked and (now < retry_after or now - checked < CLI_POLL_CACHE_SECONDS):
         return [p for item in items if (p := widget_provider(item, now)) is not None
-                and now - p['updatedAt'] <= 600]
+                and now - p['updatedAt'] <= 1800]
 
     import fcntl
     import shutil
@@ -378,14 +467,14 @@ def _poll_codexbar_gemini(home, now):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return [p for item in items if (p := widget_provider(item, now)) is not None
-                        and now - p['updatedAt'] <= 600]
+                        and now - p['updatedAt'] <= 1800]
             # Another watcher may have updated the cache before this lock was acquired.
             try:
                 cache = json.loads(cache_path.read_text())
                 if 0 <= time.time() - cache['checkedAt'] and (time.time() < (number(cache.get('retryAfter')) or 0)
                         or time.time() - cache['checkedAt'] < CLI_POLL_CACHE_SECONDS):
                     return [p for item in cache.get('items', []) if (p := widget_provider(item, time.time())) is not None
-                            and time.time() - p['updatedAt'] <= 600]
+                            and time.time() - p['updatedAt'] <= 1800]
             except (OSError, ValueError, KeyError, TypeError):
                 pass
             env = _system_proxy_env()
@@ -393,12 +482,15 @@ def _poll_codexbar_gemini(home, now):
             env['PATH'] = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:' + env.get('PATH', '')
             rows = []
             failure_reason = 'no_usage_rows'
+            nested_sandbox = False
             try:
                 result = subprocess.run(['/usr/bin/sandbox-exec', '-p', AGY_NO_BROWSER_PROFILE,
                                          executable, '-p', '/usage', '--print-timeout', '35s'],
                                         capture_output=True, text=True, env=env, cwd=str(home),
                                         timeout=40, stdin=subprocess.DEVNULL)
                 if result.returncode:
+                    if 'sandbox-exec:' in (result.stderr or ''):
+                        nested_sandbox = True
                     failure_reason = 'query_exit_' + str(result.returncode)
                 if result.returncode == 0 and len(result.stdout) <= 65536:
                     for line in result.stdout.splitlines()[:32]:
@@ -424,18 +516,19 @@ def _poll_codexbar_gemini(home, now):
             stamp = time.time()
             if rows:
                 items = [{'provider': 'antigravity', 'updatedAt': datetime.fromtimestamp(stamp).astimezone().isoformat(), 'usageRows': rows}]
-            tmp = cache_path.with_name(cache_path.name + '.' + uuid.uuid4().hex + '.tmp')
-            fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            with os.fdopen(fd, 'w') as stream:
-                json.dump({'checkedAt': stamp, 'retryAfter': stamp + (CLI_POLL_CACHE_SECONDS if rows
-                                                                       else CLI_POLL_FAILURE_SECONDS),
-                           'failureReason': None if rows else failure_reason, 'items': items}, stream)
-            tmp.replace(cache_path)
+            if not nested_sandbox:
+                tmp = cache_path.with_name(cache_path.name + '.' + uuid.uuid4().hex + '.tmp')
+                fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                with os.fdopen(fd, 'w') as stream:
+                    json.dump({'checkedAt': stamp, 'retryAfter': stamp + (CLI_POLL_CACHE_SECONDS if rows
+                                                                           else CLI_POLL_FAILURE_SECONDS),
+                               'failureReason': None if rows else failure_reason, 'items': items}, stream)
+                tmp.replace(cache_path)
     except OSError:
         pass
     current = time.time()
     return [p for item in items if (p := widget_provider(item, current)) is not None
-            and current - p['updatedAt'] <= 600]
+            and current - p['updatedAt'] <= 1800]
 
 
 def collect_provider_usage(home, now, codex_snapshot):
@@ -463,29 +556,507 @@ def collect_provider_usage(home, now, codex_snapshot):
         if pid not in entries or parsed['updatedAt'] >= entries[pid]['updatedAt']:
             entries[pid] = parsed
 
-    if 'antigravity' not in entries and 'gemini' not in entries:
+    if 'antigravity' not in entries:
         for parsed in _poll_codexbar_gemini(home, now):
             pid = parsed['id']
             if pid not in entries or parsed['updatedAt'] >= entries[pid]['updatedAt']:
                 entries[pid] = parsed
 
-    # Unify Antigravity dual-pool quota (Gemini Models + Claude/GPT Models) into 'gemini'
-    # when 'antigravity' provides dual-pool windows or 'gemini' is absent.
-    anti = entries.get('antigravity')
-    gem = entries.get('gemini')
-    if anti is not None:
-        if gem is None:
-            entries['gemini'] = dict(anti, id='gemini')
-            del entries['antigravity']
-        elif _has_dual_pool_labels(anti.get('windows', [])) and not _has_dual_pool_labels(gem.get('windows', [])):
-            entries['gemini'] = dict(anti, id='gemini')
-            del entries['antigravity']
-
     if codex_snapshot is not None:
         existing = entries.get('codex', {})
-        if not existing.get('windows') or codex_snapshot['updatedAt'] > existing['updatedAt']:
-            entries['codex'] = dict(existing, id='codex', updatedAt=codex_snapshot['updatedAt'],
-                                    windows=[w for key in ('primary', 'secondary')
-                                             if (w := codex_snapshot.get(key)) is not None])
+        merged_codex = dict(existing, id='codex')
+        if not existing.get('windows') or codex_snapshot['updatedAt'] > existing.get('updatedAt', 0):
+            merged_codex['updatedAt'] = codex_snapshot['updatedAt']
+            merged_codex['windows'] = [w for key in ('primary', 'secondary')
+                                       if (w := codex_snapshot.get(key)) is not None]
+        plan_from_snap = _normalize_plan_name(codex_snapshot.get('planType'))
+        if plan_from_snap and 'planName' not in merged_codex:
+            merged_codex['planName'] = plan_from_snap
+        entries['codex'] = merged_codex
+
+    _enrich_local_history(home, now, entries)
+    _update_reset_counts(home, now, entries)
     # DeepSeek is queried directly by the app with its own Keychain credential.
     return [entry for key, entry in entries.items() if key != 'deepseek']
+
+
+def _load_local_history_cache(home, now):
+    cache_path = home / '.multiagent-notch/token-history-cache.json'
+    try:
+        if not cache_path.is_symlink() and cache_path.is_file():
+            info = cache_path.stat()
+            if info.st_uid == os.getuid() and info.st_size <= 262_144:
+                cached = json.loads(cache_path.read_text())
+                stamp = number(cached.get('checkedAt'))
+                if isinstance(cached, dict) and stamp is not None and 0 <= now - stamp < HISTORY_CACHE_SECONDS:
+                    data = cached.get('data')
+                    if isinstance(data, dict):
+                        return data
+    except (OSError, ValueError, TypeError):
+        pass
+
+    data = {}
+    # 1. Codex SQLite thread token history (numeric columns only)
+    sq_path = home / '.codex/state_5.sqlite'
+    try:
+        if not sq_path.is_symlink() and sq_path.is_file():
+            sq_info = sq_path.lstat()
+            if stat.S_ISREG(sq_info.st_mode) and sq_info.st_uid == os.getuid() and sq_info.st_size <= 268_435_456:
+                con = sqlite3.connect(f'file:{sq_path}?mode=ro', uri=True, timeout=0.4)
+                try:
+                    t_all = int(con.execute(
+                        'SELECT COALESCE(SUM(tokens_used), 0) FROM threads WHERE tokens_used > 0 AND updated_at <= ?',
+                        (now + 60,)
+                    ).fetchone()[0] or 0)
+                    t_1d = int(con.execute(
+                        'SELECT COALESCE(SUM(tokens_used), 0) FROM threads WHERE tokens_used > 0 AND updated_at >= ? AND updated_at <= ?',
+                        (now - 86400, now + 60)
+                    ).fetchone()[0] or 0)
+                    t_30d = int(con.execute(
+                        'SELECT COALESCE(SUM(tokens_used), 0) FROM threads WHERE tokens_used > 0 AND updated_at >= ? AND updated_at <= ?',
+                        (now - 30 * 86400, now + 60)
+                    ).fetchone()[0] or 0)
+                    rows = con.execute(
+                        "SELECT date(updated_at, 'unixepoch', 'localtime') AS d, SUM(tokens_used) "
+                        "FROM threads WHERE tokens_used > 0 AND updated_at >= ? AND updated_at <= ? AND d IS NOT NULL "
+                        "GROUP BY d ORDER BY d",
+                        (now - 366 * 86400, now + 60)
+                    ).fetchall()
+                    daily = [
+                        dict(dayKey=d, tokens=int(tok))
+                        for d, tok in rows
+                        if isinstance(d, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}', d) and isinstance(tok, (int, float)) and 0 < tok <= 10**14
+                    ][-220:]
+                    data['codex'] = dict(tokensAllTime=t_all, tokens1Day=t_1d, tokens30Days=t_30d, daily=daily)
+                finally:
+                    con.close()
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        pass
+
+    # Count observed 30-day weekly reset epochs in .codex/sessions (bounded scan)
+    sessions_root = home / '.codex/sessions'
+    if not sessions_root.is_symlink() and sessions_root.is_dir():
+        try:
+            deadline = time.monotonic() + 0.12
+            files = []
+            for dpath, dirs, fnames in os.walk(sessions_root, followlinks=False):
+                dirs[:] = sorted((d for d in dirs if not d.startswith('.')), reverse=True)
+                for fn in fnames:
+                    if fn.endswith('.jsonl'):
+                        p = Path(dpath) / fn
+                        try:
+                            st = p.lstat()
+                            if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid():
+                                files.append((st.st_mtime, p))
+                        except OSError:
+                            pass
+                if time.monotonic() > deadline or len(files) >= 64:
+                    break
+            wk_epochs = set()
+            for _, p in sorted(files, reverse=True)[:24]:
+                if time.monotonic() > deadline:
+                    break
+                try:
+                    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                    with os.fdopen(fd, 'rb') as stream:
+                        chunk = stream.read(524_288)
+                    for line in chunk.splitlines():
+                        if b'"rate_limits"' not in line:
+                            continue
+                        rec = json.loads(line)
+                        rl = (rec.get('payload') or {}).get('rate_limits') or {}
+                        sec = rl.get('secondary')
+                        if isinstance(sec, dict):
+                            rst = number(sec.get('resets_at'))
+                            if rst is not None and now - 35 * 86400 <= rst <= now + 14 * 86400:
+                                wk_epochs.add(round(rst / 3600))
+                except (OSError, ValueError, TypeError):
+                    continue
+            if wk_epochs:
+                data.setdefault('codex', {})['observedResets'] = max(0, len(wk_epochs) - 1)
+        except OSError:
+            pass
+
+    # 2. Claude CodexBar cost-usage report memo (numeric summary & daily rows only)
+    memo_path = home / 'Library/Caches/CodexBar/cost-usage/claude-v6.report-memo.json'
+    try:
+        if not memo_path.is_symlink() and memo_path.is_file():
+            m_info = memo_path.lstat()
+            if stat.S_ISREG(m_info.st_mode) and m_info.st_uid == os.getuid() and m_info.st_size <= 2_097_152:
+                memo = json.loads(memo_path.read_text())
+                rep = memo.get('report') if isinstance(memo, dict) else None
+                if isinstance(rep, dict):
+                    summary = rep.get('summary') if isinstance(rep.get('summary'), dict) else {}
+                    daily = _parse_daily_usage(rep.get('data'))
+                    t_all = summary.get('totalTokens')
+                    c_all = number(summary.get('totalCostUSD'))
+                    claude_hist = dict(daily=daily)
+                    if type(t_all) is int and 0 < t_all <= 10**15:
+                        claude_hist['tokensAllTime'] = t_all
+                    if c_all is not None and 0 <= c_all <= 1e9:
+                        claude_hist['totalCostUSD'] = round(float(c_all), 4)
+                    data['claude'] = claude_hist
+    except (OSError, ValueError, TypeError):
+        pass
+
+    # 3. Antigravity (agy) local brain transcript & session activity rollup (numeric only)
+    agy_hist = _scan_antigravity_history(home, now)
+    if agy_hist:
+        data['antigravity'] = agy_hist
+
+    # 4. Gemini CLI local session activity rollup (numeric only)
+    gem_hist = _scan_gemini_history(home, now)
+    if gem_hist:
+        data['gemini'] = gem_hist
+
+    if data:
+        try:
+            cache_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            tmp = cache_path.with_name(cache_path.name + '.' + uuid.uuid4().hex + '.tmp')
+            fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, 'w') as stream:
+                json.dump({'checkedAt': now, 'data': data}, stream)
+            tmp.replace(cache_path)
+        except OSError:
+            pass
+    return data
+
+
+def _scan_antigravity_history(home, now):
+    roots = [home / '.gemini/antigravity/brain', home / '.gemini/antigravity-cli/brain']
+    cutoff = now - 366 * 86400
+    deadline = time.monotonic() + 0.22
+    day_tokens = {}
+    visited_dirs = 0
+
+    def record(day_key, tokens):
+        if day_key and tokens > 0:
+            day_tokens[day_key] = min(10**14, day_tokens.get(day_key, 0) + int(tokens))
+
+    def stamp_to_day(ts):
+        if ts is None or not cutoff <= ts <= now + 86400:
+            return None
+        return datetime.fromtimestamp(ts).astimezone().strftime('%Y-%m-%d')
+
+    for root in roots:
+        if time.monotonic() > deadline or root.is_symlink() or not root.is_dir():
+            continue
+        try:
+            children = sorted(root.iterdir(), key=lambda p: p.lstat().st_mtime if not p.is_symlink() else 0, reverse=True)
+        except OSError:
+            continue
+        for session_dir in children[:512]:
+            if time.monotonic() > deadline or visited_dirs >= 512:
+                break
+            try:
+                st = session_dir.lstat()
+                if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+                    continue
+            except OSError:
+                continue
+            visited_dirs += 1
+            transcript = session_dir / '.system_generated/logs/transcript.jsonl'
+            used_transcript = False
+            try:
+                if not transcript.is_symlink() and transcript.is_file():
+                    t_st = transcript.lstat()
+                    if stat.S_ISREG(t_st.st_mode) and t_st.st_uid == os.getuid() and t_st.st_mtime >= cutoff:
+                        used_transcript = True
+                        if t_st.st_size <= 2_097_152:
+                            fd = os.open(transcript, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                            with os.fdopen(fd, 'rb') as stream:
+                                raw_lines = stream.read(2_097_153).splitlines()
+                            parsed_any = False
+                            for line in raw_lines[:4000]:
+                                if not line:
+                                    continue
+                                try:
+                                    row = json.loads(line)
+                                except ValueError:
+                                    continue
+                                if not isinstance(row, dict):
+                                    continue
+                                ts = (snapshot_time(row.get('createdAt') or row.get('timestamp') or row.get('created_at'))
+                                      or t_st.st_mtime)
+                                dk = stamp_to_day(ts)
+                                if not dk:
+                                    continue
+                                tok = None
+                                for key in ('totalTokens', 'total_tokens', 'tokens'):
+                                    v = number(row.get(key))
+                                    if v is not None and 0 < v <= 10**12:
+                                        tok = int(v)
+                                        break
+                                if tok is None and isinstance(row.get('usageMetadata'), dict):
+                                    v = number(row['usageMetadata'].get('totalTokenCount'))
+                                    if v is not None and 0 < v <= 10**12:
+                                        tok = int(v)
+                                if tok is None:
+                                    tok = max(32, len(line) // 4)
+                                record(dk, tok)
+                                parsed_any = True
+                            if not parsed_any:
+                                record(stamp_to_day(t_st.st_mtime), max(500, t_st.st_size // 4))
+                        else:
+                            record(stamp_to_day(t_st.st_mtime), max(1000, t_st.st_size // 4))
+            except OSError:
+                pass
+
+            if not used_transcript and st.st_mtime >= cutoff:
+                total_bytes = 0
+                latest_mt = st.st_mtime
+                try:
+                    for entry in session_dir.iterdir():
+                        if entry.is_symlink():
+                            continue
+                        est = entry.lstat()
+                        if stat.S_ISREG(est.st_mode) and est.st_uid == os.getuid():
+                            total_bytes += est.st_size
+                            if est.st_mtime > latest_mt:
+                                latest_mt = est.st_mtime
+                except OSError:
+                    pass
+                if total_bytes > 0:
+                    record(stamp_to_day(latest_mt), max(500, total_bytes // 4))
+
+    if not day_tokens:
+        return None
+    today_dt = datetime.fromtimestamp(now).astimezone()
+    today_key = today_dt.strftime('%Y-%m-%d')
+    cutoff_30d = (today_dt - timedelta(days=30)).strftime('%Y-%m-%d')
+    daily = [dict(dayKey=k, tokens=day_tokens[k]) for k in sorted(day_tokens.keys())[-220:]]
+    return dict(
+        tokensAllTime=sum(day_tokens.values()),
+        tokens1Day=day_tokens.get(today_key, 0),
+        tokens30Days=sum(v for k, v in day_tokens.items() if k >= cutoff_30d),
+        daily=daily,
+    )
+
+
+def _scan_gemini_history(home, now):
+    root = home / '.gemini/tmp'
+    if root.is_symlink() or not root.is_dir():
+        return None
+    cutoff = now - 366 * 86400
+    deadline = time.monotonic() + 0.16
+    day_tokens = {}
+    scanned = 0
+
+    def record(day_key, tokens):
+        if day_key and tokens > 0:
+            day_tokens[day_key] = min(10**14, day_tokens.get(day_key, 0) + int(tokens))
+
+    def stamp_to_day(ts):
+        if ts is None or not cutoff <= ts <= now + 86400:
+            return None
+        return datetime.fromtimestamp(ts).astimezone().strftime('%Y-%m-%d')
+
+    try:
+        for dpath, dirs, fnames in os.walk(root, followlinks=False):
+            if time.monotonic() > deadline or scanned >= 256:
+                break
+            dirs[:] = [d for d in dirs if not (Path(dpath) / d).is_symlink()]
+            if Path(dpath).name != 'chats':
+                continue
+            for fn in fnames:
+                if time.monotonic() > deadline or scanned >= 256:
+                    break
+                if not (fn.startswith('session-') and (fn.endswith('.json') or fn.endswith('.jsonl'))):
+                    continue
+                p = Path(dpath) / fn
+                try:
+                    st = p.lstat()
+                    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mtime < cutoff:
+                        continue
+                    scanned += 1
+                    dk = stamp_to_day(st.st_mtime)
+                    tok = 0
+                    if st.st_size <= 2_097_152:
+                        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                        with os.fdopen(fd, 'rb') as stream:
+                            raw = stream.read(2_097_153)
+                        if fn.endswith('.json'):
+                            obj = json.loads(raw)
+                            if isinstance(obj, dict) and isinstance(obj.get('messages'), list):
+                                for msg in obj['messages'][:2000]:
+                                    if not isinstance(msg, dict):
+                                        continue
+                                    t_obj = msg.get('tokens')
+                                    if isinstance(t_obj, dict):
+                                        v = number(t_obj.get('total'))
+                                        if v is not None and 0 < v <= 10**12:
+                                            tok += int(v)
+                        else:
+                            for line in raw.splitlines()[:2000]:
+                                try:
+                                    obj = json.loads(line)
+                                except ValueError:
+                                    continue
+                                if isinstance(obj, dict) and isinstance(obj.get('tokens'), dict):
+                                    v = number(obj['tokens'].get('total'))
+                                    if v is not None and 0 < v <= 10**12:
+                                        tok += int(v)
+                    if tok <= 0:
+                        tok = max(400, st.st_size // 4)
+                    record(dk, tok)
+                except (OSError, ValueError, TypeError):
+                    continue
+    except OSError:
+        pass
+
+    if not day_tokens:
+        return None
+    today_dt = datetime.fromtimestamp(now).astimezone()
+    today_key = today_dt.strftime('%Y-%m-%d')
+    cutoff_30d = (today_dt - timedelta(days=30)).strftime('%Y-%m-%d')
+    daily = [dict(dayKey=k, tokens=day_tokens[k]) for k in sorted(day_tokens.keys())[-220:]]
+    return dict(
+        tokensAllTime=sum(day_tokens.values()),
+        tokens1Day=day_tokens.get(today_key, 0),
+        tokens30Days=sum(v for k, v in day_tokens.items() if k >= cutoff_30d),
+        daily=daily,
+    )
+
+
+def _enrich_local_history(home, now, entries):
+    hist = _load_local_history_cache(home, now)
+    for pid in ('antigravity', 'gemini'):
+        if pid not in entries and hist.get(pid, {}).get('daily'):
+            entries[pid] = dict(id=pid, updatedAt=now, windows=[])
+    if not entries:
+        return
+    today_dt = datetime.fromtimestamp(now).astimezone()
+    today_key = today_dt.strftime('%Y-%m-%d')
+    cutoff_30d_key = (today_dt - timedelta(days=30)).strftime('%Y-%m-%d')
+
+    for pid, entry in list(entries.items()):
+        h = hist.get(pid) or {}
+        cb_tokens_30d = entry.get('localTokens30Days') or 0
+        cb_cost_30d = entry.get('cost30DaysUSD')
+        # Blended USD-per-token rate from CodexBar's 30-day billing model, with sensible fallback
+        if cb_cost_30d is not None and cb_tokens_30d > 0:
+            blended_rate = cb_cost_30d / cb_tokens_30d
+        elif pid == 'codex':
+            blended_rate = 2.35e-7
+        elif pid == 'claude':
+            blended_rate = 1.35e-5
+        elif pid in ('antigravity', 'gemini'):
+            blended_rate = 1.8e-6
+        else:
+            blended_rate = None
+
+        day_map = {}
+        for pt in entry.get('dailyActivity') or []:
+            day_map[pt['dayKey']] = dict(pt)
+        for pt in h.get('daily') or []:
+            dk = pt['dayKey']
+            sq_tok = pt.get('tokens', 0)
+            sq_cost = pt.get('costUSD')
+            if dk in day_map:
+                old_tok = day_map[dk].get('tokens', 0)
+                old_cost = day_map[dk].get('costUSD')
+                if sq_tok > old_tok:
+                    day_map[dk]['tokens'] = sq_tok
+                    if sq_cost is not None:
+                        day_map[dk]['costUSD'] = round(max(old_cost or 0.0, sq_cost), 4)
+                    elif old_cost is not None and blended_rate is not None and sq_tok > old_tok * 1.15:
+                        day_map[dk]['costUSD'] = round(old_cost + (sq_tok - old_tok) * blended_rate, 4)
+            else:
+                est_cost = sq_cost if sq_cost is not None else (
+                    round(sq_tok * blended_rate, 4) if blended_rate is not None and sq_tok > 0 else None
+                )
+                day_map[dk] = dict(dayKey=dk, tokens=sq_tok, **({'costUSD': est_cost} if est_cost is not None else {}))
+
+        if day_map:
+            merged_daily = [day_map[k] for k in sorted(day_map.keys())[-220:]]
+            entry['dailyActivity'] = merged_daily
+        else:
+            merged_daily = []
+
+        # 1-day, 30-day, and all-time tokens
+        sq_1d = h.get('tokens1Day', 0)
+        day_today = day_map.get(today_key, {})
+        tok_1d = max(entry.get('tokens1Day') or 0, sq_1d, day_today.get('tokens', 0))
+        if tok_1d > 0:
+            entry['tokens1Day'] = int(min(10**14, tok_1d))
+
+        sum_30d_tokens = sum(pt.get('tokens', 0) for pt in merged_daily if pt['dayKey'] >= cutoff_30d_key)
+        tok_30d = max(cb_tokens_30d, h.get('tokens30Days', 0), sum_30d_tokens)
+        if tok_30d > 0:
+            entry['localTokens30Days'] = int(min(10**14, tok_30d))
+
+        sum_all_tokens = sum(pt.get('tokens', 0) for pt in merged_daily)
+        tok_all = max(h.get('tokensAllTime', 0), tok_30d, sum_all_tokens)
+        if tok_all > 0:
+            entry['tokensAllTime'] = int(min(10**15, tok_all))
+
+        # 1-day and 30-day estimated cost USD
+        sum_30d_cost = sum(pt.get('costUSD') or 0.0 for pt in merged_daily if pt['dayKey'] >= cutoff_30d_key)
+        cost_30d = max(cb_cost_30d or 0.0, sum_30d_cost)
+        if cost_30d > 0:
+            entry['cost30DaysUSD'] = round(min(1e9, cost_30d), 2)
+
+        cost_1d = max(
+            entry.get('cost1DayUSD') or 0.0,
+            day_today.get('costUSD') or 0.0,
+            (tok_1d * blended_rate) if (blended_rate is not None and tok_1d > 0) else 0.0,
+        )
+        if cost_1d > 0 or (tok_1d == 0 and cost_30d > 0):
+            entry['cost1DayUSD'] = round(min(1e9, cost_1d), 2)
+
+        if 'observedResets' in h:
+            entry['resetCount'] = int(h['observedResets'])
+
+
+def _update_reset_counts(home, now, entries):
+    if not entries:
+        return
+    ledger_path = home / '.multiagent-notch/quota-reset-ledger.json'
+    ledger = {}
+    try:
+        if not ledger_path.is_symlink() and ledger_path.is_file():
+            st = ledger_path.stat()
+            if st.st_uid == os.getuid() and st.st_size <= 65536:
+                raw = json.loads(ledger_path.read_text())
+                if isinstance(raw, dict):
+                    ledger = raw
+    except (OSError, ValueError, TypeError):
+        ledger = {}
+
+    dirty = False
+    for pid, entry in entries.items():
+        if pid == 'deepseek':
+            continue
+        rec = ledger.get(pid) if isinstance(ledger.get(pid), dict) else {'count': 0, 'windows': {}}
+        count = int(rec.get('count', 0)) if isinstance(rec.get('count'), (int, float)) else 0
+        seen = rec.get('windows') if isinstance(rec.get('windows'), dict) else {}
+        for w in entry.get('windows') or []:
+            rst = number(w.get('resetsAt'))
+            if rst is None:
+                continue
+            wkey = f"{w.get('windowMinutes') or 0}:{w.get('label') or ''}"
+            prev = number(seen.get(wkey))
+            if prev is not None and rst > prev + 60 and prev <= now + 60:
+                count += 1
+                dirty = True
+            if prev != rst:
+                seen[wkey] = rst
+                dirty = True
+        observed = entry.get('resetCount', 0)
+        if observed > count:
+            count = observed
+            dirty = True
+        rec = {'count': min(1_000_000, max(0, count)), 'windows': seen}
+        ledger[pid] = rec
+        entry['resetCount'] = rec['count']
+
+    if dirty:
+        try:
+            ledger_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            tmp = ledger_path.with_name(ledger_path.name + '.' + uuid.uuid4().hex + '.tmp')
+            fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, 'w') as stream:
+                json.dump(ledger, stream)
+            tmp.replace(ledger_path)
+        except OSError:
+            pass

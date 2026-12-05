@@ -402,49 +402,82 @@ struct HarborMetricRing: View {
 /// shifting the neighbouring cells.
 struct HarborHardwareInfoBar: View {
     @ObservedObject private var monitor = HarborHardwareMonitor.shared
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var palette: HarborPalette { HarborPalette(scheme: colorScheme) }
 
     var body: some View {
         let sample = monitor.sample
         HStack(spacing: 0) {
-            cell("wind", value: fanValue(sample?.fanRPM), unit: sample?.fanRPM == nil ? nil : "RPM",
+            cell(.wind, label: "风扇", value: fanValue(sample?.fanRPM),
+                 unit: sample?.fanRPM == nil ? nil : "RPM",
+                 dotColor: (sample?.fanRPM ?? 0) > 3500 ? palette.amber : nil,
                  spoken: "风扇", spokenValue: fanValue(sample?.fanRPM))
             divider
-            cell("memorychip", value: pressureText(sample?.pressure), unit: nil,
+            cell(.gauge, label: "压力", value: pressureText(sample?.pressure),
+                 unit: nil,
+                 dotColor: pressureColor(sample?.pressure),
                  spoken: "内存压力", spokenValue: pressureText(sample?.pressure))
             divider
-            cell("internaldrive", value: diskValue(sample?.diskFree), unit: sample?.diskFree == nil ? nil : "GB",
+            cell(.hardDrive, label: "可用", value: diskValue(sample?.diskFree),
+                 unit: sample?.diskFree == nil ? nil : "G",
+                 dotColor: nil,
                  spoken: "磁盘可用", spokenValue: diskValue(sample?.diskFree))
             divider
-            cell("arrow.left.arrow.right", value: swapValue(sample?.swapUsed), unit: sample?.swapUsed == nil ? nil : "MB",
+            cell(.arrowLeftRight, label: "交换", value: swapValue(sample?.swapUsed),
+                 unit: sample?.swapUsed == nil ? nil : "M",
+                 dotColor: nil,
                  spoken: "交换空间已用", spokenValue: swapValue(sample?.swapUsed))
         }
-        .frame(height: 26)
-        .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: HarborIOS.Radius.tile, style: .continuous))
+        .padding(.vertical, 6.5)
+        .harborLiquidGlassCard(radius: 12)
         .onAppear { monitor.start() }
         .onDisappear { monitor.stop() }
     }
 
     private var divider: some View {
-        Rectangle().fill(.primary.opacity(0.06)).frame(width: 1, height: 13)
+        Rectangle().fill(palette.hairline).frame(width: 1, height: 18)
     }
 
-    private func cell(_ icon: String, value: String, unit: String?,
+    private func pressureColor(_ pressure: MenuMemorySnapshot.Pressure?) -> Color? {
+        switch pressure {
+        case .normal: palette.emerald
+        case .warning: palette.amber
+        case .critical: palette.crimson
+        default: nil
+        }
+    }
+
+    private func cell(_ glyph: LucideGlyph, label: String, value: String, unit: String?,
+                      dotColor: Color?,
                       spoken: String, spokenValue: String) -> some View {
-        HStack(spacing: 2) {
-            HarborIcon(systemName: icon)
-                .harborFont(9, weight: .medium, relativeTo: .caption2)
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            Text(value)
-                .harborFont(10.5, weight: .medium, relativeTo: .caption, design: .rounded)
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            if let unit {
-                Text(unit)
-                    .harborFont(8, weight: .medium, relativeTo: .caption2)
-                    .foregroundStyle(.secondary)
+        VStack(spacing: 3) {
+            HStack(spacing: 3) {
+                if let dotColor {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 5, height: 5)
+                } else {
+                    LucideIcon(glyph: glyph, size: 10, strokeWidth: 1.75)
+                        .foregroundStyle(palette.tertiary)
+                }
+                Text(label)
+                    .harborFont(9, weight: .medium, relativeTo: .caption2)
+                    .foregroundStyle(palette.secondary)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 1.5) {
+                Text(value)
+                    .harborFont(12, weight: .bold, relativeTo: .caption, design: .rounded)
+                    .foregroundStyle(palette.primary)
+                    .monospacedDigit()
                     .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+                if let unit {
+                    Text(unit)
+                        .harborFont(8, weight: .semibold, relativeTo: .caption2)
+                        .foregroundStyle(palette.tertiary)
+                        .lineLimit(1)
+                }
             }
         }
         .frame(maxWidth: .infinity)

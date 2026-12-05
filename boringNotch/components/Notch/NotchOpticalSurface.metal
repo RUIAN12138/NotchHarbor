@@ -18,6 +18,7 @@
 //
 
 #include <metal_stdlib>
+#include <SwiftUI/SwiftUI_Metal.h>
 using namespace metal;
 
 namespace {
@@ -655,3 +656,199 @@ fragment float4 notchRefractedBackdrop(
     float3 color = mix(float3(red, green, blue), spread, 0.43 * frostedEdge);
     return float4(color * alpha, alpha);
 }
+
+// MARK: - Height-Map Physical Liquid Glass Shader (Normal-Derived Refraction, Dispersion & Caustics)
+
+/// Pinched-waist surface-tension SDF: unlike a rigid rounded rect or standard capsule,
+/// the middle gently pulls inward to evoke liquid surface tension.
+static float liquidPinchedSDF(float2 p, float2 halfSize, float radius, float pinchAmount) {
+    float2 q = p;
+    float ny = clamp(q.y / max(halfSize.y, 1.0), -1.0, 1.0);
+    float nx = clamp(q.x / max(halfSize.x, 1.0), -1.0, 1.0);
+    // Subtle inward waist pull along vertical mid-span and top/bottom mid-span
+    float waistX = (1.0 - ny * ny);
+    float waistY = (1.0 - nx * nx);
+    float2 localHalf = halfSize - float2(pinchAmount * waistX * waistX, pinchAmount * 0.35 * waistY * waistY);
+    float r = min(radius, min(localHalf.x, localHalf.y) - 0.5);
+    float2 d = abs(q) - (localHalf - float2(r));
+    return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r;
+}
+
+/// Smooth flat-top height map h(p) in [0, 1]: flat plateau in the center,
+/// smooth C2 meniscus falloff across the bevel rim.
+static float liquidHeightAt(float2 p, float2 halfSize, float radius, float bevelWidth, float pinch) {
+    float sd = liquidPinchedSDF(p, halfSize, radius, pinch);
+    float inward = -sd;
+    float u = clamp(inward / max(bevelWidth, 1.0), 0.0, 1.0);
+    // C2 circular-like meniscus profile: flat top at u=1, steep curved slope near u=0
+    float inv = 1.0 - u;
+    float h = sqrt(max(0.0, 1.0 - inv * inv * inv * inv));
+    return h;
+}
+
+/// Height-map liquid glass optical overlay:
+/// - No blur, no milky white fill; center stays crystal clear.
+/// - Analytical normal from height-map finite differences drives Fresnel,
+///   high-power slender specular arc, RGB chromatic dispersion along the bevel,
+///   thin dark outer rim, and brightened chromatic caustics + soft shadow.
+/// params0: (width, height, cornerRadius, thickness)
+/// params1: (ior, dispersion, lightAngleRad, isDark)
+[[ stitchable ]] half4 liquidGlassSurface(
+    float2 position,
+    half4 color,
+    float4 params0,
+    float4 params1
+) {
+    (void)color;
+    float2 size = max(params0.xy, float2(2.0));
+    float radius = clamp(params0.z, 6.0, min(size.x, size.y) * 0.45);
+    float thickness = clamp(params0.w, 0.15, 1.0);
+    float ior = clamp(params1.x, 1.05, 2.2);
+    float dispersion = clamp(params1.y, 0.0, 1.0);
+    float lightAngle = params1.z;
+    float isDark = params1.w;
+
+    float2 center = size * 0.5;
+    float2 p = position - center;
+    float inset = 6.0; // leave margin for outer soft shadow & caustic bloom
+    float2 halfSize = max(center - float2(inset), float2(4.0));
+    float pinch = mix(1.4, 3.6, thickness);
+    float bevelWidth = mix(10.0, 28.0, thickness) * (0.72 + 0.28 * (radius / 20.0));
+
+    float sd = liquidPinchedSDF(p, halfSize, radius, pinch);
+    float2 lightDir2D = normalize(float2(cos(lightAngle), sin(lightAngle)));
+
+    // Outside the glass silhouette: soft directional shadow + brightened chromatic caustics
+    if (sd > 0.0) {
+        float2 shadowOffset = -lightDir2D * mix(2.5, 6.0, thickness);
+        float sdShadow = liquidPinchedSDF(p - shadowOffset, halfSize, radius, pinch);
+        float softShadow = exp(-max(sdShadow, 0.0) * mix(0.45, 0.32, isDark)) * (isDark > 0.5 ? 0.48 : 0.20);
+
+        // Chromatic caustic focus opposite the light source
+        float2 outDir = normalize(p / max(halfSize, float2(1.0)));
+        float causticFacing = pow(clamp(dot(outDir, -lightDir2D) * 0.5 + 0.5, 0.0, 1.0), 3.0);
+        float dispSpread = (0.04 + 0.12 * dispersion) * (ior - 1.0);
+        float cR = exp(-abs(sd - (2.2 - dispSpread * 12.0)) * 0.95);
+        float cG = exp(-abs(sd - 2.2) * 0.95);
+        float cB = exp(-abs(sd - (2.2 + dispSpread * 12.0)) * 0.95);
+        float3 causticRGB = float3(cR, cG, cB) * causticFacing * (isDark > 0.5 ? 0.34 : 0.42) * (0.45 + 0.55 * dispersion);
+
+        float alpha = clamp(softShadow + max(causticRGB.r, max(causticRGB.g, causticRGB.b)) * 0.65, 0.0, 0.85);
+        float3 outCol = causticRGB * (isDark > 0.5 ? 1.15 : 1.35);
+        return half4(half3(outCol), half(alpha));
+    }
+
+    // Inside glass: compute height-map & numerical surface normal
+    float eps = 0.85;
+    float hC = liquidHeightAt(p, halfSize, radius, bevelWidth, pinch);
+    float hX = liquidHeightAt(p + float2(eps, 0.0), halfSize, radius, bevelWidth, pinch);
+    float hY = liquidHeightAt(p + float2(0.0, eps), halfSize, radius, bevelWidth, pinch);
+    float slopeScale = mix(6.0, 18.0, thickness) * (ior - 1.0);
+    float2 grad = float2(hX - hC, hY - hC) / eps;
+    float3 N = normalize(float3(-grad.x * slopeScale, -grad.y * slopeScale, 1.0));
+    float3 V = float3(0.0, 0.0, 1.0);
+    float3 L = normalize(float3(lightDir2D.x * 0.72, lightDir2D.y * 0.72, 0.69));
+    float3 H = normalize(L + V);
+
+    // Edge curvature factor (0 in flat crystal-clear center, 1 along curved meniscus)
+    float edgeSlope = clamp(length(N.xy), 0.0, 1.0);
+
+    // Schlick Fresnel driven by real IOR
+    float f0 = pow((ior - 1.0) / (ior + 1.0), 2.0);
+    float ndotv = clamp(dot(N, V), 0.0, 1.0);
+    float fresnel = f0 + (1.0 - f0) * pow(1.0 - ndotv, 4.2);
+
+    // Slender high-power specular arc ribbon
+    float specMain = pow(clamp(dot(N, H), 0.0, 1.0), 56.0) * (isDark > 0.5 ? 0.95 : 1.15);
+    // Secondary back-rim internal reflection arc
+    float3 L2 = normalize(float3(-lightDir2D.x * 0.65, -lightDir2D.y * 0.65, 0.76));
+    float3 H2 = normalize(L2 + V);
+    float specSecondary = pow(clamp(dot(N, H2), 0.0, 1.0), 36.0) * (isDark > 0.5 ? 0.34 : 0.42);
+
+    // RGB chromatic dispersion along the curved bevel (n_R < n_G < n_B)
+    float nR = max(1.02, ior - 0.09 * dispersion);
+    float nG = ior;
+    float nB = ior + 0.09 * dispersion;
+    float dispPhase = dot(N.xy, lightDir2D);
+    float rimMask = smoothstep(0.08, 0.68, edgeSlope) * (1.0 - smoothstep(0.88, 1.0, edgeSlope) * 0.35);
+    float3 prism = float3(
+        smoothstep(-0.35, 0.85, dispPhase + (nR - nG) * 4.5),
+        smoothstep(-0.25, 0.85, dispPhase),
+        smoothstep(-0.35, 0.85, -dispPhase + (nB - nG) * 4.5)
+    );
+    // Crisp rainbow dispersion sheen near edges only
+    float3 dispersionTint = float3(
+        prism.r * 1.05,
+        prism.g * 0.92,
+        prism.b * 1.12
+    ) * rimMask * dispersion * (isDark > 0.5 ? 0.36 : 0.30);
+
+    // Thin dark outer contour line right at the silhouette edge (surface tension rim)
+    float darkRim = smoothstep(-2.0, -0.35, sd) * (isDark > 0.5 ? 0.68 : 0.28);
+
+    // Optical thickness edge absorption (zero milky white fill in center!)
+    float3 baseTint = isDark > 0.5
+        ? float3(0.03, 0.04, 0.07) * (0.20 + 0.26 * edgeSlope * thickness)
+        : float3(0.95, 0.97, 1.00) * (0.04 + 0.14 * edgeSlope * thickness);
+
+    float3 specColor = float3(1.0, 0.995, 1.0) * (specMain + specSecondary);
+    float3 fresnelColor = (isDark > 0.5 ? float3(0.76, 0.86, 1.0) : float3(1.0, 1.0, 1.0)) * fresnel * (0.28 + 0.32 * edgeSlope);
+
+    // Subtle internal caustic brightening on the opposite inner bevel
+    float innerCaustic = pow(clamp(-dispPhase, 0.0, 1.0), 2.5) * rimMask * (isDark > 0.5 ? 0.18 : 0.24);
+    float3 innerCausticRGB = float3(0.45, 0.82, 1.0) * innerCaustic * (0.5 + 0.5 * dispersion);
+
+    float3 rgb = baseTint + fresnelColor + dispersionTint + specColor + innerCausticRGB;
+    rgb = mix(rgb, isDark > 0.5 ? float3(0.0, 0.0, 0.0) : float3(0.08, 0.10, 0.14), darkRim);
+
+    // Center stays ultra-clear; edge alpha builds naturally from Fresnel + specular + dark rim
+    float centerAlpha = isDark > 0.5 ? 0.28 : 0.08;
+    float edgeAlpha = clamp(fresnel * 0.55 + (specMain + specSecondary) * 0.85 + rimMask * dispersion * 0.28 + darkRim * 0.85, 0.0, 0.92);
+    float outAlpha = clamp(max(centerAlpha, edgeAlpha), 0.0, 0.95);
+
+    return half4(half3(rgb), half(outAlpha));
+}
+
+/// Interactive optical lens distortion when dragging across text or controls:
+/// magnifies center like a liquid droplet and applies RGB chromatic dispersion at its rim.
+[[ stitchable ]] half4 liquidGlassLensDistort(
+    float2 position,
+    SwiftUI::Layer layer,
+    float4 lensState,   // (pointerX, pointerY, radius, activeStrength)
+    float4 optics       // (ior, dispersion, thickness, 0)
+) {
+    float strength = clamp(lensState.w, 0.0, 1.0);
+    if (strength <= 0.001) {
+        return layer.sample(position);
+    }
+    float2 center = lensState.xy;
+    float radius = max(lensState.z, 12.0);
+    float2 delta = position - center;
+    float dist = length(delta);
+    if (dist >= radius) {
+        return layer.sample(position);
+    }
+
+    float u = dist / radius;
+    // Convex droplet height profile h = sqrt(1 - u^2), slope increases toward rim
+    float dome = sqrt(max(0.0, 1.0 - u * u));
+    float2 dir = dist > 0.001 ? (delta / dist) : float2(0.0);
+    float ior = clamp(optics.x, 1.05, 2.2);
+    float dispersion = clamp(optics.y, 0.0, 1.0);
+    float thickness = clamp(optics.z, 0.15, 1.0);
+
+    // Magnification pull inward + stronger edge bend
+    float mag = (ior - 1.0) * (0.28 + 0.30 * thickness) * strength;
+    float bend = u * (1.0 - dome * 0.55) * radius * mag;
+    float chroma = bend * (0.12 + 0.22 * dispersion);
+
+    half r = layer.sample(position - dir * (bend - chroma)).r;
+    half g = layer.sample(position - dir * bend).g;
+    half b = layer.sample(position - dir * (bend + chroma)).b;
+    half a = layer.sample(position - dir * bend).a;
+
+    // Subtle specular glint on the lens edge
+    float glint = pow(clamp(u, 0.0, 1.0), 4.0) * strength * 0.14;
+    return half4(r + half(glint), g + half(glint), b + half(glint), a);
+}
+

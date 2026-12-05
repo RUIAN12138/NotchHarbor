@@ -80,6 +80,25 @@ enum HarborAppearance: String, CaseIterable, Defaults.Serializable {
         case .dark: .darkAqua
         }
     }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
+
+enum HarborGlassMaterial: String, CaseIterable, Defaults.Serializable {
+    case frosted, liquid
+
+    var title: String {
+        switch self {
+        case .frosted: "毛玻璃"
+        case .liquid: "液态玻璃"
+        }
+    }
 }
 
 extension Defaults.Keys {
@@ -124,6 +143,12 @@ extension Defaults.Keys {
     static let largerPanel = Key<Bool>("largerPanel", default: false)
     static let appAppearance = Key<HarborAppearance>("notchHarborAppearance", default: .system)
     static let settingsLanguage = Key<String>("notchHarborSettingsLanguage", default: "zh-Hans")
+    static let glassMaterial = Key<HarborGlassMaterial>("harborGlassMaterial", default: .liquid)
+    static let liquidGlassCornerRadius = Key<Double>("harborLiquidGlassCornerRadius", default: 20)
+    static let liquidGlassThickness = Key<Double>("harborLiquidGlassThickness", default: 0.65)
+    static let liquidGlassIOR = Key<Double>("harborLiquidGlassIOR", default: 1.52)
+    static let liquidGlassDispersion = Key<Double>("harborLiquidGlassDispersion", default: 0.62)
+    static let liquidGlassLightAngle = Key<Double>("harborLiquidGlassLightAngle", default: 315)
     static let siriGlassEnabled = Key<Bool>("siriGlassEnabled", default: true)
     static let siriGlassIntensity = Key<Double>("siriGlassIntensity", default: 1)
     static let siriGlassTransparency = Key<Double>("siriGlassTransparency", default: 0.5)

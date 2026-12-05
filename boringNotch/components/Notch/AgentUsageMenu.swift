@@ -1,6 +1,7 @@
 import AppKit
 import Charts
 import Darwin
+import Defaults
 import Security
 import SwiftUI
 
@@ -539,24 +540,25 @@ struct AgentUsagePopover: View {
     @ObservedObject private var deepSeek = DeepSeekBalanceStore.shared
     @AppStorage(AgentUsageSelection.key) private var preferred = ""
     @AppStorage(AgentQuickReplySource.preferenceKey) private var quickReplySource = AgentQuickReplySource.current
+    @Default(.appAppearance) private var appAppearance
+    @Default(.glassMaterial) private var glassMaterial
+    @Environment(\.colorScheme) private var colorScheme
+    private var palette: HarborPalette { HarborPalette(scheme: colorScheme) }
     private var apiEnabled: Bool { quickReplySource == .api }
-    /// The menu is an at-a-glance dashboard, so it lands on 概览 unless you
-    /// were on another tab moments ago - then it picks up where you left off.
-    /// A plain "remember the last page" kept reopening on 额度 weeks later,
-    /// which is why the memory expires (see `PageMemory.window`).
+
+    @Namespace private var quotaTabNamespace
     @State private var page: Page = .overview
-    /// +1 / −1：菜单里的三个页签也按方向推进，从左往右选就左进右出。
     @State private var pageStep: Int = 1
     @State private var inspectedTabID: String? = nil
+    @State private var selectedWindowIndex: Int = 0
+    @State private var heatmapMode: QuotaHeatmapMode = .daily
+    @State private var isRefreshingUsage = false
     @AppStorage(PageMemory.pageKey) private var recentPage = ""
     @AppStorage(PageMemory.atKey) private var recentPageAt = 0.0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var measured = false
     @State private var sample: MenuPowerSample?
 
-    /// Which tab the menu reopens on. "Recently used" is a short window on
-    /// purpose: a tab you poked at ten minutes ago is still what you were doing,
-    /// a tab you left yesterday is not.
     private enum PageMemory {
         static let pageKey = "agentUsageRecentPage"
         static let atKey = "agentUsageRecentPageAt"
@@ -568,19 +570,19 @@ struct AgentUsagePopover: View {
 
         var title: LocalizedStringKey {
             switch self {
-            case .overview: "概览"
+            case .overview: "总览"
             case .quota: "额度"
             case .power: "功率"
             case .face: "面容"
             }
         }
 
-        var icon: String {
+        var glyph: LucideGlyph {
             switch self {
-            case .overview: "square.grid.2x2"
-            case .quota: "gauge.with.dots.needle.50percent"
-            case .power: "bolt"
-            case .face: "faceid"
+            case .overview: .layoutGrid
+            case .quota: .barChart3
+            case .power: .zap
+            case .face: .scanFace
             }
         }
     }
@@ -597,63 +599,43 @@ struct AgentUsagePopover: View {
     }
 
     private var selection: AgentUsageSelection {
-        AgentUsageSelection.resolve(hub.agentUsage, preferred: effectivePreferred, active: hub.activeQuotaAgentSource,
-                                    apiEnabled: apiEnabled, today: apiUsage.today)
+        AgentUsageSelection.resolve(
+            hub.agentUsage,
+            preferred: effectivePreferred,
+            active: hub.activeQuotaAgentSource,
+            apiEnabled: apiEnabled,
+            today: apiUsage.today
+        )
+    }
+
+    private var activeProviderForQuota: AgentProviderUsage? {
+        if case .provider(let provider) = selection {
+            return provider
+        }
+        return nil
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
-                HarborSelectionTrack(items: Page.allCases, selection: page, height: 26, spacing: 2) {
-                    RoundedRectangle(cornerRadius: 6).fill(.primary.opacity(0.10))
-                } item: { destination in
-                    Button {
-                        guard destination != page else { return }
-                        let order = Page.allCases
-                        if let from = order.firstIndex(of: page),
-                           let to = order.firstIndex(of: destination) {
-                            pageStep = to > from ? 1 : -1
-                        }
-                        harborAnimate(HarborMotion.snappy) { page = destination }
-                        remember(destination)
-                    } label: {
-                        HarborLabel(destination.title, systemImage: destination.icon)
-                            .harborFont(11, weight: .semibold)
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity, minHeight: 26)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(NotchControlStyle())
-                    .accessibilityAddTraits(page == destination ? .isSelected : [])
-                    .accessibilityIdentifier("menu-harbor-tab-\(destination.rawValue)")
-                }
-                .padding(2)
-                .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-
-                Button(action: openSettings) {
-                    HarborIcon(systemName: "gearshape")
-                        .harborFont(13, weight: .medium)
-                        .frame(width: 25, height: 27)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(NotchControlStyle())
-                .help("设置")
-                .accessibilityLabel("设置")
-                .accessibilityIdentifier("menu-harbor-settings")
-                .keyboardShortcut(",", modifiers: .command)
-            }
+        VStack(alignment: .leading, spacing: 9) {
+            topNavigationBar
 
             ZStack(alignment: .topLeading) {
                 pageContent
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .id(page)
                     .transition(pageTransition)
             }
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-            .animation(HarborMotion.snappy, value: page)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .harborLiquidLensDrag()
+            .clipped()
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: page)
+
+            footerBar
         }
-        .padding(9)
-        .frame(width: 272)
-        .fixedSize(horizontal: false, vertical: true)
+        .padding(11)
+        .frame(width: 332, height: 632, alignment: .top)
+        .background(HarborPopoverLiquidGlassBackground())
+        .preferredColorScheme(appAppearance.colorScheme)
         .accessibilityIdentifier("agent-usage-details")
         .onAppear {
             if let initialProvider {
@@ -665,6 +647,9 @@ struct AgentUsagePopover: View {
             } else {
                 page = .overview
             }
+        }
+        .onChange(of: inspectedTabID) { _, _ in
+            selectedWindowIndex = 0
         }
         .task {
             let telemetry = MenuPowerTelemetry.shared
@@ -679,12 +664,49 @@ struct AgentUsagePopover: View {
         }
     }
 
-    /// Only a tab the user actually picked is worth remembering; restoring on
-    /// appear must not overwrite the stamp with 概览, or the memory dies.
+    private var topNavigationBar: some View {
+        HarborSelectionTrack(items: Page.allCases, selection: page, height: 28, spacing: 2.5) {
+            Capsule()
+                .fill(palette.activeFill)
+                .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.8))
+        } item: { destination in
+            Button {
+                switchTo(destination)
+            } label: {
+                HStack(spacing: 4) {
+                    LucideIcon(glyph: destination.glyph, size: 12, strokeWidth: 1.75)
+                    Text(destination.title)
+                }
+                .harborFont(11, weight: page == destination ? .semibold : .medium)
+                .foregroundStyle(page == destination ? palette.primary : palette.secondary)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, minHeight: 28)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(HarborJellyButtonStyle())
+            .accessibilityAddTraits(page == destination ? .isSelected : [])
+            .accessibilityIdentifier("menu-harbor-tab-\(destination.rawValue)")
+        }
+        .padding(3)
+        .background(
+            Capsule()
+                .fill(palette.subtleFill)
+                .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.8))
+        )
+    }
+
+    private func switchTo(_ destination: Page) {
+        guard destination != page else { return }
+        let order = Page.allCases
+        if let from = order.firstIndex(of: page),
+           let to = order.firstIndex(of: destination) {
+            pageStep = to > from ? 1 : -1
+        }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) { page = destination }
+        remember(destination)
+    }
+
     private func remember(_ destination: Page) {
-        // 额度 is the page the menu used to get stuck on, and it already has
-        // its own entry points (clicking a provider). Remembering it is what
-        // made the menu open on quota weeks after the fact, so it is exempt.
         guard destination != .quota else {
             recentPage = ""
             recentPageAt = 0
@@ -694,52 +716,21 @@ struct AgentUsagePopover: View {
         recentPageAt = Date().timeIntervalSince1970
     }
 
-    /// 页签之间不再硬切：新页从选中方向进场，旧页原地淡出。菜单是宽 276 的
-    /// 小窗，位移只能给 12 pt，再大就会看到内容被边缘裁掉。
     private var pageTransition: AnyTransition {
-        guard !reduceMotion else { return .opacity }
-        let step = CGFloat(pageStep)
-        return .asymmetric(
-            insertion: .opacity
-                .combined(with: .offset(x: step * 12))
-                .combined(with: .scale(scale: 0.99, anchor: .top)),
-            removal: .opacity
-        )
+        .opacity
     }
+
+    // MARK: - Pages
 
     @ViewBuilder
     private var pageContent: some View {
         switch page {
         case .overview:
-            VStack(alignment: .leading, spacing: 7) {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(sourceName).harborFont(12, weight: .semibold)
-                    quotaSummary
-                }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .harborMenuCard()
-                MenuPowerSection(sample: sample, measured: measured)
-                    .padding(7)
-                    .harborMenuCard()
-                // 概览只回答"现在忙不忙"：一行 CPU / GPU / 内存，点一下才进
-                // 功率页看波形和温度。保持概览，不做第二个详情页。
-                MenuVitalsLine {
-                    pageStep = 1
-                    harborAnimate(HarborMotion.snappy) { page = .power }
-                    remember(.power)
-                }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 4)
-                .harborMenuCard()
-            }
+            overviewPage
         case .quota:
-            VStack(alignment: .leading, spacing: 9) {
-                sourceTabs
-                quotaDetail
-            }
+            quotaPage
         case .power:
-            VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 8) {
                 MenuPowerFlowDetail(sample: sample, measured: measured, animates: !reduceMotion)
                 HarborHardwareInfoBar()
                 HarborWaveBlock()
@@ -750,178 +741,1206 @@ struct AgentUsagePopover: View {
         }
     }
 
-    @ViewBuilder
-    private var sourceTabs: some View {
-        let selectedTab = inspectedTabID ?? preferred
-        ScrollView(.horizontal) {
-                HStack(spacing: 4) {
-                    sourceTab("自动", id: "", selectedID: selectedTab) {
-                        inspectedTabID = nil
-                        preferred = ""
-                    }
-                    ForEach(hub.agentUsage) { usage in
-                        sourceTab(usage.name, id: usage.id, selectedID: selectedTab) {
-                            inspectedTabID = usage.id
-                        }
-                    }
-                    if !hub.agentUsage.contains(where: { $0.isGeminiDualPool }) {
-                        sourceTab("Gemini", id: "gemini", selectedID: selectedTab) {
-                            inspectedTabID = "gemini"
-                        }
-                    }
-                    if !hub.agentUsage.contains(where: { $0.id == "doubao" }) {
-                        sourceTab("豆包", id: "doubao", selectedID: selectedTab) {
-                            inspectedTabID = "doubao"
-                        }
-                    }
-                    if !hub.agentUsage.contains(where: { $0.id == "deepseek" }) {
-                        sourceTab("DeepSeek", id: "deepseek", selectedID: selectedTab) {
-                            inspectedTabID = "deepseek"
-                        }
-                    }
-                    if apiEnabled || apiUsage.today != nil {
-                        sourceTab(AgentUsageSelection.replyAPIName, id: AgentUsageSelection.replyAPIID, selectedID: selectedTab) {
-                            inspectedTabID = AgentUsageSelection.replyAPIID
-                        }
-                    }
-                }
-            }
-            .scrollIndicators(.never)
-            .frame(height: 25)
-        HStack(spacing: 6) {
-            Text(sourceName)
-                .harborFont(12, weight: .semibold)
-            if effectivePreferred.isEmpty {
-                Text("自动跟随当前 Agent")
-                    .harborFont(10, weight: .medium)
-                    .foregroundStyle(.secondary)
-            } else {
-                if let inspectedTabID, inspectedTabID != preferred,
-                   hub.agentUsage.contains(where: { $0.id == inspectedTabID }) {
-                    Button("显示在菜单栏") {
-                        preferred = inspectedTabID
-                        UserDefaults.standard.set(HarborMenuMetric.quota.rawValue, forKey: HarborMenuMetric.key)
-                    }
-                    .buttonStyle(NotchControlStyle())
-                    .harborFont(10, weight: .semibold)
-                    .foregroundStyle(Color.accentColor)
-                }
-                Button("恢复自动跟随") {
-                    preferred = ""
-                    inspectedTabID = nil
-                }
-                .buttonStyle(NotchControlStyle())
-                .harborFont(10, weight: .semibold)
-                .foregroundStyle(Color.accentColor)
-            }
-            Spacer(minLength: 0)
-        }
-    }
+    // MARK: - Overview Page (总览 — 紧凑高密度一屏概览)
 
-    private func sourceTab(_ title: String, id: String, selectedID: String, action: @escaping () -> Void) -> some View {
-        let isSelected = selectedID == id
-        return Button(action: action) {
-            Group {
-                if id.isEmpty {
-                    HarborIcon(systemName: "sparkles")
-                } else if id == AgentUsageSelection.replyAPIID {
-                    HarborIcon(systemName: "network")
-                } else if let image = AgentProviderBrand.image(for: id) {
-                    Image(nsImage: image).resizable().scaledToFit().harborIconMotion()
-                } else {
-                    HarborIcon(systemName: "cpu")
+    private var overviewPage: some View {
+        let now = Date().timeIntervalSince1970
+        let liveAgents = hub.activities.filter { $0.kind == "agent" && $0.expires > now }
+        return VStack(alignment: .leading, spacing: 8) {
+            // 1. Agent Quota & Activity Hero Card
+            Button {
+                if case .provider(let provider) = selection {
+                    inspectedTabID = provider.id
                 }
+                switchTo(.quota)
+            } label: {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 7) {
+                        QuotaBrandSquareBadge(id: selectedBrandID, size: 20)
+                        Text(overviewTitle(for: selection))
+                            .harborFont(13.5, weight: .bold)
+                            .foregroundStyle(palette.primary)
+                        if case .provider(let provider) = selection,
+                           let badge = accountTierTitle(for: provider), !badge.isEmpty {
+                            Text(badge)
+                                .harborFont(9.5, weight: .semibold)
+                                .foregroundStyle(palette.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(palette.subtleFill, in: Capsule())
+                        }
+                        Spacer(minLength: 4)
+                        if preferred.isEmpty {
+                            Text("自动跟随")
+                                .harborFont(9.5, weight: .medium)
+                                .foregroundStyle(palette.tertiary)
+                        }
+                        LucideIcon(glyph: .chevronRight, size: 12, strokeWidth: 1.75)
+                            .foregroundStyle(palette.tertiary)
+                    }
+
+                    overviewQuotaBody(now: now)
+
+                    if let featuredAgent = liveAgents.first {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(palette.emerald)
+                                .frame(width: 5.5, height: 5.5)
+                            Text(featuredAgent.sessionTitle ?? featuredAgent.title)
+                                .harborFont(10, weight: .medium)
+                                .foregroundStyle(palette.primary)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text(liveAgents.count > 1 ? "\(liveAgents.count) 个任务进行中" : featuredAgent.detail)
+                                .harborFont(9.5, weight: .medium)
+                                .foregroundStyle(palette.tertiary)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4.5)
+                        .background(palette.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(ObsidianCardModifier(radius: 14))
+                .contentShape(Rectangle())
             }
-                .harborFont(13, weight: .medium)
-                .frame(width: 17, height: 17)
-                .padding(6)
-                .background(.primary.opacity(isSelected ? 0.16 : 0.05), in: Capsule())
-                .overlay(Capsule().strokeBorder(.primary.opacity(isSelected ? 0.10 : 0), lineWidth: 1))
-                .contentShape(Capsule())
-        }
-        .buttonStyle(NotchControlStyle())
-        .help(title)
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
+            .buttonStyle(HarborJellyButtonStyle())
 
-    @ViewBuilder
-    private var quotaSummary: some View {
-        if unavailableQuotaProvider != nil {
-            Text("暂无用量").font(.caption).foregroundStyle(.secondary)
-        } else {
-            availableQuotaSummary
-        }
-    }
+            // 2. All-Agents Quick Glance & Jump Grid (slender 3-col grid)
+            overviewAgentsStrip(now: now)
 
-    @ViewBuilder
-    private var availableQuotaSummary: some View {
-        switch selection {
-        case .provider(let provider) where provider.isGeminiDualPool:
-            geminiDualArcSummaryView(provider, now: Date().timeIntervalSince1970)
-        case .provider(let provider):
-            let windows = sortedWindows(provider)
-            if windows.isEmpty {
-                HarborLabel(AgentUsageSelection.compactBilling(provider) ?? "—", systemImage: "chart.bar")
-                    .font(.callout.monospacedDigit())
-            } else {
-                HStack(spacing: 8) {
-                    ForEach(Array(windows.prefix(2).enumerated()), id: \.offset) { _, window in
-                        let current = provider.isCurrent(window, at: Date().timeIntervalSince1970)
-                        VStack(alignment: .leading, spacing: 5) {
+            // 3. Power Snapshot Card
+            Button {
+                switchTo(.power)
+            } label: {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 6) {
+                        LucideIcon(glyph: .zap, size: 12, strokeWidth: 1.75)
+                            .foregroundStyle(palette.emerald)
+                        Text("能量与电源")
+                            .harborFont(11.5, weight: .semibold)
+                            .foregroundStyle(palette.primary)
+                        if let sample {
                             HStack(spacing: 4) {
-                                HarborIcon(systemName: cycleIcon(window)).foregroundStyle(.secondary)
-                                Text(window.cycle).foregroundStyle(.secondary).lineLimit(1)
-                                Spacer(minLength: 0)
-                                Text(current ? "\(Int(window.remaining))%" : "—").fontWeight(.semibold)
+                                Circle()
+                                    .fill(sample.pluggedIn ? palette.emerald : palette.amber)
+                                    .frame(width: 5, height: 5)
+                                Text(sample.pluggedIn ? "已接电源" : "电池供电")
+                                    .harborFont(9.5, weight: .medium)
+                                    .foregroundStyle(palette.secondary)
                             }
-                            quotaTrack(remaining: current ? window.remaining : 0, height: 3)
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 1.5)
+                            .background(palette.subtleFill, in: Capsule())
                         }
-                        .font(.caption.monospacedDigit())
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Spacer(minLength: 4)
+                        LucideIcon(glyph: .chevronRight, size: 12, strokeWidth: 1.75)
+                            .foregroundStyle(palette.tertiary)
+                    }
+                    MenuPowerSection(sample: sample, measured: measured)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(ObsidianCardModifier(radius: 14))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(HarborJellyButtonStyle())
+
+            // 4. Hardware Vitals 4-Tile Strip
+            MenuVitalsLine {
+                switchTo(.power)
+            }
+
+            // 5. System Auxiliary Telemetry Strip
+            HarborHardwareInfoBar()
+        }
+    }
+
+    private func overviewAgentsStrip(now: Double) -> some View {
+        let items = Array(quotaPillItems.prefix(6))
+        let cols = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
+        return LazyVGrid(columns: cols, spacing: 6) {
+            ForEach(items) { item in
+                let isCurrent = AgentProviderUsage.matchesProviderID(item.id, query: selectedBrandID)
+                let reading = overviewCompactReading(for: item.id, now: now)
+                Button {
+                    inspectedTabID = item.id
+                    switchTo(.quota)
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 4.5) {
+                            QuotaBrandCircleBadge(id: item.id, size: 14)
+                            Text(item.shortTitle)
+                                .harborFont(9.5, weight: isCurrent ? .semibold : .medium)
+                                .foregroundStyle(isCurrent ? palette.primary : palette.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        Text(reading)
+                            .harborFont(12.5, weight: .bold, design: .rounded)
+                            .foregroundStyle(reading == "—" ? palette.tertiary : palette.primary)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .harborLiquidGlassCard(radius: 11, emphasized: isCurrent)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(HarborJellyButtonStyle())
+                .help("查看 \(item.title) 额度详情")
+            }
+        }
+    }
+
+    private func overviewCompactReading(for id: String, now: Double) -> String {
+        if id == AgentUsageSelection.replyAPIID {
+            return apiUsage.today.map { "\($0.requests)次" } ?? "—"
+        }
+        guard let provider = hub.agentUsage.first(where: { AgentProviderUsage.matchesProviderID($0.id, query: id) }) else {
+            return "—"
+        }
+        if let win = heroOrderedWindows(provider).first, provider.isCurrent(win, at: now) {
+            return "\(Int(win.remaining.rounded()))%"
+        }
+        if let bill = provider.billing, let balance = bill.balance {
+            return AgentUsageSelection.amount(balance, bill.currencyCode)
+        }
+        if let tok = provider.localTokens30Days, tok > 0 {
+            return compactTokens(tok)
+        }
+        return "—"
+    }
+
+    @ViewBuilder
+    private func overviewQuotaBody(now: Double) -> some View {
+        if unavailableQuotaProvider != nil {
+            Text("暂无可用额度数据，点击前往配置")
+                .harborFont(11, weight: .medium)
+                .foregroundStyle(palette.secondary)
+        } else {
+            switch selection {
+            case .provider(let provider) where provider.isGeminiDualPool && !provider.windows.isEmpty:
+                geminiDualArcSummaryView(provider, now: now)
+            case .provider(let provider):
+                let windows = heroOrderedWindows(provider)
+                if let primary = windows.first {
+                    let current = provider.isCurrent(primary, at: now)
+                    let rem = current ? primary.remaining : 0
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            Text(current ? "\(Int(rem.rounded()))%" : "—")
+                                .harborFont(24, weight: .bold, design: .rounded)
+                                .foregroundStyle(palette.primary)
+                                .monospacedDigit()
+                            Text("\(windowTitle(primary, provider: provider))剩余")
+                                .harborFont(10.5, weight: .medium)
+                                .foregroundStyle(palette.secondary)
+                            Spacer(minLength: 4)
+                            if windows.count > 1 {
+                                let sec = windows[1]
+                                let secCur = provider.isCurrent(sec, at: now)
+                                Text("\(sec.cycle) \(secCur ? "\(Int(sec.remaining.rounded()))%" : "—")")
+                                    .harborFont(10, weight: .semibold, design: .rounded)
+                                    .foregroundStyle(palette.primary)
+                                    .monospacedDigit()
+                                    .padding(.horizontal, 6.5)
+                                    .padding(.vertical, 2)
+                                    .background(palette.subtleFill, in: Capsule())
+                            } else {
+                                Text(relativeResetLabel(primary, now: now))
+                                    .harborFont(10, weight: .medium)
+                                    .foregroundStyle(palette.tertiary)
+                            }
+                        }
+
+                        emeraldQuotaBar(remaining: rem, height: 6)
+
+                        if provider.tokens1Day != nil || provider.localTokens30Days != nil || provider.cost30DaysUSD != nil {
+                            HStack(spacing: 8) {
+                                overviewMiniStat("近 1 天", compactTokens(provider.tokens1Day))
+                                overviewMiniStat("30 天 Tokens", compactTokens(provider.localTokens30Days))
+                                if let cost30 = provider.cost30DaysUSD {
+                                    overviewMiniStat("30 天估算", formatUSD(cost30, compact: true))
+                                } else {
+                                    overviewMiniStat("累计 Tokens", compactTokens(provider.tokensAllTime))
+                                }
+                            }
+                            .padding(.top, 1)
+                        }
+                    }
+                } else if let bill = provider.billing, let balance = bill.balance {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(AgentUsageSelection.amount(balance, bill.currencyCode))
+                            .harborFont(22, weight: .bold, design: .rounded)
+                            .foregroundStyle(palette.primary)
+                            .monospacedDigit()
+                        Text("可用余额")
+                            .harborFont(10.5, weight: .medium)
+                            .foregroundStyle(palette.secondary)
+                        Spacer()
+                    }
+                } else {
+                    Text(provider.isAwaitingSync ? "正在同步实时额度…" : "暂无额度窗口")
+                        .harborFont(11, weight: .medium)
+                        .foregroundStyle(palette.secondary)
+                }
+            case .replyAPI(let today):
+                HStack(spacing: 6) {
+                    LucideIcon(glyph: .network, size: 14, strokeWidth: 1.75)
+                        .foregroundStyle(palette.secondary)
+                    Text(AgentUsageSelection.apiLabel(today))
+                        .harborFont(13.5, weight: .semibold, design: .rounded)
+                        .foregroundStyle(palette.primary)
+                        .monospacedDigit()
+                }
+            case .unavailable:
+                Text("暂无 Agent 用量记录")
+                    .harborFont(11, weight: .medium)
+                    .foregroundStyle(palette.secondary)
+            }
+        }
+    }
+
+    private func overviewMiniStat(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(label)
+                .harborFont(9, weight: .medium)
+                .foregroundStyle(palette.tertiary)
+            Text(value)
+                .harborFont(12, weight: .bold, design: .rounded)
+                .foregroundStyle(palette.primary)
+                .monospacedDigit()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: - Quota Page (额度 — Slender Vertical Strip)
+
+    private struct ProviderPillItem: Identifiable {
+        let id: String
+        let title: String
+        let shortTitle: String
+    }
+
+    private func shortQuotaTitle(for id: String, fallback: String) -> String {
+        switch id.lowercased() {
+        case "codex": "Codex"
+        case "antigravity": "AGY"
+        case "gemini": "Gemini"
+        case "claude": "Claude"
+        case "deepseek": "DS"
+        case AgentUsageSelection.replyAPIID: "API"
+        default: fallback
+        }
+    }
+
+    private var quotaPillItems: [ProviderPillItem] {
+        var items: [ProviderPillItem] = []
+        var seen = Set<String>()
+
+        // Canonical order: Codex -> Antigravity (AGY) -> Gemini -> Claude -> DeepSeek -> others
+        let orderedCandidates = ["codex", "antigravity", "gemini", "claude", "deepseek"]
+        for cid in orderedCandidates {
+            if let live = hub.agentUsage.first(where: { AgentProviderUsage.matchesProviderID($0.id, query: cid) }) {
+                if seen.insert(live.id).inserted {
+                    let title = quotaDisplayName(for: live)
+                    items.append(.init(id: live.id, title: title, shortTitle: shortQuotaTitle(for: live.id, fallback: title)))
+                }
+            } else if cid == "antigravity" {
+                seen.insert("antigravity")
+                items.append(.init(id: "antigravity", title: "Antigravity", shortTitle: "AGY"))
+            } else if cid == "gemini" {
+                seen.insert("gemini")
+                items.append(.init(id: "gemini", title: "Gemini", shortTitle: "Gemini"))
+            } else if cid == "deepseek" {
+                seen.insert("deepseek")
+                items.append(.init(id: "deepseek", title: "DeepSeek", shortTitle: "DS"))
+            }
+        }
+        for usage in hub.agentUsage where seen.insert(usage.id).inserted {
+            let title = quotaDisplayName(for: usage)
+            items.append(.init(id: usage.id, title: title, shortTitle: shortQuotaTitle(for: usage.id, fallback: title)))
+        }
+        if apiEnabled || apiUsage.today != nil {
+            items.append(.init(id: AgentUsageSelection.replyAPIID, title: AgentUsageSelection.replyAPIName, shortTitle: "API"))
+        }
+        return items
+    }
+
+    private var activeQuotaTabID: String {
+        if let inspectedTabID, !inspectedTabID.isEmpty {
+            return inspectedTabID
+        }
+        switch selection {
+        case .provider(let provider):
+            return provider.id
+        case .replyAPI:
+            return AgentUsageSelection.replyAPIID
+        case .unavailable:
+            return preferred
+        }
+    }
+
+    private var quotaPage: some View {
+        let now = Date().timeIntervalSince1970
+        return VStack(alignment: .leading, spacing: 8) {
+            quotaPillBar
+            ZStack(alignment: .topLeading) {
+                quotaDashboardBody(now: now)
+                    .id(activeQuotaTabID)
+                    .transition(.opacity)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .animation(reduceMotion ? nil : HarborMotion.quick, value: activeQuotaTabID)
+        }
+        .accessibilityIdentifier("menu-quota-detail")
+    }
+
+    /// Full-width, zero-scroll segmented Agent switcher with matched-geometry liquid-glass slider.
+    private var quotaPillBar: some View {
+        let selectedID = activeQuotaTabID
+        return HStack(spacing: 2) {
+            ForEach(quotaPillItems) { item in
+                let isSelected = AgentProviderUsage.matchesProviderID(item.id, query: selectedID)
+                Button {
+                    guard !isSelected else { return }
+                    withAnimation(reduceMotion ? nil : HarborMotion.quick) {
+                        inspectedTabID = item.id
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        QuotaBrandCircleBadge(id: item.id, size: 13.5)
+                        Text(item.shortTitle)
+                            .harborFont(9.5, weight: isSelected ? .semibold : .medium)
+                            .foregroundStyle(isSelected ? palette.primary : palette.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    .padding(.horizontal, 4)
+                    .frame(maxWidth: .infinity, minHeight: 28)
+                    .background {
+                        if isSelected {
+                            Capsule()
+                                .fill(palette.activeFill)
+                                .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.8))
+                                .matchedGeometryEffect(id: "quota-agent-pill", in: quotaTabNamespace)
+                        }
+                    }
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(HarborJellyButtonStyle())
+                .help(item.title)
+                .accessibilityLabel(item.title)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(
+            Capsule()
+                .fill(palette.subtleFill)
+                .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.8))
+        )
+    }
+
+    @ViewBuilder
+    private func quotaDashboardBody(now: Double) -> some View {
+        if let missingID = unavailableQuotaProvider {
+            unavailableProviderView(id: missingID)
+        } else {
+            switch selection {
+            case .provider(let provider):
+                providerDashboard(provider, now: now)
+            case .replyAPI(let today):
+                replyAPIDashboard(today)
+            case .unavailable:
+                unavailableProviderView(id: "codex")
+            }
+        }
+    }
+
+    private func providerDashboard(_ provider: AgentProviderUsage, now: Double) -> some View {
+        let windows = heroOrderedWindows(provider)
+        let safeIdx = windows.indices.contains(selectedWindowIndex) ? selectedWindowIndex : 0
+        let featuredWindow = windows.isEmpty ? nil : windows[safeIdx]
+        let isPinned = !preferred.isEmpty && AgentProviderUsage.matchesProviderID(provider.id, query: preferred)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            // 1. Provider Brand Header + Morphicons Pin Toggle
+            HStack(spacing: 7) {
+                QuotaBrandSquareBadge(id: provider.id, size: 21)
+                Text(quotaDisplayName(for: provider))
+                    .harborFont(14.5, weight: .bold)
+                    .foregroundStyle(palette.primary)
+
+                Spacer(minLength: 6)
+
+                if isPinned || !provider.isAwaitingSync {
+                    Button {
+                        if isPinned {
+                            preferred = ""
+                        } else {
+                            preferred = provider.id
+                            UserDefaults.standard.set(HarborMenuMetric.quota.rawValue, forKey: HarborMenuMetric.key)
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            HarborMorphToggleIcon(
+                                isActive: isPinned,
+                                from: HarborMorphToggleIcon.pinOutline,
+                                to: HarborMorphToggleIcon.pinActiveOutline,
+                                size: 11,
+                                strokeWidth: 1.75
+                            )
+                            Text(isPinned ? "已固定菜单栏" : "显示在菜单栏")
+                                .harborFont(9.5, weight: isPinned ? .semibold : .medium)
+                        }
+                        .foregroundStyle(isPinned ? palette.primary : palette.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(isPinned ? palette.activeFill : palette.subtleFill, in: Capsule())
+                        .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.7))
+                    }
+                    .buttonStyle(HarborJellyButtonStyle())
+                }
+            }
+
+            // 2. Full-Width Quota Hero Card (fits slender vertical strip cleanly)
+            quotaLeftColumn(provider: provider, windows: windows, featured: featuredWindow, activeIndex: safeIdx, now: now)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .harborLiquidGlassCard(radius: 14, emphasized: true)
+
+            // 3. Compact Horizontal Account Strip
+            accountCard(for: provider, windows: windows, now: now)
+
+            // 4. Cost Estimation + 22-Day Vertical Spark-Bars
+            costEstimationSection(for: provider, now: now)
+                .padding(10)
+                .harborLiquidGlassCard(radius: 14)
+
+            // 5. Token Activity Heatmap (7x28 with Daily / Weekly / Cumulative pills)
+            tokenActivitySection(for: provider)
+                .padding(10)
+                .harborLiquidGlassCard(radius: 14)
+        }
+    }
+
+    @ViewBuilder
+    private func quotaLeftColumn(
+        provider: AgentProviderUsage,
+        windows: [AgentUsageWindow],
+        featured: AgentUsageWindow?,
+        activeIndex: Int,
+        now: Double
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let featured {
+                let current = provider.isCurrent(featured, at: now)
+                let rem = current ? min(100, max(0, featured.remaining)) : 0
+                let used = current ? min(100, max(0, featured.usedPercent)) : 0
+
+                // Window label + secondary window switcher + reset countdown
+                HStack(spacing: 6) {
+                    Text(windowTitle(featured, provider: provider))
+                        .harborFont(12, weight: .semibold)
+                        .foregroundStyle(palette.primary)
+                        .lineLimit(1)
+
+                    if windows.count > 1 {
+                        Menu {
+                            ForEach(Array(windows.enumerated()), id: \.offset) { idx, win in
+                                Button {
+                                    harborAnimate(HarborMotion.quick) { selectedWindowIndex = idx }
+                                } label: {
+                                    let winRem = provider.isCurrent(win, at: now) ? "\(Int(win.remaining.rounded()))%" : "—"
+                                    Text("\(windowTitle(win, provider: provider))（剩余 \(winRem)）")
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text(secondaryWindowBadge(windows: windows, excluding: activeIndex, provider: provider, now: now))
+                                    .harborFont(9.5, weight: .semibold, design: .rounded)
+                                    .monospacedDigit()
+                                LucideIcon(glyph: .chevronsUpDown, size: 9, strokeWidth: 1.75)
+                            }
+                            .foregroundStyle(palette.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(palette.subtleFill, in: Capsule())
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Text(relativeResetLabel(featured, now: now))
+                        .harborFont(10.5, weight: .medium)
+                        .foregroundStyle(palette.tertiary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+
+                // Giant remaining % + used %
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(current ? "\(Int(rem.rounded()))%" : "—")
+                        .harborFont(28, weight: .bold, design: .rounded)
+                        .foregroundStyle(palette.primary)
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                    Text("剩余")
+                        .harborFont(11, weight: .medium)
+                        .foregroundStyle(palette.secondary)
+                    Spacer(minLength: 4)
+                    Text(current ? "已用 \(Int(used.rounded()))%" : "等待刷新")
+                        .harborFont(10.5, weight: .medium)
+                        .foregroundStyle(palette.secondary)
+                        .monospacedDigit()
+                }
+
+                emeraldQuotaBar(remaining: rem, height: 6.5)
+
+                if provider.isGeminiDualPool {
+                    let levels = provider.geminiDualArcLevels(at: now)
+                    if levels.hasClaudeGPTPool {
+                        let cRem = levels.innerMinorClaudeGPT ?? levels.outerMinorClaudeGPT ?? 0
+                        HStack(spacing: 6) {
+                            Circle().fill(palette.amber).frame(width: 5.5, height: 5.5)
+                            Text("Claude / GPT 池")
+                                .harborFont(10, weight: .medium)
+                                .foregroundStyle(palette.secondary)
+                            Spacer()
+                            Text("剩余 \(Int(cRem.rounded()))%")
+                                .harborFont(10.5, weight: .semibold, design: .rounded)
+                                .foregroundStyle(palette.primary)
+                                .monospacedDigit()
+                        }
+                        .padding(.top, 1)
+                    }
+                }
+            } else if let bill = provider.billing, let balance = bill.balance {
+                HStack {
+                    Text("API 账户余额")
+                        .harborFont(12, weight: .semibold)
+                        .foregroundStyle(palette.primary)
+                    Spacer()
+                    Text(provider.id == "deepseek" ? deepSeek.status : "实时账单")
+                        .harborFont(10, weight: .medium)
+                        .foregroundStyle(palette.tertiary)
+                        .lineLimit(1)
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(AgentUsageSelection.amount(balance, bill.currencyCode))
+                        .harborFont(28, weight: .bold, design: .rounded)
+                        .foregroundStyle(palette.primary)
+                        .monospacedDigit()
+                    Text("可用")
+                        .harborFont(11.5, weight: .medium)
+                        .foregroundStyle(palette.secondary)
+                    Spacer()
+                }
+                emeraldQuotaBar(remaining: balance > 0 ? 100 : 0, height: 7)
+            } else {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(provider.isGeminiDualPool ? "等待同步 Antigravity / Gemini 额度" : "暂无实时额度窗口")
+                        .harborFont(12, weight: .semibold)
+                        .foregroundStyle(palette.primary)
+                    Text("将在后台自动轮询 CodexBar 或本机 CLI 用量状态。")
+                        .harborFont(10, weight: .regular)
+                        .foregroundStyle(palette.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    emeraldQuotaBar(remaining: 0, height: 6.5)
+                }
+            }
+
+            // 3-Column Token Readout
+            HStack(alignment: .top, spacing: 8) {
+                tokenMetricColumn(title: "近 1 天 Tokens", value: compactTokens(provider.tokens1Day))
+                tokenMetricColumn(title: "30 天 Tokens", value: compactTokens(provider.localTokens30Days))
+                tokenMetricColumn(title: "累计 Tokens", value: compactTokens(provider.tokensAllTime ?? provider.localTokens30Days))
+            }
+            .padding(.top, 3)
+        }
+    }
+
+    private func tokenMetricColumn(title: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .harborFont(9.5, weight: .medium)
+                .foregroundStyle(palette.tertiary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Text(value)
+                .harborFont(14, weight: .bold, design: .rounded)
+                .foregroundStyle(palette.primary)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func accountCard(for provider: AgentProviderUsage, windows: [AgentUsageWindow], now: Double) -> some View {
+        let tier = accountTierTitle(for: provider) ?? "Standard"
+        let creditsText: String = {
+            if let credits = provider.creditsRemaining {
+                return credits == floor(credits)
+                    ? "\(Int(credits))"
+                    : credits.formatted(.number.precision(.fractionLength(0...2)))
+            }
+            if let balance = provider.billing?.balance, let code = provider.billing?.currencyCode {
+                return AgentUsageSelection.amount(balance, code)
+            }
+            return "0"
+        }()
+        let resets = provider.resetCount ?? 0
+
+        return HStack(spacing: 10) {
+            QuotaMetallicMiniCard(id: provider.id)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("账户方案")
+                    .harborFont(9.5, weight: .medium)
+                    .foregroundStyle(palette.tertiary)
+                Text(tier)
+                    .harborFont(13, weight: .bold)
+                    .foregroundStyle(palette.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+
+            Spacer(minLength: 4)
+
+            if provider.isGeminiDualPool && !windows.isEmpty {
+                GeminiDualArcGauge(levels: provider.geminiDualArcLevels(at: now))
+                    .frame(width: 22, height: 22)
+            }
+
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(provider.billing?.balance != nil && provider.windows.isEmpty ? "状态" : "积分")
+                    .harborFont(9.5, weight: .medium)
+                    .foregroundStyle(palette.tertiary)
+                Text(provider.billing?.balance != nil && provider.windows.isEmpty ? "正常" : creditsText)
+                    .harborFont(11.5, weight: .bold, design: .rounded)
+                    .foregroundStyle(palette.primary)
+                    .monospacedDigit()
+            }
+
+            VStack(alignment: .trailing, spacing: 2) {
+                Text("重置")
+                    .harborFont(9.5, weight: .medium)
+                    .foregroundStyle(palette.tertiary)
+                Text("\(resets)次")
+                    .harborFont(11.5, weight: .bold, design: .rounded)
+                    .foregroundStyle(palette.primary)
+                    .monospacedDigit()
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .harborLiquidGlassCard(radius: 13)
+    }
+
+    private func costEstimationSection(for provider: AgentProviderUsage, now: Double) -> some View {
+        let cost30Text: String = {
+            if let c30 = provider.cost30DaysUSD {
+                return formatUSD(c30, compact: c30 >= 100)
+            }
+            if let used = provider.billing?.used, let code = provider.billing?.currencyCode {
+                return AgentUsageSelection.amount(used, code)
+            }
+            if let bal = provider.billing?.balance, let code = provider.billing?.currencyCode {
+                return AgentUsageSelection.amount(bal, code)
+            }
+            return "$0"
+        }()
+
+        let cost1Text: String = {
+            if let c1 = provider.cost1DayUSD {
+                return formatUSD(c1, compact: false)
+            }
+            return "$0.00"
+        }()
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("成本估算")
+                    .harborFont(11.5, weight: .semibold)
+                    .foregroundStyle(palette.primary)
+                Spacer(minLength: 4)
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text("30天")
+                        .harborFont(9.5, weight: .medium)
+                        .foregroundStyle(palette.tertiary)
+                    Text(cost30Text)
+                        .harborFont(13.5, weight: .bold, design: .rounded)
+                        .foregroundStyle(palette.primary)
+                        .monospacedDigit()
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text("近1天")
+                        .harborFont(9.5, weight: .medium)
+                        .foregroundStyle(palette.tertiary)
+                    Text(cost1Text)
+                        .harborFont(12.5, weight: .semibold, design: .rounded)
+                        .foregroundStyle(palette.secondary)
+                        .monospacedDigit()
+                }
+            }
+
+            QuotaCostSparkBars(points: provider.dailyActivity ?? [], now: now)
+                .frame(height: 36)
+                .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func tokenActivitySection(for provider: AgentProviderUsage) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Text("Token 活动")
+                    .harborFont(11.5, weight: .semibold)
+                    .foregroundStyle(palette.primary)
+
+                Spacer(minLength: 6)
+
+                HStack(spacing: 3.5) {
+                    ForEach(QuotaHeatmapMode.allCases) { mode in
+                        let selected = heatmapMode == mode
+                        Button {
+                            harborAnimate(HarborMotion.micro) { heatmapMode = mode }
+                        } label: {
+                            Text(mode.title)
+                                .harborFont(9.5, weight: selected ? .semibold : .medium)
+                                .foregroundStyle(selected ? palette.primary : palette.secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(
+                                    Capsule()
+                                        .fill(selected ? palette.activeFill : palette.subtleFill)
+                                )
+                        }
+                        .buttonStyle(HarborJellyButtonStyle())
                     }
                 }
             }
-        case .replyAPI(let today):
-            HarborLabel(AgentUsageSelection.apiLabel(today), systemImage: "chart.bar")
-                .font(.callout.monospacedDigit())
-        case .unavailable:
-            Text("暂无用量").font(.caption).foregroundStyle(.secondary)
+
+            QuotaTokenHeatmap(points: provider.dailyActivity ?? [], mode: heatmapMode)
         }
+    }
+
+    private func unavailableProviderView(id: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 9) {
+                QuotaBrandSquareBadge(id: id, size: 24)
+                Text(id == "deepseek" ? "DeepSeek" : id == "doubao" ? "豆包" : "Agent 用量")
+                    .harborFont(15, weight: .bold)
+                    .foregroundStyle(palette.primary)
+            }
+            if id == "deepseek" {
+                Text(deepSeek.status)
+                    .harborFont(11.5, weight: .medium)
+                    .foregroundStyle(palette.secondary)
+                HStack(spacing: 8) {
+                    Button("打开 Agent 设置", action: openSettings)
+                        .buttonStyle(HarborJellyButtonStyle())
+                        .harborFont(11, weight: .semibold)
+                        .foregroundStyle(palette.primary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(palette.activeFill, in: Capsule())
+                    if deepSeek.hasKey {
+                        Button("重新查询") { deepSeek.restart() }
+                            .buttonStyle(HarborJellyButtonStyle())
+                            .harborFont(11, weight: .medium)
+                            .foregroundStyle(palette.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(palette.subtleFill, in: Capsule())
+                    }
+                }
+            } else if id == "doubao" {
+                Button {
+                    if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.bot.pc.doubao") {
+                        NSWorkspace.shared.open(url)
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text("打开豆包查看额度")
+                        LucideIcon(glyph: .arrowUpRight, size: 12, strokeWidth: 1.75)
+                    }
+                    .harborFont(11.5, weight: .semibold)
+                    .foregroundStyle(palette.primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(palette.activeFill, in: Capsule())
+                }
+                .buttonStyle(HarborJellyButtonStyle())
+            } else {
+                Text("暂未读取到该 Agent 的本地用量记录。")
+                    .harborFont(11.5, weight: .medium)
+                    .foregroundStyle(palette.secondary)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(ObsidianCardModifier(radius: 15))
+    }
+
+    private func replyAPIDashboard(_ today: AgentAPIUsageLedger.DailyUsage?) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 9) {
+                QuotaBrandSquareBadge(id: AgentUsageSelection.replyAPIID, size: 24)
+                Text(AgentUsageSelection.replyAPIName)
+                    .harborFont(15, weight: .bold)
+                    .foregroundStyle(palette.primary)
+            }
+            if let today {
+                HStack(spacing: 12) {
+                    tokenMetricColumn(title: "今日请求", value: "\(today.requests) 次")
+                    tokenMetricColumn(title: "已报告 Token", value: compactTokens(today.tokens))
+                    tokenMetricColumn(title: "含用量响应", value: "\(today.requestsWithTokens) 次")
+                }
+            } else {
+                Text("今日暂无快捷回复 API 调用记录")
+                    .harborFont(11.5, weight: .medium)
+                    .foregroundStyle(palette.secondary)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(ObsidianCardModifier(radius: 15))
+    }
+
+    // MARK: - Footer Bar
+
+    private var footerBar: some View {
+        let updatedText: String = {
+            if let provider = activeProviderForQuota, !provider.isAwaitingSync {
+                let d = Date(timeIntervalSince1970: provider.updatedAt)
+                return "更新于 " + d.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
+            }
+            return "实时监控中"
+        }()
+
+        let appearanceGlyph: LucideGlyph = switch appAppearance {
+        case .light: .sun
+        case .dark: .moon
+        case .system: .monitor
+        }
+
+        return HStack(spacing: 6) {
+            Text(updatedText)
+                .harborFont(10.5, weight: .medium)
+                .foregroundStyle(palette.tertiary)
+                .monospacedDigit()
+
+            Spacer(minLength: 4)
+
+            // Quick Glass Material Toggle (毛玻璃 / 液态玻璃)
+            Button {
+                harborAnimate(HarborMotion.quick) {
+                    glassMaterial = glassMaterial == .liquid ? .frosted : .liquid
+                }
+            } label: {
+                LucideIcon(glyph: glassMaterial == .liquid ? .droplets : .layers2, size: 12.5, strokeWidth: 1.75)
+                    .foregroundStyle(palette.secondary)
+                    .frame(width: 26, height: 26)
+                    .background(
+                        Circle()
+                            .fill(palette.subtleFill)
+                            .overlay(Circle().strokeBorder(palette.hairline, lineWidth: 0.8))
+                    )
+                    .contentShape(Circle())
+            }
+            .buttonStyle(HarborJellyButtonStyle())
+            .help(glassMaterial == .liquid ? "当前：液态玻璃（点击切换毛玻璃）" : "当前：毛玻璃（点击切换液态玻璃）")
+            .accessibilityLabel("切换玻璃材质")
+
+            // Quick Appearance Cycle (跟随系统 / 浅色 / 深色)
+            Button {
+                harborAnimate(HarborMotion.quick) {
+                    switch appAppearance {
+                    case .system: appAppearance = .dark
+                    case .dark: appAppearance = .light
+                    case .light: appAppearance = .system
+                    }
+                }
+            } label: {
+                LucideIcon(glyph: appearanceGlyph, size: 12.5, strokeWidth: 1.75)
+                    .foregroundStyle(palette.secondary)
+                    .frame(width: 26, height: 26)
+                    .background(
+                        Circle()
+                            .fill(palette.subtleFill)
+                            .overlay(Circle().strokeBorder(palette.hairline, lineWidth: 0.8))
+                    )
+                    .contentShape(Circle())
+            }
+            .buttonStyle(HarborJellyButtonStyle())
+            .help("切换外观：跟随系统 / 深色 / 浅色")
+            .accessibilityLabel("切换外观模式")
+
+            Button {
+                guard !isRefreshingUsage else { return }
+                harborAnimate(HarborMotion.smooth) { isRefreshingUsage = true }
+                hub.reloadAgentUsage()
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(550))
+                    harborAnimate(HarborMotion.micro) { isRefreshingUsage = false }
+                }
+            } label: {
+                LucideIcon(glyph: .refreshCw, size: 12.5, strokeWidth: 1.75)
+                    .foregroundStyle(palette.secondary)
+                    .rotationEffect(.degrees(isRefreshingUsage ? 360 : 0))
+                    .frame(width: 26, height: 26)
+                    .background(
+                        Circle()
+                            .fill(palette.subtleFill)
+                            .overlay(Circle().strokeBorder(palette.hairline, lineWidth: 0.8))
+                    )
+                    .contentShape(Circle())
+            }
+            .buttonStyle(HarborJellyButtonStyle())
+            .help("刷新用量与状态")
+            .accessibilityLabel("刷新")
+
+            Button(action: openSettings) {
+                LucideIcon(glyph: .settings, size: 12.5, strokeWidth: 1.75)
+                    .foregroundStyle(palette.secondary)
+                    .frame(width: 26, height: 26)
+                    .background(
+                        Circle()
+                            .fill(palette.subtleFill)
+                            .overlay(Circle().strokeBorder(palette.hairline, lineWidth: 0.8))
+                    )
+                    .contentShape(Circle())
+            }
+            .buttonStyle(HarborJellyButtonStyle())
+            .help("设置")
+            .accessibilityLabel("设置")
+            .accessibilityIdentifier("menu-harbor-settings")
+            .keyboardShortcut(",", modifiers: .command)
+        }
+        .padding(.top, 2)
+    }
+
+    // MARK: - Formatting & Window Helpers
+
+    private var selectedBrandID: String {
+        if let unavailableQuotaProvider { return unavailableQuotaProvider }
+        return switch selection {
+        case .provider(let provider): provider.id
+        case .replyAPI: AgentUsageSelection.replyAPIID
+        case .unavailable: "codex"
+        }
+    }
+
+    private func overviewTitle(for selection: AgentUsageSelection) -> String {
+        if let unavailableQuotaProvider {
+            return unavailableQuotaProvider == "deepseek" ? "DeepSeek" : "豆包"
+        }
+        return switch selection {
+        case .provider(let provider): quotaDisplayName(for: provider)
+        case .replyAPI: AgentUsageSelection.replyAPIName
+        case .unavailable: "Agent 用量"
+        }
+    }
+
+    private func quotaDisplayName(for provider: AgentProviderUsage) -> String {
+        if provider.id == "antigravity" {
+            return "Antigravity"
+        }
+        if provider.id == "gemini" {
+            return "Gemini"
+        }
+        return provider.name
+    }
+
+    private func accountTierTitle(for provider: AgentProviderUsage) -> String? {
+        if let plan = provider.planName, !plan.isEmpty {
+            return plan
+        }
+        if provider.id == "antigravity" {
+            return provider.windows.contains(where: AgentProviderUsage.isClaudeGPTWindow) ? "Gemini + 3P" : "Antigravity"
+        }
+        if provider.id == "gemini" {
+            return "Google AI"
+        }
+        if provider.id == "deepseek" || (provider.billing != nil && provider.windows.isEmpty) {
+            return "API 计费"
+        }
+        if provider.id == "claude" {
+            return "Pro"
+        }
+        if provider.id == "codex" {
+            return "Pro"
+        }
+        return nil
+    }
+
+    /// Orders windows so weekly (`10080`) leads as the hero readout (matching the
+    /// reference dashboard's `每周额度`), with 5h (`300`) and secondary pools right behind.
+    private func heroOrderedWindows(_ provider: AgentProviderUsage) -> [AgentUsageWindow] {
+        let priority = [AgentQuotaRings.innerMinutes, AgentQuotaRings.outerMinutes]
+        return provider.windows.sorted { lhs, rhs in
+            if provider.isGeminiDualPool {
+                let lhsClaude = AgentProviderUsage.isClaudeGPTWindow(lhs) ? 1 : 0
+                let rhsClaude = AgentProviderUsage.isClaudeGPTWindow(rhs) ? 1 : 0
+                if lhsClaude != rhsClaude { return lhsClaude < rhsClaude }
+            }
+            let li = priority.firstIndex(of: lhs.windowMinutes ?? 0) ?? priority.count
+            let ri = priority.firstIndex(of: rhs.windowMinutes ?? 0) ?? priority.count
+            return li < ri
+        }
+    }
+
+    private func windowTitle(_ window: AgentUsageWindow, provider: AgentProviderUsage) -> String {
+        if provider.isGeminiDualPool {
+            let prefix = AgentProviderUsage.isClaudeGPTWindow(window) ? "Claude/GPT " : "Gemini "
+            switch window.windowMinutes {
+            case 10_080: return prefix + "每周额度"
+            case 300: return prefix + "5 小时额度"
+            default: return prefix + window.cycle
+            }
+        }
+        switch window.windowMinutes {
+        case 10_080: return "每周额度"
+        case 300: return "5 小时额度"
+        case 1440: return "每日额度"
+        default:
+            return window.cycle.hasSuffix("额度") ? window.cycle : window.cycle + "额度"
+        }
+    }
+
+    private func secondaryWindowBadge(
+        windows: [AgentUsageWindow],
+        excluding activeIndex: Int,
+        provider: AgentProviderUsage,
+        now: Double
+    ) -> String {
+        let nextIndex = (activeIndex + 1) % windows.count
+        let win = windows[nextIndex]
+        let shortName: String = switch win.windowMinutes {
+        case 300: "5h"
+        case 10_080: "周"
+        default: win.cycle
+        }
+        let pct = provider.isCurrent(win, at: now) ? "\(Int(win.remaining.rounded()))%" : "—"
+        return "\(shortName) \(pct)"
+    }
+
+    private func relativeResetLabel(_ window: AgentUsageWindow, now: Double) -> String {
+        guard let resetsAt = window.resetsAt else {
+            return window.usedPercent == 0 ? "满额待命" : "周期滚动"
+        }
+        let remainingSeconds = Int(resetsAt - now)
+        if remainingSeconds <= 0 {
+            return "即将重置"
+        }
+        let days = remainingSeconds / 86_400
+        let hours = (remainingSeconds % 86_400) / 3_600
+        let minutes = max(1, (remainingSeconds % 3_600) / 60)
+        if days > 0 {
+            return "\(days)天\(hours)时重置"
+        }
+        if hours > 0 {
+            return "\(hours)时\(minutes)分重置"
+        }
+        return "\(minutes)分后重置"
+    }
+
+    private func compactTokens(_ count: Int?) -> String {
+        guard let count, count > 0 else { return "0" }
+        let value = Double(count)
+        if value >= 1_000_000_000 {
+            return String(format: "%.1fB", value / 1_000_000_000)
+        }
+        if value >= 1_000_000 {
+            return String(format: "%.1fM", value / 1_000_000)
+        }
+        if value >= 1_000 {
+            return String(format: "%.1fK", value / 1_000)
+        }
+        return "\(count)"
+    }
+
+    private func formatUSD(_ amount: Double, compact: Bool) -> String {
+        if compact {
+            return "$" + Int(amount.rounded()).formatted(.number)
+        }
+        return "$" + amount.formatted(.number.precision(.fractionLength(2)))
+    }
+
+    private func emeraldQuotaBar(remaining: Double, height: CGFloat) -> some View {
+        let clamped = min(100, max(0, remaining))
+        let fillColors: [Color] = {
+            if clamped < 10 {
+                return [palette.crimson, palette.crimson.opacity(0.84)]
+            }
+            if clamped < 25 {
+                return [palette.amber, palette.amber.opacity(0.84)]
+            }
+            return [palette.emerald, palette.emeraldBright]
+        }()
+        return GeometryReader { geometry in
+            let totalW = geometry.size.width
+            let fillW = totalW * CGFloat(clamped / 100.0)
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(palette.trackFill)
+                if fillW > 1 {
+                    Capsule()
+                        .fill(LinearGradient(colors: fillColors, startPoint: .leading, endPoint: .trailing))
+                        .frame(width: max(height, fillW))
+                        .shadow(color: fillColors[0].opacity(palette.isDark ? 0.35 : 0.22), radius: 5, x: 0, y: 0)
+                }
+            }
+        }
+        .frame(height: height)
+        .accessibilityHidden(true)
     }
 
     private func geminiDualArcSummaryView(_ provider: AgentProviderUsage, now: Double) -> some View {
         let levels = provider.geminiDualArcLevels(at: now)
         func summaryText(outer: Double?, inner: Double?) -> String {
             switch (outer, inner) {
-            case let (o?, i?): return "\(Int(o.rounded()))% · 周 \(Int(i.rounded()))%"
-            case let (o?, nil): return "\(Int(o.rounded()))%"
+            case let (o?, i?): return "5h \(Int(o.rounded()))% · 周 \(Int(i.rounded()))%"
+            case let (o?, nil): return "5h \(Int(o.rounded()))%"
             case let (nil, i?): return "周 \(Int(i.rounded()))%"
             case (nil, nil): return "—"
             }
         }
         return HStack(spacing: 10) {
             GeminiDualArcGauge(levels: levels)
-                .frame(width: 36, height: 36)
+                .frame(width: 40, height: 40)
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 5) {
-                    Circle().fill(Color.cyan).frame(width: 6, height: 6)
-                    Text("优弧 · Gemini")
+                    Circle().fill(palette.blue).frame(width: 5.5, height: 5.5)
+                    Text("Gemini 模型池")
                         .harborFont(11, weight: .medium)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.secondary)
                     Spacer(minLength: 4)
                     Text(summaryText(outer: levels.outerMajorGemini, inner: levels.innerMajorGemini))
-                        .harborFont(11, weight: .semibold).monospacedDigit()
+                        .harborFont(11.5, weight: .bold, design: .rounded)
+                        .foregroundStyle(palette.primary)
+                        .monospacedDigit()
                 }
                 HStack(spacing: 5) {
-                    Circle().fill(Color.orange).frame(width: 6, height: 6)
-                    Text("劣弧 · Claude/GPT")
+                    Circle().fill(palette.amber).frame(width: 5.5, height: 5.5)
+                    Text("Claude / GPT 池")
                         .harborFont(11, weight: .medium)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.secondary)
                     Spacer(minLength: 4)
                     Text(summaryText(outer: levels.outerMinorClaudeGPT, inner: levels.innerMinorClaudeGPT))
-                        .harborFont(11, weight: .semibold).monospacedDigit()
+                        .harborFont(11.5, weight: .bold, design: .rounded)
+                        .foregroundStyle(palette.primary)
+                        .monospacedDigit()
                 }
             }
         }
@@ -933,245 +1952,364 @@ struct AgentUsagePopover: View {
               !hub.agentUsage.contains(where: { AgentProviderUsage.matchesProviderID($0.id, query: target) }) else { return nil }
         return target
     }
+}
 
-    private var quotaDetail: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let provider = unavailableQuotaProvider {
-                HarborLabel(provider == "deepseek" ? "暂无 DeepSeek 余额" : "暂无豆包余量",
-                      systemImage: "gauge.with.dots.needle.0percent")
-                    .harborFont(12, weight: .semibold)
-                if provider == "deepseek" {
-                    Text(deepSeek.status).font(.caption).foregroundStyle(.secondary)
-                    Button("打开 Agent 设置", action: openSettings)
-                        .buttonStyle(NotchControlStyle()).font(.caption)
-                    if deepSeek.hasKey {
-                        Button("重新查询") { deepSeek.restart() }
-                            .buttonStyle(NotchControlStyle()).font(.caption)
-                    }
+// MARK: - Surface & Brand Badges (Lobe Icons / Simple Icons / Lucide)
+
+private struct ObsidianCardModifier: ViewModifier {
+    var radius: CGFloat = 15
+
+    func body(content: Content) -> some View {
+        content.harborLiquidGlassCard(radius: radius)
+    }
+}
+
+private enum QuotaBrandInk {
+    static func color(for id: String) -> Color {
+        switch id.lowercased() {
+        case "codex", "openai", "gpt":
+            return Color(red: 0.07, green: 0.08, blue: 0.10)
+        case "antigravity":
+            return Color(red: 0.46, green: 0.30, blue: 0.96)
+        case "gemini":
+            return Color(red: 0.16, green: 0.48, blue: 0.96)
+        case "claude":
+            return Color(red: 0.84, green: 0.43, blue: 0.28)
+        case "deepseek":
+            return Color(red: 0.12, green: 0.34, blue: 0.90)
+        default:
+            return Color(red: 0.12, green: 0.14, blue: 0.18)
+        }
+    }
+}
+
+private struct QuotaBrandGlyph: View {
+    let id: String
+    let size: CGFloat
+    let tint: Color
+
+    var body: some View {
+        if id == AgentUsageSelection.replyAPIID {
+            LucideIcon(glyph: .network, size: size, strokeWidth: 1.75)
+                .foregroundStyle(tint)
+        } else if id.lowercased() == "antigravity" {
+            AntigravityLobeMark()
+                .fill(tint)
+                .frame(width: size, height: size)
+        } else if let image = AgentProviderBrand.image(for: id) {
+            Image(nsImage: image)
+                .renderingMode(.template)
+                .resizable()
+                .scaledToFit()
+                .foregroundStyle(tint)
+                .frame(width: size, height: size)
+        } else {
+            LucideIcon(glyph: .cpu, size: size, strokeWidth: 1.75)
+                .foregroundStyle(tint)
+        }
+    }
+}
+
+private struct QuotaBrandCircleBadge: View {
+    let id: String
+    let size: CGFloat
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(Color.white)
+            QuotaBrandGlyph(id: id, size: size * 0.68, tint: QuotaBrandInk.color(for: id))
+        }
+        .frame(width: size, height: size)
+        .shadow(color: .black.opacity(0.14), radius: 1.5, x: 0, y: 0.5)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct QuotaBrandSquareBadge: View {
+    let id: String
+    let size: CGFloat
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
+                .fill(Color.white)
+            QuotaBrandGlyph(id: id, size: size * 0.68, tint: QuotaBrandInk.color(for: id))
+        }
+        .frame(width: size, height: size)
+        .shadow(color: .black.opacity(0.20), radius: 2.5, x: 0, y: 1)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct QuotaMetallicMiniCard: View {
+    let id: String
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color(red: 0.78, green: 0.80, blue: 0.84), location: 0.0),
+                            .init(color: Color(red: 0.96, green: 0.97, blue: 0.99), location: 0.46),
+                            .init(color: Color(red: 0.72, green: 0.75, blue: 0.80), location: 0.78),
+                            .init(color: Color(red: 0.88, green: 0.90, blue: 0.93), location: 1.0),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.65), lineWidth: 0.7)
+                )
+
+            QuotaBrandGlyph(id: id, size: 13, tint: Color.black.opacity(0.28))
+        }
+        .frame(width: 44, height: 27)
+        .shadow(color: .black.opacity(0.26), radius: 2.5, x: 0, y: 1)
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - 22-Day Cost Spark Bars & 7x28 Token Activity Heatmap
+
+private struct QuotaCostSparkBars: View {
+    let points: [AgentDailyUsagePoint]
+    let now: Double
+    @Environment(\.colorScheme) private var colorScheme
+
+    private static let dayCount = 22
+
+    var body: some View {
+        let values = barSeries()
+        let peak = max(0.0001, values.max() ?? 1)
+        let ink = colorScheme == .dark ? Color.white : Color(red: 0.10, green: 0.13, blue: 0.20)
+        Canvas { context, size in
+            let n = CGFloat(Self.dayCount)
+            let spacing: CGFloat = 3.0
+            let barW = max(3.5, (size.width - spacing * (n - 1)) / n)
+            for (idx, val) in values.enumerated() {
+                let ratio = val > 0 ? min(1, max(0.08, val / peak)) : 0
+                let barH = val > 0 ? max(5, size.height * CGFloat(ratio)) : 2.5
+                let x = CGFloat(idx) * (barW + spacing)
+                let rect = CGRect(x: x, y: size.height - barH, width: barW, height: barH)
+                let opacity: Double = if val <= 0 {
+                    colorScheme == .dark ? 0.13 : 0.10
+                } else if ratio >= 0.72 {
+                    colorScheme == .dark ? 0.94 : 0.86
+                } else if ratio >= 0.36 {
+                    colorScheme == .dark ? 0.60 : 0.54
                 } else {
-                    Button {
-                        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.bot.pc.doubao") {
-                            NSWorkspace.shared.open(url)
-                        }
-                    } label: {
-                        HarborLabel("打开豆包查看额度", systemImage: "arrow.up.right")
-                    }
-                    .buttonStyle(NotchControlStyle())
-                    .font(.caption)
+                    colorScheme == .dark ? 0.30 : 0.28
                 }
-            } else {
-                switch selection {
-                case .provider(let provider):
-                    providerContent(provider, now: Date().timeIntervalSince1970)
-                case .replyAPI(let today):
-                    apiContent(today)
-                case .unavailable:
-                    Text("暂无用量").font(.caption).foregroundStyle(.secondary)
-                }
+                context.fill(
+                    Path(roundedRect: rect, cornerRadius: 2.2),
+                    with: .color(ink.opacity(opacity))
+                )
             }
         }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .harborMenuCard()
-        .accessibilityIdentifier("menu-quota-detail")
-    }
-
-    private func cycleIcon(_ window: AgentUsageWindow) -> String {
-        (window.windowMinutes ?? 0) >= 1440 ? "calendar" : "clock"
-    }
-
-    private var sourceName: String {
-        switch unavailableQuotaProvider {
-        case "gemini": return "Gemini"
-        case "doubao": return "豆包"
-        case "deepseek": return "DeepSeek"
-        default: break
-        }
-        return switch selection {
-        case .provider(let provider): provider.name
-        case .replyAPI: AgentUsageSelection.replyAPIName
-        case .unavailable: "Agent 用量"
-        }
-    }
-
-    private func shortTime(_ date: Date) -> String {
-        if Calendar.current.isDateInToday(date) {
-            return date.formatted(date: .omitted, time: .shortened)
-        }
-        if Calendar.current.isDateInTomorrow(date) {
-            return "明天 " + date.formatted(date: .omitted, time: .shortened)
-        }
-        return date.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute())
-    }
-
-    private func sortedWindows(_ provider: AgentProviderUsage) -> [AgentUsageWindow] {
-        let periods = [AgentQuotaRings.outerMinutes, AgentQuotaRings.innerMinutes]
-        return provider.windows.sorted { lhs, rhs in
-            if provider.isGeminiDualPool {
-                let lhsClaude = AgentProviderUsage.isClaudeGPTWindow(lhs) ? 1 : 0
-                let rhsClaude = AgentProviderUsage.isClaudeGPTWindow(rhs) ? 1 : 0
-                if lhsClaude != rhsClaude { return lhsClaude < rhsClaude }
-            }
-            return (periods.firstIndex(of: lhs.windowMinutes ?? 0) ?? periods.count)
-                < (periods.firstIndex(of: rhs.windowMinutes ?? 0) ?? periods.count)
-        }
-    }
-
-    private func windowDisplayTitle(_ window: AgentUsageWindow, provider: AgentProviderUsage) -> String {
-        guard provider.isGeminiDualPool else { return window.cycle }
-        let poolPrefix = AgentProviderUsage.isClaudeGPTWindow(window) ? "Claude/GPT · " : "Gemini · "
-        if let label = window.label, !label.isEmpty {
-            let lower = label.lowercased()
-            if lower.contains("gemini") || lower.contains("claude") || lower.contains("gpt") {
-                return label
-            }
-        }
-        return poolPrefix + window.cycle
-    }
-
-    private func providerContent(_ provider: AgentProviderUsage, now: Double) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
-            if provider.isGeminiDualPool {
-                geminiDualArcSummaryView(provider, now: now)
-                Divider()
-                if provider.windows.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("外圈 5h · 内圈每周（优弧 Gemini / 劣弧 Claude & GPT）")
-                            .harborFont(10.5, weight: .medium)
-                            .foregroundStyle(.secondary)
-                        Text("尚未读取到 CodexBar 的 Gemini / Antigravity 实时余量，请在 CodexBar 中启用并登录对应账号。")
-                            .harborFont(10.5)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        HStack(spacing: 10) {
-                            if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.steipete.codexbar") {
-                                Button {
-                                    NSWorkspace.shared.open(appURL)
-                                } label: {
-                                    HarborLabel("打开 CodexBar", systemImage: "arrow.up.right.square")
-                                }
-                                .buttonStyle(NotchControlStyle())
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color.accentColor)
-                            }
-                            if let url = URL(string: "https://gemini.google.com/usage") {
-                                Link("Gemini 用量页", destination: url)
-                                    .font(.caption)
-                            }
-                        }
-                    }
-                }
-            }
-            ForEach(Array(sortedWindows(provider).enumerated()), id: \.offset) { index, window in
-                if index > 0 { Divider() }
-                quotaRow(window, provider: provider, now: now)
-            }
-            if provider.id == "deepseek", deepSeek.status != "已更新" {
-                Text(deepSeek.status).font(.caption).foregroundStyle(.secondary)
-            }
-            if let bill = provider.billing {
-                if let balance = bill.balance {
-                    HStack(alignment: .center, spacing: 9) {
-                        HarborIcon(systemName: "creditcard")
-                            .harborFont(15, weight: .medium)
-                            .frame(width: 30, height: 30)
-                            .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("账户余额").harborFont(10, weight: .medium).foregroundStyle(.secondary)
-                            Text(AgentUsageSelection.amount(balance, bill.currencyCode))
-                                .harborFont(16, weight: .semibold, design: .rounded).monospacedDigit()
-                        }
-                        Spacer(minLength: 0)
-                    }
-                }
-                if let used = bill.used { row("计费用量", AgentUsageSelection.amount(used, bill.currencyCode)) }
-                if let limit = bill.limit, limit > 0 { row("预算", AgentUsageSelection.amount(limit, bill.currencyCode)) }
-            }
-            if let tokens = provider.localTokens30Days {
-                row("本机近 30 天", "\(tokens.formatted()) Tokens")
-            }
-        }
-        .help("用量更新 · " + Date(timeIntervalSince1970: provider.updatedAt).formatted(date: .abbreviated, time: .shortened))
-    }
-
-    private func quotaRow(_ window: AgentUsageWindow, provider: AgentProviderUsage, now: Double) -> some View {
-        let current = provider.isCurrent(window, at: now)
-        let reset = window.resetsAt.map { Date(timeIntervalSince1970: $0) }
-        let recovery = reset.map { date in
-            if date.timeIntervalSince1970 <= now { return "等待新额度" }
-            return shortTime(date)
-        } ?? (window.usedPercent == 0 ? "满额待命" : "未知")
-        let forecast: String = switch provider.exhaustion(for: window, at: now) {
-        case .depleted: "已用完"
-        case .beforeReset(let date): shortTime(date)
-        case .lastsUntilReset: "可用至恢复"
-        case .unavailable: "—"
-        }
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                HarborLabel(windowDisplayTitle(window, provider: provider), systemImage: cycleIcon(window)).font(.callout.weight(.medium))
-                Spacer(minLength: 6)
-                if current {
-                    Text("\(Int(window.remaining))%").harborFont(15, weight: .semibold, design: .rounded)
-                        .monospacedDigit()
-                        .accessibilityLabel("剩余 \(Int(window.remaining))%")
-                } else {
-                    Text("等待更新").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            quotaTrack(remaining: current ? window.remaining : 0, height: 4)
-            HStack(spacing: 8) {
-                HarborLabel(recovery, systemImage: "arrow.clockwise")
-                    .help("额度恢复时间")
-                    .accessibilityLabel("恢复时间 " + recovery)
-                Spacer(minLength: 0)
-                HarborLabel(forecast, systemImage: "hourglass")
-                    .help("预计用完时间")
-                    .accessibilityLabel("预计用完 " + forecast)
-            }
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-            .monospacedDigit()
-            .lineLimit(1)
-            .minimumScaleFactor(0.85)
-        }
-    }
-
-    private func quotaTrack(remaining: Double, height: CGFloat) -> some View {
-        GeometryReader { geometry in
-            Capsule().fill(.primary.opacity(0.10))
-                .overlay(alignment: .leading) {
-                    Capsule().fill(Color.accentColor)
-                        .frame(width: geometry.size.width * min(1, max(0, remaining / 100)))
-                }
-        }
-        .frame(height: height)
         .accessibilityHidden(true)
     }
 
-    @ViewBuilder
-    private func apiContent(_ today: AgentAPIUsageLedger.DailyUsage?) -> some View {
-        if let today {
-            row("今日成功请求", "\(today.requests) 次")
-            if today.requestsWithTokens > 0 {
-                row("已报告的 Token", today.tokens.formatted())
-            }
-            row("返回 Token 数的请求", "\(today.requestsWithTokens) 次")
-        } else {
-            Text("暂无请求记录").foregroundStyle(.secondary)
+    private func barSeries() -> [Double] {
+        var lookup: [String: Double] = [:]
+        for pt in points {
+            let metric = (pt.costUSD ?? 0) > 0 ? (pt.costUSD ?? 0) : Double(pt.tokens)
+            lookup[pt.dayKey] = metric
+        }
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date(timeIntervalSince1970: now))
+        let fmt = Self.dayKeyFormatter
+        return (0..<Self.dayCount).reversed().map { offset in
+            guard let d = cal.date(byAdding: .day, value: -offset, to: today) else { return 0 }
+            return lookup[fmt.string(from: d)] ?? 0
         }
     }
 
-    private func row(_ title: String, _ value: String) -> some View {
-        HStack(spacing: 8) {
-            Text(title).lineLimit(1)
-            Spacer(minLength: 4)
-            Text(value).monospacedDigit().foregroundStyle(.secondary)
+    private static let dayKeyFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+}
+
+private enum QuotaHeatmapMode: String, CaseIterable, Identifiable {
+    case daily, weekly, cumulative
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .daily: "每天"
+        case .weekly: "每周"
+        case .cumulative: "累计"
         }
-        .font(.callout)
-        .accessibilityElement(children: .combine)
     }
 }
+
+private struct QuotaTokenHeatmap: View {
+    let points: [AgentDailyUsagePoint]
+    let mode: QuotaHeatmapMode
+    @Environment(\.colorScheme) private var colorScheme
+
+    private static let weeks = 28
+    private static let rows = 7
+
+    private struct GridModel {
+        let levels: [[Int]]          // [col][row], -1 = future day, 0...4 = intensity
+        let monthLabels: [(col: Int, text: String)]
+    }
+
+    var body: some View {
+        let grid = buildGrid()
+        let isDark = colorScheme == .dark
+        let ink = isDark ? Color.white : Color(red: 0.08, green: 0.14, blue: 0.22)
+        let palette = HarborPalette(scheme: colorScheme)
+        VStack(alignment: .leading, spacing: 5) {
+            Canvas { context, size in
+                let cols = CGFloat(Self.weeks)
+                let rCount = CGFloat(Self.rows)
+                let gap: CGFloat = 2.4
+                let cellW = (size.width - gap * (cols - 1)) / cols
+                let cellH = (size.height - gap * (rCount - 1)) / rCount
+                let side = min(cellW, cellH)
+                let xStep = (size.width - side) / max(1, cols - 1)
+                let yStep = (size.height - side) / max(1, rCount - 1)
+
+                for col in 0..<Self.weeks {
+                    for row in 0..<Self.rows {
+                        let lv = grid.levels[col][row]
+                        let rect = CGRect(x: CGFloat(col) * xStep, y: CGFloat(row) * yStep, width: side, height: side)
+                        let alpha: Double = switch lv {
+                        case -1: isDark ? 0.025 : 0.025
+                        case 0: isDark ? 0.068 : 0.065
+                        case 1: isDark ? 0.20 : 0.22
+                        case 2: isDark ? 0.38 : 0.42
+                        case 3: isDark ? 0.64 : 0.66
+                        default: isDark ? 0.94 : 0.90
+                        }
+                        context.fill(
+                            Path(roundedRect: rect, cornerRadius: 2.0),
+                            with: .color(ink.opacity(alpha))
+                        )
+                    }
+                }
+            }
+            .frame(height: 64)
+
+            GeometryReader { geo in
+                let colStride = geo.size.width / CGFloat(Self.weeks)
+                ZStack(alignment: .topLeading) {
+                    ForEach(Array(grid.monthLabels.enumerated()), id: \.offset) { _, item in
+                        Text(item.text)
+                            .harborFont(8.5, weight: .medium)
+                            .foregroundStyle(palette.tertiary)
+                            .offset(x: min(geo.size.width - 22, CGFloat(item.col) * colStride))
+                    }
+                }
+            }
+            .frame(height: 11)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func buildGrid() -> GridModel {
+        var cal = Calendar(identifier: .gregorian)
+        cal.firstWeekday = 2 // Monday
+        let today = cal.startOfDay(for: Date())
+        let weekdayIndex = (cal.component(.weekday, from: today) + 5) % 7 // Mon=0 ... Sun=6
+        let currentWeekStart = cal.date(byAdding: .day, value: -weekdayIndex, to: today) ?? today
+        let gridStart = cal.date(byAdding: .day, value: -(Self.weeks - 1) * 7, to: currentWeekStart) ?? today
+
+        var tokenMap: [String: Double] = [:]
+        for pt in points {
+            tokenMap[pt.dayKey] = Double(pt.tokens)
+        }
+        let fmt = Self.dayKeyFormatter
+
+        var rawValues = Array(repeating: Array(repeating: 0.0, count: Self.rows), count: Self.weeks)
+        var isFuture = Array(repeating: Array(repeating: false, count: Self.rows), count: Self.weeks)
+        var monthMarks: [(col: Int, text: String)] = []
+        var lastMonth = -1
+        var lastLabelCol = -4
+
+        var runningTotal = 0.0
+        for col in 0..<Self.weeks {
+            var weekSum = 0.0
+            for row in 0..<Self.rows {
+                let dayOffset = col * 7 + row
+                guard let date = cal.date(byAdding: .day, value: dayOffset, to: gridStart) else { continue }
+                if row == 0 {
+                    let m = cal.component(.month, from: date)
+                    if m != lastMonth {
+                        lastMonth = m
+                        if col - lastLabelCol >= 3 && col <= Self.weeks - 2 {
+                            monthMarks.append((col: col, text: "\(m)月"))
+                            lastLabelCol = col
+                        }
+                    }
+                }
+                if date > today {
+                    isFuture[col][row] = true
+                    continue
+                }
+                let v = tokenMap[fmt.string(from: date)] ?? 0
+                rawValues[col][row] = v
+                weekSum += v
+            }
+            if mode == .weekly {
+                for row in 0..<Self.rows where !isFuture[col][row] {
+                    rawValues[col][row] = weekSum > 0 ? (rawValues[col][row] * 0.35 + (weekSum / 7.0) * 0.65) : 0
+                }
+            } else if mode == .cumulative {
+                for row in 0..<Self.rows where !isFuture[col][row] {
+                    runningTotal += rawValues[col][row]
+                    rawValues[col][row] = runningTotal
+                }
+            }
+        }
+
+        let positiveLogs = rawValues.flatMap { $0 }.filter { $0 > 0 }.map { log1p($0) }
+        let maxLog = positiveLogs.max() ?? 1
+        let minLog = positiveLogs.min() ?? 0
+        let span = max(0.5, maxLog - minLog)
+
+        var levels = Array(repeating: Array(repeating: 0, count: Self.rows), count: Self.weeks)
+        for col in 0..<Self.weeks {
+            for row in 0..<Self.rows {
+                if isFuture[col][row] {
+                    levels[col][row] = -1
+                } else {
+                    let v = rawValues[col][row]
+                    if v <= 0 {
+                        levels[col][row] = 0
+                    } else if mode == .cumulative {
+                        let ratio = v / max(1, runningTotal)
+                        levels[col][row] = ratio > 0.82 ? 4 : ratio > 0.55 ? 3 : ratio > 0.25 ? 2 : 1
+                    } else {
+                        let norm = (log1p(v) - minLog) / span
+                        levels[col][row] = norm >= 0.78 ? 4 : norm >= 0.50 ? 3 : norm >= 0.22 ? 2 : 1
+                    }
+                }
+            }
+        }
+        return GridModel(levels: levels, monthLabels: monthMarks)
+    }
+
+    private static let dayKeyFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+}
+
+// MARK: - Dual Arc Gauge & Overview Power / Vitals / Memory Components
 
 private struct GeminiDualArcGauge: View {
     let levels: AgentProviderUsage.GeminiDualArcLevels
@@ -1182,16 +2320,14 @@ private struct GeminiDualArcGauge: View {
             let outerR = min(size.width, size.height) * 0.43
             let innerR = min(size.width, size.height) * 0.25
 
-            // Outer concentric ring (5h / primary): 214° Major Arc (Gemini) + 104° Minor Arc (Claude/GPT)
-            drawArc(in: &context, center: center, radius: outerR, lineWidth: 3.0,
+            drawArc(in: &context, center: center, radius: outerR, lineWidth: 3.1,
                     startDeg: -79, spanDeg: 214, remaining: levels.outerMajorGemini, tint: .cyan)
-            drawArc(in: &context, center: center, radius: outerR, lineWidth: 3.0,
+            drawArc(in: &context, center: center, radius: outerR, lineWidth: 3.1,
                     startDeg: 157, spanDeg: 104, remaining: levels.outerMinorClaudeGPT, tint: .orange)
 
-            // Inner concentric ring (weekly / secondary): 202° Major Arc (Gemini) + 98° Minor Arc (Claude/GPT)
-            drawArc(in: &context, center: center, radius: innerR, lineWidth: 2.7,
+            drawArc(in: &context, center: center, radius: innerR, lineWidth: 2.8,
                     startDeg: -75, spanDeg: 202, remaining: levels.innerMajorGemini, tint: .cyan)
-            drawArc(in: &context, center: center, radius: innerR, lineWidth: 2.7,
+            drawArc(in: &context, center: center, radius: innerR, lineWidth: 2.8,
                     startDeg: 157, spanDeg: 98, remaining: levels.innerMinorClaudeGPT, tint: .orange)
         }
         .accessibilityHidden(true)
@@ -1232,110 +2368,144 @@ private struct GeminiDualArcGauge: View {
 private struct MenuPowerSection: View {
     let sample: MenuPowerSample?
     let measured: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    private var palette: HarborPalette { HarborPalette(scheme: colorScheme) }
 
     var body: some View {
         if sample == nil && measured {
-            HarborLabel("暂无功率", systemImage: "bolt.slash")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            HStack(spacing: 5) {
+                LucideIcon(glyph: .zapOff, size: 12, strokeWidth: 1.75)
+                    .foregroundStyle(palette.tertiary)
+                Text("暂无功率读数")
+                    .harborFont(11, weight: .medium)
+                    .foregroundStyle(palette.secondary)
+            }
         } else {
-            HStack(spacing: 0) {
-                metric(icon: "MenuPowerInput", title: "输入", detail: "充电器输入", watts: sample?.adapter)
-                Divider().frame(height: 23)
-                metric(icon: "MenuPowerBattery", title: batteryTitle, detail: batteryTitle, watts: sample?.battery.map(abs))
-                Divider().frame(height: 23)
-                metric(icon: "MenuPowerLoad", title: "本机", detail: "本机耗电", watts: sample?.system)
+            HStack(spacing: 6) {
+                metricTile(glyph: .plug, title: "电源输入", watts: sample?.adapter, highlight: (sample?.adapter ?? 0) > 0.2)
+                metricTile(
+                    glyph: (sample?.battery ?? 0) > 0.05 ? .batteryCharging : .battery,
+                    title: batteryTitle,
+                    watts: sample?.battery.map(abs),
+                    highlight: abs(sample?.battery ?? 0) > 0.2
+                )
+                metricTile(glyph: .laptop, title: "本机耗电", watts: sample?.system, highlight: true)
             }
         }
     }
 
     private var batteryTitle: LocalizedStringKey {
         guard let watts = sample?.battery else { return "电池" }
-        if abs(watts) < 0.05 { return "待机" }
-        return watts > 0 ? "充电" : "供电"
+        if abs(watts) < 0.05 { return "电池待机" }
+        return watts > 0 ? "电池充电" : "电池供电"
     }
 
-    private func metric(icon: String, title: LocalizedStringKey, detail: LocalizedStringKey, watts: Double?) -> some View {
-        VStack(spacing: 3) {
-            Image(icon).resizable().frame(width: 19, height: 19).harborIconMotion(icon)
-                .foregroundStyle(.primary).accessibilityHidden(true)
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
+    private func metricTile(glyph: LucideGlyph, title: LocalizedStringKey, watts: Double?, highlight: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                LucideIcon(glyph: glyph, size: 11.5, strokeWidth: 1.75)
+                    .foregroundStyle(highlight ? palette.emerald : palette.tertiary)
+                Text(title)
+                    .harborFont(9, weight: .medium)
+                    .foregroundStyle(palette.secondary)
+                    .lineLimit(1)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
                 Text(watts?.formatted(.number.precision(.fractionLength(1))) ?? "—")
-                    .harborFont(15, weight: .semibold, design: .rounded)
+                    .harborFont(14.5, weight: .bold, design: .rounded)
+                    .foregroundStyle(palette.primary)
                     .monospacedDigit()
                 if watts != nil {
-                    Text("W").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    Text("W")
+                        .harborFont(9, weight: .semibold)
+                        .foregroundStyle(palette.tertiary)
                 }
             }
             .lineLimit(1)
             .minimumScaleFactor(0.8)
-            Text(title).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
         }
-        .frame(maxWidth: .infinity)
-        .help(Text(detail) + (sample?.isLive == false ? Text(" · 系统采样") : Text("")))
+        .padding(.horizontal, 7.5)
+        .padding(.vertical, 5.5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.subtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text(detail))
+        .accessibilityLabel(Text(title))
         .accessibilityValue(watts.map { $0.formatted(.number.precision(.fractionLength(1))) + " W" } ?? "—")
     }
 }
 
-/// One line of live hardware numbers for the overview page.
-///
-/// The overview has one job: answer "is the machine busy right now". A full
-/// ring grid would turn it into the 功率 page, so the numbers stay in a single
-/// compact row with a dot per metric, and the detail lives one click away.
-/// Compact per-metric menu-bar readouts follow Stats (exelban/stats, MIT).
 private struct MenuVitalsLine: View {
     @ObservedObject private var monitor = HarborHardwareMonitor.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    private var palette: HarborPalette { HarborPalette(scheme: colorScheme) }
     let openDetail: () -> Void
 
     var body: some View {
         let sample = monitor.sample
-        let cpu = percent(sample?.cpu)
-        let gpu = percent(sample?.gpu)
-        let memoryValue = memory(sample)
+        let cpuFrac = sample?.cpu ?? 0
+        let gpuFrac = sample?.gpu ?? 0
+        let memFrac = (sample?.memoryTotal ?? 0) > 0 ? (sample?.memoryFraction ?? 0) : 0
+        let tempVal = sample?.cpuTemperature
+        let tempFrac = tempVal.map { min(1, max(0, ($0 - 30) / 65)) } ?? 0
+
+        let cpuText = percent(sample?.cpu)
+        let gpuText = percent(sample?.gpu)
+        let memText = memory(sample)
+        let tempText = tempVal.map { "\(Int($0.rounded()))°C" } ?? "—"
+
         Button(action: openDetail) {
-            HStack(spacing: 2) {
-                reading("CPU", value: cpu, tint: HarborHardwareRings.cpuTint)
-                reading("GPU", value: gpu, tint: HarborHardwareRings.gpuTint)
-                reading("内存", value: memoryValue, tint: HarborHardwareRings.memoryTint)
-                HarborIcon(systemName: "chevron.right")
-                    .harborFont(8, weight: .semibold)
-                    .foregroundStyle(.tertiary)
-                    .accessibilityHidden(true)
+            HStack(spacing: 6) {
+                vitalTile("CPU", value: cpuText, level: cpuFrac, tint: HarborHardwareRings.cpuTint)
+                vitalTile("GPU", value: gpuText, level: gpuFrac, tint: HarborHardwareRings.gpuTint)
+                vitalTile("内存", value: memText, level: memFrac, tint: HarborHardwareRings.memoryTint)
+                vitalTile("温度", value: tempText, level: tempFrac, tint: palette.amber)
             }
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
         }
-        .buttonStyle(NotchControlStyle())
-        .help("CPU、GPU、内存与温度的详情在功率页")
+        .buttonStyle(HarborJellyButtonStyle())
+        .help("点击查看功率、硬件波形与内存排行")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("硬件概览")
-        .accessibilityValue("CPU \(cpu)，GPU \(gpu)，内存 \(memoryValue)")
+        .accessibilityValue("CPU \(cpuText)，GPU \(gpuText)，内存 \(memText)，温度 \(tempText)")
         .accessibilityHint("打开功率页")
         .onAppear { monitor.start() }
         .onDisappear { monitor.stop() }
     }
 
-    private func reading(_ title: LocalizedStringKey, value: String, tint: Color) -> some View {
-        HStack(spacing: 4) {
-            Circle()
-                .fill(tint)
-                .frame(width: 4.5, height: 4.5)
-                .accessibilityHidden(true)
-            Text(title)
-                .harborFont(9.5, weight: .medium, relativeTo: .caption2)
-                .foregroundStyle(.secondary)
+    private func vitalTile(_ title: LocalizedStringKey, value: String, level: Double, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3.5) {
+            HStack(spacing: 3.5) {
+                Circle()
+                    .fill(tint)
+                    .frame(width: 5, height: 5)
+                Text(title)
+                    .harborFont(9, weight: .medium)
+                    .foregroundStyle(palette.secondary)
+            }
             Text(value)
-                .harborFont(11, weight: .semibold, relativeTo: .caption, design: .rounded)
+                .harborFont(12.5, weight: .bold, design: .rounded)
+                .foregroundStyle(palette.primary)
                 .monospacedDigit()
                 .contentTransition(.numericText())
                 .animation(reduceMotion ? nil : HarborMotion.quick, value: value)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(palette.trackFill)
+                    Capsule().fill(tint)
+                        .frame(width: geo.size.width * CGFloat(min(1, max(0, level))))
+                }
+            }
+            .frame(height: 3)
         }
-        .lineLimit(1)
-        .fixedSize()
+        .padding(.horizontal, 7)
+        .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(ObsidianCardModifier(radius: 11))
     }
 
     private func percent(_ value: Double?) -> String {
@@ -1361,8 +2531,6 @@ final class MenuMemoryMonitor: ObservableObject {
 
     private init() {}
 
-    /// Sampling only matters while the memory card is on screen. It used to run
-    /// from launch at 1 Hz, publishing to every observer forever.
     func start() {
         idleTimer?.cancel()
         idleTimer = nil
@@ -1401,9 +2569,6 @@ private struct MenuMemoryTrend: View {
         let bytes: UInt64
     }
 
-    /// Name and icon resolved once per refresh. `NSWorkspace.icon(forFile:)` is
-    /// a LaunchServices round trip and `Bundle(path:)` reads an Info.plist; the
-    /// row body used to pay for both every time a new reading arrived.
     private struct AppEntry: Identifiable, Equatable {
         var id: String { path }
         let path: String
@@ -1429,6 +2594,8 @@ private struct MenuMemoryTrend: View {
 
     let readApps: () async -> Data
     @ObservedObject private var monitor = MenuMemoryMonitor.shared
+    @Environment(\.colorScheme) private var colorScheme
+    private var palette: HarborPalette { HarborPalette(scheme: colorScheme) }
     @State private var apps: [AppUsage] = []
     @State private var entries: [AppEntry] = []
     @State private var measuredApps = false
@@ -1436,46 +2603,92 @@ private struct MenuMemoryTrend: View {
     private var points: [MenuMemorySnapshot] { monitor.points }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                HarborLabel("内存", systemImage: "memorychip").font(.callout.weight(.semibold))
-                Spacer()
-            }
-            if let current = points.last {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("\(format(current.used)) GB")
-                        .harborFont(22, weight: .semibold, design: .rounded)
-                        .monospacedDigit()
-                    Text("/ \(format(current.total)) GB").font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Text("近 60 秒").font(.caption2).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 7) {
+            // Top Split: Left Memory Readout + Right 60s Live Sparkline
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 5) {
+                        LucideIcon(glyph: .hardDrive, size: 12, strokeWidth: 1.75)
+                            .foregroundStyle(palette.blue)
+                        Text("物理内存")
+                            .harborFont(11.5, weight: .semibold)
+                            .foregroundStyle(palette.primary)
+                        if let current = points.last {
+                            let badgeTint: Color = switch current.pressure {
+                            case .normal: palette.emerald
+                            case .warning: palette.amber
+                            case .critical: palette.crimson
+                            case .unknown: palette.tertiary
+                            }
+                            HStack(spacing: 3.5) {
+                                Circle().fill(badgeTint).frame(width: 5, height: 5)
+                                Text(current.pressure.label)
+                                    .harborFont(9, weight: .medium)
+                                    .foregroundStyle(palette.secondary)
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(palette.subtleFill, in: Capsule())
+                        }
+                    }
+
+                    if let current = points.last {
+                        let pct = current.total > 0 ? Int((current.used / current.total * 100).rounded()) : 0
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Text("\(format(current.used)) GB")
+                                .harborFont(18, weight: .bold, design: .rounded)
+                                .foregroundStyle(palette.primary)
+                                .monospacedDigit()
+                            Text("/ \(format(current.total))G · \(pct)%")
+                                .harborFont(9.5, weight: .medium)
+                                .foregroundStyle(palette.tertiary)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                        }
+                    } else {
+                        Text("正在采样内存…")
+                            .harborFont(10.5, weight: .medium)
+                            .foregroundStyle(palette.tertiary)
+                    }
                 }
-                chart(current)
-                    .frame(height: 39)
-                    .onHover { chartHovered = $0 }
-                    .accessibilityLabel("最近 60 秒内存趋势")
-            } else {
-                Text("暂无内存读数").font(.caption).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if let current = points.last {
+                    chart(current)
+                        .frame(width: 106, height: 34)
+                        .onHover { chartHovered = $0 }
+                        .accessibilityLabel("最近 60 秒内存趋势")
+                }
             }
-            Divider()
+
+            Rectangle()
+                .fill(palette.hairline)
+                .frame(height: 1)
+
             HStack {
-                Text("内存占用最多的应用").font(.caption.weight(.semibold))
+                Text("高占用应用")
+                    .harborFont(10.5, weight: .semibold)
+                    .foregroundStyle(palette.secondary)
                 Spacer()
-                Text("物理内存").font(.caption2).foregroundStyle(.secondary)
+                Text("物理驻留")
+                    .harborFont(9, weight: .medium)
+                    .foregroundStyle(palette.tertiary)
             }
+
             if apps.isEmpty {
-                Text(measuredApps ? "暂无应用读数" : "正在读取…")
-                    .font(.caption).foregroundStyle(.secondary)
+                Text(measuredApps ? "暂无应用读数" : "正在读取进程排行…")
+                    .harborFont(10, weight: .medium)
+                    .foregroundStyle(palette.tertiary)
             }
-            // No layout animation here: the byte counts move every couple of
-            // seconds, so a 0.26 s animation would relayout five rows on every
-            // refresh for a change nobody can follow.
-            ForEach(entries) { entry in
-                appRow(entry)
+            VStack(spacing: 4.5) {
+                ForEach(Array(entries.prefix(4))) { entry in
+                    appRow(entry)
+                }
             }
         }
-        .padding(9)
-        .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .modifier(ObsidianCardModifier(radius: 14))
         .accessibilityIdentifier("menu-memory-trend")
         .onAppear { monitor.start() }
         .onDisappear { monitor.stop() }
@@ -1506,30 +2719,36 @@ private struct MenuMemoryTrend: View {
         let ratio = min(1, Double(app.bytes) / Double(capacity))
         return HStack(spacing: 6) {
             Image(nsImage: app.icon)
-                .resizable().frame(width: 16, height: 16).accessibilityHidden(true)
-            Text(verbatim: app.name).harborFont(11, weight: .medium).lineLimit(1)
-            Spacer(minLength: 0)
-            Capsule().fill(.primary.opacity(0.08))
+                .resizable()
+                .frame(width: 14, height: 14)
+                .accessibilityHidden(true)
+            Text(verbatim: app.name)
+                .harborFont(10.5, weight: .medium)
+                .foregroundStyle(palette.primary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Capsule()
+                .fill(palette.trackFill)
                 .overlay(alignment: .leading) {
-                    Capsule().fill(.blue.opacity(0.65)).frame(width: 38 * ratio)
+                    Capsule()
+                        .fill(palette.blue)
+                        .frame(width: 48 * ratio)
                 }
-                .frame(width: 38, height: 3)
+                .frame(width: 48, height: 3.5)
                 .accessibilityHidden(true)
             Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: app.bytes), countStyle: .memory))
-                .font(.caption2.weight(.semibold)).monospacedDigit()
-                .frame(minWidth: 43, alignment: .trailing)
+                .harborFont(10, weight: .semibold, design: .rounded)
+                .foregroundStyle(palette.secondary)
+                .monospacedDigit()
+                .frame(minWidth: 48, alignment: .trailing)
         }
         .accessibilityElement(children: .combine)
     }
 
-    /// The same canvas the hardware waves use: one path, an area that fades to
-    /// the baseline, the window peak dotted and the newest sample at the edge.
-    /// Swift Charts drew this from 0…total, so a 12 GB reading on a 16 GB
-    /// machine was a flat line three quarters up an invisible axis.
     private func chart(_ current: MenuMemorySnapshot) -> some View {
         HarborWaveChart(points: points.map { HarborWavePoint(date: $0.date, value: $0.used) },
-                        domain: memoryDomain(current), tint: .blue,
-                        lineWidth: 1.5, showsPeak: true, animates: chartHovered)
+                        domain: memoryDomain(current), tint: palette.blue,
+                        lineWidth: 1.6, showsPeak: true, animates: chartHovered)
     }
 
     private func memoryDomain(_ current: MenuMemorySnapshot) -> ClosedRange<Double> {

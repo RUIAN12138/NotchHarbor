@@ -220,6 +220,22 @@ struct AgentUsageWindow: Codable, Equatable {
     func isCurrent(at now: Double) -> Bool { resetsAt.map { $0 > now } ?? true }
 }
 
+struct AgentDailyUsagePoint: Codable, Equatable, Hashable {
+    let dayKey: String
+    let tokens: Int
+    let costUSD: Double?
+
+    var isValid: Bool {
+        dayKey.utf8.count == 10
+            && dayKey.utf8.enumerated().allSatisfy { idx, byte in
+                (idx == 4 || idx == 7) ? byte == 45 : (48...57).contains(byte)
+            }
+            && (0...100_000_000_000_000).contains(tokens)
+            && (costUSD.map { $0.isFinite && (0...1_000_000_000).contains($0) } ?? true)
+            && (tokens > 0 || (costUSD ?? 0) > 0)
+    }
+}
+
 struct AgentProviderUsage: Codable, Equatable, Identifiable {
     struct Billing: Codable, Equatable {
         let currencyCode: String
@@ -240,33 +256,56 @@ struct AgentProviderUsage: Codable, Equatable, Identifiable {
     let windows: [AgentUsageWindow]
     let billing: Billing?
     let localTokens30Days: Int?
+    var planName: String? = nil
+    var creditsRemaining: Double? = nil
+    var tokens1Day: Int? = nil
+    var tokensAllTime: Int? = nil
+    var cost1DayUSD: Double? = nil
+    var cost30DaysUSD: Double? = nil
+    var resetCount: Int? = nil
+    var dailyActivity: [AgentDailyUsagePoint]? = nil
     var isAwaitingSync: Bool = false
 
     enum CodingKeys: String, CodingKey {
         case id, updatedAt, windows, billing, localTokens30Days
+        case planName, creditsRemaining, tokens1Day, tokensAllTime
+        case cost1DayUSD, cost30DaysUSD, resetCount, dailyActivity
     }
 
     static func geminiAwaitingSync(at now: Double = Date().timeIntervalSince1970) -> Self {
         Self(id: "gemini", updatedAt: now, windows: [], billing: nil, localTokens30Days: nil, isAwaitingSync: true)
     }
 
+    static func antigravityAwaitingSync(at now: Double = Date().timeIntervalSince1970) -> Self {
+        Self(id: "antigravity", updatedAt: now, windows: [], billing: nil, localTokens30Days: nil, isAwaitingSync: true)
+    }
+
     var isValid: Bool {
         (1...64).contains(id.utf8.count) && id.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
             && updatedAt.isFinite && updatedAt > 0 && updatedAt <= Date().timeIntervalSince1970 + 5
             && windows.count <= 8 && windows.allSatisfy(\.isValid)
-            && (billing?.isValid ?? true) && (localTokens30Days.map { (0...100_000_000_000_000).contains($0) } ?? true)
-            && (!windows.isEmpty || billing != nil || localTokens30Days != nil)
+            && (billing?.isValid ?? true)
+            && (localTokens30Days.map { (0...100_000_000_000_000).contains($0) } ?? true)
+            && (planName.map { (1...32).contains($0.count) } ?? true)
+            && (creditsRemaining.map { $0.isFinite && (0...1_000_000_000_000).contains($0) } ?? true)
+            && (tokens1Day.map { (0...100_000_000_000_000).contains($0) } ?? true)
+            && (tokensAllTime.map { (0...1_000_000_000_000_000).contains($0) } ?? true)
+            && (cost1DayUSD.map { $0.isFinite && (0...1_000_000_000).contains($0) } ?? true)
+            && (cost30DaysUSD.map { $0.isFinite && (0...1_000_000_000).contains($0) } ?? true)
+            && (resetCount.map { (0...1_000_000).contains($0) } ?? true)
+            && (dailyActivity.map { $0.count <= 260 && $0.allSatisfy(\.isValid) } ?? true)
+            && (!windows.isEmpty || billing != nil || localTokens30Days != nil || tokensAllTime != nil || !(dailyActivity ?? []).isEmpty)
     }
 
     var isGeminiDualPool: Bool {
-        id == "gemini" || id == "antigravity"
+        id == "antigravity" || windows.contains(where: Self.isClaudeGPTWindow)
     }
 
     var name: String {
         switch id {
         case "codex": "Codex"
         case "claude": "Claude"
-        case "antigravity": "Gemini"
+        case "antigravity": "Antigravity"
         case "gemini": "Gemini"
         case "openai": "OpenAI API"
         case "openrouter": "OpenRouter"
@@ -334,8 +373,6 @@ struct AgentProviderUsage: Codable, Equatable, Identifiable {
 
     static func matchesProviderID(_ providerID: String, query: String) -> Bool {
         if providerID == query { return true }
-        let geminiAliases: Set<String> = ["gemini", "antigravity"]
-        if geminiAliases.contains(providerID) && geminiAliases.contains(query) { return true }
         if providerID == "doubao" && query == "doubao-desktop" { return true }
         return false
     }
@@ -375,7 +412,10 @@ struct AgentProviderUsage: Codable, Equatable, Identifiable {
             if let explicit = providers.first(where: { matchesProviderID($0.id, query: preferred) }) {
                 return explicit
             }
-            if matchesProviderID("gemini", query: preferred) {
+            if preferred == "antigravity" {
+                return antigravityAwaitingSync()
+            }
+            if preferred == "gemini" {
                 return geminiAwaitingSync()
             }
         }
@@ -383,7 +423,10 @@ struct AgentProviderUsage: Codable, Equatable, Identifiable {
             if let live = providers.first(where: { matchesProviderID($0.id, query: active) }) {
                 return live
             }
-            if matchesProviderID("gemini", query: active) {
+            if active == "antigravity" {
+                return antigravityAwaitingSync()
+            }
+            if active == "gemini" {
                 return geminiAwaitingSync()
             }
             return Self(id: active == "doubao-desktop" ? "doubao" : active,
@@ -1299,8 +1342,17 @@ final class UnifiedActivities: ObservableObject {
         }
     }
 
+    func reloadAgentUsage() {
+        if let data = try? Data(contentsOf: directory.appendingPathComponent("agent-usage.json")) {
+            receiveUsage(data)
+        }
+        if DeepSeekBalanceStore.shared.hasKey {
+            DeepSeekBalanceStore.shared.restart()
+        }
+    }
+
     private func receiveUsage(_ data: Data) {
-        guard data.count < 65536 else { return }
+        guard data.count < 262_144 else { return }
         let decoder = JSONDecoder()
         let incoming: [AgentProviderUsage]
         if let providers = try? decoder.decode([AgentProviderUsage].self, from: data) {

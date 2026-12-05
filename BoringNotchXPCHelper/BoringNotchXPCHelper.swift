@@ -78,6 +78,7 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
             for pid in pids.prefix(max(0, Int(count))) where pid > 0 {
                 guard proc_pidpath(pid, &pathBuffer, UInt32(pathBuffer.count)) > 0,
                       let path = String(validatingCString: pathBuffer),
+                      !Self.isSystemBundle(path),
                       let bundleEnd = path.range(of: ".app/")?.upperBound else { continue }
                 var usage = rusage_info_v4()
                 let status = withUnsafeMutablePointer(to: &usage) { pointer in
@@ -92,6 +93,13 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
                 .map { Usage(path: $0.key, bytes: $0.value) }
             reply((try? JSONEncoder().encode(rows)) ?? Data())
         }
+    }
+
+    /// Keep the ranking to apps the user actually launched, not Apple's
+    /// background services (MenuBarAgent and friends routinely hold several GB).
+    private static func isSystemBundle(_ path: String) -> Bool {
+        let systemRoots = ["/System/", "/usr/", "/bin/", "/sbin/", "/private/", "/cores/", "/Library/Apple/"]
+        return systemRoots.contains { path.hasPrefix($0) }
     }
 
     @objc func isAccessibilityAuthorized(with reply: @escaping (Bool) -> Void) {

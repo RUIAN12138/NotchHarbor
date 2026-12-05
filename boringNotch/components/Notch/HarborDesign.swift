@@ -1,4 +1,5 @@
 import AppKit
+import Defaults
 import SwiftUI
 
 /// The notch draws its own chrome, which is exactly where an app drifts away
@@ -254,4 +255,780 @@ extension View {
     func harborMenuCard(radius: CGFloat = 12) -> some View {
         modifier(HarborMenuCardSurface(radius: radius))
     }
+
+    func harborLiquidGlassCard(radius: CGFloat = 15, emphasized: Bool = false) -> some View {
+        modifier(HarborLiquidGlassCard(radius: radius, emphasized: emphasized))
+    }
 }
+
+// MARK: - Adaptive Light / Dark Semantic Palette
+
+/// Calibrated semantic ink, surface, divider, and accent tokens for both Light and Dark modes.
+/// Never relies on naive color inversion or muddy grays.
+struct HarborPalette {
+    let scheme: ColorScheme
+    var isDark: Bool { scheme == .dark }
+
+    var primary: Color {
+        isDark ? Color(red: 0.96, green: 0.97, blue: 0.99) : Color(red: 0.08, green: 0.09, blue: 0.12)
+    }
+
+    var secondary: Color {
+        isDark ? Color(red: 0.90, green: 0.93, blue: 0.98).opacity(0.66) : Color(red: 0.16, green: 0.19, blue: 0.25).opacity(0.68)
+    }
+
+    var tertiary: Color {
+        isDark ? Color(red: 0.86, green: 0.90, blue: 0.97).opacity(0.45) : Color(red: 0.22, green: 0.25, blue: 0.32).opacity(0.50)
+    }
+
+    var hairline: Color {
+        isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.085)
+    }
+
+    var subtleFill: Color {
+        isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.045)
+    }
+
+    var activeFill: Color {
+        isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.085)
+    }
+
+    var trackFill: Color {
+        isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.10)
+    }
+
+    var emerald: Color {
+        isDark ? Color(red: 0.16, green: 0.92, blue: 0.48) : Color(red: 0.04, green: 0.62, blue: 0.31)
+    }
+
+    var emeraldBright: Color {
+        isDark ? Color(red: 0.24, green: 0.97, blue: 0.56) : Color(red: 0.08, green: 0.72, blue: 0.38)
+    }
+
+    var amber: Color {
+        isDark ? Color(red: 0.99, green: 0.68, blue: 0.22) : Color(red: 0.82, green: 0.45, blue: 0.02)
+    }
+
+    var blue: Color {
+        isDark ? Color(red: 0.28, green: 0.62, blue: 1.00) : Color(red: 0.08, green: 0.42, blue: 0.88)
+    }
+
+    var crimson: Color {
+        isDark ? Color(red: 0.96, green: 0.32, blue: 0.32) : Color(red: 0.82, green: 0.16, blue: 0.18)
+    }
+
+    var outerRim: Color {
+        isDark ? Color.black.opacity(0.68) : Color.black.opacity(0.24)
+    }
+}
+
+// MARK: - Pinched Surface-Tension Liquid Silhouette
+
+/// Organic liquid-glass silhouette: gently pulls inward along the mid-waist to convey
+/// fluid surface tension rather than a rigid rounded rectangle or standard capsule.
+struct HarborSurfaceTensionShape: Shape {
+    var cornerRadius: CGFloat = 20
+    var pinch: CGFloat = 2.4
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(cornerRadius, pinch) }
+        set { cornerRadius = newValue.first; pinch = newValue.second }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let r = min(cornerRadius, min(rect.width, rect.height) * 0.42)
+        let px = min(pinch, rect.width * 0.03)
+        let py = min(pinch * 0.35, rect.height * 0.015)
+
+        var p = Path()
+        // Start top-left after corner
+        p.move(to: CGPoint(x: rect.minX + r, y: rect.minY))
+        // Top edge with subtle inward surface-tension dip
+        p.addQuadCurve(
+            to: CGPoint(x: rect.maxX - r, y: rect.minY),
+            control: CGPoint(x: rect.midX, y: rect.minY + py)
+        )
+        // Top-right corner
+        p.addQuadCurve(
+            to: CGPoint(x: rect.maxX, y: rect.minY + r),
+            control: CGPoint(x: rect.maxX, y: rect.minY)
+        )
+        // Right edge with gentle inward waist pinch
+        p.addQuadCurve(
+            to: CGPoint(x: rect.maxX, y: rect.maxY - r),
+            control: CGPoint(x: rect.maxX - px, y: rect.midY)
+        )
+        // Bottom-right corner
+        p.addQuadCurve(
+            to: CGPoint(x: rect.maxX - r, y: rect.maxY),
+            control: CGPoint(x: rect.maxX, y: rect.maxY)
+        )
+        // Bottom edge with subtle inward dip
+        p.addQuadCurve(
+            to: CGPoint(x: rect.minX + r, y: rect.maxY),
+            control: CGPoint(x: rect.midX, y: rect.maxY - py)
+        )
+        // Bottom-left corner
+        p.addQuadCurve(
+            to: CGPoint(x: rect.minX, y: rect.maxY - r),
+            control: CGPoint(x: rect.minX, y: rect.maxY)
+        )
+        // Left edge with gentle inward waist pinch
+        p.addQuadCurve(
+            to: CGPoint(x: rect.minX, y: rect.minY + r),
+            control: CGPoint(x: rect.minX + px, y: rect.midY)
+        )
+        // Top-left corner
+        p.addQuadCurve(
+            to: CGPoint(x: rect.minX + r, y: rect.minY),
+            control: CGPoint(x: rect.minX, y: rect.minY)
+        )
+        p.closeSubpath()
+        return p
+    }
+}
+
+// MARK: - Popover Glass Surface (Frosted vs Physical Height-Map Liquid Glass)
+
+/// Supports instant switching between:
+/// 1. `.frosted` (毛玻璃): classic frosted blur material with calibrated light/dark tint.
+/// 2. `.liquid` (液态玻璃): height-map Metal shader (`liquidGlassSurface`) with zero blur,
+///    zero milky white fill, normal-derived Fresnel, RGB chromatic dispersion, slender
+///    high-power specular arc, thin dark outer rim, and brightened chromatic caustics.
+struct HarborPopoverLiquidGlassBackground: View {
+    var cornerRadius: CGFloat? = nil
+    @Default(.glassMaterial) private var glassMaterial
+    @Default(.liquidGlassCornerRadius) private var configuredCornerRadius
+    @Default(.liquidGlassThickness) private var thickness
+    @Default(.liquidGlassIOR) private var ior
+    @Default(.liquidGlassDispersion) private var dispersion
+    @Default(.liquidGlassLightAngle) private var lightAngle
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private var effectiveRadius: CGFloat {
+        CGFloat(cornerRadius ?? configuredCornerRadius)
+    }
+
+    private var isDark: Bool { colorScheme == .dark }
+
+    var body: some View {
+        let shape = HarborSurfaceTensionShape(
+            cornerRadius: effectiveRadius,
+            pinch: glassMaterial == .liquid ? CGFloat(1.4 + 2.2 * thickness) : 0
+        )
+
+        if reduceTransparency {
+            shape
+                .fill(isDark
+                      ? Color(red: 0.08, green: 0.09, blue: 0.11)
+                      : Color(red: 0.96, green: 0.965, blue: 0.98))
+                .overlay(shape.stroke(HarborPalette(scheme: colorScheme).hairline, lineWidth: 1))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        } else if glassMaterial == .frosted {
+            // 毛玻璃：经典磨砂模糊材质，适配浅色/深色
+            let frostedShape = RoundedRectangle(cornerRadius: effectiveRadius, style: .continuous)
+            ZStack {
+                frostedShape.fill(.ultraThinMaterial)
+                frostedShape.fill(
+                    isDark
+                        ? Color(red: 0.05, green: 0.06, blue: 0.09).opacity(0.42)
+                        : Color(red: 0.97, green: 0.98, blue: 1.00).opacity(0.46)
+                )
+            }
+            .overlay(
+                frostedShape.strokeBorder(
+                    LinearGradient(
+                        colors: isDark
+                            ? [.white.opacity(0.22), .white.opacity(0.06)]
+                            : [.white.opacity(0.75), .black.opacity(0.10)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.9
+                )
+            )
+            .clipShape(frostedShape)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        } else {
+            // 液态玻璃：高度图法线折射 + RGB 色散 + 细暗边 + 高次幂弧形高光 + 焦散光斑（无模糊、无白色主体填充）
+            ZStack {
+                if #available(macOS 26.0, *) {
+                    Color.clear
+                        .glassEffect(.clear, in: shape)
+                }
+
+                if #available(macOS 14.0, *), NotchOpticalSupport.isAvailable {
+                    GeometryReader { proxy in
+                        let w = max(2, proxy.size.width)
+                        let h = max(2, proxy.size.height)
+                        let rad = Float(lightAngle * .pi / 180.0)
+                        Rectangle()
+                            .fill(.clear)
+                            .colorEffect(
+                                ShaderLibrary.default.liquidGlassSurface(
+                                    .float4(Float(w), Float(h), Float(effectiveRadius), Float(thickness)),
+                                    .float4(Float(ior), Float(dispersion), rad, isDark ? 1.0 : 0.0)
+                                )
+                            )
+                    }
+                } else {
+                    shape
+                        .stroke(HarborPalette(scheme: colorScheme).outerRim, lineWidth: 1)
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+/// 内嵌玻璃卡片：同步跟随「毛玻璃 / 液态玻璃」和「浅色 / 深色」主题，液态玻璃下不铺白色底、靠边缘折射与细暗边出层次。
+struct HarborLiquidGlassCard: ViewModifier {
+    var radius: CGFloat = 14
+    var emphasized: Bool = false
+    @Default(.glassMaterial) private var glassMaterial
+    @Default(.liquidGlassThickness) private var thickness
+    @Default(.liquidGlassDispersion) private var dispersion
+    @Default(.liquidGlassLightAngle) private var lightAngle
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private var isDark: Bool { colorScheme == .dark }
+
+    func body(content: Content) -> some View {
+        let shape = HarborSurfaceTensionShape(
+            cornerRadius: radius,
+            pinch: glassMaterial == .liquid ? CGFloat(0.7 + 0.9 * thickness) : 0
+        )
+        let angleRad = lightAngle * .pi / 180.0
+        let startPt = UnitPoint(x: 0.5 + 0.5 * cos(angleRad), y: 0.5 + 0.5 * sin(angleRad))
+        let endPt = UnitPoint(x: 0.5 - 0.5 * cos(angleRad), y: 0.5 - 0.5 * sin(angleRad))
+
+        if reduceTransparency {
+            content
+                .background(
+                    shape.fill(isDark
+                               ? Color(red: 0.11, green: 0.12, blue: 0.15)
+                               : Color(red: 0.92, green: 0.93, blue: 0.96))
+                )
+                .overlay(shape.stroke(HarborPalette(scheme: colorScheme).hairline, lineWidth: 0.9))
+        } else if glassMaterial == .frosted {
+            let frostedShape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+            content
+                .background(
+                    frostedShape.fill(
+                        isDark
+                            ? Color.white.opacity(emphasized ? 0.075 : 0.05)
+                            : Color.white.opacity(emphasized ? 0.58 : 0.42)
+                    )
+                )
+                .overlay(
+                    frostedShape.strokeBorder(
+                        isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.08),
+                        lineWidth: 0.85
+                    )
+                )
+        } else {
+            // Liquid glass card: crystal clear interior, normal-aligned slender specular arc,
+            // subtle chromatic dispersion edge glint, and thin dark surface-tension contour.
+            content
+                .background {
+                    shape.fill(
+                        isDark
+                            ? Color.black.opacity(emphasized ? 0.22 : 0.14)
+                            : Color.black.opacity(emphasized ? 0.032 : 0.020)
+                    )
+                }
+                .overlay {
+                    // Slender high-contrast specular arc + subtle RGB dispersion bevel
+                    shape.stroke(
+                        LinearGradient(
+                            stops: [
+                                .init(color: (isDark ? Color.white : Color.white).opacity((emphasized ? 0.46 : 0.34) * (0.6 + 0.4 * thickness)), location: 0.0),
+                                .init(color: Color(red: 0.42, green: 0.84, blue: 1.0).opacity(0.20 * dispersion), location: 0.22),
+                                .init(color: Color.clear, location: 0.52),
+                                .init(color: Color(red: 1.0, green: 0.56, blue: 0.78).opacity(0.18 * dispersion), location: 0.78),
+                                .init(color: (isDark ? Color.white : Color.black).opacity(isDark ? 0.16 : 0.10), location: 1.0),
+                            ],
+                            startPoint: startPt,
+                            endPoint: endPt
+                        ),
+                        lineWidth: 0.95
+                    )
+                }
+                .overlay {
+                    // Thin dark outer contour
+                    shape.stroke(
+                        isDark ? Color.black.opacity(0.42) : Color.black.opacity(0.16),
+                        lineWidth: 0.65
+                    )
+                    .padding(-0.4)
+                }
+        }
+    }
+}
+
+// MARK: - Jelly Press & Drag-Over-Text Optical Lens Modifiers
+
+/// Jelly-like elastic press deformation for liquid glass controls.
+struct HarborJellyButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Default(.glassMaterial) private var glassMaterial
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed && !reduceMotion
+        let jelly = glassMaterial == .liquid
+        HarborPressEnvelope(pressed: configuration.isPressed) {
+            configuration.label
+                .scaleEffect(
+                    x: pressed ? (jelly ? 1.028 : 0.98) : 1.0,
+                    y: pressed ? (jelly ? 0.958 : 0.98) : 1.0,
+                    anchor: .center
+                )
+                .animation(
+                    reduceMotion ? nil : (jelly ? .spring(duration: 0.30, bounce: 0.44) : HarborMotion.quick),
+                    value: configuration.isPressed
+                )
+        }
+    }
+}
+
+/// Dragging across content in Liquid Glass mode creates a live convex optical lens
+/// that magnifies text with subtle RGB chromatic dispersion along its edge.
+struct HarborLiquidLensDragModifier: ViewModifier {
+    @Default(.glassMaterial) private var glassMaterial
+    @Default(.liquidGlassIOR) private var ior
+    @Default(.liquidGlassDispersion) private var dispersion
+    @Default(.liquidGlassThickness) private var thickness
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var pointer: CGPoint = .zero
+    @State private var strength: Double = 0
+
+    func body(content: Content) -> some View {
+        let enabled = glassMaterial == .liquid && !reduceMotion && !reduceTransparency && NotchOpticalSupport.isAvailable
+        content
+            .modifier(LiquidLensEffectLayer(
+                enabled: enabled && strength > 0.001,
+                pointer: pointer,
+                strength: strength,
+                ior: ior,
+                dispersion: dispersion,
+                thickness: thickness
+            ))
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 6, coordinateSpace: .local)
+                    .onChanged { value in
+                        guard enabled else { return }
+                        pointer = value.location
+                        if strength < 1 {
+                            withAnimation(.snappy(duration: 0.16, extraBounce: 0.12)) {
+                                strength = 1
+                            }
+                        }
+                    }
+                    .onEnded { _ in
+                        withAnimation(.spring(duration: 0.34, bounce: 0.28)) {
+                            strength = 0
+                        }
+                    }
+            )
+    }
+}
+
+private struct LiquidLensEffectLayer: ViewModifier {
+    let enabled: Bool
+    let pointer: CGPoint
+    let strength: Double
+    let ior: Double
+    let dispersion: Double
+    let thickness: Double
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(macOS 14.0, *), enabled {
+            content.layerEffect(
+                ShaderLibrary.default.liquidGlassLensDistort(
+                    .float4(Float(pointer.x), Float(pointer.y), 46.0, Float(strength)),
+                    .float4(Float(ior), Float(dispersion), Float(thickness), 0)
+                ),
+                maxSampleOffset: CGSize(width: 24, height: 24)
+            )
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    func harborLiquidLensDrag() -> some View {
+        modifier(HarborLiquidLensDragModifier())
+    }
+}
+
+// MARK: - Lucide 24×24 Uniform-Stroke Linear Icon System
+
+/// Unified Lucide linear icons (24×24 viewBox, round lineCap, round lineJoin, consistent stroke weight).
+enum LucideGlyph: String {
+    case layoutGrid
+    case barChart3
+    case zap
+    case zapOff
+    case scanFace
+    case cpu
+    case layers
+    case thermometer
+    case wind
+    case gauge
+    case hardDrive
+    case arrowLeftRight
+    case refreshCw
+    case settings
+    case pin
+    case pinOff
+    case chevronRight
+    case chevronsUpDown
+    case arrowUpRight
+    case plug
+    case batteryCharging
+    case battery
+    case laptop
+    case lock
+    case lockOpen
+    case shieldCheck
+    case fingerprint
+    case keyRound
+    case accessibility
+    case checkCircle2
+    case circleDashed
+    case eyeOff
+    case scan
+    case sun
+    case moon
+    case monitor
+    case droplets
+    case layers2
+    case network
+}
+
+struct LucideIcon: View {
+    let glyph: LucideGlyph
+    var size: CGFloat = 14
+    var strokeWidth: CGFloat = 1.75
+
+    var body: some View {
+        LucideShape(glyph: glyph)
+            .stroke(
+                style: StrokeStyle(
+                    lineWidth: strokeWidth,
+                    lineCap: .round,
+                    lineJoin: .round
+                )
+            )
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct LucideShape: Shape {
+    let glyph: LucideGlyph
+
+    func path(in rect: CGRect) -> Path {
+        let sx = rect.width / 24.0
+        let sy = rect.height / 24.0
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + x * sx, y: rect.minY + y * sy)
+        }
+        func rrect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: CGFloat) -> Path {
+            Path(roundedRect: CGRect(x: rect.minX + x * sx, y: rect.minY + y * sy, width: w * sx, height: h * sy),
+                 cornerRadius: r * min(sx, sy))
+        }
+        func circle(_ cx: CGFloat, _ cy: CGFloat, _ r: CGFloat) -> Path {
+            Path(ellipseIn: CGRect(x: rect.minX + (cx - r) * sx, y: rect.minY + (cy - r) * sy,
+                                   width: 2 * r * sx, height: 2 * r * sy))
+        }
+        var p = Path()
+        switch glyph {
+        case .layoutGrid:
+            p.addPath(rrect(3, 3, 7, 7, 1.5))
+            p.addPath(rrect(14, 3, 7, 7, 1.5))
+            p.addPath(rrect(14, 14, 7, 7, 1.5))
+            p.addPath(rrect(3, 14, 7, 7, 1.5))
+        case .barChart3:
+            p.move(to: pt(3, 3)); p.addLine(to: pt(3, 21)); p.addLine(to: pt(21, 21))
+            p.move(to: pt(18, 17)); p.addLine(to: pt(18, 9))
+            p.move(to: pt(13, 17)); p.addLine(to: pt(13, 5))
+            p.move(to: pt(8, 17)); p.addLine(to: pt(8, 14))
+        case .zap:
+            p.move(to: pt(13, 2)); p.addLine(to: pt(3, 14)); p.addLine(to: pt(12, 14))
+            p.addLine(to: pt(11, 22)); p.addLine(to: pt(21, 10)); p.addLine(to: pt(12, 10))
+            p.closeSubpath()
+        case .zapOff:
+            p.move(to: pt(10.5, 5)); p.addLine(to: pt(13, 2)); p.addLine(to: pt(12, 10)); p.addLine(to: pt(21, 10)); p.addLine(to: pt(16, 16))
+            p.move(to: pt(8, 8)); p.addLine(to: pt(3, 14)); p.addLine(to: pt(12, 14)); p.addLine(to: pt(11, 22)); p.addLine(to: pt(14.5, 18))
+            p.move(to: pt(2, 2)); p.addLine(to: pt(22, 22))
+        case .scanFace:
+            p.move(to: pt(3, 7)); p.addLine(to: pt(3, 5)); p.addQuadCurve(to: pt(5, 3), control: pt(3, 3)); p.addLine(to: pt(7, 3))
+            p.move(to: pt(17, 3)); p.addLine(to: pt(19, 3)); p.addQuadCurve(to: pt(21, 5), control: pt(21, 3)); p.addLine(to: pt(21, 7))
+            p.move(to: pt(21, 17)); p.addLine(to: pt(21, 19)); p.addQuadCurve(to: pt(19, 21), control: pt(21, 21)); p.addLine(to: pt(17, 21))
+            p.move(to: pt(7, 21)); p.addLine(to: pt(5, 21)); p.addQuadCurve(to: pt(3, 19), control: pt(3, 21)); p.addLine(to: pt(3, 17))
+            p.move(to: pt(9, 9)); p.addLine(to: pt(9, 9.5))
+            p.move(to: pt(15, 9)); p.addLine(to: pt(15, 9.5))
+            p.move(to: pt(8, 14)); p.addQuadCurve(to: pt(16, 14), control: pt(12, 17.5))
+        case .cpu:
+            p.addPath(rrect(4, 4, 16, 16, 2))
+            p.addPath(rrect(9, 9, 6, 6, 1))
+            for x in [9.0, 15.0] {
+                p.move(to: pt(x, 2)); p.addLine(to: pt(x, 4))
+                p.move(to: pt(x, 20)); p.addLine(to: pt(x, 22))
+            }
+            for y in [9.0, 15.0] {
+                p.move(to: pt(2, y)); p.addLine(to: pt(4, y))
+                p.move(to: pt(20, y)); p.addLine(to: pt(22, y))
+            }
+        case .layers:
+            p.move(to: pt(12, 2)); p.addLine(to: pt(2, 7)); p.addLine(to: pt(12, 12)); p.addLine(to: pt(22, 7)); p.closeSubpath()
+            p.move(to: pt(2, 12)); p.addLine(to: pt(12, 17)); p.addLine(to: pt(22, 12))
+            p.move(to: pt(2, 17)); p.addLine(to: pt(12, 22)); p.addLine(to: pt(22, 17))
+        case .thermometer:
+            p.move(to: pt(14, 14.76)); p.addLine(to: pt(14, 4)); p.addQuadCurve(to: pt(10, 4), control: pt(12, 1.8)); p.addLine(to: pt(10, 14.76))
+            p.addPath(circle(12, 17.5, 3.5))
+        case .wind:
+            p.move(to: pt(2, 8)); p.addLine(to: pt(14, 8)); p.addQuadCurve(to: pt(14, 4), control: pt(17, 6))
+            p.move(to: pt(2, 12)); p.addLine(to: pt(19, 12)); p.addQuadCurve(to: pt(19, 8), control: pt(22, 10))
+            p.move(to: pt(2, 16)); p.addLine(to: pt(12, 16)); p.addQuadCurve(to: pt(12, 20), control: pt(15, 18))
+        case .gauge:
+            p.move(to: pt(12, 14)); p.addLine(to: pt(16, 10))
+            p.addArc(center: pt(12, 14), radius: 8.5 * min(sx, sy), startAngle: .degrees(155), endAngle: .degrees(25), clockwise: false)
+        case .hardDrive:
+            p.addPath(rrect(2, 13, 20, 7, 2))
+            p.move(to: pt(5.45, 5.11)); p.addLine(to: pt(2, 13))
+            p.move(to: pt(18.55, 5.11)); p.addLine(to: pt(22, 13))
+            p.move(to: pt(5.45, 5.11)); p.addLine(to: pt(18.55, 5.11))
+            p.move(to: pt(6, 16.5)); p.addLine(to: pt(6.5, 16.5))
+            p.move(to: pt(10, 16.5)); p.addLine(to: pt(10.5, 16.5))
+        case .arrowLeftRight:
+            p.move(to: pt(8, 3)); p.addLine(to: pt(4, 7)); p.addLine(to: pt(8, 11))
+            p.move(to: pt(4, 7)); p.addLine(to: pt(20, 7))
+            p.move(to: pt(16, 21)); p.addLine(to: pt(20, 17)); p.addLine(to: pt(16, 13))
+            p.move(to: pt(20, 17)); p.addLine(to: pt(4, 17))
+        case .refreshCw:
+            p.addArc(center: pt(12, 12), radius: 8.2 * min(sx, sy), startAngle: .degrees(-135), endAngle: .degrees(145), clockwise: false)
+            p.move(to: pt(17, 4)); p.addLine(to: pt(21, 4)); p.addLine(to: pt(21, 8))
+        case .settings:
+            p.addPath(circle(12, 12, 3.2))
+            p.addPath(circle(12, 12, 7.6))
+            for idx in 0..<8 {
+                let a = Double(idx) * .pi / 4.0
+                p.move(to: pt(12 + 7.6 * cos(a), 12 + 7.6 * sin(a)))
+                p.addLine(to: pt(12 + 9.8 * cos(a), 12 + 9.8 * sin(a)))
+            }
+        case .pin:
+            p.move(to: pt(12, 17)); p.addLine(to: pt(12, 22))
+            p.move(to: pt(5, 17)); p.addLine(to: pt(19, 17))
+            p.move(to: pt(7, 17)); p.addLine(to: pt(9, 11)); p.addLine(to: pt(8, 4)); p.addLine(to: pt(16, 4)); p.addLine(to: pt(15, 11)); p.addLine(to: pt(17, 17))
+        case .pinOff:
+            p.move(to: pt(12, 17)); p.addLine(to: pt(12, 22))
+            p.move(to: pt(5, 17)); p.addLine(to: pt(15, 17))
+            p.move(to: pt(9, 4)); p.addLine(to: pt(16, 4)); p.addLine(to: pt(15, 11))
+            p.move(to: pt(2, 2)); p.addLine(to: pt(22, 22))
+        case .chevronRight:
+            p.move(to: pt(9, 6)); p.addLine(to: pt(15, 12)); p.addLine(to: pt(9, 18))
+        case .chevronsUpDown:
+            p.move(to: pt(7, 15)); p.addLine(to: pt(12, 20)); p.addLine(to: pt(17, 15))
+            p.move(to: pt(7, 9)); p.addLine(to: pt(12, 4)); p.addLine(to: pt(17, 9))
+        case .arrowUpRight:
+            p.move(to: pt(7, 17)); p.addLine(to: pt(17, 7))
+            p.move(to: pt(7, 7)); p.addLine(to: pt(17, 7)); p.addLine(to: pt(17, 17))
+        case .plug:
+            p.move(to: pt(12, 22)); p.addLine(to: pt(12, 17))
+            p.move(to: pt(9, 8)); p.addLine(to: pt(9, 2))
+            p.move(to: pt(15, 8)); p.addLine(to: pt(15, 2))
+            p.move(to: pt(6, 8)); p.addLine(to: pt(18, 8)); p.addLine(to: pt(18, 11))
+            p.addQuadCurve(to: pt(12, 17), control: pt(18, 17))
+            p.addQuadCurve(to: pt(6, 11), control: pt(6, 17))
+            p.closeSubpath()
+        case .batteryCharging:
+            p.addPath(rrect(2, 7, 16, 10, 2))
+            p.move(to: pt(22, 11)); p.addLine(to: pt(22, 13))
+            p.move(to: pt(11, 9)); p.addLine(to: pt(8.5, 12)); p.addLine(to: pt(11.5, 12)); p.addLine(to: pt(9, 15))
+        case .battery:
+            p.addPath(rrect(2, 7, 16, 10, 2))
+            p.move(to: pt(22, 11)); p.addLine(to: pt(22, 13))
+            p.move(to: pt(6, 10)); p.addLine(to: pt(6, 14))
+            p.move(to: pt(10, 10)); p.addLine(to: pt(10, 14))
+        case .laptop:
+            p.addPath(rrect(4, 4, 16, 11, 2))
+            p.move(to: pt(2, 19)); p.addLine(to: pt(22, 19))
+        case .lock:
+            p.addPath(rrect(4, 11, 16, 10, 2))
+            p.move(to: pt(8, 11)); p.addLine(to: pt(8, 7)); p.addQuadCurve(to: pt(16, 7), control: pt(12, 2)); p.addLine(to: pt(16, 11))
+        case .lockOpen:
+            p.addPath(rrect(4, 11, 16, 10, 2))
+            p.move(to: pt(8, 11)); p.addLine(to: pt(8, 7)); p.addQuadCurve(to: pt(15.5, 5.5), control: pt(11.5, 2.2))
+        case .shieldCheck:
+            p.move(to: pt(12, 2)); p.addLine(to: pt(4, 5)); p.addLine(to: pt(4, 12))
+            p.addQuadCurve(to: pt(12, 22), control: pt(4, 18.5))
+            p.addQuadCurve(to: pt(20, 12), control: pt(20, 18.5))
+            p.addLine(to: pt(20, 5)); p.closeSubpath()
+            p.move(to: pt(9, 12)); p.addLine(to: pt(11, 14)); p.addLine(to: pt(15.5, 9.5))
+        case .fingerprint:
+            p.addArc(center: pt(12, 12), radius: 8.5 * min(sx, sy), startAngle: .degrees(200), endAngle: .degrees(340), clockwise: false)
+            p.addArc(center: pt(12, 12), radius: 5.5 * min(sx, sy), startAngle: .degrees(180), endAngle: .degrees(360), clockwise: false)
+            p.move(to: pt(12, 11)); p.addLine(to: pt(12, 19))
+            p.move(to: pt(8.5, 13)); p.addLine(to: pt(8.5, 18))
+            p.move(to: pt(15.5, 13)); p.addLine(to: pt(15.5, 17.5))
+        case .keyRound:
+            p.addPath(circle(8, 15, 4.5))
+            p.move(to: pt(11.5, 11.5)); p.addLine(to: pt(20, 3))
+            p.move(to: pt(17, 6)); p.addLine(to: pt(19.5, 8.5))
+            p.move(to: pt(14.5, 8.5)); p.addLine(to: pt(16.5, 10.5))
+        case .accessibility:
+            p.addPath(circle(12, 4.5, 1.8))
+            p.move(to: pt(5, 9)); p.addLine(to: pt(19, 9))
+            p.move(to: pt(12, 9)); p.addLine(to: pt(12, 15))
+            p.move(to: pt(12, 15)); p.addLine(to: pt(8.5, 21))
+            p.move(to: pt(12, 15)); p.addLine(to: pt(15.5, 21))
+        case .checkCircle2:
+            p.addPath(circle(12, 12, 9))
+            p.move(to: pt(8.5, 12.2)); p.addLine(to: pt(11, 14.7)); p.addLine(to: pt(15.8, 9.6))
+        case .circleDashed:
+            for idx in 0..<6 {
+                let start = Double(idx) * 60.0 + 10.0
+                p.addArc(center: pt(12, 12), radius: 9 * min(sx, sy), startAngle: .degrees(start), endAngle: .degrees(start + 32), clockwise: false)
+            }
+        case .eyeOff:
+            p.move(to: pt(3, 12)); p.addQuadCurve(to: pt(21, 12), control: pt(12, 4.5))
+            p.move(to: pt(3, 12)); p.addQuadCurve(to: pt(21, 12), control: pt(12, 19.5))
+            p.move(to: pt(3, 3)); p.addLine(to: pt(21, 21))
+        case .scan:
+            p.move(to: pt(3, 7)); p.addLine(to: pt(3, 5)); p.addQuadCurve(to: pt(5, 3), control: pt(3, 3)); p.addLine(to: pt(7, 3))
+            p.move(to: pt(17, 3)); p.addLine(to: pt(19, 3)); p.addQuadCurve(to: pt(21, 5), control: pt(21, 3)); p.addLine(to: pt(21, 7))
+            p.move(to: pt(21, 17)); p.addLine(to: pt(21, 19)); p.addQuadCurve(to: pt(19, 21), control: pt(21, 21)); p.addLine(to: pt(17, 21))
+            p.move(to: pt(7, 21)); p.addLine(to: pt(5, 21)); p.addQuadCurve(to: pt(3, 19), control: pt(3, 21)); p.addLine(to: pt(3, 17))
+            p.addPath(circle(12, 12, 3))
+        case .sun:
+            p.addPath(circle(12, 12, 4))
+            for idx in 0..<8 {
+                let a = Double(idx) * .pi / 4.0
+                p.move(to: pt(12 + 7.2 * cos(a), 12 + 7.2 * sin(a)))
+                p.addLine(to: pt(12 + 9.6 * cos(a), 12 + 9.6 * sin(a)))
+            }
+        case .moon:
+            p.move(to: pt(19.5, 14.5))
+            p.addQuadCurve(to: pt(9.5, 4.5), control: pt(10, 14))
+            p.addArc(center: pt(12, 12), radius: 8.2 * min(sx, sy), startAngle: .degrees(-105), endAngle: .degrees(20), clockwise: true)
+        case .monitor:
+            p.addPath(rrect(2, 3, 20, 14, 2))
+            p.move(to: pt(8, 21)); p.addLine(to: pt(16, 21))
+            p.move(to: pt(12, 17)); p.addLine(to: pt(12, 21))
+        case .droplets:
+            p.move(to: pt(12, 2.5))
+            p.addQuadCurve(to: pt(18, 14.5), control: pt(18, 9.5))
+            p.addArc(center: pt(12, 14.5), radius: 6 * min(sx, sy), startAngle: .degrees(0), endAngle: .degrees(180), clockwise: false)
+            p.addQuadCurve(to: pt(12, 2.5), control: pt(6, 9.5))
+        case .layers2:
+            p.move(to: pt(12, 3)); p.addLine(to: pt(3, 8.5)); p.addLine(to: pt(12, 14)); p.addLine(to: pt(21, 8.5)); p.closeSubpath()
+            p.move(to: pt(3, 14.5)); p.addLine(to: pt(12, 20)); p.addLine(to: pt(21, 14.5))
+        case .network:
+            p.addPath(circle(12, 12, 9))
+            p.move(to: pt(3, 12)); p.addLine(to: pt(21, 12))
+            p.move(to: pt(12, 3)); p.addQuadCurve(to: pt(12, 21), control: pt(16.5, 12))
+            p.move(to: pt(12, 3)); p.addQuadCurve(to: pt(12, 21), control: pt(7.5, 12))
+        }
+        return p
+    }
+}
+
+// MARK: - Morphicons Polar-Interpolation Stateful Icon
+
+/// Uses Morphicons polar path interpolation (`HarborMorphShape`) to morph smoothly
+/// between two Lucide outlines (e.g. Lock ↔ Unlock, Pin ↔ Unpin, Check ↔ Dashed)
+/// instead of swapping or crossfading.
+struct HarborMorphToggleIcon: View {
+    let isActive: Bool
+    let from: [[SIMD2<Double>]]
+    let to: [[SIMD2<Double>]]
+    var size: CGFloat = 13
+    var strokeWidth: CGFloat = 1.75
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HarborMorphShape(progress: isActive ? 1 : 0, from: from, to: to)
+            .stroke(
+                style: StrokeStyle(
+                    lineWidth: strokeWidth,
+                    lineCap: .round,
+                    lineJoin: .round
+                )
+            )
+            .frame(width: size, height: size)
+            .animation(reduceMotion ? nil : .spring(duration: 0.34, bounce: 0.16), value: isActive)
+            .accessibilityHidden(true)
+    }
+
+    static let lockOutline: [[SIMD2<Double>]] = [
+        Self.resample([SIMD2(0.20, 0.48), SIMD2(0.80, 0.48), SIMD2(0.80, 0.88), SIMD2(0.20, 0.88), SIMD2(0.20, 0.48)]),
+        Self.resample([SIMD2(0.34, 0.48), SIMD2(0.34, 0.28), SIMD2(0.50, 0.16), SIMD2(0.66, 0.28), SIMD2(0.66, 0.48)]),
+    ]
+
+    static let unlockOutline: [[SIMD2<Double>]] = [
+        Self.resample([SIMD2(0.20, 0.48), SIMD2(0.80, 0.48), SIMD2(0.80, 0.88), SIMD2(0.20, 0.88), SIMD2(0.20, 0.48)]),
+        Self.resample([SIMD2(0.34, 0.48), SIMD2(0.34, 0.26), SIMD2(0.50, 0.15), SIMD2(0.66, 0.23), SIMD2(0.68, 0.27)]),
+    ]
+
+    static let pinOutline: [[SIMD2<Double>]] = [
+        Self.resample([SIMD2(0.50, 0.70), SIMD2(0.50, 0.92)]),
+        Self.resample([SIMD2(0.22, 0.70), SIMD2(0.78, 0.70), SIMD2(0.64, 0.46), SIMD2(0.68, 0.18), SIMD2(0.32, 0.18), SIMD2(0.36, 0.46), SIMD2(0.22, 0.70)]),
+    ]
+
+    static let pinActiveOutline: [[SIMD2<Double>]] = [
+        Self.resample([SIMD2(0.50, 0.66), SIMD2(0.50, 0.94)]),
+        Self.resample([SIMD2(0.26, 0.66), SIMD2(0.74, 0.66), SIMD2(0.62, 0.42), SIMD2(0.66, 0.14), SIMD2(0.34, 0.14), SIMD2(0.38, 0.42), SIMD2(0.26, 0.66)]),
+    ]
+
+    static func resample(_ pts: [SIMD2<Double>], count: Int = HarborMorphGlyphs.samples) -> [SIMD2<Double>] {
+        guard pts.count >= 2, count >= 2 else { return Array(repeating: pts.first ?? .zero, count: max(2, count)) }
+        var lengths: [Double] = [0]
+        for i in 1..<pts.count {
+            let d = pts[i] - pts[i - 1]
+            lengths.append(lengths.last! + sqrt(d.x * d.x + d.y * d.y))
+        }
+        let total = max(1e-9, lengths.last!)
+        var out: [SIMD2<Double>] = []
+        out.reserveCapacity(count)
+        for i in 0..<count {
+            let target = total * Double(i) / Double(count - 1)
+            var seg = 0
+            while seg + 1 < lengths.count - 1 && lengths[seg + 1] < target { seg += 1 }
+            let segLen = max(1e-9, lengths[seg + 1] - lengths[seg])
+            let t = (target - lengths[seg]) / segLen
+            let a = pts[seg], b = pts[seg + 1]
+            out.append(SIMD2(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t))
+        }
+        return out
+    }
+}
+
+/// Dedicated Lobe-Icons-style AI mark for Antigravity (clean geometric delta-orbit emblem).
+struct AntigravityLobeMark: Shape {
+    func path(in rect: CGRect) -> Path {
+        let sx = rect.width / 24.0
+        let sy = rect.height / 24.0
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + x * sx, y: rect.minY + y * sy)
+        }
+        var p = Path()
+        p.move(to: pt(12, 2.5))
+        p.addQuadCurve(to: pt(20.5, 19.5), control: pt(17.5, 9.5))
+        p.addQuadCurve(to: pt(12, 15.2), control: pt(16.2, 16.5))
+        p.addQuadCurve(to: pt(3.5, 19.5), control: pt(7.8, 16.5))
+        p.addQuadCurve(to: pt(12, 2.5), control: pt(6.5, 9.5))
+        p.closeSubpath()
+        return p
+    }
+}
+

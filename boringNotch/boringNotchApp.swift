@@ -161,6 +161,12 @@ private final class HarborStatusPopover: NSObject, NSPopoverDelegate {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] enabled in self?.setEnabled(enabled) }
             .store(in: &observers)
+        Defaults.publisher(.appAppearance).map(\.newValue).removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] mode in
+                self?.popover.appearance = mode.name.flatMap(NSAppearance.init(named:))
+            }
+            .store(in: &observers)
         UnifiedActivities.shared.objectWillChange
             .merge(with: AgentAPIUsageLedger.shared.objectWillChange,
                    NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).map { _ in () })
@@ -297,6 +303,8 @@ private final class HarborStatusPopover: NSObject, NSPopoverDelegate {
         updateLabel()
     }
 
+    private static let fixedPopoverSize = CGSize(width: 332, height: 632)
+
     private func showPopover(from button: NSStatusBarButton?, provider: String?) {
         if popover.isShown {
             popover.performClose(nil)
@@ -309,34 +317,20 @@ private final class HarborStatusPopover: NSObject, NSPopoverDelegate {
             self?.popover.performClose(nil)
             SettingsWindowController.shared.showWindow()
         }
-        .buttonStyle(NotchControlStyle())
-        .onGeometryChange(for: CGSize.self, of: \.size) { [weak self] size in
-            self?.queueResize(size, presentation: id)
-        }
+        .buttonStyle(HarborJellyButtonStyle())
         let host = NSHostingController(rootView: content)
         host.sizingOptions = []
+        popover.appearance = Defaults[.appAppearance].name.flatMap(NSAppearance.init(named:))
         popover.contentViewController = host
-        popover.contentSize = host.sizeThatFits(in: CGSize(width: 276, height: 800))
+        popover.contentSize = Self.fixedPopoverSize
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
     }
 
-    private func queueResize(_ size: CGSize, presentation id: UUID) {
-        guard presentationID == id, size.width.isFinite, size.height.isFinite,
-              size.width > 0, size.height > 0 else { return }
-        let wasQueued = pendingSize != nil
-        pendingSize = CGSize(width: ceil(size.width), height: ceil(size.height))
-        guard !wasQueued else { return }
-        // Geometry reports can arrive during AppKit's layout pass. Commit one
-        // size after that pass; resizing here would invalidate the same pass.
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.presentationID == id, let target = self.pendingSize else { return }
-            self.pendingSize = nil
-            guard self.popover.isShown, self.popover.contentSize != target else { return }
-            self.popover.contentSize = target
-        }
-    }
-
     func popoverDidShow(_ notification: Notification) {
+        if let window = popover.contentViewController?.view.window {
+            window.isOpaque = false
+            window.backgroundColor = .clear
+        }
         let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: clicks) { [weak self] event in
             guard let self, self.popover.isShown,
