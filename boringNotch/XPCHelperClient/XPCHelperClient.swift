@@ -78,6 +78,14 @@ final class XPCHelperClient {
     }
 
     @MainActor
+    func hardwareSensors() async -> HardwareSensorPayload? {
+        let data: Data = (try? await ensureRemoteService().withContinuation { service, continuation in
+            service.hardwareSensors { continuation.resume(returning: $0) }
+        }) ?? Data()
+        return try? JSONDecoder().decode(HardwareSensorPayload.self, from: data)
+    }
+
+    @MainActor
     func pendingCodexApprovals() async -> Data {
         (try? await ensureRemoteService().withContinuation { service, continuation in
             service.pendingCodexApprovals { continuation.resume(returning: $0) }

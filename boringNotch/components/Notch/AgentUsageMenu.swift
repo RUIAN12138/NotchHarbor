@@ -410,8 +410,9 @@ enum HarborMenuMetric: String, CaseIterable {
                           points: [HarborWavePoint], reading: String) {
         button.image = HarborWaveMenuIcon.image(for: metric, points: points)
         button.imagePosition = .imageLeading
-        if button.title != reading { button.title = reading }
-        let label = "Notch Harbor · \(metric.title) \(reading)\(metric.unit) 波形"
+        let title = reading == "—" ? reading : reading + metric.unit
+        if button.title != title { button.title = title }
+        let label = "Notch Harbor · \(metric.title) \(title) 波形"
         button.setAccessibilityLabel(label)
         button.toolTip = label
     }
@@ -541,7 +542,6 @@ struct AgentUsagePopover: View {
     @AppStorage(AgentUsageSelection.key) private var preferred = ""
     @AppStorage(AgentQuickReplySource.preferenceKey) private var quickReplySource = AgentQuickReplySource.current
     @Default(.appAppearance) private var appAppearance
-    @Default(.glassMaterial) private var glassMaterial
     @Environment(\.colorScheme) private var colorScheme
     private var palette: HarborPalette { HarborPalette(scheme: colorScheme) }
     private var apiEnabled: Bool { quickReplySource == .api }
@@ -730,10 +730,7 @@ struct AgentUsagePopover: View {
         case .quota:
             quotaPage
         case .power:
-            VStack(alignment: .leading, spacing: 8) {
-                MenuPowerFlowDetail(sample: sample, measured: measured, animates: !reduceMotion)
-                HarborHardwareInfoBar()
-                HarborWaveBlock()
+            MenuPowerFlowDetail(sample: sample, measured: measured) {
                 MenuMemoryTrend(readApps: readMemoryApps)
             }
         case .face:
@@ -1640,26 +1637,6 @@ struct AgentUsagePopover: View {
                 .monospacedDigit()
 
             Spacer(minLength: 4)
-
-            // Quick Glass Material Toggle (毛玻璃 / 液态玻璃)
-            Button {
-                harborAnimate(HarborMotion.quick) {
-                    glassMaterial = glassMaterial == .liquid ? .frosted : .liquid
-                }
-            } label: {
-                LucideIcon(glyph: glassMaterial == .liquid ? .droplets : .layers2, size: 12.5, strokeWidth: 1.75)
-                    .foregroundStyle(palette.secondary)
-                    .frame(width: 26, height: 26)
-                    .background(
-                        Circle()
-                            .fill(palette.subtleFill)
-                            .overlay(Circle().strokeBorder(palette.hairline, lineWidth: 0.8))
-                    )
-                    .contentShape(Circle())
-            }
-            .buttonStyle(HarborJellyButtonStyle())
-            .help(glassMaterial == .liquid ? "当前：液态玻璃（点击切换毛玻璃）" : "当前：毛玻璃（点击切换液态玻璃）")
-            .accessibilityLabel("切换玻璃材质")
 
             // Quick Appearance Cycle (跟随系统 / 浅色 / 深色)
             Button {
@@ -2604,27 +2581,21 @@ private struct MenuMemoryTrend: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            // Top Split: Left Memory Readout + Right 60s Live Sparkline
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 5) {
                         LucideIcon(glyph: .hardDrive, size: 12, strokeWidth: 1.75)
-                            .foregroundStyle(palette.blue)
+                            .foregroundStyle(Color.primary)
                         Text("物理内存")
                             .harborFont(11.5, weight: .semibold)
-                            .foregroundStyle(palette.primary)
+                            .foregroundStyle(.primary)
                         if let current = points.last {
-                            let badgeTint: Color = switch current.pressure {
-                            case .normal: palette.emerald
-                            case .warning: palette.amber
-                            case .critical: palette.crimson
-                            case .unknown: palette.tertiary
-                            }
+                            let badgeTint = Color.primary.opacity(current.pressure == .normal ? 0.48 : 0.85)
                             HStack(spacing: 3.5) {
                                 Circle().fill(badgeTint).frame(width: 5, height: 5)
                                 Text(current.pressure.label)
                                     .harborFont(9, weight: .medium)
-                                    .foregroundStyle(palette.secondary)
+                                    .foregroundStyle(.secondary)
                             }
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
@@ -2637,18 +2608,18 @@ private struct MenuMemoryTrend: View {
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
                             Text("\(format(current.used)) GB")
                                 .harborFont(18, weight: .bold, design: .rounded)
-                                .foregroundStyle(palette.primary)
+                                .foregroundStyle(.primary)
                                 .monospacedDigit()
                             Text("/ \(format(current.total))G · \(pct)%")
                                 .harborFont(9.5, weight: .medium)
-                                .foregroundStyle(palette.tertiary)
+                                .foregroundStyle(.secondary)
                                 .monospacedDigit()
                                 .lineLimit(1)
                         }
                     } else {
                         Text("正在采样内存…")
                             .harborFont(10.5, weight: .medium)
-                            .foregroundStyle(palette.tertiary)
+                            .foregroundStyle(.secondary)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -2668,27 +2639,28 @@ private struct MenuMemoryTrend: View {
             HStack {
                 Text("高占用应用")
                     .harborFont(10.5, weight: .semibold)
-                    .foregroundStyle(palette.secondary)
+                    .foregroundStyle(.secondary)
                 Spacer()
                 Text("物理驻留")
                     .harborFont(9, weight: .medium)
-                    .foregroundStyle(palette.tertiary)
+                    .foregroundStyle(.secondary)
             }
 
             if apps.isEmpty {
                 Text(measuredApps ? "暂无应用读数" : "正在读取进程排行…")
                     .harborFont(10, weight: .medium)
-                    .foregroundStyle(palette.tertiary)
+                    .foregroundStyle(.secondary)
             }
             VStack(spacing: 4.5) {
-                ForEach(Array(entries.prefix(4))) { entry in
+                ForEach(Array(entries.prefix(3))) { entry in
                     appRow(entry)
                 }
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 9)
-        .modifier(ObsidianCardModifier(radius: 14))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .harborLiquidGlassCard(radius: 18)
         .accessibilityIdentifier("menu-memory-trend")
         .onAppear { monitor.start() }
         .onDisappear { monitor.stop() }
@@ -2720,25 +2692,26 @@ private struct MenuMemoryTrend: View {
         return HStack(spacing: 6) {
             Image(nsImage: app.icon)
                 .resizable()
-                .frame(width: 14, height: 14)
+                .saturation(0)
+                .frame(width: 16, height: 16)
                 .accessibilityHidden(true)
             Text(verbatim: app.name)
                 .harborFont(10.5, weight: .medium)
-                .foregroundStyle(palette.primary)
+                .foregroundStyle(.primary)
                 .lineLimit(1)
             Spacer(minLength: 4)
             Capsule()
                 .fill(palette.trackFill)
                 .overlay(alignment: .leading) {
                     Capsule()
-                        .fill(palette.blue)
+                        .fill(Color.primary)
                         .frame(width: 48 * ratio)
                 }
                 .frame(width: 48, height: 3.5)
                 .accessibilityHidden(true)
             Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: app.bytes), countStyle: .memory))
                 .harborFont(10, weight: .semibold, design: .rounded)
-                .foregroundStyle(palette.secondary)
+                .foregroundStyle(.secondary)
                 .monospacedDigit()
                 .frame(minWidth: 48, alignment: .trailing)
         }
@@ -2747,7 +2720,7 @@ private struct MenuMemoryTrend: View {
 
     private func chart(_ current: MenuMemorySnapshot) -> some View {
         HarborWaveChart(points: points.map { HarborWavePoint(date: $0.date, value: $0.used) },
-                        domain: memoryDomain(current), tint: palette.blue,
+                        domain: memoryDomain(current), tint: Color.primary,
                         lineWidth: 1.6, showsPeak: true, animates: chartHovered)
     }
 

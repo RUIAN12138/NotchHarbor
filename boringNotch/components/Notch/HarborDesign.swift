@@ -397,7 +397,6 @@ struct HarborSurfaceTensionShape: Shape {
 ///    high-power specular arc, thin dark outer rim, and brightened chromatic caustics.
 struct HarborPopoverLiquidGlassBackground: View {
     var cornerRadius: CGFloat? = nil
-    @Default(.glassMaterial) private var glassMaterial
     @Default(.liquidGlassCornerRadius) private var configuredCornerRadius
     @Default(.liquidGlassThickness) private var thickness
     @Default(.liquidGlassIOR) private var ior
@@ -415,7 +414,7 @@ struct HarborPopoverLiquidGlassBackground: View {
     var body: some View {
         let shape = HarborSurfaceTensionShape(
             cornerRadius: effectiveRadius,
-            pinch: glassMaterial == .liquid ? CGFloat(1.4 + 2.2 * thickness) : 0
+            pinch: CGFloat(1.4 + 2.2 * thickness)
         )
 
         if reduceTransparency {
@@ -426,32 +425,6 @@ struct HarborPopoverLiquidGlassBackground: View {
                 .overlay(shape.stroke(HarborPalette(scheme: colorScheme).hairline, lineWidth: 1))
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
-        } else if glassMaterial == .frosted {
-            // 毛玻璃：经典磨砂模糊材质，适配浅色/深色
-            let frostedShape = RoundedRectangle(cornerRadius: effectiveRadius, style: .continuous)
-            ZStack {
-                frostedShape.fill(.ultraThinMaterial)
-                frostedShape.fill(
-                    isDark
-                        ? Color(red: 0.05, green: 0.06, blue: 0.09).opacity(0.42)
-                        : Color(red: 0.97, green: 0.98, blue: 1.00).opacity(0.46)
-                )
-            }
-            .overlay(
-                frostedShape.strokeBorder(
-                    LinearGradient(
-                        colors: isDark
-                            ? [.white.opacity(0.22), .white.opacity(0.06)]
-                            : [.white.opacity(0.75), .black.opacity(0.10)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.9
-                )
-            )
-            .clipShape(frostedShape)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
         } else {
             // 液态玻璃：高度图法线折射 + RGB 色散 + 细暗边 + 高次幂弧形高光 + 焦散光斑（无模糊、无白色主体填充）
             ZStack {
@@ -485,11 +458,10 @@ struct HarborPopoverLiquidGlassBackground: View {
     }
 }
 
-/// 内嵌玻璃卡片：同步跟随「毛玻璃 / 液态玻璃」和「浅色 / 深色」主题，液态玻璃下不铺白色底、靠边缘折射与细暗边出层次。
+/// 内嵌液态玻璃卡片：适配浅色/深色主题，不铺白色底、靠边缘折射、高光弧与细暗边出层次。
 struct HarborLiquidGlassCard: ViewModifier {
     var radius: CGFloat = 14
     var emphasized: Bool = false
-    @Default(.glassMaterial) private var glassMaterial
     @Default(.liquidGlassThickness) private var thickness
     @Default(.liquidGlassDispersion) private var dispersion
     @Default(.liquidGlassLightAngle) private var lightAngle
@@ -501,7 +473,7 @@ struct HarborLiquidGlassCard: ViewModifier {
     func body(content: Content) -> some View {
         let shape = HarborSurfaceTensionShape(
             cornerRadius: radius,
-            pinch: glassMaterial == .liquid ? CGFloat(0.7 + 0.9 * thickness) : 0
+            pinch: CGFloat(0.7 + 0.9 * thickness)
         )
         let angleRad = lightAngle * .pi / 180.0
         let startPt = UnitPoint(x: 0.5 + 0.5 * cos(angleRad), y: 0.5 + 0.5 * sin(angleRad))
@@ -515,22 +487,6 @@ struct HarborLiquidGlassCard: ViewModifier {
                                : Color(red: 0.92, green: 0.93, blue: 0.96))
                 )
                 .overlay(shape.stroke(HarborPalette(scheme: colorScheme).hairline, lineWidth: 0.9))
-        } else if glassMaterial == .frosted {
-            let frostedShape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-            content
-                .background(
-                    frostedShape.fill(
-                        isDark
-                            ? Color.white.opacity(emphasized ? 0.075 : 0.05)
-                            : Color.white.opacity(emphasized ? 0.58 : 0.42)
-                    )
-                )
-                .overlay(
-                    frostedShape.strokeBorder(
-                        isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.08),
-                        lineWidth: 0.85
-                    )
-                )
         } else {
             // Liquid glass card: crystal clear interior, normal-aligned slender specular arc,
             // subtle chromatic dispersion edge glint, and thin dark surface-tension contour.
@@ -573,25 +529,50 @@ struct HarborLiquidGlassCard: ViewModifier {
 
 // MARK: - Jelly Press & Drag-Over-Text Optical Lens Modifiers
 
-/// Jelly-like elastic press deformation for liquid glass controls.
-struct HarborJellyButtonStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Default(.glassMaterial) private var glassMaterial
+private struct HarborControlHoveredKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
 
+extension EnvironmentValues {
+    var harborControlHovered: Bool {
+        get { self[HarborControlHoveredKey.self] }
+        set { self[HarborControlHoveredKey.self] = newValue }
+    }
+}
+
+/// Jelly-like elastic press deformation + automatic hover propagation so nested
+/// Lucide Animated icons play their hover animation whenever the parent button is hovered.
+struct HarborJellyButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        let pressed = configuration.isPressed && !reduceMotion
-        let jelly = glassMaterial == .liquid
-        HarborPressEnvelope(pressed: configuration.isPressed) {
+        HarborJellyButtonContainer(pressed: configuration.isPressed) {
             configuration.label
+        }
+    }
+}
+
+private struct HarborJellyButtonContainer<Content: View>: View {
+    let pressed: Bool
+    @ViewBuilder let content: () -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovered = false
+
+    var body: some View {
+        let activePress = pressed && !reduceMotion
+        HarborPressEnvelope(pressed: pressed) {
+            content()
+                .environment(\.harborControlHovered, isHovered)
                 .scaleEffect(
-                    x: pressed ? (jelly ? 1.028 : 0.98) : 1.0,
-                    y: pressed ? (jelly ? 0.958 : 0.98) : 1.0,
+                    x: activePress ? 1.028 : 1.0,
+                    y: activePress ? 0.958 : 1.0,
                     anchor: .center
                 )
                 .animation(
-                    reduceMotion ? nil : (jelly ? .spring(duration: 0.30, bounce: 0.44) : HarborMotion.quick),
-                    value: configuration.isPressed
+                    reduceMotion ? nil : .spring(duration: 0.30, bounce: 0.44),
+                    value: pressed
                 )
+                .onHover { inside in
+                    isHovered = inside
+                }
         }
     }
 }
@@ -599,7 +580,6 @@ struct HarborJellyButtonStyle: ButtonStyle {
 /// Dragging across content in Liquid Glass mode creates a live convex optical lens
 /// that magnifies text with subtle RGB chromatic dispersion along its edge.
 struct HarborLiquidLensDragModifier: ViewModifier {
-    @Default(.glassMaterial) private var glassMaterial
     @Default(.liquidGlassIOR) private var ior
     @Default(.liquidGlassDispersion) private var dispersion
     @Default(.liquidGlassThickness) private var thickness
@@ -609,7 +589,7 @@ struct HarborLiquidLensDragModifier: ViewModifier {
     @State private var strength: Double = 0
 
     func body(content: Content) -> some View {
-        let enabled = glassMaterial == .liquid && !reduceMotion && !reduceTransparency && NotchOpticalSupport.isAvailable
+        let enabled = !reduceMotion && !reduceTransparency && NotchOpticalSupport.isAvailable
         content
             .modifier(LiquidLensEffectLayer(
                 enabled: enabled && strength > 0.001,
@@ -718,9 +698,21 @@ struct LucideIcon: View {
     let glyph: LucideGlyph
     var size: CGFloat = 14
     var strokeWidth: CGFloat = 1.75
+    var isHovered: Bool? = nil
+
+    @Environment(\.harborControlHovered) private var parentHovered
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var selfHovered = false
+    @State private var pulseStep = false
+
+    private var activeHover: Bool {
+        (isHovered ?? false) || parentHovered || selfHovered
+    }
 
     var body: some View {
+        let active = activeHover && !reduceMotion
         LucideShape(glyph: glyph)
+            .trim(from: 0, to: active && usesStrokePulse ? (pulseStep ? 1.0 : 0.72) : 1.0)
             .stroke(
                 style: StrokeStyle(
                     lineWidth: strokeWidth,
@@ -729,7 +721,79 @@ struct LucideIcon: View {
                 )
             )
             .frame(width: size, height: size)
+            .scaleEffect(
+                x: active ? hoverScale.width : 1.0,
+                y: active ? hoverScale.height : 1.0
+            )
+            .rotationEffect(.degrees(active ? hoverDegrees : 0))
+            .offset(
+                x: active ? hoverOffset.width : 0,
+                y: active ? hoverOffset.height : 0
+            )
+            .animation(reduceMotion ? nil : .spring(duration: 0.36, bounce: 0.42), value: activeHover)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: pulseStep)
+            .onHover { inside in
+                selfHovered = inside
+            }
+            .onChange(of: activeHover) { _, nowHovered in
+                guard nowHovered, usesStrokePulse, !reduceMotion else {
+                    pulseStep = false
+                    return
+                }
+                pulseStep = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+                    pulseStep = true
+                }
+            }
             .accessibilityHidden(true)
+    }
+
+    private var usesStrokePulse: Bool {
+        switch glyph {
+        case .zap, .batteryCharging, .scanFace, .scan, .fingerprint, .shieldCheck, .checkCircle2, .network:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private var hoverDegrees: Double {
+        switch glyph {
+        case .settings: 90
+        case .refreshCw: 180
+        case .sun: 45
+        case .moon: -18
+        case .layoutGrid: 12
+        case .zap, .batteryCharging: -10
+        case .keyRound: -22
+        case .pin, .pinOff: -15
+        case .lock, .lockOpen: -8
+        case .gauge: 16
+        case .circleDashed: 60
+        default: 0
+        }
+    }
+
+    private var hoverScale: CGSize {
+        switch glyph {
+        case .barChart3: CGSize(width: 1.04, height: 1.14)
+        case .thermometer: CGSize(width: 1.0, height: 1.12)
+        case .scanFace, .scan, .fingerprint, .cpu, .hardDrive, .droplets: CGSize(width: 1.10, height: 1.10)
+        case .zap, .batteryCharging: CGSize(width: 1.12, height: 1.12)
+        case .shieldCheck, .checkCircle2: CGSize(width: 1.09, height: 1.09)
+        default: CGSize(width: 1.06, height: 1.06)
+        }
+    }
+
+    private var hoverOffset: CGSize {
+        switch glyph {
+        case .chevronRight, .wind: CGSize(width: 2.0, height: 0)
+        case .arrowUpRight: CGSize(width: 1.6, height: -1.6)
+        case .chevronsUpDown, .thermometer, .barChart3: CGSize(width: 0, height: -1.5)
+        case .plug, .pin: CGSize(width: 0, height: 1.4)
+        case .arrowLeftRight: CGSize(width: 1.5, height: 0)
+        default: .zero
+        }
     }
 }
 

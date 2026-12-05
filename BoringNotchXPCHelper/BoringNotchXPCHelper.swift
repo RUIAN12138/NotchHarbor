@@ -102,6 +102,16 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
         return systemRoots.contains { path.hasPrefix($0) }
     }
 
+    private let hardwareTelemetry = HelperHardwareTelemetry()
+    private let hardwareTelemetryQueue = DispatchQueue(label: "com.notchharbor.helper.hardware")
+
+    @objc func hardwareSensors(with reply: @escaping (Data) -> Void) {
+        hardwareTelemetryQueue.async {
+            let payload = self.hardwareTelemetry.read()
+            reply((try? JSONEncoder().encode(payload)) ?? Data())
+        }
+    }
+
     @objc func isAccessibilityAuthorized(with reply: @escaping (Bool) -> Void) {
         reply(AXIsProcessTrusted())
     }

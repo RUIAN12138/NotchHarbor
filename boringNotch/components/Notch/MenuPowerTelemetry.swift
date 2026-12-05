@@ -187,6 +187,15 @@ struct MenuPowerSample: Equatable, Sendable {
     let system: Double?
     let pluggedIn: Bool
     let isLive: Bool
+    let batteryDetails: BatteryDetails?
+
+    struct BatteryDetails: Equatable, Sendable {
+        var level: Double?
+        var health: Double?
+        var cycles: Int?
+        var voltage: Double?
+        var isFastCharging: Bool
+    }
 
     struct Flow: Equatable {
         let fromAdapter: Double
@@ -212,7 +221,18 @@ actor MenuPowerTelemetry {
     static let shared = MenuPowerTelemetry()
     private let smc = MenuSMCReader()
 
+    private var cached: MenuPowerSample?
+    private var sampledAt: ContinuousClock.Instant?
+
     func read() -> MenuPowerSample? {
+        let now = ContinuousClock.now
+        if let sampledAt, sampledAt.duration(to: now) < .milliseconds(850) { return cached }
+        sampledAt = now
+        cached = readBattery()
+        return cached
+    }
+
+    private func readBattery() -> MenuPowerSample? {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
         guard service != IO_OBJECT_NULL else { return nil }
         defer { IOObjectRelease(service) }
@@ -221,6 +241,39 @@ actor MenuPowerTelemetry {
         }
 
         guard let pluggedIn = property("ExternalConnected") as? Bool else { return nil }
+        func number(_ key: String) -> Double? {
+            (property(key) as? NSNumber)?.doubleValue
+        }
+        func ratio(_ current: String, _ maximum: String) -> Double? {
+            guard let numerator = number(current), let denominator = number(maximum),
+                  numerator >= 0, denominator > 0 else { return nil }
+            return min(1, numerator / denominator)
+        }
+        // AppleSmartBattery nests the real capacity figures inside BatteryData;
+        // the top-level keys only carry the coarse 0–100 charge percentage.
+        let batteryData = property("BatteryData") as? [String: NSNumber] ?? [:]
+        func batteryNumber(_ key: String) -> Double? {
+            (batteryData[key] ?? property(key) as? NSNumber)?.doubleValue
+        }
+        let designCapacity = batteryNumber("DesignCapacity")
+        let rawMaxCapacity = batteryNumber("AppleRawMaxCapacity") ?? batteryNumber("NominalChargeCapacity")
+        let health: Double? = {
+            guard let designCapacity, designCapacity > 0, let rawMaxCapacity else { return nil }
+            return min(1, max(0, rawMaxCapacity / designCapacity))
+        }()
+        let level: Double? = {
+            guard let current = batteryNumber("CurrentCapacity"),
+                  let maximum = batteryNumber("AppleRawMaxCapacity") ?? batteryNumber("NominalChargeCapacity"),
+                  maximum > 0 else { return ratio("CurrentCapacity", "MaxCapacity") }
+            return min(1, max(0, current / maximum))
+        }()
+        let details = MenuPowerSample.BatteryDetails(
+            level: level,
+            health: health,
+            cycles: (property("CycleCount") as? NSNumber)?.intValue,
+            voltage: number("Voltage").flatMap { (5_000...25_000).contains($0) ? $0 / 1_000 : nil },
+            isFastCharging: property("IsFastCharging") as? Bool ?? false
+        )
         if let smc,
            let current = smc.double("B0AC"), current.isFinite, abs(current) < 30_000,
            let voltage = smc.double("B0AV"), (5_000...25_000).contains(voltage) {
@@ -228,7 +281,8 @@ actor MenuPowerTelemetry {
             let input = pluggedIn ? smc.double("PDTR") : 0
             if let input, (0...300).contains(input), input - battery >= -0.5 {
                 return MenuPowerSample(adapter: input, battery: battery,
-                                       system: max(0, input - battery), pluggedIn: pluggedIn, isLive: true)
+                                       system: max(0, input - battery), pluggedIn: pluggedIn, isLive: true,
+                                       batteryDetails: details)
             }
         }
 
@@ -256,7 +310,8 @@ actor MenuPowerTelemetry {
         // On battery, the instantaneous pack draw is fresher than the system's cached load.
         let system = pluggedIn ? reportedLoad ?? estimatedLoad : estimatedLoad ?? reportedLoad
         return MenuPowerSample(adapter: adapter, battery: battery, system: system,
-                               pluggedIn: pluggedIn, isLive: !pluggedIn && instantBattery != nil)
+                               pluggedIn: pluggedIn, isLive: !pluggedIn && instantBattery != nil,
+                               batteryDetails: details)
     }
 }
 
@@ -313,5 +368,106 @@ actor MenuMemoryTelemetry {
 
     func read() -> MenuMemorySnapshot? {
         MenuMemorySnapshot.read()
+    }
+}
+
+struct MenuComponentPower: Equatable, Sendable {
+    var cpu: Double?
+    var gpu: Double?
+}
+
+/// Delta of the macOS energy counters, sampled only while the power page is visible.
+final class MenuComponentEnergyReader {
+    private typealias CopyChannels = @convention(c) (CFString, CFString?, UInt64, UInt64, UInt64)
+        -> Unmanaged<CFDictionary>?
+    private typealias Subscribe = @convention(c) (UnsafeMutableRawPointer?, CFMutableDictionary,
+        UnsafeMutablePointer<Unmanaged<CFMutableDictionary>?>, UInt64, CFTypeRef?)
+        -> Unmanaged<CFTypeRef>?
+    private typealias Sample = @convention(c) (CFTypeRef, CFMutableDictionary, CFTypeRef?)
+        -> Unmanaged<CFDictionary>?
+    private typealias Delta = @convention(c) (CFDictionary, CFDictionary, CFTypeRef?)
+        -> Unmanaged<CFDictionary>?
+    private typealias ChannelString = @convention(c) (CFDictionary) -> Unmanaged<CFString>?
+    private typealias ChannelValue = @convention(c) (CFDictionary, Int32) -> Int64
+
+    private let channels: CFMutableDictionary
+    private let subscription: CFTypeRef
+    private let createSample: Sample
+    private let createDelta: Delta
+    private let channelName: ChannelString
+    private let channelUnit: ChannelString
+    private let channelValue: ChannelValue
+    private var previous: (CFDictionary, ContinuousClock.Instant)?
+
+    private static let library = dlopen("/usr/lib/libIOReport.dylib", RTLD_LAZY | RTLD_LOCAL)
+
+    init?() {
+        guard let library = Self.library else { return nil }
+        func symbol<T>(_ name: String, as type: T.Type) -> T? {
+            dlsym(library, name).map { unsafeBitCast($0, to: type) }
+        }
+
+        guard let copy = symbol("IOReportCopyChannelsInGroup", as: CopyChannels.self),
+              let subscribe = symbol("IOReportCreateSubscription", as: Subscribe.self),
+              let createSample = symbol("IOReportCreateSamples", as: Sample.self),
+              let createDelta = symbol("IOReportCreateSamplesDelta", as: Delta.self),
+              let channelName = symbol("IOReportChannelGetChannelName", as: ChannelString.self),
+              let channelUnit = symbol("IOReportChannelGetUnitLabel", as: ChannelString.self),
+              let channelValue = symbol("IOReportSimpleGetIntegerValue", as: ChannelValue.self),
+              let group = copy("Energy Model" as CFString, nil, 0, 0, 0)?.takeRetainedValue(),
+              let mutable = CFDictionaryCreateMutableCopy(nil, 0, group) else { return nil }
+        var subscribed: Unmanaged<CFMutableDictionary>?
+        guard let subscription = subscribe(nil, mutable, &subscribed, 0, nil)?.takeRetainedValue(),
+              let channels = subscribed?.takeRetainedValue() else { return nil }
+
+        self.channels = channels
+        self.subscription = subscription
+        self.createSample = createSample
+        self.createDelta = createDelta
+        self.channelName = channelName
+        self.channelUnit = channelUnit
+        self.channelValue = channelValue
+    }
+
+    func sample() -> MenuComponentPower {
+        guard let next = createSample(subscription, channels, nil)?.takeRetainedValue() else {
+            previous = nil
+            return MenuComponentPower()
+        }
+
+        let now = ContinuousClock.now
+        let last = previous
+        previous = (next, now)
+        guard let (sample, date) = last,
+              let delta = createDelta(sample, next, nil)?.takeRetainedValue(),
+              let entries = (delta as NSDictionary)["IOReportChannels"] as? [NSDictionary] else {
+            return MenuComponentPower()
+        }
+
+        let elapsed = date.duration(to: now).components
+        let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+        guard (0.2...5).contains(seconds) else { return MenuComponentPower() }
+
+        var power = MenuComponentPower()
+        for entry in entries {
+            let channel = entry as CFDictionary
+            guard let name = channelName(channel)?.takeUnretainedValue() as String?,
+                  name == "CPU Energy" || name == "GPU Energy",
+                  let unit = channelUnit(channel)?.takeUnretainedValue() as String? else { continue }
+            let scale: Double
+            switch unit {
+            case "nJ": scale = 1e-9
+            case "uJ", "µJ": scale = 1e-6
+            case "mJ": scale = 1e-3
+            case "J": scale = 1
+            default: continue
+            }
+            let value = Double(channelValue(channel, 0)) * scale / seconds
+            // A non-moving counter is ambiguous on newer macOS versions.
+            guard value > 0, value <= 300 else { continue }
+            if name == "CPU Energy" { power.cpu = value }
+            else { power.gpu = value }
+        }
+        return power
     }
 }

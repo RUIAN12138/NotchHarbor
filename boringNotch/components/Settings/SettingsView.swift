@@ -1363,6 +1363,9 @@ private struct HarborNotchPreview: View {
             model.previewPageOverride = page
             model.setSettingsPreviewExpanded(expanded)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .notchHeightChanged)) { _ in
+            model.setSettingsPreviewExpanded(expanded)
+        }
         .onChange(of: page) { _, newPage in
             model.selectedAgentID = nil
             model.agentListExtraHeight = 0
@@ -1551,7 +1554,6 @@ struct Appearance: View {
     @Default(.largerPanel) private var largerPanel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Default(.appAppearance) private var appearance
-    @Default(.glassMaterial) private var glassMaterial
     @Default(.liquidGlassCornerRadius) private var liquidCornerRadius
     @Default(.liquidGlassThickness) private var liquidThickness
     @Default(.liquidGlassIOR) private var liquidIOR
@@ -1604,35 +1606,6 @@ struct Appearance: View {
         .background(.primary.opacity(0.065), in: Capsule())
     }
 
-    private var glassMaterialOptions: some View {
-        HarborSelectionTrack(items: HarborGlassMaterial.allCases, selection: glassMaterial, height: 34, spacing: 3) {
-            Capsule()
-                .fill(Color(nsColor: .controlBackgroundColor))
-                .shadow(color: .black.opacity(0.15), radius: 3, y: 1)
-        } item: { material in
-            Button {
-                withAnimation(reduceMotion ? nil : HarborMotion.reversible) {
-                    glassMaterial = material
-                    siriGlassEnabled = true
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    LucideIcon(glyph: material == .liquid ? .droplets : .layers2, size: 14, strokeWidth: 1.75)
-                    Text(material.title)
-                }
-                .harborFont(13, weight: .semibold)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, minHeight: 34)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(HarborSettingsPressStyle())
-            .accessibilityAddTraits(glassMaterial == material ? .isSelected : [])
-            .accessibilityIdentifier("harbor-glass-material-\(material.rawValue)")
-        }
-        .padding(3)
-        .background(.primary.opacity(0.065), in: Capsule())
-    }
-
     private func appearanceTitle(_ mode: HarborAppearance) -> LocalizedStringKey {
         switch mode {
         case .system: "跟随系统"
@@ -1679,70 +1652,54 @@ struct Appearance: View {
             }
 
             Section {
-                glassMaterialOptions
+                Slider(value: $liquidCornerRadius, in: 10...32, step: 1) {
+                    HStack {
+                        Text("圆角")
+                        Spacer()
+                        Text("\(Int(liquidCornerRadius)) pt")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                }
 
-                if glassMaterial == .liquid {
-                    Slider(value: $liquidCornerRadius, in: 10...32, step: 1) {
-                        HStack {
-                            Text("圆角")
-                            Spacer()
-                            Text("\(Int(liquidCornerRadius)) pt")
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
+                Slider(value: $liquidThickness, in: 0.2...1.0, step: 0.02) {
+                    HStack {
+                        Text("厚度")
+                        Spacer()
+                        Text(liquidThickness, format: .percent.precision(.fractionLength(0)))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
                     }
+                }
 
-                    Slider(value: $liquidThickness, in: 0.2...1.0, step: 0.02) {
-                        HStack {
-                            Text("厚度")
-                            Spacer()
-                            Text(liquidThickness, format: .percent.precision(.fractionLength(0)))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
+                Slider(value: $liquidIOR, in: 1.10...2.00, step: 0.02) {
+                    HStack {
+                        Text("折射率")
+                        Spacer()
+                        Text(liquidIOR.formatted(.number.precision(.fractionLength(2))))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
                     }
+                }
 
-                    Slider(value: $liquidIOR, in: 1.10...2.00, step: 0.02) {
-                        HStack {
-                            Text("折射率")
-                            Spacer()
-                            Text(liquidIOR.formatted(.number.precision(.fractionLength(2))))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
+                Slider(value: $liquidDispersion, in: 0...1.0, step: 0.02) {
+                    HStack {
+                        Text("色散强度")
+                        Spacer()
+                        Text(liquidDispersion, format: .percent.precision(.fractionLength(0)))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
                     }
+                }
 
-                    Slider(value: $liquidDispersion, in: 0...1.0, step: 0.02) {
-                        HStack {
-                            Text("色散强度")
-                            Spacer()
-                            Text(liquidDispersion, format: .percent.precision(.fractionLength(0)))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
+                Slider(value: $liquidLightAngle, in: 0...360, step: 5) {
+                    HStack {
+                        Text("光照方向")
+                        Spacer()
+                        Text("\(Int(liquidLightAngle))°")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
                     }
-
-                    Slider(value: $liquidLightAngle, in: 0...360, step: 5) {
-                        HStack {
-                            Text("光照方向")
-                            Spacer()
-                            Text("\(Int(liquidLightAngle))°")
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                } else {
-                    Slider(value: $transparency, in: 0...1, step: 0.01) {
-                        HStack {
-                            Text("毛玻璃通透度")
-                            Spacer()
-                            Text(transparency, format: .percent.precision(.fractionLength(0)))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .accessibilityIdentifier("harbor-glass-transparency")
-                    .disabled(reduceTransparency)
                 }
 
                 Slider(value: $siriGlassIntensity, in: 0...1, step: 0.05) {
@@ -1785,9 +1742,9 @@ struct Appearance: View {
                     }
                 }
             } header: {
-                HarborSectionHeader("玻璃材质")
+                HarborSectionHeader("液态玻璃")
             } footer: {
-                Text("支持一键切换毛玻璃与高度图物理液态玻璃，并实时调节圆角、厚度、折射率、色散强度与光照方向。")
+                Text("基于高度图法线计算的物理液态玻璃，可实时调节圆角、厚度、折射率、色散强度与光照方向。")
                     .multilineTextAlignment(.leading)
                     .foregroundStyle(.secondary)
                     .font(.caption)

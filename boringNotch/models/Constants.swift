@@ -90,16 +90,6 @@ enum HarborAppearance: String, CaseIterable, Defaults.Serializable {
     }
 }
 
-enum HarborGlassMaterial: String, CaseIterable, Defaults.Serializable {
-    case frosted, liquid
-
-    var title: String {
-        switch self {
-        case .frosted: "毛玻璃"
-        case .liquid: "液态玻璃"
-        }
-    }
-}
 
 extension Defaults.Keys {
     // MARK: General
@@ -143,7 +133,6 @@ extension Defaults.Keys {
     static let largerPanel = Key<Bool>("largerPanel", default: false)
     static let appAppearance = Key<HarborAppearance>("notchHarborAppearance", default: .system)
     static let settingsLanguage = Key<String>("notchHarborSettingsLanguage", default: "zh-Hans")
-    static let glassMaterial = Key<HarborGlassMaterial>("harborGlassMaterial", default: .liquid)
     static let liquidGlassCornerRadius = Key<Double>("harborLiquidGlassCornerRadius", default: 20)
     static let liquidGlassThickness = Key<Double>("harborLiquidGlassThickness", default: 0.65)
     static let liquidGlassIOR = Key<Double>("harborLiquidGlassIOR", default: 1.52)

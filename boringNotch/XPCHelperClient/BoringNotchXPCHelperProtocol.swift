@@ -13,6 +13,7 @@ import Foundation
     func pendingCodexApprovals(with reply: @escaping (Data) -> Void)
     func submitCodexApproval(_ requestID: String, sessionID: String, choice: String, with reply: @escaping (String) -> Void)
     func appMemoryRanking(with reply: @escaping (Data) -> Void)
+    func hardwareSensors(with reply: @escaping (Data) -> Void)
     func isAccessibilityAuthorized(with reply: @escaping (Bool) -> Void)
     func requestAccessibilityAuthorization()
     func ensureAccessibilityAuthorization(_ promptIfNeeded: Bool, with reply: @escaping (Bool) -> Void)
@@ -24,6 +25,14 @@ import Foundation
     func isScreenBrightnessAvailable(with reply: @escaping (Bool) -> Void)
     func currentScreenBrightness(with reply: @escaping (NSNumber?) -> Void)
     func setScreenBrightness(_ value: Float, with reply: @escaping (Bool) -> Void)
+}
+
+struct HardwareSensorPayload: Codable, Sendable {
+    var cpuPower: Double?
+    var gpuPower: Double?
+    var cpuTemperature: Double?
+    var gpuTemperature: Double?
+    var fanRPM: Double?
 }
 
 struct AgentInteractionRequest: Codable {

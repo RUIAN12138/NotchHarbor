@@ -8,6 +8,8 @@ import SwiftUI
 struct HarborHardwareSample: Equatable {
     var cpu: Double?
     var gpu: Double?
+    var cpuPower: Double?
+    var gpuPower: Double?
     var memoryUsed: Double
     var memoryTotal: Double
     var pressure: MenuMemorySnapshot.Pressure
@@ -34,17 +36,10 @@ struct HarborHardwareSample: Equatable {
 actor HarborHardwareTelemetry {
     static let shared = HarborHardwareTelemetry()
 
-    private let smc = MenuSMCReader()
     private var previousTicks: host_cpu_load_info_data_t?
     private var gpuService: io_object_t = IO_OBJECT_NULL
     private var diskFree: Int64?
     private var diskReadAt: Date?
-
-    // Ordered by how reliably each key exists: P-core cluster, then E-core,
-    // then the package proximity sensor.
-    private let cpuTemperatureKeys = ["Tp09", "Tp01", "Tp05", "Tp0T", "Tp0P", "Tc0P"]
-    private let gpuTemperatureKeys = ["Tg0D", "Tg05", "Tg0P", "TG0P"]
-    private let fanKeys = ["F0Ac", "F1Ac"]
 
     deinit {
         if gpuService != IO_OBJECT_NULL { IOObjectRelease(gpuService) }
@@ -52,34 +47,37 @@ actor HarborHardwareTelemetry {
 
     private var cachedSample: HarborHardwareSample?
     private var cachedSecond = -1
-    private var smcCachedAt: Date?
-    private var smcCached: (cpu: Double?, gpu: Double?, fan: Double?)?
+    private var sensorsCachedAt: Date?
+    private var sensorsCached: HardwareSensorPayload?
 
     /// Two independent consumers poll at 1 s and 1.2 s. Both land in the same
     /// wall-clock second most of the time, and serving them one reading per
     /// second means the second caller gets an identical sample — which the
     /// monitor's equality check turns into no publish at all, so the page is
     /// re-rendered once a second instead of twice.
-    func sample() -> HarborHardwareSample? {
+    func sample() async -> HarborHardwareSample? {
         let second = Int(Date().timeIntervalSince1970)
         if second == cachedSecond, let cachedSample { return cachedSample }
-        let reading = readSample()
+        let reading = await readSample()
         cachedSample = reading
         cachedSecond = second
         return reading
     }
 
-    private func readSample() -> HarborHardwareSample? {
+    private func readSample() async -> HarborHardwareSample? {
         let memory = MenuMemorySnapshot.read()
+        let sensors = await sensorReading()
         return HarborHardwareSample(
             cpu: cpuLoad(),
             gpu: gpuUtilization(),
+            cpuPower: sensors?.cpuPower,
+            gpuPower: sensors?.gpuPower,
             memoryUsed: memory?.used ?? 0,
             memoryTotal: memory?.total ?? Double(ProcessInfo.processInfo.physicalMemory),
             pressure: memory?.pressure ?? .unknown,
-            cpuTemperature: cpuTemperature(),
-            gpuTemperature: gpuTemperature(),
-            fanRPM: fanSpeed(),
+            cpuTemperature: sensors?.cpuTemperature,
+            gpuTemperature: sensors?.gpuTemperature,
+            fanRPM: sensors?.fanRPM,
             diskFree: freeDiskBytes(),
             swapUsed: swapUsedBytes())
     }
@@ -131,39 +129,20 @@ actor HarborHardwareTelemetry {
         return min(1, max(0, raw / 100))
     }
 
-    // MARK: Temperatures and fan
+    // MARK: Temperatures, fan and component power
 
-    private func cpuTemperature() -> Double? { smcReading().cpu }
-
-    private func gpuTemperature() -> Double? { smcReading().gpu }
-
-    private func fanSpeed() -> Double? { smcReading().fan }
-
-    /// Temperatures and fan speed move on a thermal timescale, not a 1 s one:
-    /// a dozen SMC keys per tick is the single most expensive part of a
-    /// reading, so the block is reused for three seconds.
-    private func smcReading() -> (cpu: Double?, gpu: Double?, fan: Double?) {
-        if let smcCached, let smcCachedAt, Date().timeIntervalSince(smcCachedAt) < 3 {
-            return smcCached
+    /// The helper is unsandboxed and owns the AppleSMC/IOReport access; the app
+    /// only sees the decoded payload. Temperatures move on a thermal timescale,
+    /// so a short cache keeps the XPC traffic at roughly one call per 2.5 s.
+    private func sensorReading() async -> HardwareSensorPayload? {
+        if let sensorsCached, let sensorsCachedAt,
+           Date().timeIntervalSince(sensorsCachedAt) < 2.5 {
+            return sensorsCached
         }
-        let cpu = cpuTemperatureKeys.compactMap { validTemperature(smc?.double($0)) }.max()
-        let gpu = gpuTemperatureKeys.compactMap { validTemperature(smc?.double($0)) }.max()
-        var fan: Double?
-        for key in fanKeys {
-            if let value = smc?.double(key), value.isFinite, (200...12_000).contains(value) {
-                fan = value
-                break
-            }
-        }
-        let reading = (cpu: cpu, gpu: gpu, fan: fan)
-        smcCached = reading
-        smcCachedAt = Date()
-        return reading
-    }
-
-    private func validTemperature(_ value: Double?) -> Double? {
-        guard let value, value.isFinite, (15...125).contains(value) else { return nil }
-        return value
+        let payload = await XPCHelperClient.shared.hardwareSensors()
+        sensorsCached = payload
+        sensorsCachedAt = Date()
+        return payload
     }
 
     // MARK: Disk and swap
