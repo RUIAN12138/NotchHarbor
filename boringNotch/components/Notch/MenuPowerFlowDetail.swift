@@ -9,6 +9,7 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
     @AppStorage(HarborMenuMetric.key) private var menuMode = HarborMenuMetric.quota
     @AppStorage(HarborWaveMetric.key) private var pinned = HarborWaveMetric.cpu
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var tabNamespace
     @State private var selected = HarborWaveMetric.system
     @State private var highlighted: HarborWaveMetric?
     @State private var peakMetrics: Set<HarborWaveMetric> = []
@@ -17,17 +18,18 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
     private var focused: HarborWaveMetric { highlighted ?? selected }
 
     var body: some View {
-        VStack(spacing: 9) {
+        VStack(spacing: 8) {
             hero
-                .frame(height: 234)
+                .frame(height: 268)
                 .harborLiquidGlassCard(radius: 20, emphasized: true)
 
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 ForEach(hardwareTabs) { metric in tab(metric) }
             }
             .padding(4)
             .background(.primary.opacity(0.045), in: Capsule())
             .overlay(Capsule().strokeBorder(.primary.opacity(0.075), lineWidth: 1))
+            .animation(reduceMotion ? nil : .spring(duration: 0.38, bounce: 0.16), value: selected)
 
             Group {
                 if focused == .memory {
@@ -37,6 +39,13 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
                         .harborLiquidGlassCard(radius: 20)
                 }
             }
+            .id(selected)
+            .transition(.asymmetric(
+                insertion: .opacity
+                    .combined(with: .scale(scale: 0.985, anchor: .top))
+                    .combined(with: .offset(y: 6)),
+                removal: .opacity
+            ))
             .frame(maxHeight: .infinity)
         }
         .accessibilityIdentifier("menu-power-detail")
@@ -44,37 +53,45 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
         .onDisappear { history.deactivate() }
     }
 
+    // MARK: - Hero
+
     private var hero: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .top, spacing: 6) {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 0) {
                     Text("整机功率")
-                        .harborFont(11.5, weight: .semibold)
+                        .harborFont(12, weight: .semibold)
                         .foregroundStyle(.secondary)
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
                         Text(watts(sample?.system))
-                            .harborFont(38, weight: .semibold, design: .rounded)
+                            .harborFont(46, weight: .bold, design: .rounded)
                             .contentTransition(.numericText())
+                            .animation(reduceMotion ? nil : .spring(duration: 0.55, bounce: 0.18),
+                                       value: sample?.system)
                         Text("W")
-                            .harborFont(15, weight: .semibold)
+                            .harborFont(16, weight: .semibold)
                             .foregroundStyle(.secondary)
                     }
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.78)
                 }
                 Spacer(minLength: 2)
                 statusCapsule
             }
-            .padding(.horizontal, 13)
+            .padding(.horizontal, 14)
             .padding(.top, 12)
 
             PowerSankey(sample: sample,
                         componentPower: MenuComponentPower(cpu: history.latest?.cpuPower,
                                                            gpu: history.latest?.gpuPower),
                         hardware: history.latest,
-                        selected: selected, highlighted: $highlighted, choose: select)
+                        selected: selected,
+                        highlighted: $highlighted,
+                        choose: select)
                 .frame(maxHeight: .infinity)
-                .padding(.horizontal, 9)
-                .padding(.bottom, 10)
+                .padding(.horizontal, 7)
+                .padding(.bottom, 7)
         }
     }
 
@@ -91,36 +108,47 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
             LucideIcon(glyph: sample?.pluggedIn == true ? .plug : .battery, size: 12)
             Text(status)
                 .lineLimit(1)
-            if fast {
-                PowerStatusLight(tint: .mint)
-            }
+            if fast { PowerPulseDot(tint: .mint) }
         }
-        .harborFont(10.5, weight: .semibold)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(.primary.opacity(0.07), in: Capsule())
+        .harborFont(11, weight: .semibold)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(.primary.opacity(0.075), in: Capsule())
+        .overlay(Capsule().strokeBorder(.primary.opacity(0.085), lineWidth: 0.7))
     }
+
+    // MARK: - Hardware tabs
 
     private func tab(_ metric: HarborWaveMetric) -> some View {
         Button { select(metric) } label: {
             HStack(spacing: 5) {
                 LucideIcon(glyph: metric.powerGlyph, size: 13)
+                    .scaleEffect(selected == metric ? 1.08 : 1)
                 Text(metric.title)
                     .lineLimit(1)
                 if isPinned(metric) {
-                    Circle().fill(.primary.opacity(0.65)).frame(width: 3.5, height: 3.5)
+                    Circle().fill(.primary.opacity(0.65)).frame(width: 4, height: 4)
                 }
             }
-            .harborFont(11, weight: selected == metric ? .semibold : .medium)
-            .foregroundStyle(selected == metric ? Color.primary : Color.primary.opacity(0.67))
-            .frame(maxWidth: .infinity, minHeight: 30)
-            .background(.primary.opacity(selected == metric ? 0.09 : 0), in: Capsule())
+            .harborFont(11.5, weight: selected == metric ? .semibold : .medium)
+            .foregroundStyle(selected == metric ? Color.primary : Color.primary.opacity(0.68))
+            .frame(maxWidth: .infinity, minHeight: 32)
+            .background {
+                if selected == metric {
+                    Capsule()
+                        .fill(.primary.opacity(0.115))
+                        .matchedGeometryEffect(id: "power-tab-selection", in: tabNamespace)
+                        .overlay(Capsule().strokeBorder(.primary.opacity(0.09), lineWidth: 0.7))
+                }
+            }
             .contentShape(Capsule())
         }
         .buttonStyle(HarborJellyButtonStyle())
         .accessibilityAddTraits(selected == metric ? .isSelected : [])
         .accessibilityIdentifier("menu-power-tab-\(metric.rawValue)")
     }
+
+    // MARK: - Detail card
 
     private func detail(_ metric: HarborWaveMetric) -> some View {
         let enabled = peakMetrics.contains(metric)
@@ -131,11 +159,11 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
         let peak = samples.max { abs($0.value) < abs($1.value) }
         let display = metric.text(live)
         let hot = metric == .temperature && (live ?? 0) > 85
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 5) {
-                LucideIcon(glyph: metric.powerGlyph, size: 14)
-                Text(metric.title).harborFont(13, weight: .semibold)
-                if hot { PowerStatusLight(tint: .orange) }
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                LucideIcon(glyph: metric.powerGlyph, size: 15)
+                Text(metric.title).harborFont(14, weight: .semibold)
+                if hot { PowerPulseDot(tint: .orange) }
                 Spacer(minLength: 4)
                 iconButton(isPinned(metric) ? .pinOff : .pin,
                            label: isPinned(metric) ? "取消固定" : "固定到菜单栏",
@@ -155,36 +183,55 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
 
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text(display + (live == nil ? "" : metric.unit))
-                    .harborFont(27, weight: .semibold, design: .rounded)
+                    .harborFont(34, weight: .bold, design: .rounded)
                     .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .animation(reduceMotion ? nil : .spring(duration: 0.42, bounce: 0.14), value: live)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
                 Spacer(minLength: 4)
-                if enabled, let peak {
-                    Text("峰值 \(metric.text(peak.value))\(metric.unit)")
-                        .harborFont(10.5, weight: .semibold)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                VStack(alignment: .trailing, spacing: 2) {
+                    if metric == .temperature {
+                        fanPill
+                    }
+                    if enabled, let peak {
+                        Text("峰值 \(metric.text(peak.value))\(metric.unit)")
+                            .harborFont(10, weight: .semibold)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
 
-            PowerTrendChart(samples: samples, window: start...now, metric: metric, peak: enabled ? peak : nil)
+            PowerTrendChart(samples: samples, window: start...now, metric: metric,
+                            peak: enabled ? peak : nil)
                 .id(metric)
                 .frame(maxHeight: .infinity)
 
             auxiliary(metric)
         }
-        .padding(12)
+        .padding(13)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityIdentifier("menu-power-reading-\(metric.rawValue)")
     }
 
+    private var fanPill: some View {
+        let rpm = history.latest?.fanRPM.map { "\($0.rounded().formatted()) RPM" } ?? "—"
+        return HStack(spacing: 4) {
+            LucideIcon(glyph: .wind, size: 10)
+            Text(rpm).harborFont(10, weight: .semibold).monospacedDigit()
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4)
+        .background(.primary.opacity(0.055), in: Capsule())
+        .overlay(Capsule().strokeBorder(.primary.opacity(0.07), lineWidth: 0.6))
+    }
+
     @ViewBuilder
     private func auxiliary(_ metric: HarborWaveMetric) -> some View {
-        if metric == .temperature {
-            let rpm = history.latest?.fanRPM.map { "\($0.rounded().formatted()) RPM" } ?? "—"
-            stat("风扇", value: rpm)
-        } else if metric == .battery {
+        if metric == .battery {
             let battery = sample?.batteryDetails
-            HStack(spacing: 8) {
+            HStack(spacing: 7) {
                 stat("健康", value: battery?.health.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "—")
                 stat("循环", value: battery?.cycles.map { $0.formatted() } ?? "—")
                 stat("电压", value: battery?.voltage.map { "\(watts($0)) V" } ?? "—")
@@ -193,22 +240,22 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
     }
 
     private func stat(_ label: LocalizedStringKey, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 2) {
             Text(label).harborFont(10, weight: .medium).foregroundStyle(.secondary)
-            Text(value).harborFont(12, weight: .semibold).monospacedDigit()
+            Text(value).harborFont(13, weight: .semibold).monospacedDigit()
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .padding(.vertical, 5)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
+        .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 9))
     }
 
     private func iconButton(_ glyph: LucideGlyph, label: LocalizedStringKey, active: Bool,
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
             LucideIcon(glyph: glyph, size: 13)
-                .frame(width: 26, height: 26)
-                .background(.primary.opacity(active ? 0.14 : 0.05), in: Circle())
+                .frame(width: 27, height: 27)
+                .background(.primary.opacity(active ? 0.15 : 0.05), in: Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(HarborJellyButtonStyle())
@@ -218,7 +265,7 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
     }
 
     private func select(_ metric: HarborWaveMetric) {
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+        withAnimation(reduceMotion ? nil : .spring(duration: 0.42, bounce: 0.16)) {
             highlighted = nil
             selected = metric
         }
@@ -244,14 +291,39 @@ private func watts(_ value: Double?) -> String {
     value?.formatted(.number.precision(.fractionLength(1))) ?? "—"
 }
 
-private struct PowerStatusLight: View {
+private struct PowerPulseDot: View {
     let tint: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
-        Circle().fill(tint.opacity(0.8)).frame(width: 4, height: 4)
-            .shadow(color: tint.opacity(0.38), radius: 3)
+        if reduceMotion {
+            dot
+        } else {
+            TimelineView(.animation(minimumInterval: 1.0 / 20)) { context in
+                let phase = context.date.timeIntervalSinceReferenceDate
+                    .truncatingRemainder(dividingBy: 2.0) / 2.0
+                ZStack {
+                    Circle()
+                        .stroke(tint.opacity(0.46 * (1 - phase)), lineWidth: 1)
+                        .frame(width: 6, height: 6)
+                        .scaleEffect(1 + phase * 2.4)
+                    dot
+                }
+                .frame(width: 10, height: 10)
+            }
+        }
+    }
+
+    private var dot: some View {
+        Circle()
+            .fill(tint.opacity(0.92))
+            .frame(width: 4.5, height: 4.5)
+            .shadow(color: tint.opacity(0.45), radius: 3)
             .accessibilityHidden(true)
     }
 }
+
+// MARK: - Animated energy flow
 
 private struct PowerSankey: View {
     let sample: MenuPowerSample?
@@ -263,6 +335,10 @@ private struct PowerSankey: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var appearance
+    @State private var reveal: CGFloat = 0
+
+    private var activeMetric: HarborWaveMetric { highlighted ?? selected }
+    private var flowInk: Color { appearance == .dark ? .white : .black }
 
     var body: some View {
         GeometryReader { geometry in
@@ -270,15 +346,15 @@ private struct PowerSankey: View {
             let layout = Layout(size: size, sample: sample, components: componentPower)
             ZStack(alignment: .topLeading) {
                 Canvas { context, _ in
-                    drawTracks(layout.routes, context: context)
+                    drawTracks(layout.routes, reveal: reveal, size: size, context: context)
                 }
                 .allowsHitTesting(false)
 
-                if !reduceMotion && layout.routes.contains(where: { $0.watts >= 0.15 }) {
-                    TimelineView(.animation(minimumInterval: 1.0 / 24)) { time in
+                if !reduceMotion, layout.routes.contains(where: { $0.watts >= 0.15 }) {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30)) { time in
                         Canvas { context, _ in
-                            drawParticles(layout.routes, context: context,
-                                          seconds: time.date.timeIntervalSinceReferenceDate)
+                            drawMotion(layout, context: context,
+                                       seconds: time.date.timeIntervalSinceReferenceDate)
                         }
                     }
                     .allowsHitTesting(false)
@@ -297,68 +373,118 @@ private struct PowerSankey: View {
                     })
                     .accessibilityHidden(true)
 
-                node("输入", value: sample?.adapter, glyph: .plug)
-                    .position(x: 34, y: layout.inputY)
+                node("输入", primary: watts(sample?.adapter) + " W", secondary: "电源",
+                     glyph: .plug)
+                    .position(x: 45, y: layout.inputY)
                     .allowsHitTesting(false)
-                node("电池", value: sample?.battery, glyph: .battery, metric: .battery,
-                     level: sample?.batteryDetails?.level)
-                    .position(x: 34, y: layout.batteryY)
-                Button { choose(.system) } label: {
-                    LucideIcon(glyph: .laptop, size: 15)
-                        .frame(width: 33, height: 33)
-                        .background(.primary.opacity(selected == .system ? 0.13 : 0.065), in: Circle())
-                        .overlay(Circle().strokeBorder(.primary.opacity(0.16), lineWidth: 0.8))
-                        .contentShape(Circle())
-                }
-                .buttonStyle(HarborJellyButtonStyle())
-                .accessibilityLabel("本机母线")
-                .position(x: layout.busX, y: layout.busY)
 
-                node("CPU", value: componentPower.cpu, glyph: .cpu, metric: .cpu,
-                     fallbackText: componentPower.cpu == nil ? utilizationText(hardware?.cpu) : nil)
-                    .position(x: size.width - 34, y: layout.outputY(0))
-                node("GPU", value: componentPower.gpu, glyph: .layers, metric: .gpu,
-                     fallbackText: componentPower.gpu == nil ? utilizationText(hardware?.gpu) : nil)
-                    .position(x: size.width - 34, y: layout.outputY(1))
-                node(layout.otherIsRemainder ? "系统" : "其余系统", value: layout.otherWatts,
+                node("电池", primary: watts(sample?.battery) + " W", secondary: "电量",
+                     glyph: .battery, metric: .battery, level: sample?.batteryDetails?.level)
+                    .position(x: 45, y: layout.batteryY)
+
+                busButton(layout)
+                    .position(x: layout.busX, y: layout.busY)
+
+                node("CPU", primary: componentText(.cpu).primary,
+                     secondary: componentText(.cpu).secondary,
+                     glyph: .cpu, metric: .cpu)
+                    .position(x: size.width - 45, y: layout.outputY(0))
+
+                node("GPU", primary: componentText(.gpu).primary,
+                     secondary: componentText(.gpu).secondary,
+                     glyph: .layers, metric: .gpu)
+                    .position(x: size.width - 45, y: layout.outputY(1))
+
+                node("系统", primary: watts(layout.otherWatts) + " W",
+                     secondary: layout.otherIsRemainder ? "其余" : "整机",
                      glyph: .gauge, metric: .system)
-                    .position(x: size.width - 34, y: layout.outputY(2))
+                    .position(x: size.width - 45, y: layout.outputY(2))
+            }
+            .onAppear {
+                reveal = 0
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.9)) { reveal = 1 }
             }
         }
     }
 
-    private func node(_ label: LocalizedStringKey, value: Double?, glyph: LucideGlyph,
-                      metric: HarborWaveMetric? = nil, level: Double? = nil,
-                      fallbackText: String? = nil) -> some View {
-        let active = metric.map { $0 == (highlighted ?? selected) } ?? false
-        let legend = HStack(spacing: 4) {
+    private func busButton(_ layout: Layout) -> some View {
+        Button { choose(.system) } label: {
+            ZStack {
+                Circle()
+                    .fill(.primary.opacity(selected == .system ? 0.16 : 0.08))
+                Circle()
+                    .strokeBorder(.primary.opacity(selected == .system ? 0.28 : 0.15), lineWidth: 0.8)
+                LucideIcon(glyph: .laptop, size: 17)
+                    .foregroundStyle(.primary.opacity(0.92))
+            }
+            .frame(width: 38, height: 38)
+            .contentShape(Circle())
+            .scaleEffect(selected == .system ? 1.04 : 1)
+            .animation(.spring(duration: 0.32, bounce: 0.26), value: selected)
+        }
+        .buttonStyle(HarborJellyButtonStyle())
+        .accessibilityLabel("本机母线")
+    }
+
+    private func componentText(_ metric: HarborWaveMetric) -> (primary: String, secondary: String) {
+        let power = metric == .cpu ? componentPower.cpu : componentPower.gpu
+        let use = utilizationText(metric == .cpu ? hardware?.cpu : hardware?.gpu)
+        if let power {
+            return (watts(power) + " W", use.map { "\($0) 使用率" } ?? "实时功耗")
+        }
+        return (use ?? "—", "利用率")
+    }
+
+    private func node(_ label: LocalizedStringKey, primary: String, secondary: String?,
+                      glyph: LucideGlyph, metric: HarborWaveMetric? = nil,
+                      level: Double? = nil) -> some View {
+        let active = metric.map { $0 == activeMetric } ?? false
+        let legend = HStack(spacing: 5) {
             ZStack {
                 if let level {
                     Capsule()
-                        .fill(.primary.opacity(0.095))
+                        .fill(.primary.opacity(0.10))
                         .overlay(alignment: .bottom) {
-                            Rectangle().fill(.primary.opacity(0.20)).frame(height: 25 * level)
+                            Rectangle()
+                                .fill(.primary.opacity(0.28))
+                                .frame(height: 26 * level)
                         }
                         .clipShape(Capsule())
-                        .frame(width: 19, height: 25)
+                        .frame(width: 18, height: 26)
                 }
                 LucideIcon(glyph: glyph, size: 12)
-                    .foregroundStyle(.primary.opacity(active ? 0.98 : 0.72))
+                    .foregroundStyle(.primary.opacity(active ? 1 : 0.72))
             }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(label).harborFont(9.5, weight: .medium).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(label)
+                    .harborFont(10, weight: .medium)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
-                Text(fallbackText ?? (watts(value) + (value == nil ? "" : " W")))
-                    .harborFont(10.5, weight: .semibold)
+                Text(primary)
+                    .harborFont(13, weight: .semibold)
                     .monospacedDigit()
                     .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+                if let secondary {
+                    Text(secondary)
+                        .harborFont(8.5, weight: .medium)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
             }
             Spacer(minLength: 0)
         }
-        .padding(.leading, 6)
-        .frame(width: 68, height: 34)
-        .background(.primary.opacity(active ? 0.105 : 0.04), in: RoundedRectangle(cornerRadius: 9))
-        .contentShape(RoundedRectangle(cornerRadius: 9))
+        .padding(.horizontal, 6)
+        .frame(width: 78, height: 44)
+        .background(.primary.opacity(active ? 0.125 : 0.045), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(.primary.opacity(active ? 0.24 : 0.075), lineWidth: 0.75)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 10))
+        .scaleEffect(active ? 1.035 : 1)
+        .shadow(color: .primary.opacity(active ? 0.13 : 0), radius: active ? 9 : 0)
+        .animation(.spring(duration: 0.32, bounce: 0.24), value: active)
 
         return Group {
             if let metric {
@@ -385,47 +511,120 @@ private struct PowerSankey: View {
         highlighted = metric
     }
 
-    private func drawTracks(_ routes: [Route], context: GraphicsContext) {
+    // MARK: Drawing
+
+    private func drawTracks(_ routes: [Route], reveal: CGFloat, size: CGSize,
+                            context: GraphicsContext) {
+        let ink = Color.primary
         for route in routes {
-            let isActive = route.metric == (highlighted ?? selected)
-            let width = route.width
+            let active = route.metric == activeMetric
+            let dimmed = highlighted != nil && !active
             let path = route.path
-            let ink = Color.primary
-            guard route.watts >= 0.15 else {
-                context.stroke(path, with: .color(ink.opacity(isActive ? 0.22 : 0.11)),
-                               style: StrokeStyle(lineWidth: 0.8, lineCap: .round, dash: [2, 3]))
+            let clip = revealRect(route, reveal: reveal, size: size)
+            let lineWidth = route.width
+
+            if route.watts < 0.15 {
+                context.drawLayer { layer in
+                    layer.clip(to: Path(clip))
+                    layer.stroke(path,
+                                 with: .color(ink.opacity(dimmed ? 0.045 : active ? 0.28 : 0.12)),
+                                 style: StrokeStyle(lineWidth: 0.9, lineCap: .round, dash: [2, 3]))
+                }
                 continue
             }
-            context.stroke(path, with: .color(ink.opacity(isActive ? 0.24 : 0.12)),
-                           style: StrokeStyle(lineWidth: width + 1, lineCap: .round))
-            context.stroke(path, with: .linearGradient(
-                Gradient(colors: [ink.opacity(0.10), ink.opacity(isActive ? 0.44 : 0.27), ink.opacity(0.12)]),
-                startPoint: route.start, endPoint: route.end
-            ), style: StrokeStyle(lineWidth: width, lineCap: .round))
-            context.stroke(path, with: .color(Color.white.opacity(appearance == .dark ? 0.16 : 0.55)),
-                style: StrokeStyle(lineWidth: max(0.4, width * 0.17), lineCap: .round))
+
+            context.drawLayer { layer in
+                layer.clip(to: Path(clip))
+                layer.stroke(path, with: .color(ink.opacity(dimmed ? 0.03 : active ? 0.15 : 0.065)),
+                             style: StrokeStyle(lineWidth: lineWidth + 6, lineCap: .round))
+                layer.stroke(path, with: .linearGradient(
+                    Gradient(colors: [
+                        ink.opacity(dimmed ? 0.04 : 0.12),
+                        ink.opacity(dimmed ? 0.10 : active ? 0.52 : 0.27),
+                        ink.opacity(dimmed ? 0.04 : 0.14)
+                    ]),
+                    startPoint: route.start, endPoint: route.end
+                ), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                layer.stroke(path,
+                             with: .color(flowInk.opacity(dimmed ? 0.03 : active ? 0.42 : 0.18)),
+                             style: StrokeStyle(lineWidth: max(0.7, lineWidth * 0.20), lineCap: .round))
+            }
         }
     }
 
-    private func drawParticles(_ routes: [Route], context: GraphicsContext, seconds: Double) {
-        for (index, route) in routes.enumerated() where route.watts >= 0.15 {
-            let active = route.metric == (highlighted ?? selected)
-            for dot in 0..<3 {
-                let phase = (seconds * (0.52 + 0.18 * route.fraction) +
-                             Double(index) * 0.17 + Double(dot) / 3).truncatingRemainder(dividingBy: 1)
+    private func drawMotion(_ layout: Layout, context: GraphicsContext, seconds: Double) {
+        let active = activeMetric
+        let ink = flowInk
+
+        // The bus breathes and sends out slow rings, so the centre of the
+        // diagram never reads as a static icon.
+        let pulse = 0.5 + 0.5 * sin(seconds * 2.2)
+        let halo = 29 + 6 * pulse
+        context.fill(
+            Path(ellipseIn: CGRect(x: layout.busX - halo, y: layout.busY - halo,
+                                   width: halo * 2, height: halo * 2)),
+            with: .radialGradient(
+                Gradient(colors: [ink.opacity(0.16 + 0.06 * pulse), .clear]),
+                center: CGPoint(x: layout.busX, y: layout.busY),
+                startRadius: 6, endRadius: halo
+            )
+        )
+        for ring in 0..<2 {
+            let phase = (seconds * 0.52 + Double(ring) * 0.5)
+                .truncatingRemainder(dividingBy: 1)
+            let radius = 22 + 38 * phase
+            context.stroke(
+                Path(ellipseIn: CGRect(x: layout.busX - radius, y: layout.busY - radius,
+                                       width: radius * 2, height: radius * 2)),
+                with: .color(ink.opacity(0.18 * (1 - phase))),
+                lineWidth: 0.9
+            )
+        }
+
+        for (index, route) in layout.routes.enumerated() where route.watts >= 0.15 {
+            let isActive = route.metric == active
+            let speed = 0.34 + 0.46 * route.fraction
+            let count = isActive ? 4 : 2
+            for dot in 0..<count {
+                let phase = (seconds * speed + Double(index) * 0.17
+                    + Double(dot) / Double(count)).truncatingRemainder(dividingBy: 1)
                 let point = route.point(at: phase)
                 let glow = sin(phase * .pi)
-                let radius = min(1.65, route.width * 0.29)
-                let outer = radius * 2.2
-                context.fill(Path(ellipseIn: CGRect(x: point.x - outer, y: point.y - outer,
-                                                    width: outer * 2, height: outer * 2)),
-                             with: .radialGradient(Gradient(colors: [.primary.opacity(glow * 0.22), .clear]),
-                                                   center: point, startRadius: 0, endRadius: outer))
-                context.fill(Path(ellipseIn: CGRect(x: point.x - radius, y: point.y - radius,
-                                                    width: radius * 2, height: radius * 2)),
-                             with: .color(.primary.opacity(glow * (active ? 0.83 : 0.57))))
+                let radius = min(2.1, max(1.1, route.width * 0.30))
+                let outer = radius * 3.2
+                context.fill(
+                    Path(ellipseIn: CGRect(x: point.x - outer, y: point.y - outer,
+                                           width: outer * 2, height: outer * 2)),
+                    with: .radialGradient(
+                        Gradient(colors: [ink.opacity(glow * (isActive ? 0.28 : 0.16)), .clear]),
+                        center: point, startRadius: 0, endRadius: outer
+                    )
+                )
+                context.fill(
+                    Path(ellipseIn: CGRect(x: point.x - radius, y: point.y - radius,
+                                           width: radius * 2, height: radius * 2)),
+                    with: .color(ink.opacity(glow * (isActive ? 0.92 : 0.62)))
+                )
             }
+
+            guard isActive else { continue }
+            let head = (seconds * (0.34 + 0.34 * route.fraction) + Double(index) * 0.12)
+                .truncatingRemainder(dividingBy: 1)
+            let tail = max(0, head - 0.2)
+            let segment = route.segment(from: tail, to: head)
+            context.stroke(segment, with: .color(ink.opacity(0.38)),
+                           style: StrokeStyle(lineWidth: max(2.2, route.width * 0.55), lineCap: .round))
+            context.stroke(segment, with: .color(ink.opacity(0.92)),
+                           style: StrokeStyle(lineWidth: max(1.1, route.width * 0.24), lineCap: .round))
         }
+    }
+
+    private func revealRect(_ route: Route, reveal: CGFloat, size: CGSize) -> CGRect {
+        let minX = min(route.start.x, route.end.x)
+        let maxX = max(route.start.x, route.end.x)
+        let visible = (maxX - minX) * min(1, max(0, reveal))
+        return CGRect(x: minX - 4, y: -20,
+                      width: max(0, visible + 8), height: size.height + 40)
     }
 
     private struct Layout {
@@ -435,9 +634,9 @@ private struct PowerSankey: View {
 
         var busX: CGFloat { size.width / 2 }
         var busY: CGFloat { size.height / 2 }
-        var inputY: CGFloat { size.height * 0.29 }
-        var batteryY: CGFloat { size.height * 0.71 }
-        func outputY(_ index: Int) -> CGFloat { 19 + (size.height - 38) * CGFloat(index) / 2 }
+        var inputY: CGFloat { size.height * 0.28 }
+        var batteryY: CGFloat { size.height * 0.72 }
+        func outputY(_ index: Int) -> CGFloat { 24 + (size.height - 48) * CGFloat(index) / 2 }
 
         var otherIsRemainder: Bool { components.cpu != nil && components.gpu != nil }
         var otherWatts: Double? {
@@ -449,11 +648,11 @@ private struct PowerSankey: View {
             let battery = flow?.toBattery ?? 0
             let componentsTotal = (components.cpu ?? 0) + (components.gpu ?? 0)
             let scale = max(1, flow?.fromAdapter ?? 0, flow?.toSystem ?? 0, abs(battery), componentsTotal)
-            let batteryNode = CGPoint(x: 68, y: batteryY)
-            let left = CGPoint(x: busX - 16, y: busY)
-            let right = CGPoint(x: busX + 16, y: busY)
+            let batteryNode = CGPoint(x: 84, y: batteryY)
+            let left = CGPoint(x: busX - 20, y: busY)
+            let right = CGPoint(x: busX + 20, y: busY)
             var routes = [
-                Route(start: CGPoint(x: 68, y: inputY), end: left,
+                Route(start: CGPoint(x: 84, y: inputY), end: left,
                       watts: flow?.fromAdapter ?? 0, scale: scale, metric: nil),
                 Route(start: battery > 0 ? left : batteryNode, end: battery > 0 ? batteryNode : left,
                       watts: abs(battery), scale: scale, metric: .battery)
@@ -461,7 +660,8 @@ private struct PowerSankey: View {
 
             for (index, metric) in [HarborWaveMetric.cpu, .gpu, .system].enumerated() {
                 let value = [components.cpu, components.gpu, otherWatts][index]
-                routes.append(Route(start: right, end: CGPoint(x: size.width - 68, y: outputY(index)),
+                routes.append(Route(start: right,
+                                    end: CGPoint(x: size.width - 84, y: outputY(index)),
                                     watts: value ?? 0, scale: scale, metric: metric))
             }
             return routes
@@ -471,7 +671,7 @@ private struct PowerSankey: View {
             routes.filter { $0.metric != nil }
                 .compactMap { route -> (HarborWaveMetric, CGFloat)? in
                     guard let metric = route.metric, let distance = route.distance(to: point),
-                          distance < max(9, route.width / 2) else { return nil }
+                          distance < max(16, route.width / 2 + 6) else { return nil }
                     return (metric, distance)
                 }
                 .min { $0.1 < $1.1 }?.0
@@ -486,32 +686,51 @@ private struct PowerSankey: View {
         let metric: HarborWaveMetric?
 
         var fraction: Double { min(1, watts / scale) }
-        var width: CGFloat { 1.25 + 15 * fraction }
+        var width: CGFloat { 2.2 + 15 * pow(fraction, 0.62) }
         private var midX: CGFloat { (start.x + end.x) / 2 }
 
         var path: Path {
             Path { path in
                 path.move(to: start)
-                path.addCurve(to: end, control1: CGPoint(x: midX, y: start.y),
+                path.addCurve(to: end,
+                              control1: CGPoint(x: midX, y: start.y),
                               control2: CGPoint(x: midX, y: end.y))
             }
         }
 
         func point(at t: Double) -> CGPoint {
             let u = 1 - t
-            return CGPoint(x: u * u * u * start.x + 3 * u * t * midX + t * t * t * end.x,
-                           y: u * u * (1 + 2 * t) * start.y + t * t * (3 - 2 * t) * end.y)
+            let x = u * u * u * start.x
+                + 3 * u * u * t * midX
+                + 3 * u * t * t * midX
+                + t * t * t * end.x
+            let y = u * u * (1 + 2 * t) * start.y
+                + t * t * (3 - 2 * t) * end.y
+            return CGPoint(x: x, y: y)
+        }
+
+        func segment(from startT: Double, to endT: Double) -> Path {
+            Path { path in
+                let steps = 18
+                for index in 0...steps {
+                    let t = startT + (endT - startT) * Double(index) / Double(steps)
+                    let point = point(at: t)
+                    if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                }
+            }
         }
 
         func distance(to point: CGPoint) -> CGFloat? {
             guard (min(start.x, end.x)...max(start.x, end.x)).contains(point.x) else { return nil }
-            return (0...14).map { index in
-                let at = self.point(at: Double(index) / 14)
+            return (0...20).map { index in
+                let at = self.point(at: Double(index) / 20)
                 return hypot(at.x - point.x, at.y - point.y)
             }.min()
         }
     }
 }
+
+// MARK: - Trend chart
 
 private struct PowerTrendChart: View {
     let samples: [HarborWavePoint]
@@ -520,6 +739,7 @@ private struct PowerTrendChart: View {
     let peak: HarborWavePoint?
 
     @State private var hoverFraction: Double?
+
     private var domain: ClosedRange<Double> {
         let minimumSpan: Double = metric.isPower ? 6 : metric == .temperature ? 10 : 20
         return HarborWaveGeometry.adaptiveDomain(samples, base: metric.domain, minimumSpan: minimumSpan)
@@ -542,9 +762,13 @@ private struct PowerTrendChart: View {
                 }
                 .overlay {
                     if samples.isEmpty {
-                        Text("等待读数")
-                            .harborFont(11, weight: .medium)
-                            .foregroundStyle(.secondary)
+                        VStack(spacing: 5) {
+                            LucideIcon(glyph: .gauge, size: 16)
+                                .foregroundStyle(.tertiary)
+                            Text("等待读数")
+                                .harborFont(11, weight: .medium)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
                 .contentShape(Rectangle())
@@ -564,11 +788,14 @@ private struct PowerTrendChart: View {
                 if let reading {
                     Text("\(max(0, Int(window.upperBound.timeIntervalSince(reading.date).rounded()))) 秒前 · \(metric.text(reading.value))\(metric.unit)")
                         .foregroundStyle(.primary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(.primary.opacity(0.06), in: Capsule())
                 }
                 Spacer(minLength: 0)
                 Text("现在")
             }
-            .harborFont(9.5, weight: .medium)
+            .harborFont(10, weight: .medium)
             .monospacedDigit()
             .foregroundStyle(.secondary)
             .lineLimit(1)
@@ -583,8 +810,8 @@ private struct PowerTrendChart: View {
                 path.addLine(to: CGPoint(x: size.width - inset, y: y))
             }
         }
-        for fraction in [0.18, 0.5, 0.82] {
-            context.stroke(horizontal(size.height * fraction), with: .color(.primary.opacity(0.09)),
+        for fraction in [0.2, 0.5, 0.8] {
+            context.stroke(horizontal(size.height * fraction), with: .color(.primary.opacity(0.085)),
                            style: StrokeStyle(lineWidth: 0.65, dash: [2, 3]))
         }
 
@@ -613,21 +840,25 @@ private struct PowerTrendChart: View {
                 area.addLine(to: CGPoint(x: start.x, y: size.height))
                 area.closeSubpath()
                 context.fill(area, with: .linearGradient(
-                    Gradient(colors: [.primary.opacity(0.15), .clear]),
+                    Gradient(colors: [.primary.opacity(0.20), .clear]),
                     startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)
                 ))
-                context.stroke(path, with: .color(.primary.opacity(0.81)),
-                               style: StrokeStyle(lineWidth: 1.65, lineCap: .round, lineJoin: .round))
+                context.stroke(path, with: .color(.primary.opacity(0.12)),
+                               style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round))
+                context.stroke(path, with: .color(.primary.opacity(0.88)),
+                               style: StrokeStyle(lineWidth: 2.1, lineCap: .round, lineJoin: .round))
             }
-            context.fill(Path(ellipseIn: CGRect(x: end.x - 1.7, y: end.y - 1.7, width: 3.4, height: 3.4)),
-                         with: .color(.primary.opacity(0.85)))
+            let outer = CGRect(x: end.x - 5, y: end.y - 5, width: 10, height: 10)
+            context.fill(Path(ellipseIn: outer), with: .color(.primary.opacity(0.14)))
+            context.fill(Path(ellipseIn: CGRect(x: end.x - 2.2, y: end.y - 2.2, width: 4.4, height: 4.4)),
+                         with: .color(.primary.opacity(0.9)))
         }
 
         if let peak {
             let point = position(peak)
-            context.stroke(horizontal(point.y), with: .color(.primary.opacity(0.25)),
+            context.stroke(horizontal(point.y), with: .color(.primary.opacity(0.24)),
                            style: StrokeStyle(lineWidth: 0.8, dash: [3, 3]))
-            context.stroke(Path(ellipseIn: CGRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6)),
+            context.stroke(Path(ellipseIn: CGRect(x: point.x - 3.5, y: point.y - 3.5, width: 7, height: 7)),
                            with: .color(.primary.opacity(0.8)), lineWidth: 1)
         }
         if let reading {
@@ -636,8 +867,8 @@ private struct PowerTrendChart: View {
                 path.move(to: CGPoint(x: point.x, y: 0))
                 path.addLine(to: CGPoint(x: point.x, y: size.height))
             }
-            context.stroke(marker, with: .color(.primary.opacity(0.38)), lineWidth: 0.75)
-            context.fill(Path(ellipseIn: CGRect(x: point.x - 2.5, y: point.y - 2.5, width: 5, height: 5)),
+            context.stroke(marker, with: .color(.primary.opacity(0.42)), lineWidth: 0.8)
+            context.fill(Path(ellipseIn: CGRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6)),
                          with: .color(.primary))
         }
     }
