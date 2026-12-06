@@ -1346,9 +1346,6 @@ final class UnifiedActivities: ObservableObject {
         if let data = try? Data(contentsOf: directory.appendingPathComponent("agent-usage.json")) {
             receiveUsage(data)
         }
-        if DeepSeekBalanceStore.shared.hasKey {
-            DeepSeekBalanceStore.shared.restart()
-        }
     }
 
     private func receiveUsage(_ data: Data) {

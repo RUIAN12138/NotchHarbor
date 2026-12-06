@@ -22,8 +22,20 @@ final class DeepSeekBalanceStore: ObservableObject {
     }
 
     private init() {
-        hasKey = readKey() != nil
-        restart()
+        // Only metadata is read at launch. Touching the secret data here makes
+        // macOS put up a keychain password sheet before the menu bar even
+        // appears, and an ad-hoc signed build changes identity on every build
+        // so that sheet would come back each launch. The real read happens when
+        // the user explicitly asks for a balance refresh.
+        hasKey = keyExists()
+        status = hasKey ? "打开 Agent 页面可查询余额" : "请在设置 → Agent 中添加 DeepSeek API 密钥"
+    }
+
+    private func keyExists() -> Bool {
+        var request = query
+        request[kSecReturnAttributes as String] = true
+        var result: CFTypeRef?
+        return SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess
     }
 
     private func readKey() -> String? {
@@ -64,6 +76,7 @@ final class DeepSeekBalanceStore: ObservableObject {
     func restart() {
         poll?.cancel()
         snapshot = nil
+        hasKey = keyExists()
         guard hasKey else {
             status = "请在设置 → Agent 中添加 DeepSeek API 密钥"
             return
