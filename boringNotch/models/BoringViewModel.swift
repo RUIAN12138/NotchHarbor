@@ -65,7 +65,7 @@ class BoringViewModel: NSObject, ObservableObject {
     @Published var agentVoiceFocus: AgentVoiceFocus?
     @Published var isAgentVoiceReplyActive = false
     @Published var isSpotlightGuideActive = false
-    private let isSettingsPreviewInstance: Bool
+    let isSettingsPreviewInstance: Bool
     var clipboardPendingSelectionID: UUID?
 
     @Published var screenUUID: String?
@@ -166,8 +166,14 @@ class BoringViewModel: NSObject, ObservableObject {
     var runningAgentHeight: CGFloat {
         getPhysicalNotchSize(screenUUID: screenUUID)?.height ?? max(24, effectiveClosedNotchHeight)
     }
+    var nativeIslandOwnsClosedShell: Bool {
+        Defaults[.nativeDynamicIslandEnabled]
+            && Defaults[.nativeDynamicIslandReplacesClosedWings]
+            && NativeDynamicIslandController.shared.isActivityActive
+    }
+
     var runningAgentVisible: Bool {
-        guard !hideOnClosed, !systemIslandPresentationActive else { return false }
+        guard !hideOnClosed, !systemIslandPresentationActive, !nativeIslandOwnsClosedShell else { return false }
         guard usesSystemIslandTrigger else { return true }
         guard nativeWingReleaseCheckAt == nil, let systemIslandReservedWidth else { return false }
         return systemIslandReservedWidth <= runningAgentCenterWidth + 2
@@ -190,7 +196,7 @@ class BoringViewModel: NSObject, ObservableObject {
     /// the resting island carries wings they sit in between, so the pills clear
     /// them instead of overlapping.
     var splitIslandSpan: CGFloat? {
-        guard Defaults[.splitIslandEnabled], !systemIslandPresentationActive, !hideOnClosed else { return nil }
+        guard Defaults[.splitIslandEnabled], !systemIslandPresentationActive, !hideOnClosed, !nativeIslandOwnsClosedShell else { return nil }
         if showsRunningAgent, runningAgentVisible, !runningAgentWings.frame.isNull {
             return SystemIslandHoverGeometry.agentWingWidth + 4
         }

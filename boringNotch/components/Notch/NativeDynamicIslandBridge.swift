@@ -1,0 +1,1915 @@
+import AppKit
+import Combine
+import Defaults
+import Foundation
+#if ENABLE_MACOS_NATIVE_ISLAND
+import ActivityKit
+#endif
+
+// MARK: - 原生灵动岛总控桥接器（全模块托管 · 通知告警 · 完整生命周期）
+
+@MainActor
+final class NativeDynamicIslandController: ObservableObject {
+    static let shared = NativeDynamicIslandController()
+
+    @Published private(set) var isActivityActive: Bool = false
+    @Published private(set) var statusDescription: String = "未启用"
+
+    var isSupportedInBuild: Bool {
+        #if ENABLE_MACOS_NATIVE_ISLAND
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    var isSystemVersionSupported: Bool {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return v.majorVersion > 27 || (v.majorVersion == 27 && v.minorVersion >= 3)
+    }
+
+    static let dynamicEnablerAgentPrompt: String = """
+    我正在使用一台刘海屏 MacBook（macOS 27.3+）和 NotchHarbor，并开启了 NotchHarbor 的原生灵动岛扩展（ActivityKit）。
+    由于 macOS 27.3 在非苹果内部构建上默认关闭或未按刘海几何渲染系统灵动岛，请你参考开源项目 DynamicEnabler 的方案：
+    1. 检查当前系统 SIP 调试限制状态（需确认是否已通过 Recovery 执行 `csrutil enable --without debug`）；
+    2. 参考 DynamicEnabler 对 MenuBarAgent / Dock / 系统 HUD 的 `EmulateCenterHUD`、`ShowSoftwareNotch` 与物理刘海矩形适配方案，帮我开启并校准刘海屏原生灵动岛；
+    3. 完成后验证 NotchHarbor 的实时活动（com.notchharbor.app.island-widget）能在物理刘海两侧紧凑显示、顶部环绕展开。
+    """
+
+    private var cancellables: Set<AnyCancellable> = []
+    private var notificationObservers: [NSObjectProtocol] = []
+    private var animationTimer: Timer?
+    private var transientExpiryTask: Task<Void, Never>?
+    private var stateObservationTask: Task<Void, Never>?
+    private var helperWindow: NSWindow?
+
+    private var animPhase: Int = 0
+    private var lastSemanticKey: String = ""
+    private var lastSentFingerprint: String = ""
+    private var lastPushAt: Date = .distantPast
+    private var isRequesting = false
+    private var isSystemSuspended = false
+    private var nextRetryAfter: Date = .distantPast
+
+    private var startTimesByKey: [String: Date] = [:]
+    private var seenStepsByKey: [String: Set<String>] = [:]
+    private var previousAgentUrgencyByID: [String: NativeIslandUrgency] = [:]
+    private var localAgentCompletionNotices: [String: (item: IslandActivity, expiresAt: Date)] = [:]
+    private var dismissedCompletionIDs: Set<String> = []
+    private var focusedAgentID: String?
+    private var alertedEventKeys: [String: Date] = [:]
+
+    private let agentCompletionRetentionSeconds: TimeInterval = 300
+
+    private var isModePermitted: Bool {
+        Defaults[.harborPresentationMode] == .floatingDock
+    }
+
+    // 各应用模块瞬态暂留窗口（按需自动上岛并在到期后自动下岛）
+    private var knownShelfIDs: Set<UUID>?
+    private var shelfTransientUntil: Date?
+    private var knownTopClipboardID: UUID?
+    private var hasInitializedClipboardSnapshot = false
+    private var clipboardTransientUntil: Date?
+    private var lastBatterySignature: String?
+    private var batteryTransientUntil: Date?
+    private var hudTransientUntil: Date?
+    private var testNotificationExpiresAt: Date?
+    private var testNotificationBrand: NativeIslandAgentBrand = .claude
+
+    #if ENABLE_MACOS_NATIVE_ISLAND
+    private var currentActivity: Activity<NotchHarborIslandAttributes>?
+    #endif
+
+    private init() {
+        bindSources()
+        bindSystemLifecycle()
+    }
+
+    // MARK: - 对外生命周期控制
+
+    func bootstrapOnLaunch() {
+        guard isModePermitted else {
+            Defaults[.nativeDynamicIslandEnabled] = false
+            statusDescription = "刘海模式下已自动关闭"
+            Task { await stopAsync() }
+            return
+        }
+        Defaults[.nativeDynamicIslandEnabled] = true
+        syncDemand(allowStart: true, force: true)
+    }
+
+    func setEnabled(_ enabled: Bool) {
+        if enabled && isModePermitted {
+            nextRetryAfter = .distantPast
+            syncDemand(allowStart: true, force: true)
+        } else {
+            Task { await stopAsync() }
+        }
+    }
+
+    func focusAgent(id: String) {
+        guard !id.isEmpty else { return }
+        focusedAgentID = id
+        syncDemand(allowStart: true, force: true)
+    }
+
+    func restartIsland() {
+        guard isModePermitted && Defaults[.nativeDynamicIslandEnabled] else { return }
+        nextRetryAfter = .distantPast
+        Task {
+            await endAllActivities()
+            try? await Task.sleep(for: .milliseconds(250))
+            syncDemand(allowStart: true, force: true)
+        }
+    }
+
+    func dismissCurrentTransient() {
+        shelfTransientUntil = nil
+        clipboardTransientUntil = nil
+        batteryTransientUntil = nil
+        hudTransientUntil = nil
+        testNotificationExpiresAt = nil
+        for key in localAgentCompletionNotices.keys {
+            dismissedCompletionIDs.insert(key)
+        }
+        for alert in UnifiedActivities.shared.proactiveAlerts where alert.kind == "agent-completion" || alert.kind == "agent-quota-reset" {
+            dismissedCompletionIDs.insert(alert.id)
+        }
+        if dismissedCompletionIDs.count > 32 {
+            dismissedCompletionIDs = Set(dismissedCompletionIDs.prefix(24))
+        }
+        localAgentCompletionNotices.removeAll()
+        syncDemand(allowStart: false, force: true)
+    }
+
+    func sendTestAgentNotification() {
+        if Defaults[.harborPresentationMode] != .floatingDock {
+            Defaults[.harborPresentationMode] = .floatingDock
+        }
+        if !Defaults[.nativeDynamicIslandEnabled] {
+            Defaults[.nativeDynamicIslandEnabled] = true
+        }
+        let brands: [NativeIslandAgentBrand] = [.claude, .codex, .antigravity, .gemini, .doubao]
+        if let idx = brands.firstIndex(of: testNotificationBrand) {
+            testNotificationBrand = brands[(idx + 1) % brands.count]
+        } else {
+            testNotificationBrand = .claude
+        }
+        let key = "harbor:test-notify:\(Int(Date().timeIntervalSince1970))"
+        alertedEventKeys[key] = nil
+        testNotificationExpiresAt = Date().addingTimeInterval(8)
+        nextRetryAfter = .distantPast
+        syncDemand(allowStart: true, force: true)
+    }
+
+    func stopSync() {
+        animationTimer?.invalidate()
+        animationTimer = nil
+        transientExpiryTask?.cancel()
+        transientExpiryTask = nil
+        stateObservationTask?.cancel()
+        stateObservationTask = nil
+        #if ENABLE_MACOS_NATIVE_ISLAND
+        guard let activity = currentActivity else { return }
+        currentActivity = nil
+        isActivityActive = false
+        statusDescription = "已退出并结束活动"
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached {
+            await activity.end(nil, dismissalPolicy: .immediate)
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 1.0)
+        #endif
+    }
+
+    func stopAsync() async {
+        animationTimer?.invalidate()
+        animationTimer = nil
+        transientExpiryTask?.cancel()
+        transientExpiryTask = nil
+        stateObservationTask?.cancel()
+        stateObservationTask = nil
+        await endAllActivities()
+        isActivityActive = false
+        if !isModePermitted {
+            statusDescription = "刘海模式下已自动关闭"
+        } else {
+            statusDescription = Defaults[.nativeDynamicIslandEnabled]
+                ? "按需待命中（有动态时自动上岛）"
+                : "已关闭"
+        }
+    }
+
+    // MARK: - 系统休眠/唤醒与锁屏生命周期
+
+    private func bindSystemLifecycle() {
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        notificationObservers.append(
+            wsCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.isSystemSuspended = true
+                    self?.stopAnimationTimer()
+                }
+            }
+        )
+        notificationObservers.append(
+            wsCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.isSystemSuspended = false
+                    try? await Task.sleep(for: .seconds(1.4))
+                    self.syncDemand(allowStart: true, force: true)
+                }
+            }
+        )
+        let distCenter = DistributedNotificationCenter.default()
+        notificationObservers.append(
+            distCenter.addObserver(forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.stopAnimationTimer()
+                }
+            }
+        )
+        notificationObservers.append(
+            distCenter.addObserver(forName: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.syncDemand(allowStart: true, force: true)
+                }
+            }
+        )
+    }
+
+    // MARK: - 全模块数据源绑定（排除播放页）
+
+    private func bindSources() {
+        let unified = UnifiedActivities.shared
+        let shelf = ShelfStateViewModel.shared
+        let clipboard = ClipboardHistoryStore.shared
+        let calendar = CalendarManager.shared
+        let battery = BatteryStatusViewModel.shared
+        let coordinator = BoringViewCoordinator.shared
+
+        Publishers.MergeMany([
+            unified.$activities.map { _ in () }.eraseToAnyPublisher(),
+            unified.$completedAgentSessions.map { _ in () }.eraseToAnyPublisher(),
+            unified.$agentUsage.map { _ in () }.eraseToAnyPublisher(),
+            unified.$headphoneAlert.map { _ in () }.eraseToAnyPublisher(),
+            unified.$weatherWarnings.map { _ in () }.eraseToAnyPublisher(),
+            unified.$currentWeather.map { _ in () }.eraseToAnyPublisher(),
+            calendar.$events.map { _ in () }.eraseToAnyPublisher(),
+            Defaults.publisher(.nativeDynamicIslandEnabled).map { _ in () }.eraseToAnyPublisher(),
+            Defaults.publisher(.nativeDynamicIslandKeepAliveIdle).map { _ in () }.eraseToAnyPublisher(),
+        ])
+        .debounce(for: .milliseconds(140), scheduler: RunLoop.main)
+        .sink { [weak self] _ in
+            self?.syncDemand(allowStart: true, force: false)
+        }
+        .store(in: &cancellables)
+
+        Defaults.publisher(.harborPresentationMode)
+            .map(\.newValue)
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] mode in
+                guard let self else { return }
+                if mode == .floatingDock {
+                    Defaults[.nativeDynamicIslandEnabled] = true
+                    self.setEnabled(true)
+                } else {
+                    Defaults[.nativeDynamicIslandEnabled] = false
+                    self.setEnabled(false)
+                }
+            }
+            .store(in: &cancellables)
+
+        shelf.$items
+            .receive(on: RunLoop.main)
+            .sink { [weak self] items in
+                guard let self else { return }
+                let ids = Set(items.map(\.id))
+                if let known = self.knownShelfIDs {
+                    let added = ids.subtracting(known)
+                    if !added.isEmpty {
+                        self.shelfTransientUntil = Date().addingTimeInterval(8)
+                    }
+                }
+                self.knownShelfIDs = ids
+                self.syncDemand(allowStart: true, force: false)
+            }
+            .store(in: &cancellables)
+
+        clipboard.$items
+            .receive(on: RunLoop.main)
+            .sink { [weak self] entries in
+                guard let self else { return }
+                let topID = entries.first?.id
+                if !self.hasInitializedClipboardSnapshot {
+                    self.hasInitializedClipboardSnapshot = true
+                    self.knownTopClipboardID = topID
+                    return
+                }
+                if let topID, topID != self.knownTopClipboardID {
+                    self.knownTopClipboardID = topID
+                    self.clipboardTransientUntil = Date().addingTimeInterval(5)
+                    self.syncDemand(allowStart: true, force: false)
+                }
+            }
+            .store(in: &cancellables)
+
+        Publishers.CombineLatest4(
+            battery.$isPluggedIn,
+            battery.$isCharging,
+            battery.$isInLowPowerMode,
+            battery.$levelBattery
+        )
+        .debounce(for: .milliseconds(180), scheduler: RunLoop.main)
+        .sink { [weak self] plugged, charging, lowPower, level in
+            guard let self else { return }
+            let pct = Int(level.rounded())
+            let isLowThreshold = !plugged && pct > 0 && pct <= 20
+            let signature = "\(plugged)|\(charging)|\(lowPower)|\(isLowThreshold)"
+            if self.lastBatterySignature == nil {
+                self.lastBatterySignature = signature
+                return
+            }
+            if signature != self.lastBatterySignature {
+                self.lastBatterySignature = signature
+                self.batteryTransientUntil = Date().addingTimeInterval(6)
+                self.syncDemand(allowStart: true, force: false)
+            }
+        }
+        .store(in: &cancellables)
+
+        coordinator.$sneakPeek
+            .receive(on: RunLoop.main)
+            .sink { [weak self] peek in
+                guard let self else { return }
+                guard peek.show, peek.type != .music,
+                      Defaults[.harborPresentationMode] == .floatingDock else { return }
+                self.hudTransientUntil = Date().addingTimeInterval(2.6)
+                self.syncDemand(allowStart: true, force: true)
+            }
+            .store(in: &cancellables)
+    }
+
+    // MARK: - 按需同步需求（上岛 / 更新 / 通知 / 下岛）
+
+    private func syncDemand(allowStart: Bool, force: Bool) {
+        guard isModePermitted else {
+            stopAnimationTimer()
+            if currentActivity != nil {
+                Task { await self.stopAsync() }
+            } else {
+                isActivityActive = false
+                statusDescription = "刘海模式下已自动关闭"
+            }
+            return
+        }
+        guard Defaults[.nativeDynamicIslandEnabled] else { return }
+        guard !isSystemSuspended else { return }
+        guard isSupportedInBuild else {
+            statusDescription = "当前构建未包含 ActivityKit 原生岛模块"
+            return
+        }
+        guard isSystemVersionSupported else {
+            statusDescription = "需要 macOS 27.3 或更高版本"
+            return
+        }
+
+        let decision = evaluateDesiredState()
+        scheduleTransientExpiry(until: decision.nextExpiry)
+
+        #if ENABLE_MACOS_NATIVE_ISLAND
+        guard decision.shouldBeActive else {
+            stopAnimationTimer()
+            if currentActivity != nil || !Activity<NotchHarborIslandAttributes>.activities.isEmpty {
+                Task { await self.stopAsync() }
+            } else {
+                isActivityActive = false
+                statusDescription = "按需待命中（有动态时自动上岛）"
+            }
+            return
+        }
+
+        if let active = currentActivity, active.activityState == .active {
+            isActivityActive = true
+            pushState(decision.state, to: active, force: force)
+            return
+        }
+
+        if currentActivity != nil {
+            currentActivity = nil
+            isActivityActive = false
+        }
+
+        guard allowStart else { return }
+        guard Date() >= nextRetryAfter else { return }
+        requestActivity(with: decision.state)
+        #endif
+    }
+
+    #if ENABLE_MACOS_NATIVE_ISLAND
+    private func requestActivity(with initialState: NotchHarborIslandContentState) {
+        guard !isRequesting else { return }
+        let info = ActivityAuthorizationInfo()
+        guard info.areActivitiesEnabled else {
+            isActivityActive = false
+            statusDescription = "系统未允许实时活动（areActivitiesEnabled=false）"
+            NSLog("⚠️ [NativeIsland] areActivitiesEnabled=false (bundle=%@)", Bundle.main.bundleIdentifier ?? "")
+            return
+        }
+
+        isRequesting = true
+        statusDescription = "正在连接系统灵动岛…"
+
+        let hadForegroundWindow = NSApp.isActive && NSApp.windows.contains(where: {
+            $0.isVisible && $0.alphaValue > 0.05 && $0.frame.width > 120
+        })
+
+        Task {
+            await endAllActivities()
+            if hadForegroundWindow {
+                try? await Task.sleep(for: .milliseconds(120))
+                self.performActivityRequest(state: initialState)
+                self.isRequesting = false
+            } else {
+                self.presentSilentForegroundAssertionThenRequest(state: initialState)
+            }
+        }
+    }
+
+    private func presentSilentForegroundAssertionThenRequest(state: NotchHarborIslandContentState) {
+        let priorApp = NSWorkspace.shared.frontmostApplication
+        let priorPolicy = NSApp.activationPolicy()
+        let screenOrigin = (NSScreen.main ?? NSScreen.screens.first)?.frame.origin ?? .zero
+
+        let win = NSWindow(
+            contentRect: NSRect(x: screenOrigin.x, y: screenOrigin.y, width: 2, height: 2),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        win.isOpaque = false
+        win.backgroundColor = .clear
+        win.alphaValue = 0.0
+        win.ignoresMouseEvents = true
+        win.isExcludedFromWindowsMenu = true
+        win.collectionBehavior = [.transient, .ignoresCycle, .canJoinAllSpaces]
+        win.level = .floating
+        helperWindow = win
+
+        NSApp.setActivationPolicy(.regular)
+        NSApp.unhide(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        win.makeKeyAndOrderFront(nil)
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) { [weak self] in
+            guard let self else { return }
+            let latest = self.evaluateDesiredState()
+            if latest.shouldBeActive {
+                self.performActivityRequest(state: latest.state)
+            }
+            self.isRequesting = false
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                guard let self else { return }
+                win.orderOut(nil)
+                self.helperWindow = nil
+                let hasVisibleNormalWindow = NSApp.windows.contains(where: {
+                    $0.isVisible && $0.alphaValue > 0.05 && $0.frame.width > 120
+                })
+                if !hasVisibleNormalWindow {
+                    NSApp.setActivationPolicy(priorPolicy == .regular ? .accessory : priorPolicy)
+                    if let priorApp, priorApp.bundleIdentifier != Bundle.main.bundleIdentifier {
+                        priorApp.activate(options: [])
+                    }
+                }
+            }
+        }
+    }
+
+    private func performActivityRequest(state: NotchHarborIslandContentState) {
+        guard isModePermitted && Defaults[.nativeDynamicIslandEnabled] else { return }
+        let alert = pendingAlertConfiguration(for: state)
+        do {
+            let activity = try Activity<NotchHarborIslandAttributes>.request(
+                attributes: NotchHarborIslandAttributes(hubName: "Notch Harbor"),
+                content: ActivityContent(state: state, staleDate: nil)
+            )
+            currentActivity = activity
+            isActivityActive = true
+            lastSentFingerprint = fingerprint(state, includePhase: true)
+            lastSemanticKey = fingerprint(state, includePhase: false)
+            lastPushAt = Date()
+            statusDescription = "运行中 · \(statusModuleTag(state)) · ID \(activity.id.prefix(6))"
+            NSLog("✅ [NativeIsland] 已上岛 id=%@ kind=%@", activity.id, state.kind.rawValue)
+            refreshAnimationTimer(for: state)
+            observeActivityLifecycle(activity)
+
+            if let alert {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(180))
+                    guard self.currentActivity?.id == activity.id,
+                          activity.activityState == .active else { return }
+                    await activity.update(
+                        ActivityContent(state: state, staleDate: nil),
+                        alertConfiguration: alert
+                    )
+                }
+            }
+        } catch {
+            isActivityActive = false
+            nextRetryAfter = Date().addingTimeInterval(5)
+            statusDescription = "上岛失败：\(error.localizedDescription)"
+            NSLog("❌ [NativeIsland] 上岛失败: %@", String(describing: error))
+        }
+    }
+
+    private func observeActivityLifecycle(_ activity: Activity<NotchHarborIslandAttributes>) {
+        stateObservationTask?.cancel()
+        stateObservationTask = Task { @MainActor [weak self] in
+            for await newState in activity.activityStateUpdates {
+                guard let self else { return }
+                guard self.currentActivity?.id == activity.id else { return }
+                if newState == .dismissed || newState == .ended {
+                    self.currentActivity = nil
+                    self.isActivityActive = false
+                    self.stopAnimationTimer()
+                    if Defaults[.nativeDynamicIslandEnabled] {
+                        self.statusDescription = "系统已收起（有动态将自动上岛）"
+                    }
+                    break
+                }
+            }
+        }
+    }
+
+    private func pushState(
+        _ state: NotchHarborIslandContentState,
+        to activity: Activity<NotchHarborIslandAttributes>,
+        force: Bool
+    ) {
+        refreshAnimationTimer(for: state)
+        let sem = fingerprint(state, includePhase: false)
+        let full = fingerprint(state, includePhase: true)
+        let alert = pendingAlertConfiguration(for: state)
+
+        if !force && alert == nil && full == lastSentFingerprint { return }
+        let semanticChanged = sem != lastSemanticKey
+        if !force && alert == nil && !semanticChanged && Date().timeIntervalSince(lastPushAt) < 0.45 {
+            return
+        }
+
+        lastSemanticKey = sem
+        lastSentFingerprint = full
+        lastPushAt = Date()
+        statusDescription = "运行中 · \(statusModuleTag(state)) · ID \(activity.id.prefix(6))"
+
+        Task {
+            await activity.update(
+                ActivityContent(state: state, staleDate: nil),
+                alertConfiguration: alert
+            )
+        }
+    }
+
+    private func endAllActivities() async {
+        stateObservationTask?.cancel()
+        stateObservationTask = nil
+        for old in Activity<NotchHarborIslandAttributes>.activities {
+            await old.end(nil, dismissalPolicy: .immediate)
+        }
+        currentActivity = nil
+        isActivityActive = false
+    }
+
+    private func pendingAlertConfiguration(for state: NotchHarborIslandContentState) -> AlertConfiguration? {
+        guard Defaults[.nativeDynamicIslandAgentAlerts] else { return nil }
+        let now = Date()
+        alertedEventKeys = alertedEventKeys.filter { now.timeIntervalSince($0.value) < 600 }
+
+        var titleText: String?
+        var bodyText: String?
+        var key: String?
+
+        if state.kind == .agent {
+            switch state.urgency {
+            case .approval:
+                titleText = "\(state.brand.shortBrandTitle) 请求审批"
+                bodyText = state.subtitle.isEmpty ? state.title : "\(state.title)：\(state.subtitle)"
+                key = "\(state.activityID):approval:\(state.approvalRequestID ?? "")"
+            case .attention:
+                titleText = "\(state.brand.shortBrandTitle) 等待确认"
+                bodyText = state.subtitle.isEmpty ? state.title : "\(state.title)：\(state.subtitle)"
+                key = "\(state.activityID):attention"
+            case .done:
+                titleText = "\(state.brand.shortBrandTitle) 已完成"
+                bodyText = state.subtitle.isEmpty ? state.title : "\(state.title)：\(state.subtitle)"
+                key = "\(state.activityID):done"
+            default:
+                break
+            }
+        } else if state.kind == .weather && state.urgency.requiresIntervention {
+            titleText = "气象预警"
+            bodyText = "\(state.title) · \(state.subtitle)"
+            key = "\(state.activityID):weather"
+        } else if state.kind == .calendar && state.urgency.requiresIntervention {
+            titleText = "日程提醒"
+            bodyText = "\(state.title) · \(state.subtitle)"
+            key = "\(state.activityID):calendar"
+        }
+
+        guard let titleText, let bodyText, let key, alertedEventKeys[key] == nil else {
+            return nil
+        }
+        alertedEventKeys[key] = now
+        return AlertConfiguration(
+            title: LocalizedStringResource(stringLiteral: titleText),
+            body: LocalizedStringResource(stringLiteral: bodyText),
+            sound: .default
+        )
+    }
+    #endif
+
+    // MARK: - 动画时钟 & TTL 自动收回调度
+
+    private func refreshAnimationTimer(for state: NotchHarborIslandContentState) {
+        let shouldAnimate = isActivityActive
+            && !isSystemSuspended
+            && state.kind == .agent
+            && (state.urgency.isBusy || state.urgency.requiresIntervention)
+
+        if shouldAnimate {
+            if animationTimer == nil {
+                animationTimer = Timer.scheduledTimer(withTimeInterval: 0.55, repeats: true) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.isActivityActive else { return }
+                        self.animPhase = (self.animPhase + 1) % 36
+                        self.syncDemand(allowStart: false, force: false)
+                    }
+                }
+            }
+        } else {
+            stopAnimationTimer()
+        }
+    }
+
+    private func stopAnimationTimer() {
+        animationTimer?.invalidate()
+        animationTimer = nil
+    }
+
+    private func scheduleTransientExpiry(until expiry: Date?) {
+        transientExpiryTask?.cancel()
+        transientExpiryTask = nil
+        guard let expiry else { return }
+        let waitSeconds = max(0.2, expiry.timeIntervalSinceNow + 0.18)
+        transientExpiryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(waitSeconds))
+            guard !Task.isCancelled, let self else { return }
+            self.syncDemand(allowStart: false, force: true)
+        }
+    }
+
+    // MARK: - 全模块状态仲裁与构建（绝不将播放页推上原生灵动岛）
+
+    private struct DesiredDecision {
+        let state: NotchHarborIslandContentState
+        let shouldBeActive: Bool
+        let nextExpiry: Date?
+    }
+
+    private func evaluateDesiredState() -> DesiredDecision {
+        let now = Date()
+        let unified = UnifiedActivities.shared
+
+        trackAgentCompletions(from: unified, now: now)
+
+        // 1. 最高优：实时 Agent 审批 / 气象预警 / Agent 待输入
+        let nonMusicAlerts = unified.proactiveAlerts.filter { $0.kind != "music" }
+        if let urgent = nonMusicAlerts.first(where: {
+            $0.hasPendingAgentApproval || $0.kind == "weather-warning" || $0.progress?.islandPhase == .waitingForInput
+        }) {
+            return DesiredDecision(state: buildActivityState(for: urgent, pinned: .auto), shouldBeActive: true, nextExpiry: nil)
+        }
+
+        // 2. 测试通知（设置页一键验收）
+        if let exp = testNotificationExpiresAt {
+            if exp > now {
+                return DesiredDecision(state: buildTestNotificationState(), shouldBeActive: true, nextExpiry: exp)
+            } else {
+                testNotificationExpiresAt = nil
+            }
+        }
+
+        // 3. 浮窗模式下，非音乐系统通知 HUD（音量 / 亮度 / 背光 / 麦克风）
+        if let hudExp = hudTransientUntil {
+            if hudExp > now, let hudState = buildHUDState(now: now) {
+                return DesiredDecision(state: hudState, shouldBeActive: true, nextExpiry: hudExp)
+            } else if hudExp <= now {
+                hudTransientUntil = nil
+            }
+        }
+
+        // 4. 正在活跃运行的 Agent 会话 & 焦点切换（5 分钟内完成的会话也在候选池内可切换）
+        let visiblePool = collectVisibleAgents(unified: unified, nonMusicAlerts: nonMusicAlerts, now: now)
+        if let focusedID = focusedAgentID, !visiblePool.contains(where: { $0.id == focusedID }) {
+            focusedAgentID = nil
+        }
+        let wingAgent = unified.wingActivity.flatMap { isNonMusicAgent($0) ? $0 : nil }
+        let primaryAgent = unified.primary.flatMap { isNonMusicAgent($0) ? $0 : nil }
+        let busyAgent = visiblePool.first { $0.progress?.islandPhase?.isTerminal == false }
+        let focusedCandidate = focusedAgentID.flatMap { id in visiblePool.first(where: { $0.id == id }) }
+
+        if let focused = focusedCandidate,
+           focused.progress?.islandPhase?.isTerminal == false || busyAgent == nil {
+            let exp: Date? = (focused.progress?.islandPhase?.isTerminal == false && focused.kind != "agent-completion")
+                ? nil
+                : completionExpiryDate(for: focused, now: now)
+            return DesiredDecision(state: buildActivityState(for: focused, pinned: .auto, visibleAgents: visiblePool), shouldBeActive: true, nextExpiry: exp)
+        }
+
+        if let agentFocus = wingAgent ?? primaryAgent ?? busyAgent {
+            return DesiredDecision(state: buildActivityState(for: agentFocus, pinned: .auto, visibleAgents: visiblePool), shouldBeActive: true, nextExpiry: nil)
+        }
+
+        // 6. 刚完成的 Agent 通知暂留（5 分钟内无新状态再自动消失）
+        if let completionAlert = nonMusicAlerts.first(where: {
+            !dismissedCompletionIDs.contains($0.id) &&
+            ($0.kind == "agent-completion" || $0.kind == "agent-quota-reset" || $0.kind == "agent")
+        }) {
+            let exp = completionExpiryDate(for: completionAlert, now: now)
+            return DesiredDecision(state: buildActivityState(for: completionAlert, pinned: .auto, visibleAgents: visiblePool), shouldBeActive: true, nextExpiry: exp)
+        }
+        if let localDone = localAgentCompletionNotices.values
+            .filter({ $0.expiresAt > now && !dismissedCompletionIDs.contains($0.item.id) })
+            .sorted(by: { $0.expiresAt > $1.expiresAt })
+            .first {
+            return DesiredDecision(
+                state: buildActivityState(for: localDone.item, pinned: .auto, visibleAgents: visiblePool),
+                shouldBeActive: true,
+                nextExpiry: localDone.expiresAt
+            )
+        }
+
+        // 7. 进行中或 15 分钟内临近日程
+        if let upcomingEvent = upcomingCalendarEvent(now: now) {
+            return DesiredDecision(
+                state: buildCalendarState(event: upcomingEvent, now: now, pinned: .auto),
+                shouldBeActive: true,
+                nextExpiry: min(upcomingEvent.end, now.addingTimeInterval(300))
+            )
+        }
+        if let calendarAlert = nonMusicAlerts.first(where: { $0.kind == "calendar" }) {
+            return DesiredDecision(state: buildActivityState(for: calendarAlert, pinned: .auto), shouldBeActive: true, nextExpiry: nil)
+        }
+
+        // 8. 耳机连接 / 开盖 / 电池瞬态 / 文件架新增 / 剪贴板新增
+        if let hpAlert = nonMusicAlerts.first(where: { $0.kind == "headphones" || $0.kind == "headphone-lid" }) {
+            let exp = hpAlert.expires > now.timeIntervalSince1970 ? Date(timeIntervalSince1970: hpAlert.expires) : now.addingTimeInterval(6)
+            return DesiredDecision(state: buildActivityState(for: hpAlert, pinned: .auto), shouldBeActive: true, nextExpiry: exp)
+        }
+        if let batExp = batteryTransientUntil {
+            if batExp > now {
+                return DesiredDecision(state: buildBatteryState(pinned: .auto), shouldBeActive: true, nextExpiry: batExp)
+            } else {
+                batteryTransientUntil = nil
+            }
+        }
+        if let shelfExp = shelfTransientUntil {
+            if shelfExp > now, let shelfState = buildShelfState(pinned: .auto) {
+                return DesiredDecision(state: shelfState, shouldBeActive: true, nextExpiry: shelfExp)
+            } else if shelfExp <= now {
+                shelfTransientUntil = nil
+            }
+        }
+        if let clipExp = clipboardTransientUntil {
+            if clipExp > now, let clipState = buildClipboardState(pinned: .auto) {
+                return DesiredDecision(state: clipState, shouldBeActive: true, nextExpiry: clipExp)
+            } else if clipExp <= now {
+                clipboardTransientUntil = nil
+            }
+        }
+
+        // 9. 无活跃动态时：根据设置决定「闲时常驻」还是「自动收起下岛」
+        if Defaults[.nativeDynamicIslandKeepAliveIdle] {
+            return DesiredDecision(state: buildIdleSummaryState(), shouldBeActive: true, nextExpiry: nil)
+        }
+        return DesiredDecision(state: buildIdleSummaryState(), shouldBeActive: false, nextExpiry: nil)
+    }
+
+    private func isNonMusicAgent(_ item: IslandActivity) -> Bool {
+        item.kind == "agent" || item.kind == "agent-reply-generating"
+    }
+
+    private func collectVisibleAgents(
+        unified: UnifiedActivities,
+        nonMusicAlerts: [IslandActivity],
+        now: Date
+    ) -> [IslandActivity] {
+        var result: [IslandActivity] = []
+        var seen: Set<String> = []
+        let candidates = nonMusicAlerts.filter { isNonMusicAgent($0) && !dismissedCompletionIDs.contains($0.id) }
+            + unified.activities.filter { $0.kind == "agent" }
+            + localAgentCompletionNotices.values
+                .filter { $0.expiresAt > now && !dismissedCompletionIDs.contains($0.item.id) }
+                .sorted(by: { $0.expiresAt > $1.expiresAt })
+                .map(\.item)
+        for item in candidates where !seen.contains(item.id) {
+            if item.progress?.islandPhase?.isTerminal == true || item.kind == "agent-completion" {
+                let exp = completionExpiryDate(for: item, now: now)
+                if exp <= now { continue }
+            }
+            seen.insert(item.id)
+            result.append(item)
+        }
+        return result
+    }
+
+    private func completionExpiryDate(for item: IslandActivity, now: Date) -> Date {
+        if let record = localAgentCompletionNotices[item.id] {
+            return record.expiresAt
+        }
+        let anchor: Date = {
+            if let obs = item.progress?.observedAt, obs > 0 {
+                return Date(timeIntervalSince1970: obs)
+            }
+            if item.expires > now.timeIntervalSince1970 {
+                return Date(timeIntervalSince1970: item.expires)
+            }
+            return now
+        }()
+        let exp = min(now.addingTimeInterval(agentCompletionRetentionSeconds), anchor.addingTimeInterval(agentCompletionRetentionSeconds))
+        if exp > now {
+            var completedItem = item
+            if completedItem.kind == "agent" && completedItem.progress?.islandPhase?.isTerminal == true {
+                completedItem.kind = "agent-completion"
+            }
+            localAgentCompletionNotices[item.id] = (item: completedItem, expiresAt: exp)
+        }
+        return exp
+    }
+
+    private func trackAgentCompletions(from unified: UnifiedActivities, now: Date) {
+        localAgentCompletionNotices = localAgentCompletionNotices.filter { $0.value.expiresAt > now }
+        let agentItems = unified.activities.filter { $0.kind == "agent" } + unified.completedAgentSessions
+
+        var activeSeen = Set<String>()
+        for item in agentItems {
+            activeSeen.insert(item.id)
+            let newUrgency = mapUrgency(item)
+            if newUrgency.isBusy {
+                dismissedCompletionIDs.remove(item.id)
+                localAgentCompletionNotices.removeValue(forKey: item.id)
+            } else if let old = previousAgentUrgencyByID[item.id], old.isBusy, newUrgency == .done {
+                dismissedCompletionIDs.remove(item.id)
+                var finishedItem = item
+                finishedItem.kind = "agent-completion"
+                localAgentCompletionNotices[item.id] = (
+                    item: finishedItem,
+                    expiresAt: now.addingTimeInterval(agentCompletionRetentionSeconds)
+                )
+            } else if newUrgency == .done,
+                      !dismissedCompletionIDs.contains(item.id),
+                      localAgentCompletionNotices[item.id] == nil {
+                let completedAt: Date = {
+                    if let obs = item.progress?.observedAt, obs > 0 {
+                        return Date(timeIntervalSince1970: obs)
+                    }
+                    return now
+                }()
+                let exp = completedAt.addingTimeInterval(agentCompletionRetentionSeconds)
+                if exp > now {
+                    var finishedItem = item
+                    finishedItem.kind = "agent-completion"
+                    localAgentCompletionNotices[item.id] = (item: finishedItem, expiresAt: exp)
+                }
+            }
+            previousAgentUrgencyByID[item.id] = newUrgency
+        }
+        if previousAgentUrgencyByID.count > 48 {
+            previousAgentUrgencyByID = previousAgentUrgencyByID.filter { activeSeen.contains($0.key) }
+        }
+    }
+
+    // MARK: - 语义 ThinkingOrb（完整 9 态映射）& Agent HUD 额度解析
+
+    private func resolveOrbDesign(for item: IslandActivity, urgency: NativeIslandUrgency) -> ThinkingOrbDesign {
+        let lastTool = item.progress?.recentTools?.last?.tool ?? item.progress?.lastTool
+        let hasChildren = item.progress?.children.contains(where: \.active) == true
+        return ThinkingOrbDesign.resolveSemantic(
+            phase: item.progress?.phase,
+            kind: item.kind,
+            lastTool: lastTool,
+            hasActiveChildren: hasChildren,
+            requiresAttention: urgency.requiresIntervention,
+            isTerminal: urgency == .done || urgency == .idle,
+            isThinkingOnly: urgency == .thinking
+        )
+    }
+
+    private func resolveQuotaLevels(for brand: NativeIslandAgentBrand) -> (Double?, Double?) {
+        let now = Date().timeIntervalSince1970
+        guard let provider = UnifiedActivities.shared.agentUsage.first(where: {
+            AgentProviderUsage.matchesProviderID($0.id, query: brand.rawValue)
+        }) else {
+            return (nil, nil)
+        }
+
+        if provider.isGeminiDualPool {
+            let dual = provider.geminiDualArcLevels(at: now)
+            let p1 = dual.outerMajorGemini.map { min(1.0, max(0.0, $0 / 100.0)) }
+            let p2 = dual.outerMinorClaudeGPT.map { min(1.0, max(0.0, $0 / 100.0)) }
+            if p1 != nil || p2 != nil {
+                return (p1, p2)
+            }
+        }
+
+        let currentWindows = provider.windows.filter { provider.isCurrent($0, at: now) }
+        if let primary = currentWindows.first {
+            let p1 = min(1.0, max(0.0, primary.remaining / 100.0))
+            let p2 = currentWindows.dropFirst().first.map { min(1.0, max(0.0, $0.remaining / 100.0)) }
+            return (p1, p2)
+        }
+        return (nil, nil)
+    }
+
+    // MARK: - 各类 Activity 映射构造器
+
+    private func buildActivityState(
+        for item: IslandActivity,
+        pinned: NativeIslandPinnedModule,
+        visibleAgents: [IslandActivity]? = nil
+    ) -> NotchHarborIslandContentState {
+        let unified = UnifiedActivities.shared
+        let kind = mapKind(item)
+        let brand = kind == .agent ? NativeIslandAgentBrand(source: item.source) : .generic
+        let urgency = mapUrgency(item)
+        let tab = targetTab(for: kind)
+
+        let stepStartedAt = item.progress?.recentTools?.last?.startedAt ?? item.progress?.observedAt
+        let start = startDate(for: item.id, observedAt: stepStartedAt)
+
+        let allLiveAgents = unified.activities.filter { $0.kind == "agent" && $0.progress?.islandPhase?.isTerminal == false }
+        let agentPool: [IslandActivity] = {
+            if let visibleAgents, !visibleAgents.isEmpty {
+                var list = visibleAgents
+                if kind == .agent && !list.contains(where: { $0.id == item.id }) {
+                    list.insert(item, at: 0)
+                }
+                return list
+            }
+            var list: [IslandActivity] = kind == .agent ? [item] : []
+            for a in allLiveAgents where !list.contains(where: { $0.id == a.id }) {
+                list.append(a)
+            }
+            return list
+        }()
+
+        let nonMusicAlerts = unified.proactiveAlerts.filter { $0.kind != "music" }
+        let attentionCount = nonMusicAlerts.filter {
+            $0.hasPendingAgentApproval || $0.progress?.islandPhase == .waitingForInput || $0.kind == "weather-warning"
+        }.count
+
+        var chipPool: [IslandActivity] = []
+        var seenChipIDs: Set<String> = [item.id]
+        for candidate in (nonMusicAlerts.filter { $0.kind == "agent" } + allLiveAgents + unified.satelliteActivities(head: item)) {
+            guard candidate.kind != "music", !seenChipIDs.contains(candidate.id) else { continue }
+            if candidate.kind == "agent" || candidate.hasPendingAgentApproval || candidate.progress?.islandPhase == .waitingForInput {
+                seenChipIDs.insert(candidate.id)
+                chipPool.append(candidate)
+            }
+            if chipPool.count >= 3 { break }
+        }
+        let sortedChipPool = chipPool.sorted { a, b in
+            let aScore = (a.hasPendingAgentApproval ? 2 : (a.progress?.islandPhase == .waitingForInput ? 1 : 0))
+            let bScore = (b.hasPendingAgentApproval ? 2 : (b.progress?.islandPhase == .waitingForInput ? 1 : 0))
+            return aScore > bScore
+        }
+
+        let chips: [NativeIslandSecondaryChip] = sortedChipPool.map { sub in
+            let subKind = mapKind(sub)
+            let subBrand = subKind == .agent ? NativeIslandAgentBrand(source: sub.source) : .generic
+            let subUrgency = mapUrgency(sub)
+            let subOrb = resolveOrbDesign(for: sub, urgency: subUrgency)
+            let subQuota = subKind == .agent ? resolveQuotaLevels(for: subBrand) : (nil, nil)
+            let subTitle = (sub.sessionTitle?.isEmpty == false ? sub.sessionTitle! : sub.title).islandClipped(16)
+            let subSubtitle = subKind == .agent ? compactAgentActionSummary(sub).islandClipped(28) : sub.detail.islandClipped(28)
+            return NativeIslandSecondaryChip(
+                id: sub.id,
+                kind: subKind,
+                brand: subBrand,
+                title: subTitle,
+                subtitle: subSubtitle,
+                shortBadge: sub.kind == "headphones" ? "耳机" : subUrgency.compactLabel,
+                urgency: subUrgency,
+                orbDesign: subOrb,
+                quotaPrimaryRemaining: subQuota.0,
+                quotaSecondaryRemaining: subQuota.1,
+                isAlert: sub.hasPendingAgentApproval || sub.progress?.islandPhase == .waitingForInput
+            )
+        }
+
+        let quota = kind == .agent ? resolveQuotaLevels(for: brand) : (nil, nil)
+        let orb = resolveOrbDesign(for: item, urgency: urgency)
+        let statusLabel: String = {
+            if kind != .agent { return urgency.compactLabel }
+            switch urgency {
+            case .approval: return "等待审批"
+            case .attention: return "等待输入"
+            case .done: return "已完成"
+            case .idle: return "待命中"
+            case .playing: return "活跃中"
+            case .runningTool, .thinking: return orb.chineseLabel
+            }
+        }()
+        let toolText = kind == .agent ? formattedToolSummary(for: item) : ""
+        let quotaText: String = {
+            guard kind == .agent else { return "" }
+            if let q = quota.0 {
+                return "额度 \(Int((q * 100).rounded()))%"
+            }
+            return ""
+        }()
+
+        let detailTrimmed = item.detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title: String
+        let subtitle: String
+        var badgeText = urgency.compactLabel
+        var reqID: String?
+        var sesID: String?
+
+        if kind == .agent {
+            title = cleanAgentTitle(for: item, brand: brand).islandClipped(24)
+            subtitle = cleanAgentSubtitle(for: item, urgency: urgency, statusLabel: statusLabel, toolText: toolText, detail: detailTrimmed)
+                .islandClipped(64)
+            if urgency == .approval, let req = unified.codexApproval(for: item) {
+                reqID = req.id.uuidString
+                sesID = req.sessionID.uuidString
+            }
+        } else if kind == .headphones, let hp = unified.headphoneAlert {
+            title = hp.name.islandClipped(24)
+            subtitle = headphoneSubtitle(hp)
+            if let b = hp.battery {
+                badgeText = "\(b)%"
+            }
+        } else {
+            title = item.title.islandClipped(24)
+            subtitle = (detailTrimmed.isEmpty ? urgency.fullLabel : detailTrimmed).islandClipped(52)
+        }
+
+        let brandGroups: [NativeIslandBrandGroup] = kind == .agent
+            ? buildBrandGroups(pool: agentPool, focusedItem: item)
+            : []
+        let switchers: [NativeIslandAgentSwitcherItem] = kind == .agent
+            ? buildAgentSwitchers(pool: agentPool, focusedItem: item)
+            : []
+
+        let encodedID = item.id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let totalConcurrentAgents = Set(
+            allLiveAgents.map(\.id) + agentPool.filter { $0.kind == "agent" && $0.progress?.islandPhase?.isTerminal == false }.map(\.id)
+        ).count
+        return NotchHarborIslandContentState(
+            activityID: item.id,
+            targetTab: tab,
+            kind: kind,
+            brand: brand,
+            urgency: urgency,
+            title: title,
+            subtitle: subtitle,
+            currentToolName: toolText,
+            statusSummaryLabel: statusLabel,
+            quotaBadgeText: quotaText,
+            thoughtSnippet: "",
+            hasThought: false,
+            thoughtNote: "",
+            symbolName: item.symbol,
+            startDate: start,
+            activeCount: kind == .agent ? max(totalConcurrentAgents, max(agentPool.count, 1)) : 1,
+            attentionCount: attentionCount,
+            stepCount: stepCount(for: item),
+            orbDesign: orb,
+            quotaPrimaryRemaining: quota.0,
+            quotaSecondaryRemaining: quota.1,
+            badgeValueText: badgeText,
+            progressFraction: nil,
+            approvalRequestID: reqID,
+            approvalSessionID: sesID,
+            actionURL: "notchharbor://workspace?tab=\(tab)&id=\(encodedID)",
+            actionLabel: "打开工作台",
+            pinnedModule: pinned,
+            secondaryChips: chips,
+            agentBrandGroups: brandGroups,
+            agentSwitchers: switchers,
+            animPhase: animPhase
+        )
+    }
+
+    private func buildBrandGroups(pool: [IslandActivity], focusedItem: IslandActivity) -> [NativeIslandBrandGroup] {
+        var orderedBrands: [NativeIslandAgentBrand] = []
+        var grouped: [NativeIslandAgentBrand: [IslandActivity]] = [:]
+        for item in pool {
+            let b = NativeIslandAgentBrand(source: item.source)
+            if grouped[b] == nil { orderedBrands.append(b) }
+            grouped[b, default: []].append(item)
+        }
+        let focusedBrand = NativeIslandAgentBrand(source: focusedItem.source)
+        orderedBrands.sort { a, b in
+            if a == focusedBrand { return true }
+            if b == focusedBrand { return false }
+            return false
+        }
+        return orderedBrands.prefix(3).compactMap { b in
+            guard let items = grouped[b], !items.isEmpty else { return nil }
+            let rep = items.first(where: { $0.id == focusedItem.id })
+                ?? items.first(where: { mapUrgency($0).requiresIntervention })
+                ?? items.first(where: { mapUrgency($0).isBusy })
+                ?? items[0]
+            let q = resolveQuotaLevels(for: b)
+            return NativeIslandBrandGroup(
+                brand: b,
+                sessionCount: items.count,
+                quotaPrimaryRemaining: q.0,
+                quotaSecondaryRemaining: q.1,
+                urgency: mapUrgency(rep),
+                representativeActivityID: rep.id,
+                isFocused: b == focusedBrand
+            )
+        }
+    }
+
+    private func buildAgentSwitchers(pool: [IslandActivity], focusedItem: IslandActivity) -> [NativeIslandAgentSwitcherItem] {
+        var brandCounts: [NativeIslandAgentBrand: Int] = [:]
+        for item in pool {
+            brandCounts[NativeIslandAgentBrand(source: item.source), default: 0] += 1
+        }
+        var brandSeen: [NativeIslandAgentBrand: Int] = [:]
+        return pool.prefix(4).map { item in
+            let b = NativeIslandAgentBrand(source: item.source)
+            let q = resolveQuotaLevels(for: b)
+            brandSeen[b, default: 0] += 1
+            let idx = (brandCounts[b] ?? 1) > 1 ? (brandSeen[b] ?? 1) : 0
+            return NativeIslandAgentSwitcherItem(
+                id: item.id,
+                brand: b,
+                sessionIndex: idx,
+                urgency: mapUrgency(item),
+                quotaPrimaryRemaining: q.0,
+                quotaSecondaryRemaining: q.1,
+                isFocused: item.id == focusedItem.id
+            )
+        }
+    }
+
+    private func cleanAgentTitle(for item: IslandActivity, brand: NativeIslandAgentBrand) -> String {
+        let candidates = [item.sessionTitle ?? "", item.title]
+        let redundantPhrases = [
+            "\(brand.shortBrandTitle) · ", "\(brand.displayName) · ",
+            "\(brand.shortBrandTitle) ", "\(brand.displayName) ",
+            "正在处理", "正在思考", "正在调用工具", "正在整理上下文",
+            "等待审批", "等待输入", "已完成", "本轮已完成", "本轮回复结束"
+        ]
+        for raw in candidates {
+            var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleaned.isEmpty else { continue }
+            for phrase in redundantPhrases {
+                cleaned = cleaned.replacingOccurrences(of: phrase, with: "", options: [.caseInsensitive])
+            }
+            cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: " ·-—:\n\t"))
+            if !cleaned.isEmpty,
+               cleaned.caseInsensitiveCompare(brand.shortBrandTitle) != .orderedSame,
+               cleaned.caseInsensitiveCompare(brand.displayName) != .orderedSame {
+                return cleaned
+            }
+        }
+        return "\(brand.shortBrandTitle) 会话"
+    }
+
+    private func formattedToolSummary(for item: IslandActivity) -> String {
+        let tools = (item.progress?.recentTools ?? []).map { shortReadableToolName($0.tool) }
+        if !tools.isEmpty {
+            var unique: [String] = []
+            for t in tools where !t.isEmpty {
+                if unique.last != t { unique.append(t) }
+            }
+            if unique.count >= 2 {
+                return unique.suffix(2).joined(separator: " → ")
+            }
+            if let only = unique.first { return only }
+        }
+        if let last = item.progress?.lastTool, !last.isEmpty {
+            return shortReadableToolName(last)
+        }
+        return ""
+    }
+
+    private func shortReadableToolName(_ raw: String) -> String {
+        var name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.hasPrefix("mcp__") {
+            let parts = name.split(separator: "_", maxSplits: 3, omittingEmptySubsequences: true)
+            if parts.count >= 3 {
+                name = String(parts.dropFirst(2).joined(separator: "_"))
+            }
+        }
+        return name.islandClipped(18)
+    }
+
+    private func cleanAgentSubtitle(
+        for item: IslandActivity,
+        urgency: NativeIslandUrgency,
+        statusLabel: String,
+        toolText: String,
+        detail: String
+    ) -> String {
+        let cleanDetail = detail
+            .replacingOccurrences(of: "本轮回复结束", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if urgency == .approval || urgency == .attention {
+            if !cleanDetail.isEmpty { return cleanDetail }
+            return toolText.isEmpty ? "需要你的确认后继续执行" : "请求使用工具：\(toolText)"
+        }
+        if urgency == .done {
+            return cleanDetail.isEmpty ? "本轮任务已完成，无异常" : cleanDetail
+        }
+        if !cleanDetail.isEmpty && cleanDetail != statusLabel && cleanDetail != "思考中" && cleanDetail != "正在处理" {
+            return cleanDetail
+        }
+        let action = item.agentCurrentAction.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !action.isEmpty && action != statusLabel && action != "思考中" && action != "正在处理" {
+            return toolText.isEmpty ? action : "\(action)（\(toolText)）"
+        }
+        if !toolText.isEmpty {
+            return "正在使用 \(toolText) 处理当前步骤"
+        }
+        if urgency == .thinking {
+            return "正在理解上下文与规划下一步"
+        }
+        return "正在运行当前任务"
+    }
+
+    private func buildPinnedModuleState(_ module: NativeIslandPinnedModule, now: Date) -> NotchHarborIslandContentState {
+        switch module {
+        case .auto, .agent:
+            let unified = UnifiedActivities.shared
+            if let liveAgent = unified.activities.first(where: { $0.kind == "agent" && $0.progress?.islandPhase?.isTerminal == false })
+                ?? unified.activities.first(where: { $0.kind == "agent" })
+                ?? unified.completedAgentSessions.first {
+                return buildActivityState(for: liveAgent, pinned: module)
+            }
+            return NotchHarborIslandContentState(
+                activityID: "harbor:agent:standby",
+                targetTab: "agent",
+                kind: .agent,
+                brand: .generic,
+                urgency: .idle,
+                title: "Agent 会话待命",
+                subtitle: "暂无运行中的会话 · 在菜单栏查看配额与历史",
+                currentToolName: "",
+                statusSummaryLabel: "待命中",
+                quotaBadgeText: "",
+                thoughtSnippet: "",
+                hasThought: false,
+                thoughtNote: "",
+                symbolName: "terminal.fill",
+                startDate: now,
+                activeCount: 0,
+                attentionCount: 0,
+                stepCount: 0,
+                orbDesign: .breathing,
+                quotaPrimaryRemaining: nil,
+                quotaSecondaryRemaining: nil,
+                badgeValueText: "待命",
+                progressFraction: nil,
+                approvalRequestID: nil,
+                approvalSessionID: nil,
+                actionURL: "notchharbor://workspace?tab=agent",
+                actionLabel: "打开会话台",
+                pinnedModule: module,
+                secondaryChips: [],
+                agentBrandGroups: [],
+                agentSwitchers: [],
+                animPhase: animPhase
+            )
+        case .shelf:
+            return buildShelfState(pinned: module) ?? emptyShelfState(pinned: module, now: now)
+        case .clipboard:
+            return buildClipboardState(pinned: module) ?? emptyClipboardState(pinned: module, now: now)
+        case .calendar:
+            if let event = upcomingCalendarEvent(now: now, wideWindow: true) {
+                return buildCalendarState(event: event, now: now, pinned: module)
+            }
+            return emptyCalendarState(pinned: module, now: now)
+        case .battery:
+            return buildBatteryState(pinned: module)
+        }
+    }
+
+    private func buildShelfState(pinned: NativeIslandPinnedModule) -> NotchHarborIslandContentState? {
+        let shelf = ShelfStateViewModel.shared
+        guard let latest = shelf.sortedItems.first else { return nil }
+        let count = shelf.items.count
+        let stagedCount = shelf.stagedItems.count
+        let summary: String = {
+            if stagedCount > 0 {
+                return "共 \(count) 项文件（含 \(stagedCount) 项剪贴板暂存）"
+            }
+            let others = shelf.sortedItems.dropFirst().prefix(2).map(\.displayName).joined(separator: "、")
+            return others.isEmpty ? "已就绪，点击可打开工作台拖出使用" : "还有：\(others)".islandClipped(52)
+        }()
+        let symbolName: String = switch latest.kind {
+        case .file: "doc.fill"
+        case .text: "doc.text.fill"
+        case .link: "link"
+        }
+        return NotchHarborIslandContentState(
+            activityID: "harbor:shelf:\(latest.id.uuidString)",
+            targetTab: "shelf",
+            kind: .shelf,
+            brand: .generic,
+            urgency: .done,
+            title: (latest.displayName.isEmpty ? "暂存文件" : latest.displayName).islandClipped(24),
+            subtitle: summary,
+            currentToolName: "",
+            statusSummaryLabel: "已暂存",
+            quotaBadgeText: "",
+            thoughtSnippet: "",
+            hasThought: false,
+            thoughtNote: "",
+            symbolName: symbolName,
+            startDate: latest.usageDate == .distantPast ? Date() : latest.usageDate,
+            activeCount: count,
+            attentionCount: 0,
+            stepCount: count,
+            orbDesign: .shaping,
+            quotaPrimaryRemaining: nil,
+            quotaSecondaryRemaining: nil,
+            badgeValueText: "\(count)项",
+            progressFraction: nil,
+            approvalRequestID: nil,
+            approvalSessionID: nil,
+            actionURL: "notchharbor://workspace?tab=shelf",
+            actionLabel: "打开文件架",
+            pinnedModule: pinned,
+            secondaryChips: [],
+            agentBrandGroups: [],
+            agentSwitchers: [],
+            animPhase: animPhase
+        )
+    }
+
+    private func emptyShelfState(pinned: NativeIslandPinnedModule, now: Date) -> NotchHarborIslandContentState {
+        NotchHarborIslandContentState(
+            activityID: "harbor:shelf:empty",
+            targetTab: "shelf",
+            kind: .shelf,
+            brand: .generic,
+            urgency: .idle,
+            title: "文件架为空",
+            subtitle: "点击打开工作台即可拖拽暂存文件、文本或链接",
+            currentToolName: "",
+            statusSummaryLabel: "空闲",
+            quotaBadgeText: "",
+            thoughtSnippet: "",
+            hasThought: false,
+            thoughtNote: "",
+            symbolName: "tray.fill",
+            startDate: now,
+            activeCount: 0,
+            attentionCount: 0,
+            stepCount: 0,
+            orbDesign: .shaping,
+            quotaPrimaryRemaining: nil,
+            quotaSecondaryRemaining: nil,
+            badgeValueText: "0项",
+            progressFraction: nil,
+            approvalRequestID: nil,
+            approvalSessionID: nil,
+            actionURL: "notchharbor://workspace?tab=shelf",
+            actionLabel: "打开文件架",
+            pinnedModule: pinned,
+            secondaryChips: [],
+            agentBrandGroups: [],
+            agentSwitchers: [],
+            animPhase: animPhase
+        )
+    }
+
+    private func buildClipboardState(pinned: NativeIslandPinnedModule) -> NotchHarborIslandContentState? {
+        let store = ClipboardHistoryStore.shared
+        guard let latest = store.items.first else { return nil }
+        let total = store.items.count
+        let title: String
+        let detail: String
+        switch latest.kind {
+        case .text(let txt):
+            let clean = txt.text.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            title = txt.url != nil ? "已复制链接" : "已复制文本"
+            detail = (clean.isEmpty ? "文本片段" : clean).islandClipped(52)
+        case .image(let img):
+            title = "已复制图片 (\(img.pixelWidth)×\(img.pixelHeight))"
+            detail = (img.recognizedText?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
+                $0.isEmpty ? nil : $0.islandClipped(52)
+            } ?? "图片已存入历史 · 点击可再次复制"
+        case .files:
+            let names = latest.fileDisplayNames
+            title = "已复制 \(max(1, names.count)) 个文件"
+            detail = names.joined(separator: "、").islandClipped(52)
+        }
+        return NotchHarborIslandContentState(
+            activityID: "harbor:clipboard:\(latest.id.uuidString)",
+            targetTab: "clipboard",
+            kind: .clipboard,
+            brand: .generic,
+            urgency: .done,
+            title: title,
+            subtitle: detail,
+            currentToolName: "",
+            statusSummaryLabel: "已复制",
+            quotaBadgeText: "",
+            thoughtSnippet: "",
+            hasThought: false,
+            thoughtNote: "",
+            symbolName: "doc.on.clipboard.fill",
+            startDate: latest.capturedAt,
+            activeCount: total,
+            attentionCount: 0,
+            stepCount: total,
+            orbDesign: .composing,
+            quotaPrimaryRemaining: nil,
+            quotaSecondaryRemaining: nil,
+            badgeValueText: "✓",
+            progressFraction: nil,
+            approvalRequestID: nil,
+            approvalSessionID: nil,
+            actionURL: "notchharbor://clipboard?action=copy-latest",
+            actionLabel: "再次复制",
+            pinnedModule: pinned,
+            secondaryChips: [],
+            agentBrandGroups: [],
+            agentSwitchers: [],
+            animPhase: animPhase
+        )
+    }
+
+    private func emptyClipboardState(pinned: NativeIslandPinnedModule, now: Date) -> NotchHarborIslandContentState {
+        NotchHarborIslandContentState(
+            activityID: "harbor:clipboard:empty",
+            targetTab: "clipboard",
+            kind: .clipboard,
+            brand: .generic,
+            urgency: .idle,
+            title: "剪贴板历史为空",
+            subtitle: "复制文本、截图或文件后将自动呈现在原生灵动岛",
+            currentToolName: "",
+            statusSummaryLabel: "空闲",
+            quotaBadgeText: "",
+            thoughtSnippet: "",
+            hasThought: false,
+            thoughtNote: "",
+            symbolName: "doc.on.clipboard",
+            startDate: now,
+            activeCount: 0,
+            attentionCount: 0,
+            stepCount: 0,
+            orbDesign: .composing,
+            quotaPrimaryRemaining: nil,
+            quotaSecondaryRemaining: nil,
+            badgeValueText: "0条",
+            progressFraction: nil,
+            approvalRequestID: nil,
+            approvalSessionID: nil,
+            actionURL: "notchharbor://workspace?tab=clipboard",
+            actionLabel: "打开剪贴板",
+            pinnedModule: pinned,
+            secondaryChips: [],
+            agentBrandGroups: [],
+            agentSwitchers: [],
+            animPhase: animPhase
+        )
+    }
+
+    private func upcomingCalendarEvent(now: Date, wideWindow: Bool = false) -> EventModel? {
+        let horizon: TimeInterval = wideWindow ? 86_400 : 900
+        return CalendarManager.shared.events
+            .filter { event in
+                !event.isAllDay
+                    && event.end > now
+                    && event.start <= now.addingTimeInterval(horizon)
+            }
+            .sorted { $0.start < $1.start }
+            .first
+    }
+
+    private func buildCalendarState(event: EventModel, now: Date, pinned: NativeIslandPinnedModule) -> NotchHarborIslandContentState {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        let timeRange = "\(formatter.string(from: event.start))–\(formatter.string(from: event.end))"
+        let mins = Int(ceil(event.start.timeIntervalSince(now) / 60))
+        let statusTag: String
+        let urgency: NativeIslandUrgency
+        if event.start <= now {
+            statusTag = "进行中"
+            urgency = .attention
+        } else if mins <= 15 {
+            statusTag = "\(max(1, mins))m"
+            urgency = .attention
+        } else {
+            statusTag = formatter.string(from: event.start)
+            urgency = .done
+        }
+        let loc = (event.location ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let sub = loc.isEmpty ? "时间 \(timeRange)" : "\(timeRange) · \(loc)"
+        let actionLink = event.url?.absoluteString ?? "notchharbor://workspace?tab=calendar"
+        let actionText = event.url != nil ? "加入会议" : "查看日历"
+        let todayCount = CalendarManager.shared.events.filter { Calendar.current.isDateInToday($0.start) }.count
+
+        return NotchHarborIslandContentState(
+            activityID: "harbor:calendar:\(event.agendaOccurrenceID)",
+            targetTab: "calendar",
+            kind: .calendar,
+            brand: .generic,
+            urgency: urgency,
+            title: event.title.islandClipped(24),
+            subtitle: sub.islandClipped(52),
+            currentToolName: "",
+            statusSummaryLabel: statusTag,
+            quotaBadgeText: "",
+            thoughtSnippet: "",
+            hasThought: false,
+            thoughtNote: "",
+            symbolName: "calendar",
+            startDate: event.start,
+            activeCount: max(1, todayCount),
+            attentionCount: urgency.requiresIntervention ? 1 : 0,
+            stepCount: todayCount,
+            orbDesign: .listening,
+            quotaPrimaryRemaining: nil,
+            quotaSecondaryRemaining: nil,
+            badgeValueText: statusTag,
+            progressFraction: nil,
+            approvalRequestID: nil,
+            approvalSessionID: nil,
+            actionURL: actionLink,
+            actionLabel: actionText,
+            pinnedModule: pinned,
+            secondaryChips: [],
+            agentBrandGroups: [],
+            agentSwitchers: [],
+            animPhase: animPhase
+        )
+    }
+
+    private func emptyCalendarState(pinned: NativeIslandPinnedModule, now: Date) -> NotchHarborIslandContentState {
+        NotchHarborIslandContentState(
+            activityID: "harbor:calendar:empty",
+            targetTab: "calendar",
+            kind: .calendar,
+            brand: .generic,
+            urgency: .idle,
+            title: "今日暂无待办日程",
+            subtitle: "点击打开工作台查看本周日程与天气概览",
+            currentToolName: "",
+            statusSummaryLabel: "空闲",
+            quotaBadgeText: "",
+            thoughtSnippet: "",
+            hasThought: false,
+            thoughtNote: "",
+            symbolName: "calendar",
+            startDate: now,
+            activeCount: 0,
+            attentionCount: 0,
+            stepCount: 0,
+            orbDesign: .breathing,
+            quotaPrimaryRemaining: nil,
+            quotaSecondaryRemaining: nil,
+            badgeValueText: "空闲",
+            progressFraction: nil,
+            approvalRequestID: nil,
+            approvalSessionID: nil,
+            actionURL: "notchharbor://workspace?tab=calendar",
+            actionLabel: "打开日历",
+            pinnedModule: pinned,
+            secondaryChips: [],
+            agentBrandGroups: [],
+            agentSwitchers: [],
+            animPhase: animPhase
+        )
+    }
+
+    private func buildBatteryState(pinned: NativeIslandPinnedModule) -> NotchHarborIslandContentState {
+        let bat = BatteryStatusViewModel.shared
+        let pct = max(0, min(100, Int(bat.levelBattery.rounded())))
+        let fraction = Double(pct) / 100.0
+        let urgency: NativeIslandUrgency = (!bat.isPluggedIn && pct <= 20) ? .attention : (bat.isCharging ? .playing : .done)
+
+        let title: String
+        let subtitle: String
+        if bat.isCharging {
+            title = "正在充电 · \(pct)%"
+            subtitle = bat.timeToFullCharge > 0
+                ? "预计还需 \(bat.timeToFullCharge) 分钟充满"
+                : "电源已连接 · 稳定供电中"
+        } else if bat.isPluggedIn {
+            title = pct >= 99 ? "电池已充满 · \(pct)%" : "电源适配器供电 · \(pct)%"
+            subtitle = bat.isInLowPowerMode ? "低电量模式已开启" : "已接入外接电源（未在充电）"
+        } else {
+            title = pct <= 20 ? "电量偏低 · \(pct)%" : "正在使用电池 · \(pct)%"
+            subtitle = bat.isInLowPowerMode ? "已开启低电量模式以延长续航" : "拔出电源使用中 · 健康状态正常"
+        }
+
+        let symbol = bat.isCharging ? "bolt.fill" : (bat.isPluggedIn ? "powerplug.fill" : "battery.75percent")
+        return NotchHarborIslandContentState(
+            activityID: "harbor:battery",
+            targetTab: "agent",
+            kind: .battery,
+            brand: .generic,
+            urgency: urgency,
+            title: title,
+            subtitle: subtitle,
+            currentToolName: "",
+            statusSummaryLabel: "\(pct)%",
+            quotaBadgeText: "",
+            thoughtSnippet: "",
+            hasThought: false,
+            thoughtNote: "",
+            symbolName: symbol,
+            startDate: Date(),
+            activeCount: pct,
+            attentionCount: (!bat.isPluggedIn && pct <= 20) ? 1 : 0,
+            stepCount: pct,
+            orbDesign: .working,
+            quotaPrimaryRemaining: nil,
+            quotaSecondaryRemaining: nil,
+            badgeValueText: "\(pct)%",
+            progressFraction: fraction,
+            approvalRequestID: nil,
+            approvalSessionID: nil,
+            actionURL: "notchharbor://island?pin=auto",
+            actionLabel: "返回智能",
+            pinnedModule: pinned,
+            secondaryChips: [],
+            agentBrandGroups: [],
+            agentSwitchers: [],
+            animPhase: animPhase
+        )
+    }
+
+    private func buildHUDState(now: Date) -> NotchHarborIslandContentState? {
+        let peek = BoringViewCoordinator.shared.sneakPeek
+        guard peek.type != .music else { return nil }
+        let clamped = min(1.0, max(0.0, Double(peek.value)))
+        let pct = Int((clamped * 100).rounded())
+
+        let title: String
+        let symbol: String
+        switch peek.type {
+        case .volume:
+            title = pct == 0 ? "已静音" : "系统音量"
+            symbol = pct == 0 ? "speaker.slash.fill" : (pct < 40 ? "speaker.wave.1.fill" : "speaker.wave.3.fill")
+        case .brightness:
+            title = "屏幕亮度"
+            symbol = "sun.max.fill"
+        case .backlight:
+            title = "键盘背光"
+            symbol = "keyboard.fill"
+        case .mic:
+            title = pct > 0 ? "麦克风已开启" : "麦克风已静音"
+            symbol = pct > 0 ? "mic.fill" : "mic.slash.fill"
+        case .battery:
+            return buildBatteryState(pinned: .auto)
+        case .download:
+            title = "文件传输"
+            symbol = "arrow.down.circle.fill"
+        case .music:
+            return nil
+        }
+
+        return NotchHarborIslandContentState(
+            activityID: "harbor:hud:\(peek.type)",
+            targetTab: "agent",
+            kind: .hud,
+            brand: .generic,
+            urgency: .playing,
+            title: title,
+            subtitle: "\(pct)%",
+            currentToolName: "",
+            statusSummaryLabel: "\(pct)%",
+            quotaBadgeText: "",
+            thoughtSnippet: "",
+            hasThought: false,
+            thoughtNote: "",
+            symbolName: peek.icon.isEmpty ? symbol : peek.icon,
+            startDate: now,
+            activeCount: pct,
+            attentionCount: 0,
+            stepCount: pct,
+            orbDesign: .listening,
+            quotaPrimaryRemaining: nil,
+            quotaSecondaryRemaining: nil,
+            badgeValueText: "\(pct)%",
+            progressFraction: clamped,
+            approvalRequestID: nil,
+            approvalSessionID: nil,
+            actionURL: nil,
+            actionLabel: nil,
+            pinnedModule: .auto,
+            secondaryChips: [],
+            agentBrandGroups: [],
+            agentSwitchers: [],
+            animPhase: animPhase
+        )
+    }
+
+    private func buildTestNotificationState() -> NotchHarborIslandContentState {
+        let quota = resolveQuotaLevels(for: testNotificationBrand)
+        let qPct = Int(((quota.0 ?? 0.78) * 100).rounded())
+        return NotchHarborIslandContentState(
+            activityID: "harbor:test-notify:\(testNotificationBrand.rawValue)",
+            targetTab: "agent",
+            kind: .agent,
+            brand: testNotificationBrand,
+            urgency: .done,
+            title: "Agent 原生通知测试",
+            subtitle: "ThinkingOrbs 思考动画与 Agent HUD 额度图标工作正常",
+            currentToolName: "bash → read_file",
+            statusSummaryLabel: "已完成",
+            quotaBadgeText: "额度 \(qPct)%",
+            thoughtSnippet: "",
+            hasThought: false,
+            thoughtNote: "",
+            symbolName: "checkmark.circle.fill",
+            startDate: Date(),
+            activeCount: 1,
+            attentionCount: 0,
+            stepCount: 3,
+            orbDesign: .composing,
+            quotaPrimaryRemaining: quota.0 ?? 0.78,
+            quotaSecondaryRemaining: quota.1 ?? (testNotificationBrand == .antigravity || testNotificationBrand == .gemini ? 0.92 : nil),
+            badgeValueText: "完成",
+            progressFraction: nil,
+            approvalRequestID: nil,
+            approvalSessionID: nil,
+            actionURL: "notchharbor://workspace?tab=agent",
+            actionLabel: "查看会话",
+            pinnedModule: .auto,
+            secondaryChips: [],
+            agentBrandGroups: [
+                NativeIslandBrandGroup(
+                    brand: testNotificationBrand,
+                    sessionCount: 1,
+                    quotaPrimaryRemaining: quota.0 ?? 0.78,
+                    quotaSecondaryRemaining: quota.1 ?? (testNotificationBrand == .antigravity || testNotificationBrand == .gemini ? 0.92 : nil),
+                    urgency: .done,
+                    representativeActivityID: "harbor:test-notify:\(testNotificationBrand.rawValue)",
+                    isFocused: true
+                )
+            ],
+            agentSwitchers: [],
+            animPhase: animPhase
+        )
+    }
+
+    private func buildIdleSummaryState() -> NotchHarborIslandContentState {
+        let shelfCount = ShelfStateViewModel.shared.items.count
+        let clipCount = ClipboardHistoryStore.shared.items.count
+        let bat = Int(BatteryStatusViewModel.shared.levelBattery.rounded())
+        var state = NotchHarborIslandContentState.idleDefault
+        state.title = "Notch Harbor"
+        state.subtitle = "文件架 \(shelfCount) · 剪贴板 \(clipCount) · 电池 \(bat)%"
+        state.pinnedModule = .auto
+        state.animPhase = animPhase
+        return state
+    }
+
+    // MARK: - 通用字段映射
+
+    private func compactAgentActionSummary(_ item: IslandActivity) -> String {
+        let action = item.agentCurrentAction
+        if let lastTool = item.progress?.recentTools?.last?.tool ?? item.progress?.lastTool,
+           !lastTool.isEmpty {
+            let cleanTool = lastTool
+                .replacingOccurrences(of: "mcp__cua_repl__", with: "cua:")
+                .replacingOccurrences(of: "mcp__agents-bus__", with: "bus:")
+                .islandClipped(28)
+            if action != cleanTool && !action.contains(cleanTool) {
+                return "\(action) · \(cleanTool)"
+            }
+            return cleanTool
+        }
+        return action
+    }
+
+    private func stepCount(for item: IslandActivity) -> Int {
+        guard item.kind == "agent" || item.kind == "agent-reply-generating" || item.kind == "agent-completion" else {
+            return max(0, item.stateCount - 1)
+        }
+        var seen = seenStepsByKey[item.id] ?? []
+        if let tools = item.progress?.recentTools {
+            for t in tools {
+                let ts = Int(t.startedAt ?? item.progress?.observedAt ?? 0)
+                seen.insert("\(t.tool)@\(ts)")
+            }
+        }
+        if seenStepsByKey.count > 40 {
+            let activeKeys = Set(UnifiedActivities.shared.activities.map(\.id))
+            seenStepsByKey = seenStepsByKey.filter { activeKeys.contains($0.key) || $0.key == item.id }
+        }
+        seenStepsByKey[item.id] = seen
+        return max(seen.count, item.progress?.children.count ?? 0)
+    }
+
+    private func startDate(for id: String, observedAt: Double?) -> Date {
+        if let existing = startTimesByKey[id] { return existing }
+        let created = observedAt.map { Date(timeIntervalSince1970: $0) } ?? Date()
+        startTimesByKey[id] = created
+        if startTimesByKey.count > 40 {
+            startTimesByKey = startTimesByKey.filter { Date().timeIntervalSince($0.value) < 3600 }
+        }
+        return created
+    }
+
+    private func mapKind(_ item: IslandActivity) -> NativeIslandKind {
+        switch item.kind {
+        case "agent", "agent-reply-generating", "agent-completion", "agent-quota-reset":
+            return .agent
+        case "headphones", "headphone-lid":
+            return .headphones
+        case "weather-warning":
+            return .weather
+        case "calendar":
+            return .calendar
+        case "clipboard-copy":
+            return .clipboard
+        default:
+            return .idle
+        }
+    }
+
+    private func mapUrgency(_ item: IslandActivity) -> NativeIslandUrgency {
+        if item.kind == "weather-warning" || item.kind == "calendar" { return .attention }
+        if item.kind == "clipboard-copy" || item.kind == "headphones" || item.kind == "headphone-lid" { return .done }
+        if item.kind == "agent-completion" || item.kind == "agent-quota-reset" { return .done }
+        if let phase = item.progress?.islandPhase {
+            switch phase {
+            case .waitingForApproval: return .approval
+            case .waitingForInput: return .attention
+            case .runningTool: return .runningTool
+            case .processing, .compacting: return .thinking
+            case .finished: return .done
+            case .failed: return .attention
+            }
+        }
+        return .thinking
+    }
+
+    private func targetTab(for kind: NativeIslandKind) -> String {
+        switch kind {
+        case .agent, .battery, .hud, .idle: return "agent"
+        case .shelf: return "shelf"
+        case .headphones: return "music"
+        case .calendar, .weather: return "calendar"
+        case .clipboard: return "clipboard"
+        case .music: return "music"
+        }
+    }
+
+    private func statusModuleTag(_ s: NotchHarborIslandContentState) -> String {
+        switch s.kind {
+        case .agent: return s.brand.shortBrandTitle
+        case .shelf: return "文件架"
+        case .clipboard: return "剪贴板"
+        case .calendar: return "日历"
+        case .battery: return "电池"
+        case .headphones: return "耳机"
+        case .weather: return "气象"
+        case .hud: return "HUD"
+        case .music, .idle: return "待命"
+        }
+    }
+
+    private func headphoneSubtitle(_ hp: DeviceAlert) -> String {
+        var parts: [String] = [hp.status]
+        if let l = hp.leftBattery, let r = hp.rightBattery {
+            parts.append("L \(l)% · R \(r)%")
+        } else if let b = hp.battery {
+            parts.append("电量 \(b)%")
+        }
+        if let c = hp.caseBattery {
+            parts.append("充电盒 \(c)%")
+        }
+        return parts.joined(separator: " · ").islandClipped(52)
+    }
+
+    private func fingerprint(_ s: NotchHarborIslandContentState, includePhase: Bool) -> String {
+        let groups = s.agentBrandGroups.map { "\($0.brand.rawValue):\($0.sessionCount):\($0.isFocused ? 1 : 0):\($0.quotaPrimaryRemaining.map { Int(($0 * 100).rounded()) } ?? -1)" }.joined(separator: ",")
+        let switchers = s.agentSwitchers.map { "\($0.id):\($0.sessionIndex):\($0.isFocused ? 1 : 0):\($0.urgency.rawValue)" }.joined(separator: ",")
+        let q1 = s.quotaPrimaryRemaining.map { Int(($0 * 100).rounded()) } ?? -1
+        let q2 = s.quotaSecondaryRemaining.map { Int(($0 * 100).rounded()) } ?? -1
+        let prog = s.progressFraction.map { Int(($0 * 100).rounded()) } ?? -1
+        let base = "\(s.activityID)|\(s.kind.rawValue)|\(s.brand.rawValue)|\(s.urgency.rawValue)|\(s.title)|\(s.subtitle)|\(s.currentToolName)|\(s.statusSummaryLabel)|\(s.quotaBadgeText)|\(s.activeCount)|\(s.attentionCount)|\(s.stepCount)|\(s.orbDesign.rawValue)|\(q1)|\(q2)|\(s.badgeValueText)|\(prog)|\(s.pinnedModule.rawValue)|\(groups)|\(switchers)"
+        return includePhase ? "\(base)|\(s.animPhase)" : base
+    }
+}

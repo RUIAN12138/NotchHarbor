@@ -137,6 +137,14 @@ enum HarborMotion {
     static func respecting(_ animation: Animation?) -> Animation? {
         systemReduceMotion ? nil : animation
     }
+
+    /// Adaptive frame interval for `TimelineView`: delivers full smoothness on
+    /// AC / normal power and automatically halves cadence in macOS Low Power Mode.
+    static func frameInterval(fps: Double) -> TimeInterval {
+        let safeFPS = max(1, fps)
+        let scale = ProcessInfo.processInfo.isLowPowerModeEnabled ? 2.0 : 1.0
+        return scale / safeFPS
+    }
 }
 
 /// `withAnimation` that honours Reduce Motion.
@@ -270,31 +278,31 @@ struct HarborPalette {
     var isDark: Bool { scheme == .dark }
 
     var primary: Color {
-        isDark ? Color.white : Color(red: 0.09, green: 0.10, blue: 0.12)
+        isDark ? Color.white : Color(red: 0.08, green: 0.09, blue: 0.11)
     }
 
     var secondary: Color {
-        isDark ? Color(red: 0.74, green: 0.76, blue: 0.80) : Color(red: 0.22, green: 0.24, blue: 0.29).opacity(0.76)
+        isDark ? Color.white.opacity(0.74) : Color(red: 0.16, green: 0.18, blue: 0.22).opacity(0.76)
     }
 
     var tertiary: Color {
-        isDark ? Color(red: 0.56, green: 0.59, blue: 0.64).opacity(0.84) : Color(red: 0.28, green: 0.31, blue: 0.36).opacity(0.58)
+        isDark ? Color.white.opacity(0.50) : Color(red: 0.22, green: 0.24, blue: 0.29).opacity(0.56)
     }
 
     var hairline: Color {
-        isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.09)
+        isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.09)
     }
 
     var subtleFill: Color {
-        isDark ? Color.white.opacity(0.055) : Color.black.opacity(0.045)
+        isDark ? Color.white.opacity(0.065) : Color.white.opacity(0.32)
     }
 
     var activeFill: Color {
-        isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.095)
+        isDark ? Color.white.opacity(0.16) : Color.white.opacity(0.62)
     }
 
     var trackFill: Color {
-        isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.10)
+        isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.09)
     }
 
     var emerald: Color {
@@ -318,7 +326,7 @@ struct HarborPalette {
     }
 
     var outerRim: Color {
-        isDark ? Color.black.opacity(0.62) : Color.black.opacity(0.18)
+        isDark ? Color.black.opacity(0.52) : Color.black.opacity(0.14)
     }
 }
 
@@ -388,7 +396,7 @@ struct HarborSurfaceTensionShape: Shape {
     }
 }
 
-// MARK: - Popover Glass Surface (Deep Translucent Liquid Glass)
+// MARK: - Popover Glass Surface (True High-Transparency Liquid Glass)
 
 /// Fallback behind-window translucent backdrop for macOS < 26.
 private struct HarborVisualEffectBackdrop: NSViewRepresentable {
@@ -410,14 +418,12 @@ private struct HarborVisualEffectBackdrop: NSViewRepresentable {
     }
 }
 
-/// Deep, crystal-clear black translucent Liquid Glass (QuotaView-style):
-/// lets desktop wallpaper light and color breathe through without milky gray fog,
-/// framed by a slender top specular arc and a crisp 1px micro-glow rim.
+/// Reference-style "Dark-Top, Transparent-Bottom" (上黑下透) Liquid Glass with
+/// dedicated Night (Dark) and Day (Light) modes:
+/// - Night mode: deep obsidian top fading smoothly into crystal-clear refractive glass at the bottom.
+/// - Day mode: luminous frosted pearl top fading smoothly into pure clear glass at the bottom.
 struct HarborPopoverLiquidGlassBackground: View {
     var cornerRadius: CGFloat? = nil
-    /// The caller can pin the scheme to the same value its content palette uses.
-    /// Without this the backdrop could resolve a different appearance than the
-    /// text during an appearance switch.
     var scheme: ColorScheme? = nil
     @Default(.liquidGlassCornerRadius) private var configuredCornerRadius
     @Environment(\.colorScheme) private var colorScheme
@@ -443,60 +449,75 @@ struct HarborPopoverLiquidGlassBackground: View {
                 .accessibilityHidden(true)
         } else {
             ZStack {
-                // A focus-independent backdrop. macOS 26's `.glassEffect`
-                // re-samples the desktop whenever the popover becomes key,
-                // so the whole panel lightened after the first click. The
-                // visual-effect view keeps the same luminance and still lets
-                // the wallpaper breathe through the glass.
-                HarborVisualEffectBackdrop(material: isDark ? .hudWindow : .underWindowBackground)
-                    .clipShape(shape)
-                shape.fill(
-                    isDark
-                        ? Color.black.opacity(0.40)
-                        : Color.white.opacity(0.38)
-                )
+                // 1. Native Liquid Glass clear refraction base (stable tint avoids active/inactive flicker)
+                if #available(macOS 26.0, *) {
+                    Color.clear
+                        .glassEffect(
+                            .clear.tint(isDark ? Color.black.opacity(0.06) : Color.white.opacity(0.06)),
+                            in: shape
+                        )
+                } else {
+                    HarborVisualEffectBackdrop(material: isDark ? .hudWindow : .popover)
+                        .clipShape(shape)
+                }
 
-                // Restrained vertical optical depth: deep obsidian-tinted rim,
-                // crystal-clear center so wallpaper luminance shines through cleanly.
+                // 2. Reference-style vertical gradient:
+                //    Night mode -> 上黑下透 (deep obsidian top fading smoothly into clear refractive glass bottom)
+                //    Day mode   -> 上霜白下高透 (frosted pearl top fading smoothly into clear glass bottom)
                 shape.fill(
                     LinearGradient(
                         stops: isDark
                             ? [
-                                .init(color: Color.black.opacity(0.24), location: 0.0),
-                                .init(color: Color.black.opacity(0.14), location: 0.44),
-                                .init(color: Color.black.opacity(0.28), location: 1.0),
+                                .init(color: Color.black.opacity(0.84), location: 0.0),
+                                .init(color: Color(red: 0.03, green: 0.035, blue: 0.05).opacity(0.62), location: 0.24),
+                                .init(color: Color(red: 0.04, green: 0.05, blue: 0.07).opacity(0.26), location: 0.56),
+                                .init(color: Color.black.opacity(0.07), location: 0.86),
+                                .init(color: Color.clear, location: 1.0),
                             ]
                             : [
-                                .init(color: Color.white.opacity(0.24), location: 0.0),
-                                .init(color: Color.white.opacity(0.12), location: 0.48),
-                                .init(color: Color.white.opacity(0.22), location: 1.0),
+                                .init(color: Color(red: 0.96, green: 0.97, blue: 0.99).opacity(0.72), location: 0.0),
+                                .init(color: Color(red: 0.96, green: 0.97, blue: 0.99).opacity(0.46), location: 0.26),
+                                .init(color: Color.white.opacity(0.18), location: 0.58),
+                                .init(color: Color.white.opacity(0.04), location: 0.88),
+                                .init(color: Color.clear, location: 1.0),
                             ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
                 )
 
-                // Slender top specular sheen
-                shape
-                    .fill(
-                        LinearGradient(
-                            stops: [
-                                .init(color: Color.white.opacity(isDark ? 0.065 : 0.24), location: 0.0),
-                                .init(color: Color.clear, location: 0.14),
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
+                // 3. Subtle bottom glass caustics / ambient edge lift
+                shape.fill(
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.clear, location: 0.72),
+                            .init(color: Color.white.opacity(isDark ? 0.055 : 0.16), location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
                     )
+                )
 
-                // Slender top-edge specular arc + 1px micro-glow rim
+                // 4. Razor-thin top curved specular highlight
+                shape.fill(
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.white.opacity(isDark ? 0.11 : 0.30), location: 0.0),
+                            .init(color: Color.clear, location: 0.09),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+
+                // 5. Crisp 1px top-lit liquid-glass rim
                 shape.strokeBorder(
                     LinearGradient(
                         stops: [
-                            .init(color: Color.white.opacity(isDark ? 0.34 : 0.72), location: 0.0),
-                            .init(color: Color.white.opacity(isDark ? 0.14 : 0.28), location: 0.16),
-                            .init(color: (isDark ? Color.white : Color.black).opacity(isDark ? 0.06 : 0.08), location: 0.54),
-                            .init(color: (isDark ? Color.white : Color.black).opacity(isDark ? 0.12 : 0.12), location: 1.0),
+                            .init(color: Color.white.opacity(isDark ? 0.36 : 0.88), location: 0.0),
+                            .init(color: Color.white.opacity(isDark ? 0.14 : 0.32), location: 0.18),
+                            .init(color: (isDark ? Color.white : Color.black).opacity(isDark ? 0.07 : 0.07), location: 0.56),
+                            .init(color: Color.white.opacity(isDark ? 0.22 : 0.44), location: 1.0),
                         ],
                         startPoint: .top,
                         endPoint: .bottom
@@ -504,10 +525,10 @@ struct HarborPopoverLiquidGlassBackground: View {
                     lineWidth: 1
                 )
 
-                // Crisp dark outer contour for clean separation over bright wallpapers
+                // 6. Hairline dark outer contour for crisp separation over any wallpaper
                 shape.stroke(
-                    HarborPalette(scheme: resolvedScheme).outerRim,
-                    lineWidth: 0.75
+                    isDark ? Color.black.opacity(0.46) : Color.black.opacity(0.11),
+                    lineWidth: 0.5
                 )
             }
             .allowsHitTesting(false)
@@ -516,9 +537,9 @@ struct HarborPopoverLiquidGlassBackground: View {
     }
 }
 
-/// 内嵌液态玻璃卡片：极淡深色半透明托底 + 纤细顶部弧形高光 + 1px 微光描边。
+/// 内嵌液态玻璃卡片：适配上黑下透的夜间/日间双模式，保证透明区域文字依然清晰锐利。
 struct HarborLiquidGlassCard: ViewModifier {
-    var radius: CGFloat = 14
+    var radius: CGFloat = 15
     var emphasized: Bool = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -540,17 +561,19 @@ struct HarborLiquidGlassCard: ViewModifier {
             content
                 .background {
                     ZStack {
+                        // Dark-mode uses sheer smoky obsidian backing so bottom cards stay legible over bright wallpapers;
+                        // Light-mode uses crisp translucent frosted white backing.
                         shape.fill(
                             isDark
-                                ? Color.black.opacity(emphasized ? 0.30 : 0.21)
-                                : Color.white.opacity(emphasized ? 0.36 : 0.25)
+                                ? Color.black.opacity(emphasized ? 0.34 : 0.24)
+                                : Color.white.opacity(emphasized ? 0.48 : 0.34)
                         )
                         // Subtle top inner glass reflection
                         shape.fill(
                             LinearGradient(
                                 stops: [
-                                    .init(color: Color.white.opacity(isDark ? (emphasized ? 0.055 : 0.035) : (emphasized ? 0.28 : 0.18)), location: 0.0),
-                                    .init(color: Color.clear, location: 0.28),
+                                    .init(color: Color.white.opacity(isDark ? (emphasized ? 0.08 : 0.045) : (emphasized ? 0.36 : 0.24)), location: 0.0),
+                                    .init(color: Color.clear, location: 0.22),
                                 ],
                                 startPoint: .top,
                                 endPoint: .bottom
@@ -559,24 +582,24 @@ struct HarborLiquidGlassCard: ViewModifier {
                     }
                 }
                 .overlay {
-                    // Slender top arc highlight + 1px micro-glow monochrome border
+                    // Slender top arc highlight + 1px micro-glow rim
                     shape.strokeBorder(
                         LinearGradient(
                             stops: [
-                                .init(color: Color.white.opacity(isDark ? (emphasized ? 0.28 : 0.20) : (emphasized ? 0.72 : 0.54)), location: 0.0),
-                                .init(color: Color.white.opacity(isDark ? (emphasized ? 0.11 : 0.075) : 0.22), location: 0.22),
-                                .init(color: (isDark ? Color.white : Color.black).opacity(isDark ? 0.045 : 0.075), location: 0.62),
-                                .init(color: (isDark ? Color.white : Color.black).opacity(isDark ? 0.095 : 0.11), location: 1.0),
+                                .init(color: Color.white.opacity(isDark ? (emphasized ? 0.28 : 0.18) : (emphasized ? 0.86 : 0.68)), location: 0.0),
+                                .init(color: Color.white.opacity(isDark ? (emphasized ? 0.10 : 0.065) : 0.28), location: 0.20),
+                                .init(color: (isDark ? Color.white : Color.black).opacity(isDark ? 0.05 : 0.06), location: 0.60),
+                                .init(color: Color.white.opacity(isDark ? 0.12 : 0.34), location: 1.0),
                             ],
                             startPoint: .top,
                             endPoint: .bottom
                         ),
-                        lineWidth: 1
+                        lineWidth: 0.9
                     )
                 }
                 .overlay {
                     shape.stroke(
-                        isDark ? Color.black.opacity(0.36) : Color.black.opacity(0.08),
+                        isDark ? Color.black.opacity(0.28) : Color.black.opacity(0.06),
                         lineWidth: 0.5
                     )
                 }

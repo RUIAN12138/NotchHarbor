@@ -1,0 +1,758 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>NotchHarbor · 功率页 3 套创意方案互动预览</title>
+<style>
+  :root {
+    --stage-bg: radial-gradient(circle at 22% 16%, #182742 0%, #0a0f18 54%, #05070c 100%);
+    --ink-1: #f5f7fc;
+    --ink-2: rgba(228, 236, 250, 0.68);
+    --ink-3: rgba(214, 226, 246, 0.44);
+    --hairline: rgba(255, 255, 255, 0.12);
+    --subtle: rgba(255, 255, 255, 0.06);
+    --active: rgba(255, 255, 255, 0.14);
+    --track: rgba(255, 255, 255, 0.12);
+    --glass-body: rgba(6, 10, 18, 0.34);
+    --card-bg: rgba(8, 12, 22, 0.32);
+    --card-em: rgba(12, 18, 32, 0.48);
+    --outer-rim: rgba(0, 0, 0, 0.72);
+    --emerald: #2af07d;
+    --cyan: #38d6ff;
+    --blue: #4c9eff;
+    --amber: #ffb038;
+    --violet: #a97cff;
+    --coral: #ff5b5b;
+  }
+
+  body.light {
+    --stage-bg: radial-gradient(circle at 18% 12%, #dbeafe 0%, #e8eef7 48%, #cfd9e8 100%);
+    --ink-1: #11151d;
+    --ink-2: rgba(24, 31, 45, 0.70);
+    --ink-3: rgba(38, 48, 66, 0.50);
+    --hairline: rgba(0, 0, 0, 0.09);
+    --subtle: rgba(0, 0, 0, 0.045);
+    --active: rgba(0, 0, 0, 0.085);
+    --track: rgba(0, 0, 0, 0.10);
+    --glass-body: rgba(255, 255, 255, 0.24);
+    --card-bg: rgba(255, 255, 255, 0.28);
+    --card-em: rgba(255, 255, 255, 0.46);
+    --outer-rim: rgba(0, 0, 0, 0.22);
+    --emerald: #0a9e4f;
+    --cyan: #0088cc;
+    --blue: #146be0;
+    --amber: #d17305;
+    --violet: #7340e6;
+    --coral: #d92b3a;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    min-height: 100vh;
+    background: var(--stage-bg);
+    color: var(--ink-1);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    padding: 20px;
+    transition: background 0.35s ease, color 0.25s ease;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .controls { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .pill-row { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+  .studio-btn {
+    border: 1px solid var(--hairline);
+    background: var(--subtle);
+    color: var(--ink-2);
+    padding: 6px 13px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: transform 0.26s cubic-bezier(.34,1.56,.64,1), background 0.18s, color 0.18s, border-color 0.18s;
+  }
+  .studio-btn:hover { background: var(--active); color: var(--ink-1); }
+  .studio-btn:active { transform: scaleX(1.04) scaleY(0.94); }
+  .studio-btn.active {
+    background: var(--active);
+    color: var(--ink-1);
+    border-color: var(--cyan);
+    box-shadow: 0 0 14px color-mix(in srgb, var(--cyan) 28%, transparent);
+  }
+  .studio-btn.sm { padding: 4px 10px; font-size: 11px; font-weight: 500; }
+
+  /* 332 x 632 Liquid Glass Shell */
+  .popover {
+    width: 332px;
+    height: 632px;
+    padding: 11px;
+    border-radius: 24px;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    background:
+      radial-gradient(125% 58% at 14% 0%, rgba(255,255,255,0.20), transparent 46%),
+      radial-gradient(85% 48% at 88% 100%, rgba(56,214,255,0.16), transparent 54%),
+      var(--glass-body);
+    border: 1px solid rgba(255,255,255,0.24);
+    box-shadow:
+      inset 0 1.2px 0 rgba(255,255,255,0.52),
+      inset 1.2px 0 0 rgba(90,215,255,0.22),
+      inset -1.2px 0 0 rgba(255,135,195,0.20),
+      0 0 0 0.8px var(--outer-rim),
+      0 26px 56px rgba(0, 0, 0, 0.44),
+      0 10px 26px rgba(56, 214, 255, 0.14);
+    overflow: hidden;
+  }
+
+  .top-nav {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 2.5px;
+    padding: 3px;
+    border-radius: 999px;
+    background: var(--subtle);
+    border: 0.8px solid var(--hairline);
+    flex-shrink: 0;
+  }
+  .nav-tab {
+    height: 28px;
+    border: none;
+    background: transparent;
+    color: var(--ink-2);
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    cursor: pointer;
+    transition: transform 0.28s cubic-bezier(.34,1.56,.64,1);
+  }
+  .nav-tab:active { transform: scaleX(1.03) scaleY(0.95); }
+  .nav-tab.active {
+    background: var(--active);
+    color: var(--ink-1);
+    font-weight: 600;
+    box-shadow: inset 0 0 0 0.8px var(--hairline);
+  }
+
+  .lg-card {
+    border-radius: 16px;
+    background: var(--card-bg);
+    border: 0.9px solid rgba(255,255,255,0.18);
+    box-shadow:
+      inset 0 0.8px 0 rgba(255,255,255,0.38),
+      inset 0.8px 0 0 rgba(100,215,255,0.15),
+      inset -0.8px 0 0 rgba(255,140,195,0.13),
+      0 0 0 0.6px var(--outer-rim);
+    transition: transform 0.28s cubic-bezier(.34,1.56,.64,1), border-color 0.22s, background 0.22s;
+  }
+
+  .stage-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+
+  .footer { display: flex; align-items: center; justify-content: space-between; padding-top: 2px; flex-shrink: 0; }
+  .footer-txt { font-size: 10px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+  .footer-btns { display: flex; gap: 6px; }
+  .icon-btn {
+    width: 26px; height: 26px; border-radius: 50%;
+    border: 0.8px solid var(--hairline); background: var(--subtle); color: var(--ink-2);
+    display: grid; place-items: center; cursor: pointer;
+    transition: transform 0.26s cubic-bezier(.34,1.56,.64,1), color 0.18s;
+  }
+  .icon-btn:hover { color: var(--ink-1); }
+  .icon-btn:active { transform: scaleX(1.06) scaleY(0.92); }
+
+  /* Lucide Animated Hover Icons (pqoqubbw/icons style) */
+  .la {
+    width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.75;
+    stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0;
+    transition: transform 0.36s cubic-bezier(.34,1.56,.64,1);
+  }
+  .la.sm { width: 12px; height: 12px; }
+  button:hover .la-gear, .hover-host:hover .la-gear { transform: rotate(90deg) scale(1.08); }
+  button:hover .la-refresh, .hover-host:hover .la-refresh { transform: rotate(180deg) scale(1.08); }
+  button:hover .la-zap, .hover-host:hover .la-zap { transform: rotate(-10deg) scale(1.16); }
+  button:hover .la-grid { transform: rotate(12deg) scale(1.08); }
+  button:hover .la-chart { transform: translateY(-1.5px) scaleY(1.15); }
+  button:hover .la-face { transform: scale(1.12); }
+  button:hover .la-moon { transform: rotate(-18deg) scale(1.08); }
+  .hover-host:hover .la-cpu { transform: scale(1.14) rotate(8deg); }
+  .hover-host:hover .la-mem { transform: scale(1.12); }
+  .hover-host:hover .la-temp { transform: translateY(-2px) scaleY(1.14); }
+  .hover-host:hover .la-chev { transform: translateX(2px); }
+
+  /* ==================== CONCEPT A: LIVING BATTERY CORE + SANKEY ==================== */
+  .tank {
+    position: relative; height: 224px; border-radius: 18px; overflow: hidden;
+    cursor: ew-resize; user-select: none;
+    display: flex; flex-direction: column; justify-content: space-between; padding: 12px 13px;
+  }
+  .tank-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .tank-top, .tank-mid, .tank-bot { position: relative; z-index: 2; }
+  .tank-top { display: flex; justify-content: space-between; align-items: center; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 999px;
+    background: rgba(0,0,0,0.28); border: 0.7px solid rgba(255,255,255,0.20);
+    font-size: 10px; font-weight: 600; color: #fff;
+  }
+  body.light .chip { background: rgba(255,255,255,0.68); color: #11151d; border-color: rgba(0,0,0,0.12); }
+  .tank-mid { text-align: center; margin-top: 4px; }
+  .tank-watts { font-size: 40px; font-weight: 800; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; line-height: 1; }
+  .tank-watts small { font-size: 15px; font-weight: 600; opacity: 0.7; margin-left: 3px; }
+  .tank-sub { font-size: 10.5px; color: var(--ink-2); margin-top: 4px; font-weight: 500; }
+  .tank-bot {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; padding: 6px;
+    border-radius: 12px; background: rgba(0,0,0,0.26); border: 0.7px solid rgba(255,255,255,0.14);
+  }
+  body.light .tank-bot { background: rgba(255,255,255,0.62); border-color: rgba(0,0,0,0.08); }
+  .rail-cell { text-align: center; padding: 3px 2px; border-radius: 8px; cursor: pointer; transition: background 0.18s; }
+  .rail-cell:hover { background: var(--active); }
+  .rail-cell span { display: block; font-size: 9px; color: var(--ink-3); }
+  .rail-cell b { font-size: 12px; font-variant-numeric: tabular-nums; }
+
+  .capsule-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .cap-btn {
+    padding: 8px 6px; border-radius: 13px; border: 0.9px solid var(--hairline);
+    background: var(--card-bg); color: var(--ink-2); cursor: pointer;
+    display: flex; flex-direction: column; align-items: center; gap: 3px;
+    transition: transform 0.28s cubic-bezier(.34,1.56,.64,1), border-color 0.2s, background 0.2s;
+  }
+  .cap-btn:active { transform: scaleX(1.04) scaleY(0.94); }
+  .cap-btn.active { background: var(--card-em); color: var(--ink-1); border-color: var(--cyan); }
+  .cap-btn span { font-size: 9.5px; color: var(--ink-3); }
+  .cap-btn b { font-size: 13.5px; font-variant-numeric: tabular-nums; }
+
+  .a-detail { flex: 1; padding: 11px 12px; display: flex; flex-direction: column; justify-content: space-between; gap: 8px; }
+
+  /* ==================== CONCEPT B: PRECISION OPTICAL DIAL ==================== */
+  .dial-card { padding: 10px 12px 8px; display: flex; flex-direction: column; align-items: center; position: relative; }
+  .dial-wrap { width: 246px; height: 158px; position: relative; cursor: ew-resize; user-select: none; }
+  .dial-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; padding-top: 26px; pointer-events: none; }
+  .dial-num { font-size: 34px; font-weight: 800; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; line-height: 1; }
+  .dial-num small { font-size: 13px; font-weight: 600; color: var(--ink-3); margin-left: 2px; }
+  .dial-caption { font-size: 10px; color: var(--ink-2); margin-top: 4px; }
+  .dial-meta-row { width: 100%; display: flex; justify-content: space-between; font-size: 10px; color: var(--ink-3); margin-top: 2px; padding: 0 4px; font-variant-numeric: tabular-nums; }
+
+  .vu-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .vu-pad { padding: 8px 6px 7px; border-radius: 13px; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 5px; }
+  .vu-pad:active { transform: scaleX(1.04) scaleY(0.94); }
+  .vu-pad.active { border-color: var(--accent); background: var(--card-em); }
+  .vu-bars { display: flex; flex-direction: column-reverse; gap: 2.5px; width: 28px; height: 36px; }
+  .vu-seg { height: 4px; border-radius: 2px; background: var(--track); transition: background 0.25s; }
+  .vu-lbl { font-size: 9px; color: var(--ink-3); font-weight: 600; }
+  .vu-val { font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .scope-card { flex: 1; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+
+  /* ==================== CONCEPT C: KINETIC SANKEY + ACCORDION ==================== */
+  .energy-split { padding: 11px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .split-head { display: flex; align-items: baseline; justify-content: space-between; }
+  .split-big { font-size: 26px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+  .split-big small { font-size: 12px; font-weight: 600; color: var(--ink-3); margin-left: 2px; }
+  .split-bar { height: 14px; border-radius: 999px; background: var(--track); overflow: hidden; display: flex; padding: 2px; gap: 2px; }
+  .split-seg { height: 100%; border-radius: 999px; transition: width 0.45s cubic-bezier(.34,1.3,.64,1); position: relative; overflow: hidden; }
+  .split-seg::after {
+    content: ""; position: absolute; inset: 0;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.45), transparent);
+    animation: shimmer 2.2s linear infinite;
+  }
+  @keyframes shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+  .split-legend { display: flex; justify-content: space-between; font-size: 10px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .leg-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+
+  .acc-stack { flex: 1; display: flex; flex-direction: column; gap: 7px; min-height: 0; }
+  .acc-item {
+    padding: 9px 11px; cursor: pointer; display: flex; flex-direction: column; gap: 0;
+    transition: flex 0.34s cubic-bezier(.34,1.25,.64,1), background 0.2s, border-color 0.2s; overflow: hidden;
+  }
+  .acc-item.open { flex: 1; background: var(--card-em); border-color: var(--accent); gap: 8px; }
+  .acc-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .acc-left { display: flex; align-items: center; gap: 7px; font-size: 11.5px; font-weight: 600; }
+  .acc-right { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .acc-body { display: none; flex: 1; flex-direction: column; justify-content: space-between; gap: 7px; }
+  .acc-item.open .acc-body { display: flex; }
+
+  .spark-box { height: 66px; border-radius: 10px; background: var(--subtle); padding: 6px; position: relative; cursor: crosshair; }
+  .spark-tip { position: absolute; top: 4px; right: 7px; font-size: 9.5px; font-weight: 600; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .kv-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .kv { padding: 6px 7px; border-radius: 9px; background: var(--subtle); }
+  .kv span { display: block; font-size: 9px; color: var(--ink-3); }
+  .kv b { font-size: 11.5px; font-variant-numeric: tabular-nums; }
+
+  .mem-row { display: flex; align-items: center; gap: 6px; font-size: 10.5px; }
+  .mem-name { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mem-track { width: 58px; height: 4px; border-radius: 99px; background: var(--track); overflow: hidden; }
+  .mem-track i { display: block; height: 100%; border-radius: 99px; background: var(--violet); }
+  .mem-size { width: 42px; text-align: right; font-weight: 600; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+
+  @keyframes spinFan { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+  .fan-spin { animation: spinFan 1.8s linear infinite; transform-origin: center; }
+
+  .desc-card { max-width: 440px; font-size: 12px; line-height: 1.55; color: var(--ink-2); text-align: center; }
+  .desc-card b { color: var(--ink-1); }
+</style>
+</head>
+<body>
+
+  <div class="controls">
+    <div class="pill-row">
+      <button class="studio-btn active" id="c-a" onclick="setConcept('a')">方案 A · 液态电芯舱</button>
+      <button class="studio-btn" id="c-b" onclick="setConcept('b')">方案 B · 精密光学表盘</button>
+      <button class="studio-btn" id="c-c" onclick="setConcept('c')">方案 C · 流体手风琴小组件</button>
+    </div>
+    <div class="pill-row">
+      <button class="studio-btn sm active" id="p-charge" onclick="setPower('charge')">快充 +26.6W</button>
+      <button class="studio-btn sm" id="p-battery" onclick="setPower('battery')">电池供电 -14.2W</button>
+      <button class="studio-btn sm" id="p-full" onclick="setPower('full')">电源直供 100%</button>
+      <button class="studio-btn sm" id="theme-btn" onclick="toggleTheme()">切换浅色模式</button>
+    </div>
+  </div>
+
+  <div class="popover">
+    <div class="top-nav">
+      <button class="nav-tab">
+        <svg class="la sm la-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+        总览
+      </button>
+      <button class="nav-tab">
+        <svg class="la sm la-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>
+        额度
+      </button>
+      <button class="nav-tab active">
+        <svg class="la sm la-zap" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+        功率
+      </button>
+      <button class="nav-tab">
+        <svg class="la sm la-face" viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+        面容
+      </button>
+    </div>
+
+    <div class="stage-body" id="stage"></div>
+
+    <div class="footer">
+      <span class="footer-txt" id="footer-hint">滑动液面可晃动 · 点击小组件展开详情</span>
+      <div class="footer-btns">
+        <button class="icon-btn" onclick="toggleTheme()" title="切换浅色/深色">
+          <svg class="la sm la-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+        </button>
+        <button class="icon-btn" title="刷新">
+          <svg class="la sm la-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+        </button>
+        <button class="icon-btn" title="设置">
+          <svg class="la sm la-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div class="desc-card" id="concept-desc"></div>
+
+<script>
+const powerStates = {
+  charge:  { label: '电源快充中', pct: 84, sys: 18.4, adapter: 45.0, batt: '+26.6', battRaw: 26.6, eta: '约 38 分充满', accent: '#2af07d', ratioSys: 41, ratioBatt: 59 },
+  battery: { label: '纯电池供电', pct: 72, sys: 14.2, adapter: 0.0,  batt: '-14.2', battRaw: -14.2, eta: '剩余 6h 18m', accent: '#ffb038', ratioSys: 100, ratioBatt: 0 },
+  full:    { label: '电源直供 · 满电', pct: 100, sys: 16.8, adapter: 16.8, batt: '0.0', battRaw: 0, eta: '电池旁路保护', accent: '#38d6ff', ratioSys: 100, ratioBatt: 0 }
+};
+
+let concept = 'a';
+let pMode = 'charge';
+let aTab = 'compute';
+let bChan = 'cpu';
+let cOpen = 'compute';
+let waveTilt = 0;
+let waveTargetTilt = 0;
+let rafId = null;
+
+const descs = {
+  a: '<b>方案 A · 液态电芯舱</b>（结合 BatteryFlow 能量分流 + 物理液态电芯）：上半屏是一块活着的液态玻璃电芯，电量即液面，鼠标划过会物理晃动；底部 3 枚磁吸小组件一键切算力、旋转风扇与内存 Top 排行。',
+  b: '<b>方案 B · 精密光学表盘</b>（结合 Vitals 环形渐变光效 + SiliconMeter P/E 核）：240° 精密弧形功耗刻度盘（鼠标拖动回放 60 秒功率指针）+ 4 枚发光格柱微表 + 底部实时示波器。',
+  c: '<b>方案 C · 流体手风琴小组件</b>（结合 BatteryFlow 桑基能量拆分 + Vitals 卡片小组件）：顶部光带按比例直观拆解「本机消耗 vs 电池充电」，下方 4 枚独立小组件点击果冻撑开、其余自动收拢成单行。'
+};
+
+const hints = {
+  a: '在液态电芯上左右滑动晃动液面 · 点击底部小组件',
+  b: '在刻度盘上拖动回放功耗 · 点击微表切换通道',
+  c: '点击任意小组件果冻展开 · 悬停图标看 Lucide 动效'
+};
+
+function setConcept(c) {
+  concept = c;
+  ['a','b','c'].forEach(k => document.getElementById('c-'+k).classList.toggle('active', k === c));
+  document.getElementById('concept-desc').innerHTML = descs[c];
+  document.getElementById('footer-hint').textContent = hints[c];
+  render();
+}
+function setPower(m) {
+  pMode = m;
+  ['charge','battery','full'].forEach(k => document.getElementById('p-'+k).classList.toggle('active', k === m));
+  render();
+}
+function toggleTheme() {
+  const light = document.body.classList.toggle('light');
+  document.getElementById('theme-btn').textContent = light ? '切换深色模式' : '切换浅色模式';
+  render();
+}
+
+function sparkSVG(data, color, unit, id) {
+  const W = 266, H = 54, pad = 6;
+  const min = Math.min(...data) * 0.85, max = Math.max(...data) * 1.08, span = Math.max(0.1, max - min);
+  const pts = data.map((v,i) => [(i/(data.length-1))*W, H - pad - ((v-min)/span)*(H-pad*2)]);
+  let d = `M ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+  for (let i=1;i<pts.length;i++) {
+    const cx = ((pts[i-1][0]+pts[i][0])/2).toFixed(1);
+    d += ` Q ${cx} ${pts[i-1][1].toFixed(1)}, ${pts[i][0].toFixed(1)} ${pts[i][1].toFixed(1)}`;
+  }
+  const area = `${d} L ${W} ${H} L 0 ${H} Z`;
+  const [lx,ly] = pts[pts.length-1];
+  return `<svg width="100%" height="100%" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+    <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="${color}" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="${color}" stop-opacity="0"/>
+    </linearGradient></defs>
+    <path d="${area}" fill="url(#${id})"/>
+    <path d="${d}" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round"/>
+    <circle cx="${lx}" cy="${ly}" r="3.2" fill="${color}" stroke="#fff" stroke-width="1.2"/>
+  </svg>`;
+}
+
+function render() {
+  if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+  const stage = document.getElementById('stage');
+  const ps = powerStates[pMode];
+
+  if (concept === 'a') {
+    stage.innerHTML = `
+      <div class="lg-card tank hover-host" id="tank" onmousemove="tiltTank(event)" onmouseleave="waveTargetTilt=0">
+        <canvas class="tank-canvas" id="tank-cv" width="310" height="224"></canvas>
+        <div class="tank-top">
+          <span class="chip">
+            <svg class="la sm la-zap" viewBox="0 0 24 24" style="color:${ps.accent}"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+            ${ps.label}
+          </span>
+          <span class="chip">${ps.pct}% · ${ps.eta}</span>
+        </div>
+        <div class="tank-mid">
+          <div class="tank-watts">${ps.sys}<small>W</small></div>
+          <div class="tank-sub">整机实时功率 · 划过液面可晃动</div>
+        </div>
+        <div class="tank-bot">
+          <div class="rail-cell hover-host"><span>适配器输入</span><b>${ps.adapter.toFixed(1)} W</b></div>
+          <div class="rail-cell hover-host"><span>电池净流</span><b style="color:${ps.accent}">${ps.batt} W</b></div>
+          <div class="rail-cell hover-host"><span>整机负载</span><b>${ps.sys.toFixed(1)} W</b></div>
+        </div>
+      </div>
+
+      <div class="capsule-tabs">
+        <button class="cap-btn hover-host ${aTab==='compute'?'active':''}" onclick="aTab='compute';render()">
+          <svg class="la sm la-cpu" viewBox="0 0 24 24" style="color:var(--blue)"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v2M15 2v2M9 20v2M15 20v2M2 9h2M2 15h2M20 9h2M20 15h2"/></svg>
+          <span>算力</span><b>26%</b>
+        </button>
+        <button class="cap-btn hover-host ${aTab==='thermal'?'active':''}" onclick="aTab='thermal';render()">
+          <svg class="la sm la-temp" viewBox="0 0 24 24" style="color:var(--amber)"><path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/></svg>
+          <span>热力</span><b>49°C</b>
+        </button>
+        <button class="cap-btn hover-host ${aTab==='memory'?'active':''}" onclick="aTab='memory';render()">
+          <svg class="la sm la-mem" viewBox="0 0 24 24" style="color:var(--violet)"><line x1="22" y1="12" x2="2" y2="12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+          <span>内存</span><b>15.2G</b>
+        </button>
+      </div>
+
+      <div class="lg-card a-detail">${renderADetail()}</div>
+    `;
+    startTankAnim(ps);
+  } else if (concept === 'b') {
+    const chMap = {
+      cpu:  { name:'CPU 算力通道（P/E 核）', val:'26%',  color:'var(--blue)',    segs:3, data:[18,21,20,25,33,40,36,28,24,26,29,26], kv:[['P 核','31%'],['E 核','14%'],['功耗','8.2 W']] },
+      gpu:  { name:'GPU 渲染通道', val:'14%',  color:'var(--emerald)', segs:2, data:[8,11,10,15,24,27,19,16,13,14,15,14], kv:[['Metal','14%'],['显存','2.4 G'],['功耗','3.1 W']] },
+      temp: { name:'SoC 热力通道', val:'49°C', color:'var(--amber)',   segs:4, data:[44,45,46,48,51,54,52,50,49,50,49,49], kv:[['核心','49°C'],['风扇','0 RPM'],['降频','无']] },
+      mem:  { name:'内存压力通道', val:'63%',  color:'var(--violet)',  segs:5, data:[59,60,60,61,62,64,63,62,63,63,63,63], kv:[['已用','15.2 G'],['压力','正常'],['Swap','0 MB']] }
+    };
+    const ch = chMap[bChan];
+    stage.innerHTML = `
+      <div class="lg-card dial-card">
+        <div class="dial-wrap" id="dial-wrap" onmousemove="scrubDial(event)" onmouseleave="resetDial()">
+          <svg width="246" height="158" viewBox="0 0 246 158" id="dial-svg"></svg>
+          <div class="dial-center">
+            <div class="dial-num" id="dial-num">${ps.sys}<small>W</small></div>
+            <div class="dial-caption" id="dial-cap">${ps.label} · ${ps.pct}%</div>
+          </div>
+        </div>
+        <div class="dial-meta-row">
+          <span>输入 ${ps.adapter.toFixed(1)}W</span>
+          <span style="color:${ps.accent}">电池 ${ps.batt}W</span>
+          <span>峰值 24.8W</span>
+        </div>
+      </div>
+
+      <div class="vu-grid">
+        ${Object.entries(chMap).map(([k,v]) => `
+          <div class="lg-card vu-pad hover-host ${bChan===k?'active':''}" style="--accent:${v.color}" onclick="bChan='${k}';render()">
+            <div class="vu-bars">
+              ${[1,2,3,4,5,6].map(i => `<div class="vu-seg" style="${i<=v.segs?'background:'+v.color:''}"></div>`).join('')}
+            </div>
+            <div class="vu-val">${v.val}</div>
+            <div class="vu-lbl">${k.toUpperCase()}</div>
+          </div>`).join('')}
+      </div>
+
+      <div class="lg-card scope-card">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <span style="font-size:11.5px;font-weight:600">${ch.name}</span>
+          <span style="font-size:10px;color:var(--ink-3);font-variant-numeric:tabular-nums">60s 示波器</span>
+        </div>
+        <div class="spark-box">
+          <span class="spark-tip">${ch.val}</span>
+          ${sparkSVG(ch.data, ch.color, '', 'gb')}
+        </div>
+        <div class="kv-3">${ch.kv.map(x => `<div class="kv"><span>${x[0]}</span><b>${x[1]}</b></div>`).join('')}</div>
+      </div>
+    `;
+    drawDial(ps.sys, ps.accent, ps.pct);
+  } else {
+    stage.innerHTML = `
+      <div class="lg-card energy-split hover-host">
+        <div class="split-head">
+          <div>
+            <div style="font-size:10px;color:var(--ink-3);margin-bottom:2px">${ps.label} · 电量 ${ps.pct}%</div>
+            <div class="split-big">${ps.adapter > 0 ? ps.adapter.toFixed(1) : ps.sys.toFixed(1)}<small>W ${ps.adapter > 0 ? '总输入' : '电池输出'}</small></div>
+          </div>
+          <div style="text-align:right">
+            <div style="font-size:11px;font-weight:700;color:${ps.accent}">${ps.eta}</div>
+            <div style="font-size:9.5px;color:var(--ink-3)">实时能量分配</div>
+          </div>
+        </div>
+        <div class="split-bar">
+          <div class="split-seg" style="width:${ps.ratioSys}%;background:var(--blue)"></div>
+          ${ps.ratioBatt > 0 ? `<div class="split-seg" style="width:${ps.ratioBatt}%;background:var(--emerald)"></div>` : ''}
+        </div>
+        <div class="split-legend">
+          <span><i class="leg-dot" style="background:var(--blue)"></i>本机消耗 ${ps.sys.toFixed(1)} W</span>
+          <span><i class="leg-dot" style="background:${ps.accent}"></i>电池 ${ps.batt} W</span>
+        </div>
+      </div>
+
+      <div class="acc-stack">
+        ${accCard('compute', 'CPU & GPU 算力', '26% · 14%', 'var(--blue)',
+          `<svg class="la sm la-cpu" viewBox="0 0 24 24" style="color:var(--blue)"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v2M15 2v2M9 20v2M15 20v2M2 9h2M2 15h2M20 9h2M20 15h2"/></svg>`,
+          `<div class="spark-box"><span class="spark-tip">CPU 26% · GPU 14%</span>${sparkSVG([18,22,20,25,33,41,34,28,25,27,26],'var(--blue)','%','gc1')}</div>
+           <div class="kv-3"><div class="kv"><span>CPU 功耗</span><b>8.2 W</b></div><div class="kv"><span>GPU 功耗</span><b>3.1 W</b></div><div class="kv"><span>核心负载</span><b>2.14</b></div></div>`)}
+
+        ${accCard('thermal', '温度与散热风扇', '49°C · 静音', 'var(--amber)',
+          `<svg class="la sm la-temp" viewBox="0 0 24 24" style="color:var(--amber)"><path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/></svg>`,
+          `<div style="display:flex;align-items:center;gap:12px;padding:6px 8px;border-radius:11px;background:var(--subtle)">
+             <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="var(--amber)" stroke-width="1.7" stroke-linecap="round" class="fan-spin">
+               <circle cx="12" cy="12" r="2.2"/><path d="M12 10C12 6 15 4 17 6s-1 5-3 6"/><path d="M14 12c4 0 6 3 4 5s-5-1-6-3"/><path d="M12 14c0 4-3 6-5 4s1-5 3-6"/><path d="M10 12c-4 0-6-3-4-5s5 1 6 3"/>
+             </svg>
+             <div style="flex:1">
+               <div style="font-size:12px;font-weight:700">SoC 49°C · 风扇停转静音</div>
+               <div style="font-size:10px;color:var(--ink-3);margin-top:2px">散热余量充足 · 低于温控阈值 26°C</div>
+             </div>
+           </div>
+           <div class="kv-3"><div class="kv"><span>CPU 封装</span><b>49°C</b></div><div class="kv"><span>电池温度</span><b>31°C</b></div><div class="kv"><span>转速</span><b>0 RPM</b></div></div>`)}
+
+        ${accCard('memory', '物理内存与驻留', '15.2 / 24G', 'var(--violet)',
+          `<svg class="la sm la-mem" viewBox="0 0 24 24" style="color:var(--violet)"><line x1="22" y1="12" x2="2" y2="12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>`,
+          `<div style="display:flex;flex-direction:column;gap:7px">
+             <div class="mem-row"><span class="mem-name">Xcode</span><span class="mem-track"><i style="width:100%"></i></span><span class="mem-size">4.1 GB</span></div>
+             <div class="mem-row"><span class="mem-name">Google Chrome</span><span class="mem-track"><i style="width:68%"></i></span><span class="mem-size">2.8 GB</span></div>
+             <div class="mem-row"><span class="mem-name">Cursor</span><span class="mem-track"><i style="width:46%"></i></span><span class="mem-size">1.9 GB</span></div>
+             <div class="mem-row"><span class="mem-name">WindowServer</span><span class="mem-track"><i style="width:32%"></i></span><span class="mem-size">1.3 GB</span></div>
+           </div>`)}
+
+        ${accCard('power', '电池健康与循环', '96% · 118次', 'var(--emerald)',
+          `<svg class="la sm la-zap" viewBox="0 0 24 24" style="color:var(--emerald)"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`,
+          `<div class="spark-box"><span class="spark-tip">峰值 24.8 W</span>${sparkSVG([14.2,15.4,17.2,21.5,24.8,20.2,18.9,18.0,18.6,18.4],'var(--emerald)','W','gc4')}</div>
+           <div class="kv-3"><div class="kv"><span>最大容量</span><b>96%</b></div><div class="kv"><span>循环计数</span><b>118 次</b></div><div class="kv"><span>电压</span><b>12.4 V</b></div></div>`)}
+      </div>
+    `;
+  }
+}
+
+function accCard(key, title, val, accent, icon, bodyHtml) {
+  const open = cOpen === key;
+  return `
+    <div class="lg-card acc-item hover-host ${open?'open':''}" style="--accent:${accent}" onclick="cOpen='${key}';render()">
+      <div class="acc-head">
+        <div class="acc-left">${icon}<span>${title}</span></div>
+        <div class="acc-right">
+          <span>${val}</span>
+          <svg class="la sm la-chev" viewBox="0 0 24 24" style="opacity:.45;transform:${open?'rotate(90deg)':''}"><polyline points="9 18 15 12 9 6"/></svg>
+        </div>
+      </div>
+      <div class="acc-body">${bodyHtml}</div>
+    </div>`;
+}
+
+function renderADetail() {
+  if (aTab === 'compute') {
+    return `
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <span style="font-size:12px;font-weight:600">CPU / GPU 实时算力</span>
+        <span style="font-size:10px;color:var(--ink-3)">峰值 41%</span>
+      </div>
+      <div class="spark-box"><span class="spark-tip">CPU 26% · GPU 14%</span>${sparkSVG([18,22,20,24,31,38,41,35,29,25,27,26],'var(--blue)','%','ga1')}</div>
+      <div class="kv-3">
+        <div class="kv"><span>CPU 功耗</span><b>8.2 W</b></div>
+        <div class="kv"><span>GPU 功耗</span><b>3.1 W</b></div>
+        <div class="kv"><span>平均负载</span><b>2.14</b></div>
+      </div>`;
+  }
+  if (aTab === 'thermal') {
+    return `
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <span style="font-size:12px;font-weight:600">散热与动态风扇</span>
+        <span style="font-size:10px;color:var(--emerald)">静音状态</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:14px;padding:10px;border-radius:12px;background:var(--subtle)">
+        <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="var(--amber)" stroke-width="1.6" stroke-linecap="round" class="fan-spin">
+          <circle cx="12" cy="12" r="2.2"/><path d="M12 10C12 6 15 4 17 6s-1 5-3 6"/><path d="M14 12c4 0 6 3 4 5s-5-1-6-3"/><path d="M12 14c0 4-3 6-5 4s1-5 3-6"/><path d="M10 12c-4 0-6-3-4-5s5 1 6 3"/>
+        </svg>
+        <div>
+          <div style="font-size:15px;font-weight:700">49°C · 0 RPM</div>
+          <div style="font-size:10px;color:var(--ink-3);margin-top:2px">无降频 · 距离主动散热还余 26°C</div>
+        </div>
+      </div>
+      <div class="kv-3">
+        <div class="kv"><span>芯片核心</span><b>49°C</b></div>
+        <div class="kv"><span>电池温度</span><b>31°C</b></div>
+        <div class="kv"><span>磁盘温度</span><b>35°C</b></div>
+      </div>`;
+  }
+  return `
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <span style="font-size:12px;font-weight:600">物理内存 Top 占用</span>
+      <span style="font-size:10px;color:var(--violet)">15.2 / 24G · 正常</span>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:8px;margin-top:2px">
+      <div class="mem-row"><span class="mem-name">Xcode</span><span class="mem-track"><i style="width:100%"></i></span><span class="mem-size">4.1 GB</span></div>
+      <div class="mem-row"><span class="mem-name">Google Chrome</span><span class="mem-track"><i style="width:68%"></i></span><span class="mem-size">2.8 GB</span></div>
+      <div class="mem-row"><span class="mem-name">Cursor</span><span class="mem-track"><i style="width:46%"></i></span><span class="mem-size">1.9 GB</span></div>
+      <div class="mem-row"><span class="mem-name">WindowServer</span><span class="mem-track"><i style="width:32%"></i></span><span class="mem-size">1.3 GB</span></div>
+    </div>`;
+}
+
+function tiltTank(e) {
+  const r = e.currentTarget.getBoundingClientRect();
+  waveTargetTilt = (((e.clientX - r.left) / r.width) * 2 - 1) * 16;
+}
+function startTankAnim(ps) {
+  const cv = document.getElementById('tank-cv');
+  if (!cv) return;
+  const ctx = cv.getContext('2d');
+  let t = 0;
+  const bubbles = Array.from({length: 12}, () => ({
+    x: Math.random() * 310, y: 120 + Math.random() * 110, r: 1.5 + Math.random() * 2.5, s: 0.4 + Math.random() * 0.9
+  }));
+  function frame() {
+    if (!document.getElementById('tank-cv')) return;
+    t += 0.045;
+    waveTilt += (waveTargetTilt - waveTilt) * 0.12;
+    ctx.clearRect(0, 0, 310, 224);
+    const levelY = 224 - (ps.pct / 100) * 168;
+    const grad = ctx.createLinearGradient(0, levelY - 12, 0, 224);
+    grad.addColorStop(0, ps.accent + '78');
+    grad.addColorStop(0.55, ps.accent + '36');
+    grad.addColorStop(1, ps.accent + '18');
+    ctx.beginPath();
+    ctx.moveTo(0, 224);
+    for (let x = 0; x <= 310; x += 6) {
+      const nx = (x / 310) * 2 - 1;
+      const y = levelY + Math.sin(x * 0.028 + t) * 5.5 + Math.cos(x * 0.017 - t * 0.7) * 3.0 + nx * waveTilt;
+      ctx.lineTo(x, y);
+    }
+    ctx.lineTo(310, 224);
+    ctx.closePath();
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.beginPath();
+    for (let x = 0; x <= 310; x += 6) {
+      const nx = (x / 310) * 2 - 1;
+      const y = levelY + Math.sin(x * 0.028 + t) * 5.5 + Math.cos(x * 0.017 - t * 0.7) * 3.0 + nx * waveTilt;
+      if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    if (ps.battRaw > 0) {
+      ctx.fillStyle = 'rgba(255,255,255,0.42)';
+      bubbles.forEach(b => {
+        b.y -= b.s;
+        if (b.y < levelY + 6) { b.y = 222; b.x = 20 + Math.random() * 270; }
+        ctx.beginPath();
+        ctx.arc(b.x + Math.sin(t + b.r) * 2, b.y, b.r, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    }
+    rafId = requestAnimationFrame(frame);
+  }
+  frame();
+}
+
+function drawDial(watts, accent, pct) {
+  const svg = document.getElementById('dial-svg');
+  if (!svg) return;
+  const cx = 123, cy = 114, r = 92;
+  const start = 150, end = 390, span = end - start;
+  const frac = Math.max(0, Math.min(1, watts / 60));
+  const ang = start + frac * span;
+  function polar(deg, rad) {
+    const a = (deg * Math.PI) / 180;
+    return [cx + Math.cos(a) * rad, cy + Math.sin(a) * rad];
+  }
+  function arc(a1, a2, rad) {
+    const [x1,y1] = polar(a1, rad), [x2,y2] = polar(a2, rad);
+    const large = (a2 - a1) > 180 ? 1 : 0;
+    return `M ${x1.toFixed(1)} ${y1.toFixed(1)} A ${rad} ${rad} 0 ${large} 1 ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+  }
+  let ticks = '';
+  for (let i = 0; i <= 30; i++) {
+    const deg = start + (i / 30) * span;
+    const major = i % 5 === 0;
+    const [x1,y1] = polar(deg, r - (major ? 10 : 6));
+    const [x2,y2] = polar(deg, r - 1);
+    const lit = deg <= ang;
+    ticks += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}"
+      stroke="${lit ? accent : 'currentColor'}" stroke-opacity="${lit ? 0.95 : 0.22}" stroke-width="${major ? 1.8 : 1}" stroke-linecap="round"/>`;
+  }
+  const [nx,ny] = polar(ang, r - 14);
+  const battAng = start + (pct / 100) * span;
+  svg.innerHTML = `
+    <path d="${arc(start, end, r + 4)}" fill="none" stroke="currentColor" stroke-opacity="0.10" stroke-width="4" stroke-linecap="round"/>
+    <path d="${arc(start, ang, r + 4)}" fill="none" stroke="${accent}" stroke-width="4" stroke-linecap="round"/>
+    <path d="${arc(start, battAng, r - 18)}" fill="none" stroke="var(--blue)" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round" stroke-dasharray="3 4"/>
+    ${ticks}
+    <circle cx="${nx.toFixed(1)}" cy="${ny.toFixed(1)}" r="4.2" fill="${accent}" stroke="#fff" stroke-width="1.4"/>
+  `;
+}
+
+function scrubDial(e) {
+  const r = e.currentTarget.getBoundingClientRect();
+  const ratio = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+  const hist = [12.4,14.8,16.1,18.4,24.8,31.2,27.5,22.0,19.4,18.4];
+  const idx = Math.round(ratio * (hist.length - 1));
+  const w = hist[idx];
+  const ps = powerStates[pMode];
+  document.getElementById('dial-num').innerHTML = `${w.toFixed(1)}<small>W</small>`;
+  document.getElementById('dial-cap').textContent = `${(hist.length - 1 - idx) * 6} 秒前历史读数`;
+  drawDial(w, ps.accent, ps.pct);
+}
+function resetDial() {
+  const ps = powerStates[pMode];
+  document.getElementById('dial-num').innerHTML = `${ps.sys}<small>W</small>`;
+  document.getElementById('dial-cap').textContent = `${ps.label} · ${ps.pct}%`;
+  drawDial(ps.sys, ps.accent, ps.pct);
+}
+
+setConcept('a');
+</script>
+</body>
+</html>

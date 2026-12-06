@@ -15,7 +15,7 @@ import SwiftUI
 import SwiftUIIntrospect
 import UniformTypeIdentifiers
 
-private enum NotchForecast {
+enum NotchForecast {
     static let warningPopupWindow: TimeInterval = 3600
     static let warningCalendarWindow: TimeInterval = 24 * 3600
 
@@ -282,6 +282,8 @@ struct ContentView: View {
     @Default(.siriGlassEnabled) private var siriGlassEnabled
     @Default(.siriGlassTransparency) private var siriGlassTransparency
     @Default(.siriGlassIntensity) private var siriGlassIntensity
+    @Default(.notchOpenSpeed) private var notchOpenSpeed
+    @Default(.notchCloseSpeed) private var notchCloseSpeed
     @Default(.desktopRefractionEnabled) private var desktopRefractionEnabled
     @Default(.expandNotchForAlerts) private var expandNotchForAlerts
     @Default(.showIslandSideActivities) private var showIslandSideActivities
@@ -426,10 +428,14 @@ struct ContentView: View {
         return replay.id
     }
 
-    private var animationSpring: Animation { NotchPanelMotion.spring(reduceMotion: reduceMotion) }
+    private var animationSpring: Animation {
+        let _ = notchOpenSpeed
+        return NotchPanelMotion.spring(reduceMotion: reduceMotion)
+    }
 
     private var shellAnimation: Animation? {
         guard !reduceMotion else { return nil }
+        let _ = notchOpenSpeed
         return NotchPanelMotion.presentation(compact: vm.compactAlertPresented || alertDetail != nil)
     }
 
@@ -481,9 +487,12 @@ struct ContentView: View {
         return Color(nsColor: musicManager.avgColor)
     }
 
-    /// The black shoulder always needs light icons. Scoped to the header only.
+    /// The black shoulder always needs light icons unless high-transparency clear glass is active.
     private var glassHeaderScheme: ColorScheme {
-        usesSharedGlassShell || !siriGlassEnabled ? .dark : systemColorScheme
+        if siriGlassEnabled && siriGlassTransparency >= 0.88 {
+            return systemColorScheme
+        }
+        return usesSharedGlassShell || !siriGlassEnabled ? .dark : systemColorScheme
     }
 
     /// The shared optical shoulder keeps light foreground ink in both
@@ -497,7 +506,10 @@ struct ContentView: View {
     }
 
     private var glassMaterialScheme: ColorScheme {
-        usesSharedGlassShell || !siriGlassEnabled ? .dark : systemColorScheme
+        if siriGlassEnabled && siriGlassTransparency >= 0.72 {
+            return systemColorScheme
+        }
+        return usesSharedGlassShell || !siriGlassEnabled ? .dark : systemColorScheme
     }
 
     private var musicLightActive: Bool {
@@ -698,27 +710,24 @@ struct ContentView: View {
     }
 
     private var expandedPageAnimation: Animation? {
-        reduceMotion ? nil : HarborMotion.snappy
+        reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.86)
     }
 
     /// An alert taking over the panel is not a page step, so it must not
     /// inherit whatever direction the last page switch left behind.
     private var alertTransition: AnyTransition {
         reduceMotion ? .opacity
-            : .opacity.combined(with: .offset(y: 4)).combined(with: .scale(scale: 0.985, anchor: .top))
+            : .opacity.combined(with: .offset(y: 3)).combined(with: .scale(scale: 0.975, anchor: .top))
     }
 
-    /// Pages travel: the incoming page enters from the side the switch came
-    /// from, the outgoing one drifts the other way while it fades. Distance is
-    /// small on purpose — the island is 500 pt wide, so 18 pt already reads as
-    /// motion, and anything larger starts to look like a slide deck.
+    /// Clean horizontal liquid glide between pages without vertical wobble.
     private var pageTransition: AnyTransition {
         let step = CGFloat(HarborPageFlow.step)
         return .asymmetric(
             insertion: reduceMotion ? .opacity
                 : .opacity
-                    .combined(with: .offset(x: step * 18, y: 4))
-                    .combined(with: .scale(scale: 0.985, anchor: .top)),
+                    .combined(with: .offset(x: step * 14))
+                    .combined(with: .scale(scale: 0.985, anchor: .center)),
             removal: .modifier(
                 active: OutgoingNotchPage(isLeaving: true, step: step),
                 identity: OutgoingNotchPage(isLeaving: false, step: step)
@@ -801,9 +810,8 @@ struct ContentView: View {
                         }
                     }
                     .background {
-                        // A material can be visually clear while still needing
-                        // an input-bearing surface over every empty panel area.
-                        currentNotchShape.fill(Color.black.opacity(0.01))
+                        // 高通透玻璃下不叠加半透明黑填充，确保与系统菜单栏一样纯透
+                        Color.clear
                             .allowsHitTesting(false)
                         NotchGlassBackground(
                             shape: currentNotchShape, isExpanded: vm.notchState == .open,
@@ -847,7 +855,7 @@ struct ContentView: View {
                     .accessibilityHidden(vm.notchState == .closed)
                     .animation(reduceMotion ? nil : animationSpring, value: activities.primary?.id)
                     .animation(reduceMotion ? nil : animationSpring, value: activities.headphoneAlert?.isBanner)
-                    .animation(shellAnimation, value: shellTarget)
+                    .animation(vm.notchState == .open ? shellAnimation : shellAnimationForClose, value: shellTarget)
                     .animation(nil, value: vm.systemIslandPresentationActive)
                     .animation(reduceMotion ? nil : animationSpring, value: gestureProgress)
                     .contentShape(Rectangle())
@@ -1735,7 +1743,7 @@ struct ContentView: View {
     }
 
     private func holdAfterNavigation() {
-        menuGraceUntil = Date().addingTimeInterval(2)
+        menuGraceUntil = Date().addingTimeInterval(0.55)
         scheduleAutoClose()
     }
 
@@ -1745,7 +1753,7 @@ struct ContentView: View {
     }
 
     /// Shared deferred close path for hover exits, menus, navigation and popovers.
-    private func scheduleAutoClose(minimumDelay: TimeInterval = 0.24) {
+    private func scheduleAutoClose(minimumDelay: TimeInterval = 0.20) {
         hoverTask?.cancel()
         guard !vm.compactAlertPresented else { return }
         hoverTask = Task { @MainActor in
@@ -1783,7 +1791,8 @@ struct ContentView: View {
     }
 
     private var shellAnimationForClose: Animation? {
-        reduceMotion ? nil : NotchPanelMotion.presentation(compact: vm.compactAlertPresented)
+        let _ = notchCloseSpeed
+        return reduceMotion ? nil : NotchPanelMotion.close(compact: vm.compactAlertPresented)
     }
 
     private func recentPage(at returnedAt: ContinuousClock.Instant) -> NotchPage? {
@@ -2519,8 +2528,10 @@ struct ContentView: View {
             if replay == nil { completionHoverReplay = nil }
             let returnedAt = ContinuousClock.now
             hoverTask = Task {
-                let delay = Defaults[.minimumHoverDuration]
-                try? await Task.sleep(for: .seconds(vm.usesSystemIslandTrigger ? max(0.25, delay) : delay))
+                let delay = max(0, Defaults[.minimumHoverDuration])
+                if delay > 0 {
+                    try? await Task.sleep(for: .seconds(delay))
+                }
                 guard !Task.isCancelled else { return }
                 
                 await MainActor.run {
@@ -2818,17 +2829,30 @@ extension Notification.Name {
 }
 
 enum NotchPanelMotion {
-    static func spring(reduceMotion: Bool) -> Animation {
-        // Liquid Glass motion is a light, slightly elastic settle rather than a
-        // linear slide: iOS uses an interactive spring around response 0.4 with
-        // just enough under-damping to show the material's weight.
-        reduceMotion ? HarborMotion.snappy : .interactiveSpring(response: 0.42, dampingFraction: 0.86, blendDuration: 0.12)
+    private static var openResponse: Double {
+        min(0.75, max(0.18, Defaults[.notchOpenSpeed]))
     }
 
-    /// A persistent spring carries the current velocity through a reversal.
+    private static var closeResponse: Double {
+        min(0.75, max(0.16, Defaults[.notchCloseSpeed]))
+    }
+
+    static func spring(reduceMotion: Bool) -> Animation {
+        reduceMotion ? HarborMotion.snappy : .spring(response: openResponse, dampingFraction: 0.88, blendDuration: 0.08)
+    }
+
+    /// 展开动画：严格按用户配置的展开速度缓慢柔和地展开
     static func presentation(compact: Bool = false) -> Animation {
-        .interactiveSpring(response: compact ? 0.36 : 0.40,
-                           dampingFraction: compact ? 0.87 : 0.89, blendDuration: 0.10)
+        let r = openResponse
+        return .spring(response: compact ? max(0.20, r * 0.90) : r,
+                       dampingFraction: 0.88, blendDuration: 0.08)
+    }
+
+    /// 收起动画：按用户配置的收起速度自然平滑地收回，绝不生硬闪烁
+    static func close(compact: Bool = false) -> Animation {
+        let r = closeResponse
+        return .spring(response: compact ? max(0.18, r * 0.90) : r,
+                       dampingFraction: 0.92, blendDuration: 0.08)
     }
 }
 

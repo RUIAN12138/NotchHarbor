@@ -36,6 +36,9 @@ class SpotifyController: MediaControllerProtocol {
 
     private var lastArtworkURL: String?
     private var artworkFetchTask: Task<Void, Never>?
+    private var artworkRequestID: UUID?
+    private var nextRead: UInt64 = 0
+    private var latestAppliedRead: UInt64 = 0
     
     init() {
         setupPlaybackStateChangeObserver()
@@ -93,12 +96,17 @@ class SpotifyController: MediaControllerProtocol {
     }
     
     func isActive() -> Bool {
-        NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == playbackState.bundleIdentifier }
+        !NSRunningApplication.runningApplications(withBundleIdentifier: "com.spotify.client").isEmpty
     }
     
+    @MainActor
     func updatePlaybackInfo() async {
-        guard let descriptor = try? await fetchPlaybackInfoAsync() else { return }
-        guard descriptor.numberOfItems >= 10 else { return }
+        guard isActive() else { return }
+        nextRead += 1
+        let read = nextRead
+        guard let descriptor = try? await fetchPlaybackInfoAsync(), descriptor.numberOfItems >= 10,
+              !Task.isCancelled, isActive(), read > latestAppliedRead else { return }
+        latestAppliedRead = read
         
         let isPlaying = descriptor.atIndex(1)?.booleanValue ?? false
         let currentTrack = descriptor.atIndex(2)?.stringValue ?? "Unknown"
@@ -127,42 +135,35 @@ class SpotifyController: MediaControllerProtocol {
             volume: Double(volumePercentage) / 100.0
         )
 
-        if artworkURL == lastArtworkURL, let existingArtwork = self.playbackState.artwork {
-            state.artwork = existingArtwork
-        }
-
-    playbackState = state
-
-        if !artworkURL.isEmpty, let url = URL(string: artworkURL) {
-            guard artworkURL != lastArtworkURL || state.artwork == nil else { return }
+        if artworkURL == lastArtworkURL {
+            state.artwork = playbackState.artwork
+        } else {
             artworkFetchTask?.cancel()
+            artworkFetchTask = nil
+            artworkRequestID = nil
+            lastArtworkURL = artworkURL
+        }
+        playbackState = state
 
-            let currentState = state
-
-            artworkFetchTask = Task {
-                do {
-                    let data = try await ImageService.shared.fetchImageData(from: url)
-
-                    await MainActor.run { [weak self] in
-                        guard let self = self else { return }
-                        var updatedState = currentState
-                        updatedState.artwork = data
-                        self.playbackState = updatedState
-                        self.lastArtworkURL = artworkURL
-                        self.artworkFetchTask = nil
-                    }
-                } catch {
-                    await MainActor.run { [weak self] in
-                        self?.artworkFetchTask = nil
-                    }
-                }
-            }
+        guard state.artwork == nil, artworkFetchTask == nil,
+              !artworkURL.isEmpty, let url = URL(string: artworkURL) else { return }
+        let requestID = UUID()
+        artworkRequestID = requestID
+        artworkFetchTask = Task { [weak self] in
+            let data = try? await ImageService.shared.fetchImageData(from: url)
+            guard let self, self.artworkRequestID == requestID else { return }
+            self.artworkFetchTask = nil
+            self.artworkRequestID = nil
+            guard let data, !Task.isCancelled, self.isActive() else { return }
+            // A seek or pause may have updated the state during the download.
+            self.playbackState.artwork = data
         }
     }
     
 // MARK: - Private Methods
     
     private func executeCommand(_ command: String) async {
+        guard isActive() else { return }
         let script = "tell application \"Spotify\" to \(command)"
         try? await AppleScriptHelper.executeVoid(script)
     }

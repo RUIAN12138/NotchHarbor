@@ -5,6 +5,9 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 activity_source = (root / 'boringNotch/components/Notch/UnifiedActivities.swift').read_text()
 model = activity_source.split('private enum AgentActivityFilter:')[0]
+device = (root / 'boringNotch/components/Notch/DeviceActivity.swift').read_text()
+model += '\n' + device[:device.index('struct DeviceArt:')]
+model += device[device.index('struct AirPodsProximity'):device.index('enum NotchTextContrast')]
 metrics = activity_source[activity_source.index('enum AgentSessionListMetrics {'):activity_source.index('private struct AgentSessionsPage:')]
 checks = r'''
 @MainActor final class XPCHelperClient {
@@ -242,7 +245,12 @@ extension UnifiedActivities {
     precondition(arcLevels.outerMajorGemini == 80 && arcLevels.outerMinorClaudeGPT == 45)
     precondition(arcLevels.innerMajorGemini == 65 && arcLevels.innerMinorClaudeGPT == 30)
     precondition(geminiDual.showsQuotaRings && AgentQuotaRings.image(for: geminiDual, at: clock).isTemplate)
-    precondition(AgentProviderUsage.selected(from: [provider, geminiDual], preferred: "", active: "antigravity")?.id == "gemini")
+    let awaitingAntigravity = AgentProviderUsage.selected(from: [provider, geminiDual], preferred: "", active: "antigravity")
+    precondition(awaitingAntigravity?.id == "antigravity" && awaitingAntigravity?.isAwaitingSync == true)
+    let antigravityUsage = AgentProviderUsage(id: "antigravity", updatedAt: clock, windows: geminiDual.windows,
+                                             billing: nil, localTokens30Days: nil)
+    let selectedAntigravity = AgentProviderUsage.selected(from: [provider, geminiDual, antigravityUsage], preferred: "", active: "antigravity")
+    precondition(selectedAntigravity?.id == "antigravity" && selectedAntigravity?.isAwaitingSync == false)
     let id = UUID(), second = UUID()
     let now = Date().timeIntervalSince1970
     var tick = 0.0
@@ -517,10 +525,10 @@ with tempfile.TemporaryDirectory(prefix='notch-agent-reply-') as folder:
     # This suite exercises state and transport logic. The SwiftUI view declarations
     # are compiled by the app target and don't need to load macros here.
     quota_source = (root / 'boringNotch/components/Notch/AgentUsageMenu.swift').read_text()
-    (folder / 'AgentUsageModel.swift').write_text(quota_source.split('enum HarborMenuMetric:')[0])
+    (folder / 'AgentUsageModel.swift').write_text(quota_source.split('enum HarborMenuMetric:')[0].replace('import Defaults\n', ''))
     motion_source = (root / 'boringNotch/components/Notch/AgentReplyMotion.swift').read_text()
     (folder / 'AgentReplyModel.swift').write_text(motion_source.split('struct AgentPopupSummary:')[0])
-    files = [folder / 'Check.swift', root / 'boringNotch/components/Notch/DeviceActivity.swift',
+    files = [folder / 'Check.swift', root / 'boringNotch/components/Notch/HarborMorphArt.swift',
              root / 'boringNotch/components/Notch/AgentConversationHistory.swift',
              root / 'boringNotch/components/Notch/AgentInteraction.swift',
              folder / 'AgentUsageModel.swift',

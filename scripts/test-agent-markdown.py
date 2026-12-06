@@ -5,7 +5,8 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 source = (root / 'boringNotch/components/Notch/UnifiedActivities.swift').read_text()
-renderer = source[source.index('enum AgentMarkdownFormatting {'):source.index('private struct AgentUsageSummary:')]
+renderer = source[source.index('enum AgentMarkdownFormatting {'):source.index('private struct AgentMarkdownReply:')]
+renderer += source[source.index('private struct AgentMarkdownBlock:'):source.index('private struct AgentUsageSummary:')]
 checks = r'''
 let message = """
 # Findings
@@ -44,6 +45,5 @@ with tempfile.TemporaryDirectory(prefix='notch-agent-markdown-') as folder:
     main = Path(folder) / 'main.swift'
     executable = Path(folder) / 'check'
     main.write_text('import SwiftUI\n' + renderer + '\n' + checks)
-    device_views = root / 'boringNotch/components/Notch/DeviceActivity.swift'
-    subprocess.run(['xcrun', 'swiftc', str(main), str(device_views), '-o', str(executable)], check=True)
+    subprocess.run(['xcrun', 'swiftc', str(main), '-o', str(executable)], check=True)
     subprocess.run([str(executable)], check=True)

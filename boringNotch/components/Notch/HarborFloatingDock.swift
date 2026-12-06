@@ -1,0 +1,1759 @@
+import AppKit
+import Combine
+import Defaults
+import SwiftUI
+
+// MARK: - 边缘吸附浮窗四态可见性 & 状态模型（贴边 → 图标栏 → 悬停简略信息条 → 点击展开完整窗口）
+
+enum HarborFloatingDockPhase: Equatable {
+    case tucked     // 贴边隐藏：仅露出一枚 9pt 极简微光边条
+    case rail       // 收起态：半透明黑白极简多页图标栏
+    case preview    // 悬停态：图标旁滑出简略信息胶囊条，不直接展开完整窗口
+    case expanded   // 展开态：点击图标/预览条后，展开与内容尺寸严丝合缝的完整功能窗口
+}
+
+@MainActor
+final class HarborFloatingDockState: ObservableObject {
+    @Published var phase: HarborFloatingDockPhase = Defaults[.floatingDockAutoHide] ? .tucked : .rail
+    @Published var isPinned: Bool = false
+    @Published var isDraggingDock: Bool = false
+    @Published var activePage: NotchPage = .agent
+    @Published var edge: HarborFloatingDockEdge = Defaults[.floatingDockEdge]
+    @Published var dynamicAgentHeight: CGFloat = 92
+    @Published var hoveredPage: NotchPage? = nil
+    @Published var weatherRefreshRevision: Int = 0
+    @Published var clipboardJustCopied: Bool = false
+
+    var isExpanded: Bool { phase == .expanded }
+    var isPreviewing: Bool { phase == .preview && hoveredPage != nil }
+}
+
+// MARK: - 原生 AppKit 级事件拖拽浮窗 NSPanel（跟手拖拽 + 文件拖入 + 透明区鼠标穿透）
+
+private final class HarborFloatingDockPanel: NSPanel, NSWindowDelegate, NSDraggingDestination {
+    weak var controller: HarborFloatingDockController?
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+
+    private var mouseDownScreen: NSPoint?
+    private var panelStartOrigin: NSPoint = .zero
+    private var didDrag: Bool = false
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown:
+            let pt = NSEvent.mouseLocation
+            if let controller, controller.isPointInDragZone(pt) {
+                mouseDownScreen = pt
+                panelStartOrigin = frame.origin
+                didDrag = false
+            } else {
+                mouseDownScreen = nil
+                didDrag = false
+            }
+            super.sendEvent(event)
+
+        case .leftMouseDragged:
+            if let down = mouseDownScreen, let controller {
+                let cur = NSEvent.mouseLocation
+                let dx = cur.x - down.x
+                let dy = cur.y - down.y
+                if didDrag || hypot(dx, dy) >= 4.0 {
+                    didDrag = true
+                    controller.updateDragPosition(origin: NSPoint(x: panelStartOrigin.x + dx, y: panelStartOrigin.y + dy))
+                    return
+                }
+            }
+            super.sendEvent(event)
+
+        case .leftMouseUp:
+            if didDrag, let controller {
+                didDrag = false
+                mouseDownScreen = nil
+                controller.finishDragAndSnap()
+                return
+            }
+            didDrag = false
+            mouseDownScreen = nil
+            super.sendEvent(event)
+
+        default:
+            super.sendEvent(event)
+        }
+    }
+
+    @objc func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard let controller else { return [] }
+        return controller.handleExternalDragEntered(sender)
+    }
+
+    @objc func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard let controller else { return [] }
+        return controller.handleExternalDragUpdated(sender)
+    }
+
+    @objc func draggingExited(_ sender: NSDraggingInfo?) {
+        controller?.handleExternalDragExited()
+    }
+
+    @objc func draggingEnded(_ sender: NSDraggingInfo) {
+        controller?.handleExternalDragEnded()
+    }
+
+    @objc func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let controller else { return false }
+        return !controller.handleExternalDragUpdated(sender).isEmpty
+    }
+
+    @objc func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let controller else { return false }
+        return controller.handleExternalDrop(sender)
+    }
+}
+
+// MARK: - 边缘吸附浮窗控制器
+
+@MainActor
+final class HarborFloatingDockController: NSObject {
+    static let shared = HarborFloatingDockController()
+
+    let state = HarborFloatingDockState()
+    let floatingVM = BoringViewModel()
+
+    private var panel: HarborFloatingDockPanel?
+    private var hostingController: NSHostingController<AnyView>?
+    private var isStarted = false
+    private var stopWorkID: UUID?
+
+    private var hoverPreviewTask: Task<Void, Never>?
+    private var hoverLeaveTask: Task<Void, Never>?
+    private var autoTuckTask: Task<Void, Never>?
+    private var clipboardBadgeTask: Task<Void, Never>?
+    private var globalPointerMonitor: Any?
+    private var localPointerMonitor: Any?
+    private var clickOutsideMonitor: Any?
+    private var keyDownMonitor: Any?
+    private var screenObserver: NSObjectProtocol?
+    private var defaultsCancellables: Set<AnyCancellable> = []
+
+    private var externalFileDragActive: Bool = false
+
+    // 布局基准常数：紧贴屏幕边缘 (edgeInset = 0)
+    private let edgeInset: CGFloat = 0
+    private let shadowMargin: CGFloat = 16
+    private let railGap: CGFloat = 10
+    private let tuckedThickness: CGFloat = 10
+    private let tuckedLength: CGFloat = 78
+
+    private override init() {
+        super.init()
+        floatingVM.usesSystemIslandTrigger = false
+    }
+
+    // MARK: - 启停生命周期（带平滑淡入/滑出切换动画）
+
+    func start(animated: Bool = true) {
+        stopWorkID = nil
+        if isStarted, let panel {
+            repositionPanel(animated: animated)
+            if animated && panel.alphaValue < 0.98 {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.28
+                    ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    panel.animator().alphaValue = 1
+                }
+            } else {
+                panel.alphaValue = 1
+            }
+            return
+        }
+
+        isStarted = true
+        state.edge = Defaults[.floatingDockEdge]
+        state.phase = Defaults[.floatingDockAutoHide] ? .tucked : .rail
+        state.hoveredPage = nil
+        floatingVM.close(allowDuringGuide: true)
+
+        ensurePanel()
+        repositionPanel(animated: false)
+        installMonitors()
+        bindPreferences()
+
+        if let panel {
+            if animated {
+                let targetFrame = panel.frame
+                let entryOffset: NSPoint = switch state.edge {
+                case .left: NSPoint(x: -14, y: 0)
+                case .right: NSPoint(x: 14, y: 0)
+                case .top: NSPoint(x: 0, y: 14)
+                case .bottom: NSPoint(x: 0, y: -14)
+                }
+                panel.setFrameOrigin(NSPoint(x: targetFrame.origin.x + entryOffset.x, y: targetFrame.origin.y + entryOffset.y))
+                panel.alphaValue = 0
+                panel.orderFrontRegardless()
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.30
+                    ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    panel.animator().alphaValue = 1
+                    panel.animator().setFrame(targetFrame, display: true)
+                }
+            } else {
+                panel.alphaValue = 1
+                panel.orderFrontRegardless()
+            }
+        }
+    }
+
+    func stop(animated: Bool = true, completion: (() -> Void)? = nil) {
+        guard isStarted || panel != nil else {
+            completion?()
+            return
+        }
+        cancelAllTimers()
+        removeMonitors()
+        defaultsCancellables.removeAll()
+
+        guard let activePanel = panel else {
+            finishTeardown()
+            completion?()
+            return
+        }
+
+        if animated {
+            let workID = UUID()
+            stopWorkID = workID
+            if state.isExpanded || state.isPreviewing {
+                let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                withAnimation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.close()) {
+                    state.phase = .rail
+                    state.hoveredPage = nil
+                    floatingVM.close(allowDuringGuide: true)
+                }
+            }
+            let targetOrigin: NSPoint = switch state.edge {
+            case .left: NSPoint(x: activePanel.frame.origin.x - 14, y: activePanel.frame.origin.y)
+            case .right: NSPoint(x: activePanel.frame.origin.x + 14, y: activePanel.frame.origin.y)
+            case .top: NSPoint(x: activePanel.frame.origin.x, y: activePanel.frame.origin.y + 14)
+            case .bottom: NSPoint(x: activePanel.frame.origin.x, y: activePanel.frame.origin.y - 14)
+            }
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.22
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                activePanel.animator().alphaValue = 0
+                activePanel.animator().setFrameOrigin(targetOrigin)
+            }, completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.stopWorkID == workID else { return }
+                    self.stopWorkID = nil
+                    self.finishTeardown()
+                    completion?()
+                }
+            })
+        } else {
+            finishTeardown()
+            completion?()
+        }
+    }
+
+    private func finishTeardown() {
+        isStarted = false
+        panel?.orderOut(nil)
+        panel?.contentViewController = nil
+        panel = nil
+        hostingController = nil
+        state.phase = .rail
+        state.isPinned = false
+        state.hoveredPage = nil
+        floatingVM.close(allowDuringGuide: true)
+    }
+
+    // MARK: - 对外交互控制
+
+    func toggle() {
+        if !isStarted { start(animated: true) }
+        if state.isExpanded {
+            state.isPinned = false
+            collapseToRail(force: true)
+        } else {
+            open(page: state.activePage, selectedActivityID: nil)
+        }
+    }
+
+    func open(page: NotchPage, selectedActivityID: String? = nil) {
+        if !isStarted { start(animated: true) }
+        cancelAllTimers()
+
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        withAnimation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.presentation()) {
+            state.activePage = page
+            state.hoveredPage = page
+            page.activate(coordinator: BoringViewCoordinator.shared, activities: UnifiedActivities.shared)
+            if page == .agent, let selectedActivityID, !selectedActivityID.isEmpty {
+                floatingVM.selectedAgentID = selectedActivityID
+                UnifiedActivities.shared.lastViewedAgentID = selectedActivityID
+            } else if page != .agent {
+                floatingVM.selectedAgentID = nil
+            }
+            expandImmediately()
+        }
+    }
+
+    func snap(to edge: HarborFloatingDockEdge) {
+        Defaults[.floatingDockEdge] = edge
+        state.edge = edge
+        if !isStarted { return }
+        repositionPanel(animated: true)
+        updatePointerRouting()
+    }
+
+    func togglePin() {
+        state.isPinned.toggle()
+        if state.isPinned && !state.isExpanded {
+            expandImmediately()
+        } else if !state.isPinned {
+            evaluatePointerState(at: NSEvent.mouseLocation)
+        }
+    }
+
+    func triggerClipboardCopyFeedback() {
+        clipboardBadgeTask?.cancel()
+        withAnimation(HarborMotion.quick) {
+            state.clipboardJustCopied = true
+        }
+        clipboardBadgeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2.2))
+            guard !Task.isCancelled, let self else { return }
+            withAnimation(HarborMotion.quick) {
+                self.state.clipboardJustCopied = false
+            }
+        }
+    }
+
+    fileprivate func hoverIcon(for page: NotchPage) {
+        guard !state.isDraggingDock else { return }
+        cancelLeaveAndTuckTimers()
+
+        if state.isExpanded {
+            return
+        }
+
+        if state.phase == .tucked {
+            revealRailImmediately()
+        }
+
+        if state.phase == .preview {
+            if state.hoveredPage != page {
+                let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                withAnimation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.presentation(compact: true)) {
+                    state.hoveredPage = page
+                }
+                updatePointerRouting()
+            }
+        } else {
+            scheduleHoverPreview(page: page)
+        }
+    }
+
+    fileprivate func clickIcon(for page: NotchPage) {
+        guard !state.isDraggingDock else { return }
+        cancelAllTimers()
+
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if state.isExpanded {
+            if state.activePage == page {
+                state.isPinned = false
+                collapseToRail(force: true)
+            } else {
+                withAnimation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.presentation()) {
+                    state.activePage = page
+                    state.hoveredPage = page
+                    if page != .agent { floatingVM.selectedAgentID = nil }
+                    page.activate(coordinator: BoringViewCoordinator.shared, activities: UnifiedActivities.shared)
+                }
+                updatePointerRouting()
+            }
+        } else {
+            state.activePage = page
+            state.hoveredPage = page
+            if page != .agent { floatingVM.selectedAgentID = nil }
+            page.activate(coordinator: BoringViewCoordinator.shared, activities: UnifiedActivities.shared)
+            expandImmediately()
+        }
+    }
+
+    fileprivate func clickPreviewPill() {
+        guard let page = state.hoveredPage ?? Optional(state.activePage) else { return }
+        cancelAllTimers()
+        state.activePage = page
+        if page != .agent { floatingVM.selectedAgentID = nil }
+        page.activate(coordinator: BoringViewCoordinator.shared, activities: UnifiedActivities.shared)
+        expandImmediately()
+    }
+
+    // MARK: - 面板构建与逐页精准内容尺寸
+
+    private func ensurePanel() {
+        guard panel == nil else { return }
+        let p = HarborFloatingDockPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 420),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        p.controller = self
+        p.delegate = p
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = false
+        p.level = .floating
+        p.hidesOnDeactivate = false
+        p.isMovable = false
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        p.registerForDraggedTypes(ShelfFileDrag.types)
+
+        let root = HarborFloatingDockView(
+            state: state,
+            onTogglePin: { [weak self] in self?.togglePin() },
+            onSwitchToNotch: { Defaults[.harborPresentationMode] = .notch },
+            onHoverPage: { [weak self] page in self?.hoverIcon(for: page) },
+            onClickPage: { [weak self] page in self?.clickIcon(for: page) },
+            onClickPreview: { [weak self] in self?.clickPreviewPill() },
+            onClipboardCopy: { [weak self] in self?.triggerClipboardCopyFeedback() }
+        )
+        .environmentObject(floatingVM)
+
+        let host = NSHostingController(rootView: AnyView(root))
+        host.sizingOptions = []
+        host.view.wantsLayer = true
+        host.view.layer?.backgroundColor = NSColor.clear.cgColor
+        p.contentViewController = host
+        p.orderFrontRegardless()
+
+        self.panel = p
+        self.hostingController = host
+    }
+
+    private func targetScreen() -> NSScreen {
+        if let uuid = Defaults[.floatingDockScreenUUID],
+           let matched = NSScreen.screen(withUUID: uuid) {
+            return matched
+        }
+        return NSScreen.main ?? NSScreen.screens.first!
+    }
+
+    fileprivate var availablePages: [NotchPage] {
+        NotchPage.available(shelfEnabled: Defaults[.boringShelf])
+    }
+
+    fileprivate var railSize: CGSize {
+        let count = CGFloat(max(1, availablePages.count))
+        let gripAndDivider: CGFloat = 24
+        let toolsSpace: CGFloat = 78
+        let padding: CGFloat = 14
+        switch state.edge {
+        case .left, .right:
+            return CGSize(width: 44, height: count * 33 + gripAndDivider + toolsSpace + padding)
+        case .top, .bottom:
+            return CGSize(width: count * 33 + gripAndDivider + toolsSpace + padding, height: 44)
+        }
+    }
+
+    fileprivate func previewPillSize(for page: NotchPage) -> CGSize {
+        switch page {
+        case .agent:
+            return CGSize(width: 300, height: 40)
+        case .music:
+            return CGSize(width: 268, height: 40)
+        case .clipboard:
+            return CGSize(width: 274, height: 40)
+        case .shelf:
+            return CGSize(width: 256, height: 40)
+        case .calendar:
+            return CGSize(width: 268, height: 40)
+        }
+    }
+
+    /// 逐页严丝合缝计算完整展开面板高度，彻底消除剪贴板/Agent 等页面底部大块空白
+    func activeCardSize(in visible: CGRect) -> CGSize {
+        let horizontalMax = max(340, visible.width - (isVerticalEdge(state.edge) ? railSize.width + railGap + 36 : 36))
+        let verticalMax = max(108, visible.height - (isVerticalEdge(state.edge) ? 36 : railSize.height + railGap + 36))
+
+        let preferredW: CGFloat
+        let preferredH: CGFloat
+        switch state.activePage {
+        case .music:
+            preferredW = 516
+            let extra = min(64, max(0, UserDefaults.standard.double(forKey: "musicPageExtraHeight")))
+            preferredH = 166 + extra
+        case .shelf:
+            preferredW = 516
+            preferredH = 160
+        case .clipboard:
+            preferredW = 516
+            // Header(21) + spacing(4) + CardStrip(56)/Empty(74) + vertical padding(24) = 105 / 123
+            preferredH = ClipboardHistoryStore.shared.items.isEmpty ? 124 : 108
+        case .calendar:
+            preferredW = 516
+            preferredH = 158
+        case .agent:
+            preferredW = 516
+            if floatingVM.agentDetailExpanded {
+                preferredH = 320
+            } else {
+                let totalSessions = UnifiedActivities.shared.agentSessions.count
+                if totalSessions == 0 {
+                    preferredH = 114
+                } else {
+                    preferredH = min(252, max(104, state.dynamicAgentHeight + 26))
+                }
+            }
+        }
+
+        return CGSize(
+            width: min(preferredW, horizontalMax),
+            height: min(preferredH, verticalMax)
+        )
+    }
+
+    private func isVerticalEdge(_ edge: HarborFloatingDockEdge) -> Bool {
+        edge == .left || edge == .right
+    }
+
+    private func envelopeSize(for edge: HarborFloatingDockEdge, in visible: CGRect) -> CGSize {
+        let maxCardW: CGFloat = min(528, max(340, visible.width - 76))
+        let maxCardH: CGFloat = min(334, max(240, visible.height - 76))
+        let rSize = railSize
+        switch edge {
+        case .left, .right:
+            return CGSize(
+                width: rSize.width + railGap + maxCardW + shadowMargin * 2,
+                height: max(rSize.height, maxCardH) + shadowMargin * 2
+            )
+        case .top, .bottom:
+            return CGSize(
+                width: max(rSize.width, maxCardW) + shadowMargin * 2,
+                height: rSize.height + railGap + maxCardH + shadowMargin * 2
+            )
+        }
+    }
+
+    private func repositionPanel(animated: Bool) {
+        guard let panel else { return }
+        let screen = targetScreen()
+        let visible = screen.visibleFrame
+        let size = envelopeSize(for: state.edge, in: visible)
+        let ratio = CGFloat(min(1, max(0, Defaults[.floatingDockOffsetRatio])))
+
+        let origin: NSPoint
+        switch state.edge {
+        case .left:
+            let minY = visible.minY + edgeInset - shadowMargin
+            let maxY = max(minY, visible.maxY - size.height + shadowMargin - edgeInset)
+            origin = NSPoint(
+                x: visible.minX + edgeInset - shadowMargin,
+                y: minY + (maxY - minY) * ratio
+            )
+        case .right:
+            let minY = visible.minY + edgeInset - shadowMargin
+            let maxY = max(minY, visible.maxY - size.height + shadowMargin - edgeInset)
+            origin = NSPoint(
+                x: visible.maxX - size.width + shadowMargin - edgeInset,
+                y: minY + (maxY - minY) * ratio
+            )
+        case .top:
+            let minX = visible.minX + edgeInset - shadowMargin
+            let maxX = max(minX, visible.maxX - size.width + shadowMargin - edgeInset)
+            origin = NSPoint(
+                x: minX + (maxX - minX) * ratio,
+                y: visible.maxY - size.height + shadowMargin - edgeInset
+            )
+        case .bottom:
+            let minX = visible.minX + edgeInset - shadowMargin
+            let maxX = max(minX, visible.maxX - size.width + shadowMargin - edgeInset)
+            origin = NSPoint(
+                x: minX + (maxX - minX) * ratio,
+                y: visible.minY + edgeInset - shadowMargin
+            )
+        }
+
+        let targetFrame = NSRect(origin: origin, size: size)
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.28
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().setFrame(targetFrame, display: true)
+            }
+        } else {
+            panel.setFrame(targetFrame, display: true)
+        }
+        applyAppearance(to: panel)
+        updatePointerRouting()
+    }
+
+    // MARK: - 精确屏幕热区（贴边条 / 图标栏 / 简略预览条 / 展开窗口）
+
+    fileprivate func tuckedScreenRect() -> CGRect {
+        guard let panel else { return .zero }
+        let f = panel.frame
+        switch state.edge {
+        case .left:
+            return CGRect(x: f.minX + shadowMargin, y: f.midY - tuckedLength / 2, width: tuckedThickness, height: tuckedLength)
+        case .right:
+            return CGRect(x: f.maxX - shadowMargin - tuckedThickness, y: f.midY - tuckedLength / 2, width: tuckedThickness, height: tuckedLength)
+        case .top:
+            return CGRect(x: f.midX - tuckedLength / 2, y: f.maxY - shadowMargin - tuckedThickness, width: tuckedLength, height: tuckedThickness)
+        case .bottom:
+            return CGRect(x: f.midX - tuckedLength / 2, y: f.minY + shadowMargin, width: tuckedLength, height: tuckedThickness)
+        }
+    }
+
+    fileprivate func railScreenRect() -> CGRect {
+        guard let panel else { return .zero }
+        let f = panel.frame
+        let rSize = railSize
+        switch state.edge {
+        case .left:
+            return CGRect(x: f.minX + shadowMargin, y: f.midY - rSize.height / 2, width: rSize.width, height: rSize.height)
+        case .right:
+            return CGRect(x: f.maxX - shadowMargin - rSize.width, y: f.midY - rSize.height / 2, width: rSize.width, height: rSize.height)
+        case .top:
+            return CGRect(x: f.midX - rSize.width / 2, y: f.maxY - shadowMargin - rSize.height, width: rSize.width, height: rSize.height)
+        case .bottom:
+            return CGRect(x: f.midX - rSize.width / 2, y: f.minY + shadowMargin, width: rSize.width, height: rSize.height)
+        }
+    }
+
+    fileprivate func previewScreenRect() -> CGRect {
+        let rail = railScreenRect()
+        let page = state.hoveredPage ?? state.activePage
+        let pill = previewPillSize(for: page)
+        let pillRect: CGRect
+        switch state.edge {
+        case .left:
+            pillRect = CGRect(x: rail.maxX + railGap, y: rail.midY - pill.height / 2, width: pill.width, height: pill.height)
+        case .right:
+            pillRect = CGRect(x: rail.minX - railGap - pill.width, y: rail.midY - pill.height / 2, width: pill.width, height: pill.height)
+        case .top:
+            pillRect = CGRect(x: rail.midX - pill.width / 2, y: rail.minY - railGap - pill.height, width: pill.width, height: pill.height)
+        case .bottom:
+            pillRect = CGRect(x: rail.midX - pill.width / 2, y: rail.maxY + railGap, width: pill.width, height: pill.height)
+        }
+        return rail.union(pillRect)
+    }
+
+    fileprivate func expandedScreenRect() -> CGRect {
+        let rail = railScreenRect()
+        let visible = (panel?.screen ?? targetScreen()).visibleFrame
+        let card = activeCardSize(in: visible)
+        let cardRect: CGRect
+        switch state.edge {
+        case .left:
+            cardRect = CGRect(x: rail.maxX + railGap, y: rail.midY - card.height / 2, width: card.width, height: card.height)
+        case .right:
+            cardRect = CGRect(x: rail.minX - railGap - card.width, y: rail.midY - card.height / 2, width: card.width, height: card.height)
+        case .top:
+            cardRect = CGRect(x: rail.midX - card.width / 2, y: rail.minY - railGap - card.height, width: card.width, height: card.height)
+        case .bottom:
+            cardRect = CGRect(x: rail.midX - card.width / 2, y: rail.maxY + railGap, width: card.width, height: card.height)
+        }
+        return rail.union(cardRect)
+    }
+
+    fileprivate func isPointInDragZone(_ point: NSPoint) -> Bool {
+        switch state.phase {
+        case .tucked:
+            return tuckedScreenRect().insetBy(dx: -4, dy: -4).contains(point)
+        case .rail, .preview, .expanded:
+            return railScreenRect().contains(point)
+        }
+    }
+
+    // MARK: - 原生 AppKit 拖拽处理
+
+    fileprivate func updateDragPosition(origin: NSPoint) {
+        guard let panel else { return }
+        if !state.isDraggingDock {
+            cancelAllTimers()
+            state.isDraggingDock = true
+            if state.phase == .tucked {
+                state.phase = .rail
+            } else if state.isExpanded || state.isPreviewing {
+                withAnimation(HarborMotion.quick) {
+                    state.phase = .rail
+                    state.hoveredPage = nil
+                    floatingVM.close(allowDuringGuide: true)
+                }
+            }
+            panel.ignoresMouseEvents = false
+        }
+        panel.setFrameOrigin(origin)
+    }
+
+    fileprivate func finishDragAndSnap() {
+        guard state.isDraggingDock else { return }
+        state.isDraggingDock = false
+
+        let rail = railScreenRect()
+        let center = CGPoint(x: rail.midX, y: rail.midY)
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
+            ?? NSScreen.screens.first(where: { $0.frame.contains(center) })
+            ?? targetScreen()
+
+        let visible = screen.visibleFrame
+        let distances: [(HarborFloatingDockEdge, CGFloat)] = [
+            (.left, abs(center.x - visible.minX)),
+            (.right, abs(visible.maxX - center.x)),
+            (.top, abs(visible.maxY - center.y)),
+            (.bottom, abs(center.y - visible.minY)),
+        ]
+        let nearest = distances.min(by: { $0.1 < $1.1 })?.0 ?? state.edge
+        state.edge = nearest
+        Defaults[.floatingDockEdge] = nearest
+        if let uuid = screen.displayUUID {
+            Defaults[.floatingDockScreenUUID] = uuid
+        }
+
+        let env = envelopeSize(for: nearest, in: visible)
+        let ratio: Double
+        switch nearest {
+        case .left, .right:
+            let minY = visible.minY + edgeInset
+            let span = max(1, visible.height - env.height + shadowMargin * 2 - edgeInset * 2)
+            let targetBottomY = center.y - env.height / 2 + shadowMargin
+            ratio = Double(min(1, max(0, (targetBottomY - minY) / span)))
+        case .top, .bottom:
+            let minX = visible.minX + edgeInset
+            let span = max(1, visible.width - env.width + shadowMargin * 2 - edgeInset * 2)
+            let targetLeftX = center.x - env.width / 2 + shadowMargin
+            ratio = Double(min(1, max(0, (targetLeftX - minX) / span)))
+        }
+        Defaults[.floatingDockOffsetRatio] = ratio
+        repositionPanel(animated: true)
+        evaluatePointerState(at: NSEvent.mouseLocation)
+    }
+
+    // MARK: - 统一平滑动画切换（贴边 ↔ 图标栏 ↔ 悬停简略条 ↔ 点击完整展开）
+
+    private func revealRailImmediately() {
+        autoTuckTask?.cancel()
+        autoTuckTask = nil
+        guard state.phase == .tucked else { return }
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        withAnimation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.presentation(compact: true)) {
+            state.phase = .rail
+        }
+        updatePointerRouting()
+    }
+
+    private func scheduleHoverPreview(page: NotchPage) {
+        hoverPreviewTask?.cancel()
+        hoverLeaveTask?.cancel()
+        hoverLeaveTask = nil
+        let delay = 0.08
+        hoverPreviewTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self, !self.state.isDraggingDock, !self.state.isExpanded else { return }
+            self.hoverPreviewTask = nil
+            let point = NSEvent.mouseLocation
+            guard self.railScreenRect().insetBy(dx: -8, dy: -8).contains(point) else { return }
+            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            withAnimation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.presentation(compact: true)) {
+                self.state.hoveredPage = page
+                self.state.phase = .preview
+            }
+            self.updatePointerRouting()
+        }
+    }
+
+    private func expandImmediately() {
+        cancelAllTimers()
+        repositionPanel(animated: false)
+        panel?.orderFrontRegardless()
+
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        withAnimation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.presentation()) {
+            state.phase = .expanded
+            floatingVM.open()
+        }
+        updatePointerRouting()
+    }
+
+    private func collapsePreviewToRail() {
+        hoverPreviewTask?.cancel()
+        hoverPreviewTask = nil
+        hoverLeaveTask?.cancel()
+        hoverLeaveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(0.18))
+            guard !Task.isCancelled, let self, self.state.phase == .preview else { return }
+            self.hoverLeaveTask = nil
+            let pt = NSEvent.mouseLocation
+            if self.previewScreenRect().insetBy(dx: -10, dy: -10).contains(pt) { return }
+            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            withAnimation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.close(compact: true)) {
+                self.state.phase = .rail
+                self.state.hoveredPage = nil
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
+                self?.updatePointerRouting()
+                if Defaults[.floatingDockAutoHide] {
+                    self?.scheduleAutoTuck(delay: 0.48)
+                }
+            }
+        }
+    }
+
+    private func collapseToRail(force: Bool = false) {
+        hoverPreviewTask?.cancel()
+        hoverPreviewTask = nil
+        hoverLeaveTask?.cancel()
+        hoverLeaveTask = nil
+
+        if !force {
+            if state.isPinned || state.isDraggingDock || externalFileDragActive { return }
+            if floatingVM.isAgentReplyEditing || ShelfSelectionModel.shared.isDragging || isEditingTextInPanel() {
+                return
+            }
+        }
+
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        withAnimation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.close()) {
+            state.phase = .rail
+            state.hoveredPage = nil
+            floatingVM.close(allowDuringGuide: true)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
+            guard let self else { return }
+            self.updatePointerRouting()
+            if Defaults[.floatingDockAutoHide] {
+                self.scheduleAutoTuck(delay: 0.45)
+            }
+        }
+    }
+
+    private func scheduleAutoTuck(delay: TimeInterval = 0.48) {
+        guard Defaults[.floatingDockAutoHide] else { return }
+        autoTuckTask?.cancel()
+        autoTuckTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self else { return }
+            self.autoTuckTask = nil
+            guard Defaults[.floatingDockAutoHide],
+                  self.state.phase == .rail,
+                  !self.state.isPinned,
+                  !self.state.isDraggingDock,
+                  !self.externalFileDragActive else { return }
+            let pt = NSEvent.mouseLocation
+            if self.railScreenRect().insetBy(dx: -10, dy: -10).contains(pt) { return }
+
+            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            withAnimation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.close(compact: true)) {
+                self.state.phase = .tucked
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+                self?.updatePointerRouting()
+            }
+        }
+    }
+
+    private func cancelAllTimers() {
+        hoverPreviewTask?.cancel()
+        hoverPreviewTask = nil
+        hoverLeaveTask?.cancel()
+        hoverLeaveTask = nil
+        autoTuckTask?.cancel()
+        autoTuckTask = nil
+    }
+
+    private func cancelLeaveAndTuckTimers() {
+        hoverLeaveTask?.cancel()
+        hoverLeaveTask = nil
+        autoTuckTask?.cancel()
+        autoTuckTask = nil
+    }
+
+    private func isEditingTextInPanel() -> Bool {
+        guard let panel, panel.isKeyWindow else { return false }
+        return panel.firstResponder is NSTextView
+    }
+
+    // MARK: - 指针轮询 & 点击外部自动收起 & 透明区穿透
+
+    private func installMonitors() {
+        removeMonitors()
+        let moves: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged]
+        globalPointerMonitor = NSEvent.addGlobalMonitorForEvents(matching: moves) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.evaluatePointerState(at: NSEvent.mouseLocation)
+            }
+        }
+        localPointerMonitor = NSEvent.addLocalMonitorForEvents(matching: moves) { [weak self] event in
+            Task { @MainActor [weak self] in
+                self?.evaluatePointerState(at: NSEvent.mouseLocation)
+            }
+            return event
+        }
+        clickOutsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let point = NSEvent.mouseLocation
+                if self.state.isExpanded && !self.state.isPinned && !self.expandedScreenRect().contains(point) {
+                    self.collapseToRail(force: false)
+                } else if self.state.isPreviewing && !self.previewScreenRect().contains(point) {
+                    self.collapsePreviewToRail()
+                }
+            }
+        }
+        keyDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.keyCode == 53, let self, self.state.isExpanded {
+                Task { @MainActor in
+                    self.state.isPinned = false
+                    self.collapseToRail(force: true)
+                }
+                return nil
+            }
+            return event
+        }
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.repositionPanel(animated: false)
+            }
+        }
+    }
+
+    private func removeMonitors() {
+        if let globalPointerMonitor { NSEvent.removeMonitor(globalPointerMonitor) }
+        if let localPointerMonitor { NSEvent.removeMonitor(localPointerMonitor) }
+        if let clickOutsideMonitor { NSEvent.removeMonitor(clickOutsideMonitor) }
+        if let keyDownMonitor { NSEvent.removeMonitor(keyDownMonitor) }
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        globalPointerMonitor = nil
+        localPointerMonitor = nil
+        clickOutsideMonitor = nil
+        keyDownMonitor = nil
+        screenObserver = nil
+    }
+
+    private func evaluatePointerState(at point: NSPoint) {
+        guard isStarted, panel != nil else { return }
+        if state.isDraggingDock { return }
+
+        updatePointerRouting(at: point)
+
+        switch state.phase {
+        case .tucked:
+            let hotEdge = tuckedScreenRect().insetBy(dx: -8, dy: -8)
+            if hotEdge.contains(point) {
+                revealRailImmediately()
+            }
+
+        case .rail:
+            let insideRail = railScreenRect().insetBy(dx: -6, dy: -6).contains(point)
+            if insideRail {
+                cancelLeaveAndTuckTimers()
+                if hoverPreviewTask == nil, let hovered = page(at: point) {
+                    scheduleHoverPreview(page: hovered)
+                }
+            } else {
+                hoverPreviewTask?.cancel()
+                hoverPreviewTask = nil
+                if Defaults[.floatingDockAutoHide] && autoTuckTask == nil {
+                    scheduleAutoTuck(delay: 0.48)
+                }
+            }
+
+        case .preview:
+            if railScreenRect().contains(point) {
+                cancelLeaveAndTuckTimers()
+                if let hovered = page(at: point), state.hoveredPage != hovered {
+                    let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                    withAnimation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.presentation(compact: true)) {
+                        state.hoveredPage = hovered
+                    }
+                    updatePointerRouting(at: point)
+                }
+            } else if previewScreenRect().insetBy(dx: -10, dy: -10).contains(point) {
+                cancelLeaveAndTuckTimers()
+            } else if hoverLeaveTask == nil {
+                collapsePreviewToRail()
+            }
+
+        case .expanded:
+            // 点击展开后保持稳定，直到点击外部 / 点击同一图标 / 点击顶部空白或按 Esc；不会因光标短暂离界误关
+            break
+        }
+    }
+
+    private func updatePointerRouting(at point: NSPoint = NSEvent.mouseLocation) {
+        guard let panel else { return }
+        let hitZone: CGRect = switch state.phase {
+        case .tucked: tuckedScreenRect().insetBy(dx: -6, dy: -6)
+        case .rail: railScreenRect().insetBy(dx: -4, dy: -4)
+        case .preview: previewScreenRect().insetBy(dx: -8, dy: -8)
+        case .expanded: expandedScreenRect().insetBy(dx: -8, dy: -8)
+        }
+        let shouldAccept = state.isDraggingDock || externalFileDragActive || hitZone.contains(point)
+        if panel.ignoresMouseEvents == shouldAccept {
+            panel.ignoresMouseEvents = !shouldAccept
+        }
+    }
+
+    private func page(at screenPoint: NSPoint) -> NotchPage? {
+        let pages = availablePages
+        guard !pages.isEmpty else { return nil }
+        let rail = railScreenRect()
+        guard rail.contains(screenPoint) else { return nil }
+
+        switch state.edge {
+        case .left, .right:
+            let iconsTop = rail.maxY - 22
+            let iconsBottom = rail.minY + 78
+            guard screenPoint.y <= iconsTop, screenPoint.y >= iconsBottom else { return nil }
+            let progress = min(0.999, max(0, (iconsTop - screenPoint.y) / max(1, iconsTop - iconsBottom)))
+            let index = min(pages.count - 1, max(0, Int(progress * CGFloat(pages.count))))
+            return pages[index]
+        case .top, .bottom:
+            let iconsLeft = rail.minX + 22
+            let iconsRight = rail.maxX - 78
+            guard screenPoint.x >= iconsLeft, screenPoint.x <= iconsRight else { return nil }
+            let progress = min(0.999, max(0, (screenPoint.x - iconsLeft) / max(1, iconsRight - iconsLeft)))
+            let index = min(pages.count - 1, max(0, Int(progress * CGFloat(pages.count))))
+            return pages[index]
+        }
+    }
+
+    // MARK: - 外部文件拖入自动展开文件架
+
+    fileprivate func handleExternalDragEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let op = handleExternalDragUpdated(sender)
+        if !op.isEmpty {
+            externalFileDragActive = true
+            if state.activePage != .shelf {
+                state.activePage = .shelf
+                NotchPage.shelf.activate(coordinator: BoringViewCoordinator.shared, activities: UnifiedActivities.shared)
+            }
+            if !state.isExpanded {
+                expandImmediately()
+            }
+        }
+        return op
+    }
+
+    fileprivate func handleExternalDragUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard Defaults[.boringShelf], !ShelfSelectionModel.shared.isDragging,
+              ShelfFileDrag.containsFiles(sender.draggingPasteboard) else { return [] }
+        return [.copy, .link, .generic].first { sender.draggingSourceOperationMask.contains($0) } ?? []
+    }
+
+    fileprivate func handleExternalDragExited() {
+        externalFileDragActive = false
+        updatePointerRouting()
+    }
+
+    fileprivate func handleExternalDragEnded() {
+        externalFileDragActive = false
+        updatePointerRouting()
+    }
+
+    fileprivate func handleExternalDrop(_ sender: NSDraggingInfo) -> Bool {
+        defer { handleExternalDragEnded() }
+        guard !handleExternalDragUpdated(sender).isEmpty else { return false }
+        let urls = ShelfFileDrag.fileURLs(from: sender.draggingPasteboard)
+        let items = urls.compactMap { url -> ShelfItem? in
+            guard let bookmark = try? Bookmark(url: url) else { return nil }
+            return ShelfItem(kind: .file(bookmark: bookmark.data), isTemporary: false)
+        }
+        guard !items.isEmpty else { return false }
+        state.activePage = .shelf
+        NotchPage.shelf.activate(coordinator: BoringViewCoordinator.shared, activities: UnifiedActivities.shared)
+        if !state.isExpanded { expandImmediately() }
+        ShelfStateViewModel.shared.add(items)
+        return true
+    }
+
+    private func bindPreferences() {
+        defaultsCancellables.removeAll()
+        Defaults.publisher(.appAppearance)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self, let panel = self.panel else { return }
+                self.applyAppearance(to: panel)
+            }
+            .store(in: &defaultsCancellables)
+        Defaults.publisher(.floatingDockEdge)
+            .map(\.newValue)
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] newEdge in
+                guard let self, self.state.edge != newEdge else { return }
+                self.state.edge = newEdge
+                self.repositionPanel(animated: true)
+            }
+            .store(in: &defaultsCancellables)
+        Defaults.publisher(.floatingDockAutoHide)
+            .map(\.newValue)
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] autoHide in
+                guard let self else { return }
+                if autoHide && self.state.phase == .rail && !self.state.isPinned {
+                    self.scheduleAutoTuck(delay: 0.35)
+                } else if !autoHide && self.state.phase == .tucked {
+                    self.revealRailImmediately()
+                }
+            }
+            .store(in: &defaultsCancellables)
+        Defaults.publisher(.boringShelf)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.repositionPanel(animated: false)
+            }
+            .store(in: &defaultsCancellables)
+    }
+
+    private func applyAppearance(to p: NSPanel) {
+        switch Defaults[.appAppearance] {
+        case .dark: p.appearance = NSAppearance(named: .darkAqua)
+        case .light: p.appearance = NSAppearance(named: .aqua)
+        case .system: p.appearance = nil
+        }
+    }
+
+    var currentCardSize: CGSize {
+        activeCardSize(in: targetScreen().visibleFrame)
+    }
+}
+
+// MARK: - 高对比通透玻璃表面
+
+private struct FloatingDockGlassSurface: View {
+    var cornerRadius: CGFloat
+    var scheme: ColorScheme
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        ZStack {
+            shape.fill(scheme == .dark ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.regularMaterial))
+            shape.fill(
+                scheme == .dark
+                    ? Color(red: 0.09, green: 0.10, blue: 0.13).opacity(0.42)
+                    : Color.white.opacity(0.64)
+            )
+            shape.strokeBorder(
+                LinearGradient(
+                    colors: scheme == .dark
+                        ? [Color.white.opacity(0.22), Color.white.opacity(0.06)]
+                        : [Color.white.opacity(0.88), Color.black.opacity(0.08)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                lineWidth: 0.85
+            )
+        }
+    }
+}
+
+// MARK: - 边缘吸附浮窗 SwiftUI 主视图
+
+private struct HarborFloatingDockView: View {
+    @EnvironmentObject private var vm: BoringViewModel
+    @ObservedObject var state: HarborFloatingDockState
+    @ObservedObject private var activities = UnifiedActivities.shared
+    @ObservedObject private var musicManager = MusicManager.shared
+    @ObservedObject private var shelfStore = ShelfStateViewModel.shared
+    @ObservedObject private var clipboardStore = ClipboardHistoryStore.shared
+    @ObservedObject private var calendarManager = CalendarManager.shared
+
+    @Default(.boringShelf) private var shelfEnabled
+    @Default(.appAppearance) private var appAppearance
+    @Default(.notchWeatherCity) private var notchWeatherCity
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var albumArtNamespace
+
+    let onTogglePin: () -> Void
+    let onSwitchToNotch: () -> Void
+    let onHoverPage: (NotchPage) -> Void
+    let onClickPage: (NotchPage) -> Void
+    let onClickPreview: () -> Void
+    let onClipboardCopy: () -> Void
+
+    private var resolvedScheme: ColorScheme { appAppearance.colorScheme ?? colorScheme }
+    private var pages: [NotchPage] { NotchPage.available(shelfEnabled: shelfEnabled) }
+    private var isVerticalRail: Bool { state.edge == .left || state.edge == .right }
+
+    var body: some View {
+        let anchor: Alignment = switch state.edge {
+        case .left: .leading
+        case .right: .trailing
+        case .top: .top
+        case .bottom: .bottom
+        }
+        let unitAnchor: UnitPoint = switch state.edge {
+        case .left: .leading
+        case .right: .trailing
+        case .top: .top
+        case .bottom: .bottom
+        }
+
+        ZStack(alignment: anchor) {
+            Color.clear
+            if state.phase == .tucked {
+                tuckedEdgeHandle
+                    .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: unitAnchor)))
+            } else {
+                dockContainer
+                    .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: unitAnchor)))
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: anchor)
+        .environment(\.colorScheme, resolvedScheme)
+        .environment(\.usesSharedGlassShell, false)
+        .preferredColorScheme(appAppearance.colorScheme)
+        .task(id: "\(notchWeatherCity)|\(state.weatherRefreshRevision)") {
+            await refreshDockWeather(city: notchWeatherCity)
+        }
+    }
+
+    @ViewBuilder
+    private var dockContainer: some View {
+        let secondaryPanel: AnyView? = {
+            if state.isExpanded {
+                return AnyView(expandedCard)
+            } else if state.isPreviewing, let previewPage = state.hoveredPage {
+                return AnyView(hoverPreviewPill(for: previewPage))
+            }
+            return nil
+        }()
+
+        switch state.edge {
+        case .left:
+            HStack(alignment: .center, spacing: 10) {
+                iconRail
+                if let secondaryPanel { secondaryPanel }
+            }
+        case .right:
+            HStack(alignment: .center, spacing: 10) {
+                if let secondaryPanel { secondaryPanel }
+                iconRail
+            }
+        case .top:
+            VStack(alignment: .center, spacing: 10) {
+                iconRail
+                if let secondaryPanel { secondaryPanel }
+            }
+        case .bottom:
+            VStack(alignment: .center, spacing: 10) {
+                if let secondaryPanel { secondaryPanel }
+                iconRail
+            }
+        }
+    }
+
+    // MARK: - 贴边隐藏极简微光条
+
+    private var tuckedEdgeHandle: some View {
+        let liveAgents = activities.activities.filter { $0.kind == "agent" && $0.progress?.islandPhase?.isTerminal == false }
+        let hasApproval = activities.proactiveAlerts.contains(where: { $0.hasPendingAgentApproval })
+        let w: CGFloat = isVerticalRail ? 9 : 76
+        let h: CGFloat = isVerticalRail ? 76 : 9
+        let dotColor: Color = {
+            if hasApproval { return .orange }
+            if !liveAgents.isEmpty { return Color.primary.opacity(0.85) }
+            return Color.primary.opacity(resolvedScheme == .dark ? 0.55 : 0.45)
+        }()
+
+        return ZStack {
+            Capsule(style: .continuous)
+                .fill(resolvedScheme == .dark ? Color.white.opacity(0.22) : Color.black.opacity(0.18))
+                .background(
+                    FloatingDockGlassSurface(cornerRadius: 6, scheme: resolvedScheme)
+                        .clipShape(Capsule(style: .continuous))
+                )
+            if hasApproval || !liveAgents.isEmpty || musicManager.isPlaying {
+                if isVerticalRail {
+                    VStack(spacing: 4) {
+                        ForEach(0..<min(3, max(1, liveAgents.count)), id: \.self) { _ in
+                            Circle().fill(dotColor).frame(width: 4, height: 4)
+                        }
+                    }
+                } else {
+                    HStack(spacing: 4) {
+                        ForEach(0..<min(3, max(1, liveAgents.count)), id: \.self) { _ in
+                            Circle().fill(dotColor).frame(width: 4, height: 4)
+                        }
+                    }
+                }
+            }
+        }
+        .frame(width: w, height: h)
+        .shadow(color: Color.black.opacity(0.22), radius: 5, x: 0, y: 1)
+    }
+
+    // MARK: - 图标栏（除 Agent 图标外全黑白极简图标）
+
+    private var iconRail: some View {
+        let layoutPaddingH: CGFloat = isVerticalRail ? 5 : 8
+        let layoutPaddingV: CGFloat = isVerticalRail ? 8 : 5
+
+        let content = Group {
+            if isVerticalRail {
+                VStack(spacing: 4) {
+                    dragGrip
+                    Divider().frame(width: 18).opacity(0.26)
+                    ForEach(pages) { page in railIconButton(page) }
+                    Divider().frame(width: 18).opacity(0.22)
+                    utilityButtonsVertical
+                }
+            } else {
+                HStack(spacing: 4) {
+                    dragGrip
+                    Divider().frame(height: 18).opacity(0.26)
+                    ForEach(pages) { page in railIconButton(page) }
+                    Divider().frame(height: 18).opacity(0.22)
+                    utilityButtonsHorizontal
+                }
+            }
+        }
+        .padding(.horizontal, layoutPaddingH)
+        .padding(.vertical, layoutPaddingV)
+        .background(FloatingDockGlassSurface(cornerRadius: 20, scheme: resolvedScheme))
+        .shadow(color: Color.black.opacity(resolvedScheme == .dark ? 0.36 : 0.14), radius: 14, x: 0, y: 4)
+
+        return content
+    }
+
+    private var utilityButtonsVertical: some View {
+        VStack(spacing: 4) {
+            pinButton
+            switchNotchButton
+            settingsButton
+        }
+    }
+
+    private var utilityButtonsHorizontal: some View {
+        HStack(spacing: 4) {
+            pinButton
+            switchNotchButton
+            settingsButton
+        }
+    }
+
+    private var pinButton: some View {
+        Button(action: onTogglePin) {
+            Image(systemName: state.isPinned ? "pin.fill" : "pin")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(state.isPinned ? Color.primary : Color.secondary)
+                .frame(width: 24, height: 22)
+                .background(
+                    state.isPinned
+                        ? Color.primary.opacity(resolvedScheme == .dark ? 0.16 : 0.10)
+                        : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(state.isPinned ? "取消固定" : "固定保持展开")
+    }
+
+    private var switchNotchButton: some View {
+        Button(action: onSwitchToNotch) {
+            Image(systemName: "dock.rectangle")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(Color.secondary)
+                .frame(width: 24, height: 22)
+        }
+        .buttonStyle(.plain)
+        .help("切换为刘海形态（自动关闭原生灵动岛）")
+    }
+
+    private var settingsButton: some View {
+        Button {
+            SettingsWindowController.shared.showWindow()
+        } label: {
+            Image(systemName: "gearshape")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(Color.secondary)
+                .frame(width: 24, height: 22)
+        }
+        .buttonStyle(.plain)
+        .help("打开设置")
+    }
+
+    private var dragGrip: some View {
+        Group {
+            if isVerticalRail {
+                Capsule()
+                    .fill(Color.secondary.opacity(0.45))
+                    .frame(width: 14, height: 3.5)
+                    .padding(.vertical, 3)
+            } else {
+                Capsule()
+                    .fill(Color.secondary.opacity(0.45))
+                    .frame(width: 3.5, height: 14)
+                    .padding(.horizontal, 3)
+            }
+        }
+        .contentShape(Rectangle())
+        .help("按住可拖动到屏幕四边自动吸附")
+    }
+
+    @ViewBuilder
+    private func railIconButton(_ page: NotchPage) -> some View {
+        let isActive = state.isExpanded && state.activePage == page
+        let isHovered = state.hoveredPage == page
+        let liveAgents = activities.activities.filter { $0.kind == "agent" && $0.progress?.islandPhase?.isTerminal == false }
+
+        Button {
+            onClickPage(page)
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                Group {
+                    if page == .agent, let leadAgent = liveAgents.first {
+                        AgentHUDDynamicQuotaAvatar(
+                            brand: NativeIslandAgentBrand(source: leadAgent.source),
+                            size: 20,
+                            showRing: true,
+                            subscriptCount: liveAgents.count
+                        )
+                    } else {
+                        Image(systemName: page.symbolName)
+                            .font(.system(size: 13.5, weight: isActive ? .semibold : .medium))
+                            .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(isHovered ? 0.94 : 0.72))
+                    }
+                }
+                .frame(width: 29, height: 29)
+                .background(
+                    RoundedRectangle(cornerRadius: 9.5, style: .continuous)
+                        .fill(isActive
+                              ? Color.primary.opacity(resolvedScheme == .dark ? 0.20 : 0.12)
+                              : (isHovered ? Color.primary.opacity(0.09) : Color.clear))
+                )
+                .scaleEffect(isHovered && !isActive ? 1.06 : 1.0)
+                .animation(HarborMotion.micro, value: isHovered)
+
+                // 非 Agent 图标状态全部使用简约黑白徽章/打勾，绝不用彩色圆点
+                if page == .clipboard && state.clipboardJustCopied {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 7.5, weight: .bold))
+                        .foregroundStyle(resolvedScheme == .dark ? Color.black : Color.white)
+                        .padding(2.5)
+                        .background(Circle().fill(Color.primary))
+                        .offset(x: 1, y: -1)
+                } else if page == .shelf && shelfStore.hasFileItems {
+                    Circle()
+                        .fill(Color.primary.opacity(0.75))
+                        .frame(width: 5, height: 5)
+                        .offset(x: -2, y: 2)
+                } else if page == .music && musicManager.isPlaying {
+                    Circle()
+                        .fill(Color.primary.opacity(0.75))
+                        .frame(width: 5, height: 5)
+                        .offset(x: -2, y: 2)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            if inside { onHoverPage(page) }
+        }
+        .help(page.title)
+    }
+
+    // MARK: - 悬停一阶：Agent HUD 风格简略信息条（点击才展开完整窗口）
+
+    @ViewBuilder
+    private func hoverPreviewPill(for page: NotchPage) -> some View {
+        let transitionAnchor: UnitPoint = switch state.edge {
+        case .left: .leading
+        case .right: .trailing
+        case .top: .top
+        case .bottom: .bottom
+        }
+
+        Button(action: onClickPreview) {
+            hoverPreviewContent(for: page)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .frame(height: 38)
+                .background(FloatingDockGlassSurface(cornerRadius: 19, scheme: resolvedScheme))
+                .shadow(color: Color.black.opacity(resolvedScheme == .dark ? 0.34 : 0.14), radius: 14, x: 0, y: 4)
+        }
+        .buttonStyle(.plain)
+        .id(page)
+        .transition(
+            reduceMotion
+            ? .opacity
+            : .asymmetric(
+                insertion: .opacity.combined(with: .scale(scale: 0.94, anchor: transitionAnchor)),
+                removal: .opacity.combined(with: .scale(scale: 0.96, anchor: transitionAnchor))
+            )
+        )
+    }
+
+    @ViewBuilder
+    private func hoverPreviewContent(for page: NotchPage) -> some View {
+        switch page {
+        case .agent:
+            let now = Date().timeIntervalSince1970
+            let providers = activities.agentUsage.filter { $0.showsQuotaRings }.prefix(4)
+            let liveAgents = activities.activities.filter { $0.kind == "agent" && $0.progress?.islandPhase?.isTerminal == false }
+            HStack(spacing: 10) {
+                if let lead = liveAgents.first {
+                    let brand = NativeIslandAgentBrand(source: lead.source)
+                    AgentHUDDynamicQuotaAvatar(brand: brand, size: 18, subscriptCount: liveAgents.count)
+                    Text(brand.shortBrandTitle)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Text(lead.agentCurrentAction)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else if !providers.isEmpty {
+                    ForEach(Array(providers)) { p in
+                        let remain = p.windows.filter { p.isCurrent($0, at: now) }.first?.remaining
+                        HStack(spacing: 4) {
+                            AgentHUDDynamicQuotaAvatar(brand: NativeIslandAgentBrand(source: p.id), size: 16)
+                            if let remain {
+                                Text("\(Int(remain.rounded()))%")
+                                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(.primary)
+                            }
+                        }
+                    }
+                } else {
+                    Image(systemName: page.symbolName)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.primary)
+                    Text("Agent 会话待命")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+
+        case .music:
+            HStack(spacing: 8) {
+                Image(systemName: musicManager.isPlaying ? "play.fill" : "music.note")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.primary)
+                if !musicManager.songTitle.isEmpty {
+                    Text(musicManager.songTitle)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if !musicManager.artistName.isEmpty {
+                        Text("· \(musicManager.artistName)")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                } else {
+                    Text("未在播放")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: 250, alignment: .leading)
+
+        case .shelf:
+            HStack(spacing: 8) {
+                Image(systemName: page.symbolName)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                if let latest = shelfStore.sortedItems.first {
+                    Text("文件架 \(shelfStore.items.count)")
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.primary)
+                    Text("· \(latest.displayName)")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else {
+                    Text("文件架为空 · 点击或拖入暂存")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: 240, alignment: .leading)
+
+        case .clipboard:
+            HStack(spacing: 8) {
+                Image(systemName: state.clipboardJustCopied ? "checkmark" : page.symbolName)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                if state.clipboardJustCopied {
+                    Text("已复制")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.primary)
+                } else if let latest = clipboardStore.items.first {
+                    Text("剪贴板 \(clipboardStore.items.count)")
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.primary)
+                    Text("· \(clipboardSummary(latest))")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else {
+                    Text("剪贴板暂无记录")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: 250, alignment: .leading)
+
+        case .calendar:
+            let now = Date()
+            let nextEvent = calendarManager.events
+                .filter { !$0.isAllDay && $0.end > now }
+                .sorted { $0.start < $1.start }
+                .first
+            HStack(spacing: 8) {
+                Image(systemName: page.symbolName)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                if let event = nextEvent {
+                    Text(event.title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                } else if let w = activities.currentWeather {
+                    Text(w.detail.isEmpty ? w.title : "\(w.title) · \(w.detail)")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else {
+                    Text("今日暂无待办日程")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: 246, alignment: .leading)
+        }
+    }
+
+    private func clipboardSummary(_ entry: ClipboardHistoryEntry) -> String {
+        switch entry.kind {
+        case .text(let t):
+            return t.text.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        case .image(let img):
+            return "图片 \(img.pixelWidth)×\(img.pixelHeight)"
+        case .files:
+            return entry.fileDisplayNames.first ?? "文件"
+        }
+    }
+
+    // MARK: - 展开态二阶：点击后展开完整功能窗口（精准内容高度适配 + 统一平滑过渡）
+
+    private var expandedCard: some View {
+        let cardSize = HarborFloatingDockController.shared.currentCardSize
+        let transitionAnchor: UnitPoint = switch state.edge {
+        case .left: .leading
+        case .right: .trailing
+        case .top: .top
+        case .bottom: .bottom
+        }
+        let slideOffset: CGSize = switch state.edge {
+        case .left: CGSize(width: -12, height: 0)
+        case .right: CGSize(width: 12, height: 0)
+        case .top: CGSize(width: 0, height: -12)
+        case .bottom: CGSize(width: 0, height: 12)
+        }
+
+        return NotchPageContent(
+            page: state.activePage,
+            albumArtNamespace: albumArtNamespace,
+            viewportHeight: max(72, cardSize.height - 24),
+            previewColorScheme: resolvedScheme,
+            selectedID: Binding(
+                get: { vm.selectedAgentID },
+                set: { id in
+                    vm.selectedAgentID = id
+                    if let id { activities.lastViewedAgentID = id }
+                }
+            ),
+            agentHeightChanged: { newH in
+                state.dynamicAgentHeight = newH
+            },
+            refreshWeather: {
+                state.weatherRefreshRevision += 1
+            },
+            onClipboardCopy: onClipboardCopy,
+            hasUnidentifiedAudio: false
+        )
+        .id(state.activePage)
+        .transition(.opacity.combined(with: .scale(scale: 0.985)))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(width: cardSize.width, height: cardSize.height, alignment: .top)
+        .background(FloatingDockGlassSurface(cornerRadius: 22, scheme: resolvedScheme))
+        .shadow(color: Color.black.opacity(resolvedScheme == .dark ? 0.38 : 0.16), radius: 18, x: 0, y: 8)
+        .animation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.presentation(), value: cardSize)
+        .animation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.presentation(compact: true), value: state.activePage)
+        .transition(
+            reduceMotion
+            ? .opacity
+            : .asymmetric(
+                insertion: .opacity
+                    .combined(with: .scale(scale: 0.94, anchor: transitionAnchor))
+                    .combined(with: .offset(slideOffset)),
+                removal: .opacity
+                    .combined(with: .scale(scale: 0.96, anchor: transitionAnchor))
+                    .combined(with: .offset(slideOffset))
+            )
+        )
+    }
+
+    // MARK: - 真实天气刷新（复用 NotchForecast）
+
+    private func refreshDockWeather(city rawCity: String) async {
+        let city = String(rawCity.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+        guard !city.isEmpty else {
+            activities.setWeather(city: nil)
+            return
+        }
+        activities.beginWeatherRefresh(city: city)
+        var location: NotchForecast.Place?
+        var warningProvince: String?
+        var nextConditionRefresh = Date.distantPast
+        while !Task.isCancelled {
+            do {
+                if location == nil { location = try await NotchForecast.place(named: city) }
+                guard let location else {
+                    activities.endWeatherRefresh(message: "找不到该城市")
+                    return
+                }
+                let refreshConditions = Date() >= nextConditionRefresh
+                async let conditions = refreshConditions ? try? NotchForecast.current(at: location) : nil
+                if warningProvince == nil { warningProvince = try? await NotchForecast.warningProvince(for: location) }
+                if let warnings = try? await NotchForecast.warnings(at: location, province: warningProvince ?? ""), !Task.isCancelled {
+                    let now = Date()
+                    let popupIDs = Set(warnings.filter { $0.canPopUp(now: now) }.map { "weather-warning:" + $0.alertid })
+                    activities.updateWeatherWarnings(warnings.compactMap { $0.activity() }, popupIDs: popupIDs)
+                }
+                if refreshConditions && !Task.isCancelled {
+                    nextConditionRefresh = Date().addingTimeInterval(900)
+                    if let weather = await conditions, !Task.isCancelled {
+                        let (condition, symbol) = weather.presentation
+                        let summary = "\(condition) · \(weather.temperature.formatted(.number.precision(.fractionLength(0)))) °C"
+                        activities.setWeather(city: location.label, summary: summary, symbol: symbol)
+                    } else if !Task.isCancelled {
+                        activities.endWeatherRefresh(message: "天气更新失败")
+                    }
+                }
+            } catch {
+                if Task.isCancelled { return }
+                activities.endWeatherRefresh(message: "天气更新失败")
+            }
+            try? await Task.sleep(for: .seconds(120))
+        }
+    }
+}

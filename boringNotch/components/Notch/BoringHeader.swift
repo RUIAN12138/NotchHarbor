@@ -721,12 +721,19 @@ struct HarborGlassKnob: View {
         if #available(macOS 26.0, *) {
             // A light tint keeps the glass readable on the notch's black panel:
             // untinted, the material samples black and reads as nothing. The
-            // thin rim is the same separation cue the system draws.
+            // thin top-lit rim is the same separation cue the system draws.
             shape
                 .fill(.clear)
-                .glassEffect(.regular.tint(.white.opacity(0.16)), in: shape)
+                .glassEffect(.clear.tint(.white.opacity(0.14)), in: shape)
                 .overlay {
-                    shape.strokeBorder(.white.opacity(0.34), lineWidth: 0.6)
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [.white.opacity(0.46), .white.opacity(0.10), .white.opacity(0.22)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.7
+                    )
                 }
         } else {
             legacyGlass(shape)

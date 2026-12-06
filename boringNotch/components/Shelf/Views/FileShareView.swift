@@ -60,7 +60,27 @@ struct FileShareView: View {
                         ProgressView().controlSize(.small).frame(height: 48)
                     } else {
                         ZStack {
-                            Circle().fill(.white.opacity(vm.dropZoneTargeting ? 0.11 : 0.09))
+                            Circle()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [
+                                            .white.opacity(vm.dropZoneTargeting ? 0.22 : (isHovering ? 0.16 : 0.11)),
+                                            .black.opacity(0.18),
+                                        ],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                )
+                                .overlay(
+                                    Circle().strokeBorder(
+                                        LinearGradient(
+                                            colors: [.white.opacity(vm.dropZoneTargeting ? 0.55 : 0.30), .white.opacity(0.06)],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        ),
+                                        lineWidth: 0.75
+                                    )
+                                )
                             Group {
                                 if let data = selectedProvider.imageData, let artwork = NSImage(data: data) {
                                     Image(nsImage: artwork).resizable().scaledToFit()
@@ -69,13 +89,13 @@ struct FileShareView: View {
                                     HarborIcon(systemName: "square.and.arrow.up")
                                 }
                             }
-                            .frame(width: 34, height: 34)
-                            .foregroundStyle(vm.dropZoneTargeting ? Color.accentColor : .gray)
+                            .frame(width: 24, height: 24)
+                            .foregroundStyle(vm.dropZoneTargeting ? Color.accentColor : Color.primary.opacity(0.90))
                             .scaleEffect(vm.dropZoneTargeting ? 1.06 : 1)
                             .animation(reduceMotion ? nil : HarborMotion.bouncy,
                                        value: vm.dropZoneTargeting)
                         }
-                        .frame(width: 48, height: 48)
+                        .frame(width: 46, height: 46)
                         .accessibilityHidden(true)
                     }
                     if selectedProvider.isAirDrop {

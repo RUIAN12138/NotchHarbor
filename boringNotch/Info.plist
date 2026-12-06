@@ -4,6 +4,21 @@
 <dict>
 	<key>CFBundleName</key>
 	<string>Notch Harbor</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>NSSupportsLiveActivitiesFrequentUpdates</key>
+	<true/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.notchharbor.app.url</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>notchharbor</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

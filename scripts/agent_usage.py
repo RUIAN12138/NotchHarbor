@@ -2,6 +2,7 @@
 existing read-only bridge. Apache-2.0 source: Services/Usage/UsageLimitMonitor.swift.
 No credential files, network requests, prompts or transcript content are emitted.
 """
+import base64
 from datetime import datetime, timedelta
 import json
 import math
@@ -305,7 +306,32 @@ def widget_provider(entry, now):
         credits = number(usage_body.get('creditsRemaining'))
     if credits is not None and 0 <= credits <= 1e12:
         result['creditsRemaining'] = round(float(credits), 2)
-    plan_name = _normalize_plan_name(entry.get('planType') or (usage_body.get('planType') if isinstance(usage_body, dict) else None))
+    for rc_key in ('resetCount', 'resetsCount', 'availableResets', 'resetCredits'):
+        rc = number(entry.get(rc_key))
+        if rc is None and isinstance(usage_body, dict):
+            rc = number(usage_body.get(rc_key))
+        if rc is not None and 0 <= rc <= 1_000_000:
+            result['resetCount'] = int(round(rc))
+            result['_explicitResetCount'] = True
+            break
+    plan_keys = (
+        'planName', 'planType', 'plan', 'accountPlan', 'subscriptionType',
+        'subscriptionTier', 'rateLimitTier', 'tierName', 'userTier', 'tier',
+        'membership', 'loginMethod', 'accountOrganization', 'subtitle', 'badge',
+    )
+    nested_keys = ('identity', 'account', 'accountInfo', 'subscription', 'planInfo', 'planStatus', 'userInfo', 'metadata')
+    plan_candidates = [entry.get(k) for k in plan_keys]
+    if isinstance(usage_body, dict):
+        plan_candidates.extend(usage_body.get(k) for k in plan_keys)
+        for nested_key in nested_keys:
+            nested = usage_body.get(nested_key)
+            if isinstance(nested, dict):
+                plan_candidates.extend(nested.get(k) for k in plan_keys)
+    for nested_key in nested_keys:
+        nested = entry.get(nested_key)
+        if isinstance(nested, dict):
+            plan_candidates.extend(nested.get(k) for k in plan_keys)
+    plan_name = next((p for raw in plan_candidates if (p := _normalize_plan_name(raw)) is not None), None)
     if plan_name is not None:
         result['planName'] = plan_name
     daily_raw = entry.get('dailyUsage') if isinstance(entry.get('dailyUsage'), list) else (
@@ -327,7 +353,23 @@ def widget_provider(entry, now):
 
 _SAFE_PLAN_WORDS = {
     'free': 'Free',
+    'free tier': 'Free',
+    'legacy tier': 'Free',
+    'go': 'Go',
+    'hobby': 'Hobby',
+    'standard': 'Standard',
+    'standard tier': 'Standard',
+    'individual': 'Individual',
     'plus': 'Plus',
+    'advanced': 'AI Pro',
+    'gemini advanced': 'AI Pro',
+    'gemini pro': 'AI Pro',
+    'google one ai pro': 'AI Pro',
+    'google ai pro': 'AI Pro',
+    'ai pro': 'AI Pro',
+    'g1 pro tier': 'AI Pro',
+    'g1 pro': 'AI Pro',
+    'pro tier': 'AI Pro',
     'pro': 'Pro',
     'pro 5x': 'Pro 5x',
     'pro 20x': 'Pro 20x',
@@ -335,7 +377,16 @@ _SAFE_PLAN_WORDS = {
     'max 5x': 'Max 5x',
     'max 20x': 'Max 20x',
     'team': 'Team',
+    'workspace': 'Workspace',
+    'code assist': 'Code Assist',
+    'business': 'Business',
     'enterprise': 'Enterprise',
+    'google one ai ultra': 'AI Ultra',
+    'google ai ultra': 'AI Ultra',
+    'ai ultra': 'AI Ultra',
+    'g1 ultra tier': 'AI Ultra',
+    'g1 ultra': 'AI Ultra',
+    'ultra tier': 'AI Ultra',
     'ultra': 'Ultra',
     'api': 'API',
     'edu': 'Edu',
@@ -345,12 +396,21 @@ _SAFE_PLAN_WORDS = {
 def _normalize_plan_name(raw):
     if not isinstance(raw, str):
         return None
-    cleaned = ' '.join(raw.replace('_', ' ').replace('-', ' ').split()).strip().lower()
+    cleaned = ' '.join(re.sub(r'[_/()\-]+', ' ', raw).split()).strip().lower()
+    if not cleaned or len(cleaned) > 120:
+        return None
     if cleaned in _SAFE_PLAN_WORDS:
         return _SAFE_PLAN_WORDS[cleaned]
-    for key, label in _SAFE_PLAN_WORDS.items():
-        if cleaned == f'chatgpt {key}' or cleaned == f'claude {key}' or cleaned == f'gemini {key}':
-            return label
+    for key in (
+        'google one ai ultra', 'google ai ultra', 'g1 ultra tier', 'g1 ultra', 'ultra tier', 'ai ultra',
+        'google one ai pro', 'google ai pro', 'g1 pro tier', 'g1 pro', 'pro tier', 'gemini advanced', 'gemini pro', 'ai pro',
+        'code assist', 'workspace',
+        'max 20x', 'max 5x', 'pro 20x', 'pro 5x',
+        'enterprise', 'business', 'advanced', 'standard tier', 'standard', 'individual',
+        'ultra', 'plus', 'team', 'max', 'pro', 'edu', 'hobby', 'free tier', 'legacy tier', 'free', 'go', 'api',
+    ):
+        if re.search(rf'\b{re.escape(key)}\b', cleaned):
+            return _SAFE_PLAN_WORDS[key]
     return None
 
 
@@ -497,10 +557,13 @@ def _poll_codexbar_gemini(home, now):
                     if 'sandbox-exec:' in (result.stderr or ''):
                         nested_sandbox = True
                     failure_reason = 'query_exit_' + str(result.returncode)
+                detected_plan = None
                 if result.returncode == 0 and len(result.stdout) <= 65536:
-                    for line in result.stdout.splitlines()[:32]:
+                    for line in result.stdout.splitlines()[:48]:
                         parts = line.split('\t')
                         if len(parts) < 4:
+                            if detected_plan is None:
+                                detected_plan = _normalize_plan_name(line)
                             continue
                         group, label, percent, reset = (part.strip() for part in parts[:4])
                         match = re.fullmatch(r'(\d+(?:\.\d+)?)%', percent)
@@ -520,7 +583,10 @@ def _poll_codexbar_gemini(home, now):
                 failure_reason = 'query_failed'
             stamp = time.time()
             if rows:
-                items = [{'provider': 'antigravity', 'updatedAt': datetime.fromtimestamp(stamp).astimezone().isoformat(), 'usageRows': rows}]
+                item = {'provider': 'antigravity', 'updatedAt': datetime.fromtimestamp(stamp).astimezone().isoformat(), 'usageRows': rows}
+                if detected_plan:
+                    item['planName'] = detected_plan
+                items = [item]
             if not nested_sandbox:
                 tmp = cache_path.with_name(cache_path.name + '.' + uuid.uuid4().hex + '.tmp')
                 fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -574,8 +640,9 @@ def collect_provider_usage(home, now, codex_snapshot):
             merged_codex['updatedAt'] = codex_snapshot['updatedAt']
             merged_codex['windows'] = [w for key in ('primary', 'secondary')
                                        if (w := codex_snapshot.get(key)) is not None]
+        # Live rate_limits.plan_type from Codex's own session log is authoritative.
         plan_from_snap = _normalize_plan_name(codex_snapshot.get('planType'))
-        if plan_from_snap and 'planName' not in merged_codex:
+        if plan_from_snap:
             merged_codex['planName'] = plan_from_snap
         entries['codex'] = merged_codex
 
@@ -658,6 +725,7 @@ def _load_local_history_cache(home, now):
                 if time.monotonic() > deadline or len(files) >= 64:
                     break
             wk_epochs = set()
+            latest_plan = None
             for _, p in sorted(files, reverse=True)[:24]:
                 if time.monotonic() > deadline:
                     break
@@ -665,23 +733,33 @@ def _load_local_history_cache(home, now):
                     fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                     with os.fdopen(fd, 'rb') as stream:
                         chunk = stream.read(524_288)
-                    for line in chunk.splitlines():
+                    for line in reversed(chunk.splitlines()):
                         if b'"rate_limits"' not in line:
                             continue
                         rec = json.loads(line)
                         rl = (rec.get('payload') or {}).get('rate_limits') or {}
+                        if latest_plan is None:
+                            candidate_plan = _normalize_plan_name(rl.get('plan_type'))
+                            if candidate_plan is not None:
+                                latest_plan = candidate_plan
                         sec = rl.get('secondary')
                         if isinstance(sec, dict):
                             rst = number(sec.get('resets_at'))
-                            # A resets_at in the future is the end of a window
-                            # that has not happened yet. Counting those inflated
-                            # the ledger with cycles the user never saw reset.
+                            # Group by calendar day (86400s) so minor hourly
+                            # resets_at drift never double-counts the same weekly cycle.
                             if rst is not None and now - 35 * 86400 <= rst <= now:
-                                wk_epochs.add(round(rst / 3600))
+                                wk_epochs.add(int(rst // 86400))
                 except (OSError, ValueError, TypeError):
                     continue
             if wk_epochs:
-                data.setdefault('codex', {})['observedResets'] = len(wk_epochs)
+                sorted_days = sorted(wk_epochs)
+                distinct = []
+                for d in sorted_days:
+                    if not distinct or d - distinct[-1] >= 4:
+                        distinct.append(d)
+                data.setdefault('codex', {})['observedResets'] = len(distinct)
+            if latest_plan is not None:
+                data.setdefault('codex', {})['planName'] = latest_plan
         except OSError:
             pass
 
@@ -1012,8 +1090,168 @@ def _enrich_local_history(home, now, entries):
         if cost_1d > 0 or (tok_1d == 0 and cost_30d > 0):
             entry['cost1DayUSD'] = round(min(1e9, cost_1d), 2)
 
-        if 'observedResets' in h:
+        if 'observedResets' in h and not entry.get('_explicitResetCount'):
             entry['resetCount'] = int(h['observedResets'])
+        if h.get('planName'):
+            if pid == 'codex' or not entry.get('planName'):
+                entry['planName'] = h['planName']
+
+    # Gemini and Antigravity share the same Google AI account quota pool and membership tier.
+    agy_entry = entries.get('antigravity')
+    gem_entry = entries.get('gemini')
+    if agy_entry and agy_entry.get('windows') and (not gem_entry or not gem_entry.get('windows')):
+        def _is_third_party_pool(win):
+            lbl = (win.get('label') or '').lower()
+            return any(tok in lbl for tok in ('claude', 'gpt', '3p', 'sonnet', 'opus'))
+        gem_windows = [dict(w) for w in agy_entry['windows'] if not _is_third_party_pool(w)]
+        if not gem_windows:
+            gem_windows = [dict(w) for w in agy_entry['windows']]
+        if gem_entry is None:
+            entries['gemini'] = dict(id='gemini', updatedAt=agy_entry.get('updatedAt') or now, windows=gem_windows[:8])
+        else:
+            gem_entry['windows'] = gem_windows[:8]
+            gem_entry['updatedAt'] = max(gem_entry.get('updatedAt') or 0, agy_entry.get('updatedAt') or now)
+    elif gem_entry and gem_entry.get('windows') and agy_entry and not agy_entry.get('windows'):
+        agy_entry['windows'] = [dict(w) for w in gem_entry['windows'][:8]]
+        agy_entry['updatedAt'] = max(agy_entry.get('updatedAt') or 0, gem_entry.get('updatedAt') or now)
+
+    shared_google_plan = (
+        (entries.get('antigravity') or {}).get('planName')
+        or (entries.get('gemini') or {}).get('planName')
+        or _detect_google_ai_plan(home)
+    )
+    if shared_google_plan:
+        for gpid in ('antigravity', 'gemini'):
+            if gpid in entries and not entries[gpid].get('planName'):
+                entries[gpid]['planName'] = shared_google_plan
+
+
+def _extract_google_plan_from_text(text):
+    if not isinstance(text, str) or not text:
+        return None
+    for pat in (
+        r'"(?:planName|tierName|userTier|subscriptionTier|planType|accountPlan|plan)"\s*:\s*"([^"]{2,64})"',
+        r'\b(g1[-_]ultra[-_]tier|g1[-_]pro[-_]tier|google[-_]ai[-_]ultra|google[-_]ai[-_]pro|standard[-_]tier|free[-_]tier|legacy[-_]tier)\b',
+        r'\b(Google\s+One\s+AI\s+Ultra|Google\s+AI\s+Ultra|AI\s+Ultra|Google\s+One\s+AI\s+Pro|Google\s+AI\s+Pro|Gemini\s+Advanced|AI\s+Pro|Code\s+Assist)\b',
+    ):
+        m = re.search(pat, text, flags=re.I)
+        if m:
+            found = _normalize_plan_name(m.group(1))
+            if found:
+                return found
+    return None
+
+
+def _extract_google_plan_from_blob(raw_value):
+    if isinstance(raw_value, (bytes, bytearray)):
+        text = raw_value.decode('utf-8', errors='ignore')
+    elif isinstance(raw_value, str):
+        text = raw_value
+    else:
+        return None
+    if not text or len(text) > 2_097_152:
+        return None
+    found = _extract_google_plan_from_text(text)
+    if found:
+        return found
+    b64_candidates = []
+    stripped = text.strip()
+    if len(stripped) >= 24 and re.fullmatch(r'[A-Za-z0-9+/=\s_-]+', stripped[:4096]):
+        b64_candidates.append(stripped)
+    else:
+        for m in re.finditer(r'"([A-Za-z0-9+/=_-]{40,524288})"', text):
+            b64_candidates.append(m.group(1))
+            if len(b64_candidates) >= 6:
+                break
+    for blob in b64_candidates:
+        compact = ''.join(blob.split())
+        if len(compact) < 24 or len(compact) > 524_288:
+            continue
+        pad = (-len(compact)) % 4
+        try:
+            decoded = base64.b64decode(compact + ('=' * pad), validate=False)
+        except (ValueError, TypeError):
+            continue
+        if not decoded:
+            continue
+        decoded_text = decoded.decode('utf-8', errors='ignore')
+        found = _extract_google_plan_from_text(decoded_text)
+        if found:
+            return found
+    return None
+
+
+def _detect_google_ai_plan(home):
+    """Best-effort read-only detection of shared Google AI / Gemini / Antigravity plan tier.
+
+    Only returns normalized non-secret tier labels (e.g. 'AI Pro', 'AI Ultra', 'Pro', 'Free').
+    """
+    json_candidates = [
+        home / '.gemini/settings.json',
+        home / '.gemini/google_accounts.json',
+        home / '.gemini/antigravity/settings.json',
+        home / '.gemini/antigravity/user_settings.json',
+        home / '.gemini/antigravity/user_status.json',
+        home / '.gemini/antigravity/config.json',
+        home / '.gemini/antigravity-cli/settings.json',
+        home / '.gemini/antigravity-cli/config.json',
+        home / '.gemini/antigravity-cli/state.json',
+        home / '.config/antigravity/settings.json',
+        home / 'Library/Application Support/Antigravity/User/settings.json',
+        home / 'Library/Application Support/Antigravity/User/globalStorage/storage.json',
+    ]
+    plan_keys = ('planName', 'planType', 'plan', 'tierName', 'userTier', 'subscriptionTier', 'accountPlan', 'tier', 'membership')
+    for path in json_candidates:
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            st = path.lstat()
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_size > 262_144:
+                continue
+            raw_text = path.read_text(errors='ignore')
+            obj = json.loads(raw_text)
+            if isinstance(obj, dict):
+                stack = [obj]
+                visited = 0
+                while stack and visited < 64:
+                    cur = stack.pop()
+                    visited += 1
+                    for k, v in cur.items():
+                        if k in plan_keys and isinstance(v, str):
+                            found = _normalize_plan_name(v)
+                            if found:
+                                return found
+                        elif isinstance(v, dict):
+                            stack.append(v)
+            found = _extract_google_plan_from_blob(raw_text)
+            if found:
+                return found
+        except (OSError, ValueError, TypeError):
+            continue
+
+    vscdb = home / 'Library/Application Support/Antigravity/User/globalStorage/state.vscdb'
+    try:
+        if not vscdb.is_symlink() and vscdb.is_file():
+            st = vscdb.lstat()
+            if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_size <= 268_435_456:
+                con = sqlite3.connect(f'file:{vscdb}?mode=ro', uri=True, timeout=0.35)
+                try:
+                    rows = con.execute(
+                        "SELECT key, value FROM ItemTable WHERE "
+                        "key LIKE '%userStatus%' OR key LIKE '%authStatus%' OR key LIKE '%antigravity%' "
+                        "OR key LIKE '%jetski%' OR key LIKE '%gemini%' OR key LIKE '%plan%' OR key LIKE '%tier%' "
+                        "LIMIT 80"
+                    ).fetchall()
+                    rows.sort(key=lambda r: (0 if any(k in str(r[0]).lower() for k in ('userstatus', 'authstatus', 'plan', 'tier')) else 1))
+                    for _, val in rows:
+                        found = _extract_google_plan_from_blob(val)
+                        if found:
+                            return found
+                finally:
+                    con.close()
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        pass
+    return None
 
 
 _RESET_LABEL_NOISE = (
@@ -1069,30 +1307,25 @@ def _update_reset_counts(home, now, entries):
             continue
         rec = ledger.get(pid) if isinstance(ledger.get(pid), dict) else {'count': 0, 'windows': {}}
         count = int(rec.get('count', 0)) if isinstance(rec.get('count'), (int, float)) else 0
+        explicit_reset = bool(entry.pop('_explicitResetCount', False))
+        if explicit_reset:
+            continue
         old_seen = rec.get('windows') if isinstance(rec.get('windows'), dict) else {}
-        migrated = rec.get('version') != 3
+        migrated = rec.get('version') != 4
         seen = {}
-        duplicates = False
         for old_key, old_value in old_seen.items():
             key = _canonical_legacy_reset_key(old_key)
             value = number(old_value)
             if key in seen:
-                duplicates = True
                 if value is not None:
                     seen[key] = max(seen.get(key) or 0, value)
             else:
                 seen[key] = value
         if migrated:
-            # v1 wrote both "300:会话" and "300:" for the same window and also
-            # imported future weekly epochs. v2 could still have absorbed a
-            # stale 5h window before weekly-only tracking landed. Rebuild the
-            # counter from completed weekly epochs once.
+            # v4: rebuild from deduplicated completed weekly resets (prevents
+            # hourly resets_at jitter in v1-v3 from inflating the count).
             observed = entry.get('resetCount', 0)
-            if isinstance(observed, (int, float)) and observed > 0:
-                count = int(observed)
-            elif duplicates:
-                count = min(count, len([v for v in seen.values() if number(v) is not None
-                                        and number(v) <= now]))
+            count = int(observed) if isinstance(observed, (int, float)) and observed >= 0 else 0
             dirty = True
         tracked_windows = [w for w in (entry.get('windows') or [])
                            if (number(w.get('windowMinutes')) or 0) >= 10080]
@@ -1104,7 +1337,8 @@ def _update_reset_counts(home, now, entries):
                 continue
             wkey = _reset_window_key(w.get('windowMinutes'), w.get('label'))
             prev = number(seen.get(wkey))
-            if prev is not None and rst > prev + 60 and prev <= now + 60:
+            min_gap = 4 * 86400 if (number(w.get('windowMinutes')) or 0) >= 10080 else 3600
+            if prev is not None and rst > prev + min_gap and prev <= now + 60:
                 count += 1
                 dirty = True
             if prev != rst:
@@ -1114,7 +1348,7 @@ def _update_reset_counts(home, now, entries):
         if observed > count and not migrated:
             count = observed
             dirty = True
-        rec = {'count': min(1_000_000, max(0, count)), 'windows': seen, 'version': 3}
+        rec = {'count': min(1_000_000, max(0, count)), 'windows': seen, 'version': 4}
         ledger[pid] = rec
         entry['resetCount'] = rec['count']
 

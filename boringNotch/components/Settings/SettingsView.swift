@@ -122,16 +122,36 @@ struct SettingsView: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                HarborIcon(systemName: "rectangle.topthird.inset.filled")
-                    .harborFont(17, weight: .semibold)
-                    .accessibilityHidden(true)
-                Text("Notch Harbor")
-                    .harborFont(15, weight: .bold)
-                    .lineLimit(1)
+            HStack(spacing: 9) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [.primary.opacity(0.14), .primary.opacity(0.05)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(.primary.opacity(0.14), lineWidth: 0.7)
+                        )
+                    HarborIcon(systemName: "rectangle.topthird.inset.filled")
+                        .harborFont(14, weight: .semibold)
+                }
+                .frame(width: 28, height: 28)
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Notch Harbor")
+                        .harborFont(14.5, weight: .bold)
+                        .lineLimit(1)
+                    Text("Liquid Glass")
+                        .harborFont(9.5, weight: .medium)
+                        .foregroundStyle(.secondary)
+                }
             }
-            .padding(.horizontal, 21)
-            .padding(.top, 40)
+            .padding(.horizontal, 18)
+            .padding(.top, 36)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 13) {
@@ -551,11 +571,12 @@ struct GeneralSettings: View {
             Text("日常天气显示在日历页。中国大陆城市收到新的官方气象预警时会弹出提醒。留空关闭天气。")
                 .font(.caption).foregroundStyle(.secondary)
             if openNotchOnHover {
-                Slider(value: $minimumHoverDuration, in: 0...1, step: 0.1) {
+                Slider(value: $minimumHoverDuration, in: 0...0.6, step: 0.05) {
                     HStack {
                         Text("Hover delay")
                         Spacer()
-                        Text("\(minimumHoverDuration, specifier: "%.1f")s")
+                        Text("\(minimumHoverDuration, specifier: "%.2f")s")
+                            .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -1299,7 +1320,10 @@ private struct HarborNotchPreview: View {
     }
 
     private var usesGlass: Bool { glassEnabled && !reduceTransparency }
-    private var inkScheme: ColorScheme { usesGlass || !glassEnabled ? .dark : colorScheme }
+    private var inkScheme: ColorScheme {
+        if glassEnabled && transparency >= 0.72 { return colorScheme }
+        return usesGlass || !glassEnabled ? .dark : colorScheme
+    }
     private var isCompletelyHiddenCollapsed: Bool { !expanded && collapsedStyle == .hidden }
     private var shellHeight: CGFloat {
         expanded ? model.expandedNotchSize.height : (collapsedStyle == .hidden ? 0 : model.runningAgentHeight)
@@ -1397,14 +1421,33 @@ private struct HarborNotchPreview: View {
 
     private var previewBackdrop: some View {
         ZStack {
-            LinearGradient(colors: [Color(white: 0.29), Color(white: 0.83)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            LinearGradient(
+                colors: [
+                    Color(red: 0.14, green: 0.17, blue: 0.26),
+                    Color(red: 0.25, green: 0.28, blue: 0.39),
+                    Color(red: 0.54, green: 0.59, blue: 0.70),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            RadialGradient(
+                colors: [Color(red: 0.36, green: 0.68, blue: 1.0).opacity(0.45), .clear],
+                center: UnitPoint(x: 0.20, y: 0.85),
+                startRadius: 10,
+                endRadius: 210
+            )
+            RadialGradient(
+                colors: [Color(red: 0.92, green: 0.56, blue: 0.84).opacity(0.36), .clear],
+                center: UnitPoint(x: 0.82, y: 0.78),
+                startRadius: 10,
+                endRadius: 190
+            )
             Canvas { context, size in
-                for offset in stride(from: -size.height, to: size.width, by: 23) {
+                for offset in stride(from: -size.height, to: size.width, by: 28) {
                     var line = Path()
                     line.move(to: CGPoint(x: offset, y: 0))
                     line.addLine(to: CGPoint(x: offset + size.height, y: size.height))
-                    context.stroke(line, with: .color(.white.opacity(0.16)), lineWidth: 1)
+                    context.stroke(line, with: .color(.white.opacity(0.08)), lineWidth: 0.8)
                 }
             }
             .accessibilityHidden(true)
@@ -1431,8 +1474,8 @@ private struct HarborNotchPreview: View {
             .opacity(isCompletelyHiddenCollapsed ? 0 : 1)
             .scaleEffect(y: isCompletelyHiddenCollapsed ? 0.01 : 1, anchor: .top)
             .environment(\.colorScheme, inkScheme)
-            .shadow(color: .black.opacity(!isCompletelyHiddenCollapsed && enableShadow && !(usesGlass && NotchOpticalSupport.isAvailable) ? 0.18 : 0),
-                    radius: 8, y: 3)
+            .shadow(color: .black.opacity(!isCompletelyHiddenCollapsed && enableShadow ? 0.24 : 0),
+                    radius: 12, y: 4)
 
             if expanded {
                 VStack(spacing: BoringViewModel.expandedPageTopInset) {
@@ -1501,7 +1544,8 @@ private struct HarborNotchPreview: View {
 
     private func setExpanded(_ opening: Bool) {
         if !opening && hovering { blocksHoverUntilExit = true }
-        withAnimation(reduceMotion ? nil : NotchPanelMotion.presentation()) {
+        let anim: Animation? = reduceMotion ? nil : (opening ? NotchPanelMotion.presentation() : NotchPanelMotion.close())
+        withAnimation(anim) {
             expanded = opening
             model.setSettingsPreviewExpanded(opening)
         }
@@ -1552,8 +1596,22 @@ struct Appearance: View {
     @Default(.collapsedShellStyle) private var collapsedStyle
     @Default(.restingExtension) private var restingExtension
     @Default(.largerPanel) private var largerPanel
+    @Default(.notchOpenSpeed) private var notchOpenSpeed
+    @Default(.notchCloseSpeed) private var notchCloseSpeed
+    @Default(.harborPresentationMode) private var presentationMode
+    @Default(.floatingDockEdge) private var floatingDockEdge
+    @Default(.floatingDockAutoHide) private var floatingDockAutoHide
+    @Default(.nativeDynamicIslandAgentAlerts) private var nativeDynamicIslandAgentAlerts
+    @Default(.nativeDynamicIslandKeepAliveIdle) private var nativeDynamicIslandKeepAliveIdle
+    @ObservedObject private var nativeIsland = NativeDynamicIslandController.shared
+    @State private var copiedDynamicEnablerPrompt = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Default(.appAppearance) private var appearance
+    @Default(.notchGlassPreset) private var glassPreset
+    @Default(.notchTopDarkness) private var topDarkness
+    @Default(.notchBlackCoverage) private var blackCoverage
+    @Default(.notchEdgeHighlight) private var edgeHighlight
+    @Default(.notchBottomCaustics) private var bottomCaustics
     @Default(.liquidGlassCornerRadius) private var liquidCornerRadius
     @Default(.liquidGlassThickness) private var liquidThickness
     @Default(.liquidGlassIOR) private var liquidIOR
@@ -1567,6 +1625,7 @@ struct Appearance: View {
     @Default(.desktopRefractionEnabled) private var desktopRefractionEnabled
     @State private var requestingRefractionAccess = false
     @State private var refractionNeedsPermission = false
+    @State private var showAdvancedOptics = false
 
     private var glassUsesLightIntensity: Bool {
         if #available(macOS 26, *) { return NotchOpticalSupport.isAvailable }
@@ -1618,27 +1677,150 @@ struct Appearance: View {
         Form {
             Section("Color theme") { themeOptions }
             Section("灵动岛布局") {
-                Picker("收起形态", selection: $collapsedStyle) {
-                    Text("完全收起").tag(CollapsedShellStyle.hidden)
-                    Text("刘海").tag(CollapsedShellStyle.notch)
-                    Text("灵动岛").tag(CollapsedShellStyle.island)
+                Picker("主界面形态", selection: $presentationMode) {
+                    ForEach(HarborPresentationMode.allCases, id: \.rawValue) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
                 }
                 .pickerStyle(.segmented)
-                if collapsedStyle != .hidden {
-                    Slider(value: $restingExtension, in: 0...36, step: 1) {
-                        Text("两侧延伸 · \(Int(restingExtension)) pt")
+
+                if presentationMode == .floatingDock {
+                    Picker("浮窗吸附边缘", selection: $floatingDockEdge) {
+                        ForEach(HarborFloatingDockEdge.allCases, id: \.rawValue) { edge in
+                            Text(edge.displayName).tag(edge)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: floatingDockEdge) { _, newEdge in
+                        HarborFloatingDockController.shared.snap(to: newEdge)
+                    }
+                    Toggle("闲置时贴边自动隐藏（鼠标靠边滑出）", isOn: $floatingDockAutoHide)
+                    Text("边缘浮窗模式：悬停图标显示简略信息条，点击图标或预览条展开与内容尺寸匹配的完整窗口；原生灵动岛将同步自动开启。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                if presentationMode == .notch {
+                    Picker("收起形态", selection: $collapsedStyle) {
+                        Text("完全收起").tag(CollapsedShellStyle.hidden)
+                        Text("刘海").tag(CollapsedShellStyle.notch)
+                        Text("灵动岛").tag(CollapsedShellStyle.island)
+                    }
+                    .pickerStyle(.segmented)
+                    if collapsedStyle != .hidden {
+                        Slider(value: $restingExtension, in: 0...36, step: 1) {
+                            Text("两侧延伸 · \(Int(restingExtension)) pt")
+                        }
+                    }
+                    Defaults.Toggle(key: .splitIslandEnabled) {
+                        Text("分岛 · 同时显示两个活动")
+                    }
+                    Text("刘海模式下自动关闭系统原生灵动岛；第二个 Agent 或正在播放的音乐会分出一枚分岛小圆标。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Toggle("加大展开面板", isOn: $largerPanel)
+                        .onChange(of: largerPanel) {
+                            NotificationCenter.default.post(name: .notchHeightChanged, object: nil)
+                        }
+                }
+
+                Slider(value: $notchOpenSpeed, in: 0.18...0.75, step: 0.02) {
+                    HStack {
+                        Text("展开动画速度")
+                        Spacer()
+                        Text("\(notchOpenSpeed, specifier: "%.2f")s（越大越柔和）")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
                     }
                 }
-                Defaults.Toggle(key: .splitIslandEnabled) {
-                    Text("分岛 · 同时显示两个活动")
-                }
-                Text("第二个 Agent 或正在播放的音乐会单独分出一枚小岛，左右各能分一枚；在岛上左右滑动可展开，在大面板顶部左右拖动可收起。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Toggle("加大展开面板", isOn: $largerPanel)
-                    .onChange(of: largerPanel) {
-                        NotificationCenter.default.post(name: .notchHeightChanged, object: nil)
+
+                Slider(value: $notchCloseSpeed, in: 0.16...0.75, step: 0.02) {
+                    HStack {
+                        Text("收起动画速度")
+                        Spacer()
+                        Text("\(notchCloseSpeed, specifier: "%.2f")s（越大越柔和）")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
                     }
+                }
+            }
+
+            Section("macOS 27.3 原生灵动岛扩展（双态联动）") {
+                if presentationMode == .notch {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(Color.secondary.opacity(0.45))
+                            .frame(width: 8, height: 8)
+                        Text("当前为刘海形态，原生灵动岛已自动关闭。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("切换为浮窗并开启") {
+                            presentationMode = .floatingDock
+                        }
+                        .controlSize(.small)
+                    }
+                } else {
+                    Toggle("开启原生灵动岛 Agent 通知提醒（审批 / 完成 / 等待输入）", isOn: $nativeDynamicIslandAgentAlerts)
+                    Toggle("闲时保持原生岛待命（关闭则仅在任务活跃及完成后 5 分钟内上岛）", isOn: $nativeDynamicIslandKeepAliveIdle)
+
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(nativeIsland.isActivityActive ? Color.green : Color.orange)
+                            .frame(width: 8, height: 8)
+                        Text(nativeIsland.statusDescription)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer()
+                        Button("测试通知") {
+                            NativeDynamicIslandController.shared.sendTestAgentNotification()
+                        }
+                        .controlSize(.small)
+                        Button("重新上岛") {
+                            NativeDynamicIslandController.shared.restartIsland()
+                        }
+                        .controlSize(.small)
+                        if nativeIsland.isActivityActive {
+                            Button("收起") {
+                                NativeDynamicIslandController.shared.dismissCurrentTransient()
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+
+                    Text("浮窗模式下已自动开启原生灵动岛：Agent 状态、工具调用、审批请求与完成通知将在系统原生灵动岛呈递，任务完成后若 5 分钟内无新状态则自动收起。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("刘海屏开启前提（DynamicEnabler）")
+                        .font(.caption.weight(.semibold))
+                    Text("macOS 27.3 在非苹果内部构建的刘海屏 MacBook 上默认未开启系统灵动岛，或未按物理刘海宽度适配。请让你的 Agent 参考 DynamicEnabler 项目（需在恢复模式执行 csrutil enable --without debug 解除调试限制）开启刘海屏系统灵动岛，再使用浮窗双岛联动模式。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(NativeDynamicIslandController.dynamicEnablerAgentPrompt, forType: .string)
+                            copiedDynamicEnablerPrompt = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                                copiedDynamicEnablerPrompt = false
+                            }
+                        } label: {
+                            Label(
+                                copiedDynamicEnablerPrompt ? "已复制给 Agent 的指令" : "复制给 Agent 的 DynamicEnabler 参考指令",
+                                systemImage: copiedDynamicEnablerPrompt ? "checkmark.circle.fill" : "doc.on.doc"
+                            )
+                        }
+                        .controlSize(.small)
+                        Spacer()
+                    }
+                }
+                .padding(.vertical, 4)
             }
 
 
@@ -1652,99 +1834,183 @@ struct Appearance: View {
             }
 
             Section {
-                Slider(value: $liquidCornerRadius, in: 10...32, step: 1) {
-                    HStack {
-                        Text("圆角")
-                        Spacer()
-                        Text("\(Int(liquidCornerRadius)) pt")
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                Picker("材质风格", selection: Binding(
+                    get: { glassPreset },
+                    set: { applyGlassPreset($0) }
+                )) {
+                    ForEach(NotchGlassPreset.allCases) { preset in
+                        Text(preset.title).tag(preset)
                     }
                 }
+                .pickerStyle(.segmented)
 
-                Slider(value: $liquidThickness, in: 0.2...1.0, step: 0.02) {
-                    HStack {
-                        Text("厚度")
-                        Spacer()
-                        Text(liquidThickness, format: .percent.precision(.fractionLength(0)))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                Toggle("启用液态玻璃材质", isOn: $siriGlassEnabled)
+
+                Group {
+                    Slider(value: $transparency, in: 0.05...1.0, step: 0.02) {
+                        HStack {
+                            Text("玻璃通透度")
+                            Spacer()
+                            Text(transparency, format: .percent.precision(.fractionLength(0)))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                }
+                    Text("拉至 90%–100%（或选择上方「晶透微光」预设）可获得与系统菜单栏一致的纯透液态玻璃。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
 
-                Slider(value: $liquidIOR, in: 1.10...2.00, step: 0.02) {
-                    HStack {
-                        Text("折射率")
-                        Spacer()
-                        Text(liquidIOR.formatted(.number.precision(.fractionLength(2))))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                    Slider(value: $topDarkness, in: 0.0...1.0, step: 0.02) {
+                        HStack {
+                            Text("顶部暗度（上黑下透）")
+                            Spacer()
+                            Text(topDarkness, format: .percent.precision(.fractionLength(0)))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                }
 
-                Slider(value: $liquidDispersion, in: 0...1.0, step: 0.02) {
-                    HStack {
-                        Text("色散强度")
-                        Spacer()
-                        Text(liquidDispersion, format: .percent.precision(.fractionLength(0)))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                    Slider(value: $blackCoverage, in: 0.0...0.90, step: 0.02) {
+                        HStack {
+                            Text("黑色覆盖范围")
+                            Spacer()
+                            Text(blackCoverage, format: .percent.precision(.fractionLength(0)))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                }
 
-                Slider(value: $liquidLightAngle, in: 0...360, step: 5) {
-                    HStack {
-                        Text("光照方向")
-                        Spacer()
-                        Text("\(Int(liquidLightAngle))°")
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                    Slider(value: $edgeHighlight, in: 0...1.0, step: 0.02) {
+                        HStack {
+                            Text("边缘高光与描边")
+                            Spacer()
+                            Text(edgeHighlight, format: .percent.precision(.fractionLength(0)))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                }
 
-                Slider(value: $siriGlassIntensity, in: 0...1, step: 0.05) {
-                    HStack {
-                        Text("光效强度")
-                        Spacer()
-                        Text(siriGlassIntensity, format: .percent.precision(.fractionLength(0)))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                    Slider(value: $bottomCaustics, in: 0...1.0, step: 0.02) {
+                        HStack {
+                            Text("底部焦散微光")
+                            Spacer()
+                            Text(bottomCaustics, format: .percent.precision(.fractionLength(0)))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                }
-                .disabled(!siriGlassEnabled || !glassUsesLightIntensity)
 
-                if #available(macOS 14.0, *) {
-                    Toggle("实时背景折射与色散", isOn: Binding(
-                        get: { desktopRefractionEnabled || requestingRefractionAccess },
-                        set: { enabled in
-                            refractionNeedsPermission = false
-                            guard enabled else {
-                                desktopRefractionEnabled = false
-                                return
+                    Slider(value: $liquidCornerRadius, in: 16...32, step: 1) {
+                        HStack {
+                            Text("展开圆角")
+                            Spacer()
+                            Text("\(Int(liquidCornerRadius)) pt")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Slider(value: $siriGlassIntensity, in: 0...1, step: 0.05) {
+                        HStack {
+                            Text("光效强度")
+                            Spacer()
+                            Text(siriGlassIntensity, format: .percent.precision(.fractionLength(0)))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(!glassUsesLightIntensity)
+
+                    if #available(macOS 14.0, *) {
+                        Toggle("实时背景折射与色散", isOn: Binding(
+                            get: { desktopRefractionEnabled || requestingRefractionAccess },
+                            set: { enabled in
+                                refractionNeedsPermission = false
+                                guard enabled else {
+                                    desktopRefractionEnabled = false
+                                    return
+                                }
+                                requestingRefractionAccess = true
+                                // Settings is the sole permission request entry point.
+                                Task { @MainActor in
+                                    let allowed = await Task.detached(priority: .userInitiated) {
+                                        CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
+                                    }.value
+                                    desktopRefractionEnabled = allowed
+                                    refractionNeedsPermission = !allowed
+                                    requestingRefractionAccess = false
+                                }
                             }
-                            requestingRefractionAccess = true
-                            // Settings is the sole permission request entry point.
-                            Task { @MainActor in
-                                let allowed = await Task.detached(priority: .userInitiated) {
-                                    CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
-                                }.value
-                                desktopRefractionEnabled = allowed
-                                refractionNeedsPermission = !allowed
-                                requestingRefractionAccess = false
+                        ))
+                        .disabled(requestingRefractionAccess)
+                        if refractionNeedsPermission {
+                            Text("可在系统设置的「屏幕与系统音频录制」中允许本应用，再重新打开并启用。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    DisclosureGroup("高级光学参数", isExpanded: $showAdvancedOptics) {
+                        Slider(value: $liquidThickness, in: 0.2...1.0, step: 0.02) {
+                            HStack {
+                                Text("厚度")
+                                Spacer()
+                                Text(liquidThickness, format: .percent.precision(.fractionLength(0)))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
                             }
                         }
-                    ))
-                    .disabled(!siriGlassEnabled || requestingRefractionAccess)
-                    if refractionNeedsPermission {
-                        Text("可在系统设置的「屏幕与系统音频录制」中允许本应用，再重新打开并启用。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+
+                        Slider(value: $liquidIOR, in: 1.10...2.00, step: 0.02) {
+                            HStack {
+                                Text("折射率")
+                                Spacer()
+                                Text(liquidIOR.formatted(.number.precision(.fractionLength(2))))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        Slider(value: $liquidDispersion, in: 0...1.0, step: 0.02) {
+                            HStack {
+                                Text("色散强度")
+                                Spacer()
+                                Text(liquidDispersion, format: .percent.precision(.fractionLength(0)))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        Slider(value: $liquidLightAngle, in: 0...360, step: 5) {
+                            HStack {
+                                Text("光照方向")
+                                Spacer()
+                                Text("\(Int(liquidLightAngle))°")
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
+                .disabled(!siriGlassEnabled || glassPreset == .pureBlack)
+
+                HStack {
+                    Spacer()
+                    Button("恢复默认玻璃参数") {
+                        applyGlassPreset(.clearFlow)
+                        liquidCornerRadius = 24
+                        liquidThickness = 0.65
+                        liquidIOR = 1.52
+                        liquidDispersion = 0.62
+                        liquidLightAngle = 315
+                    }
+                    .buttonStyle(HarborSystemButtonStyle(.bordered))
+                    .controlSize(.small)
+                }
             } header: {
-                HarborSectionHeader("液态玻璃")
+                HarborSectionHeader("灵动岛液态玻璃")
             } footer: {
-                Text("基于高度图法线计算的物理液态玻璃，可实时调节圆角、厚度、折射率、色散强度与光照方向。")
+                Text("支持与菜单栏同款的上黑下透液态玻璃，所有参数都会实时同步到上方预览与桌面灵动岛。")
                     .multilineTextAlignment(.leading)
                     .foregroundStyle(.secondary)
                     .font(.caption)
@@ -1768,6 +2034,44 @@ struct Appearance: View {
         }
         .tint(.primary)
         .navigationTitle("Appearance")
+    }
+
+    private func applyGlassPreset(_ preset: NotchGlassPreset) {
+        glassPreset = preset
+        switch preset {
+        case .clearFlow:
+            siriGlassEnabled = true
+            transparency = 0.78
+            topDarkness = 0.88
+            blackCoverage = 0.42
+            edgeHighlight = 0.80
+            bottomCaustics = 0.35
+            siriGlassIntensity = 0.65
+        case .crystalGlow:
+            siriGlassEnabled = true
+            transparency = 1.0
+            topDarkness = 0.0
+            blackCoverage = 0.0
+            edgeHighlight = 0.58
+            bottomCaustics = 0.12
+            siriGlassIntensity = 0.0
+        case .obsidian:
+            siriGlassEnabled = true
+            transparency = 0.72
+            topDarkness = 1.0
+            blackCoverage = 0.54
+            edgeHighlight = 0.72
+            bottomCaustics = 0.25
+            siriGlassIntensity = 0.45
+        case .pureBlack:
+            siriGlassEnabled = false
+            transparency = 0.0
+            topDarkness = 1.0
+            blackCoverage = 1.0
+            edgeHighlight = 0.0
+            bottomCaustics = 0.0
+            siriGlassIntensity = 0.0
+        }
     }
 
     func checkVideoInput() -> Bool {

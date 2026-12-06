@@ -69,8 +69,15 @@ https://github.com/user-attachments/assets/b5057165-52ab-4add-b2e7-3ffe893f935d
 
 - 构建产物输出至 `.build/xcode/Build/Products/Release/Notch Harbor.app`，不会覆盖或干扰 `/Applications` 中正在运行的正式版本。
 - 构建脚本会自动拉取锁定的 Swift Package 与 npm 依赖、预编译离线 CSP 保护的 Folia 歌词视图，并将 `LICENSE` 与 `THIRD_PARTY_LICENSES` 随包嵌入。
-- 默认使用本地临时签名（ad-hoc），也可通过环境变量 `NOTCH_HARBOR_SIGNING_IDENTITY` 指定开发者签名证书。
+- 默认优先挑选钥匙串中的 `Apple Development` 证书签名（无则回退 ad-hoc），也可通过环境变量 `NOTCH_HARBOR_SIGNING_IDENTITY` 指定签名证书；原生灵动岛扩展（macOS 27.3+）需开发者证书签名才会被系统加载。
+- 当 Xcode SDK 包含 macOS `ActivityKit` 接口时，`build-local.sh` 会自动生成编译期 shim 并打入 `NotchHarborIslandWidget.appex`（可通过 `NOTCH_HARBOR_NATIVE_ISLAND=0` 跳过）。
 - 日常开发调试可直接打开 `NotchHarbor.xcodeproj`。
+
+### macOS 27.3 原生灵动岛扩展（可选开启）
+
+在「设置 → 外观 → macOS 27.3 原生灵动岛扩展」中可由用户自主开启/关闭 **ActivityKit 原生灵动岛扩展**，由原生灵动岛承载 Agent（含思维链摘要、各家头像与思考动画）、音乐、耳机、气象预警和剪贴板回执的闭岛态，点击原生岛即可展开光学工作台并保留文件架、Folia 歌词与局部划选剪贴板。
+
+> **刘海屏开启前提**：macOS 27.3 在非苹果内部构建的刘海屏 MacBook 上默认隐藏或未适配刘海灵动岛，需要让你的 Agent 参考 **DynamicEnabler**（并在恢复模式执行 `csrutil enable --without debug`）完成系统侧刘海灵动岛开启后才会显示在硬件刘海两侧。设置页内提供一键复制给 Agent 的参考指令，详见 [macOS 27.3 原生灵动岛扩展说明](docs/NATIVE_DYNAMIC_ISLAND.md)。
 
 ---
 
@@ -94,6 +101,7 @@ Notch Harbor 默认零侵入运行，不会自动修改任何外部 CLI 配置�
 ## 目录结构
 
 - `boringNotch/` — 主应用 SwiftUI 视图、模型、设置面板、`NotchOpticalSurface.metal` 着色器与交互引导。
+- `NotchHarborIslandWidget/` — macOS 27.3 官方 ActivityKit / WidgetKit 原生灵动岛扩展。
 - `BoringNotchXPCHelper/` — 辅助功能与 SMC 功耗读取 XPC 服务。
 - `mediaremote-adapter/` — 系统媒体控制桥与运行时探测组件。
 - `THIRD_PARTY/` — 锁定的第三方组件源码、补丁说明与原始许可文件。

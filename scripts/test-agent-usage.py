@@ -236,3 +236,42 @@ with tempfile.TemporaryDirectory(prefix='notch-quota-auth-test-') as directory:
     assert saved['items'] == []
     assert saved['retryAfter'] - saved['checkedAt'] == agent_usage.CLI_POLL_FAILURE_SECONDS
 print('PASS: unauthenticated quota query cannot open a browser and backs off')
+
+# Shared Google AI membership (base64 protobuf in state.vscdb) & Antigravity -> Gemini quota projection
+with tempfile.TemporaryDirectory(prefix='notch-google-plan-test-') as directory:
+    import base64
+    import sqlite3
+    home = Path(directory)
+    vscdb = home / 'Library/Application Support/Antigravity/User/globalStorage/state.vscdb'
+    vscdb.parent.mkdir(parents=True)
+    con = sqlite3.connect(vscdb)
+    con.execute('CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)')
+    proto_payload = base64.b64encode(b'\x0a\x0bg1-pro-tier\x12\x0dGoogle AI Pro').decode('ascii')
+    con.execute(
+        'INSERT INTO ItemTable VALUES (?, ?)',
+        ('antigravityAuthStatus', json.dumps({'userStatusProtoBinaryBase64': proto_payload})),
+    )
+    con.commit()
+    con.close()
+
+    override = home / '.multiagent-notch/provider-usage.json'
+    override.parent.mkdir(parents=True)
+    stamp = datetime.fromtimestamp(now, timezone.utc).isoformat()
+    reset = datetime.fromtimestamp(now + 86400, timezone.utc).isoformat()
+    override.write_text(json.dumps([
+        dict(
+            provider='antigravity',
+            updatedAt=stamp,
+            usageRows=[
+                dict(title='Gemini Models · Five hour limit remaining', window=dict(usedPercent=62, windowMinutes=300, resetsAt=reset)),
+                dict(title='Gemini Models · Weekly limit remaining', window=dict(usedPercent=16, windowMinutes=10080, resetsAt=reset)),
+                dict(title='Claude and GPT · Weekly limit remaining', window=dict(usedPercent=50, windowMinutes=10080, resetsAt=reset)),
+            ],
+        )
+    ]))
+    res = {entry['id']: entry for entry in collect_provider_usage(home, now, None)}
+    assert res['antigravity']['planName'] == 'AI Pro'
+    assert res['gemini']['planName'] == 'AI Pro'
+    assert len(res['gemini']['windows']) == 2
+    assert all('claude' not in (w.get('label') or '').lower() for w in res['gemini']['windows'])
+print('PASS: Antigravity & Gemini shared Google AI plan (base64 protobuf) and Gemini quota projection')

@@ -250,6 +250,8 @@ private struct DesktopLyricsView: View {
     @AppStorage("desktopLyricsFont") private var font = 27
     @AppStorage("desktopLyricsFontFamily") private var fontFamily = "system"
     @AppStorage("desktopLyricsHorizontal") private var horizontal = false
+    @AppStorage("desktopLyricsGlassBackdrop") private var glassBackdrop = false
+    @AppStorage("desktopLyricsOpacity") private var lyricOpacity = 1.0
     @AppStorage(DesktopLyricsController.lineCountKey) private var count = 2
     @AppStorage(DesktopLyricsController.autoOpenKey) private var automatic = false
 
@@ -274,10 +276,17 @@ private struct DesktopLyricsView: View {
                 Button { count = 2; horizontal = false } label: { optionLabel("双行上下", selected: count == 2 && !horizontal) }
                 Button { count = 2; horizontal = true } label: { optionLabel("双行左右", selected: count == 2 && horizontal) }
             }
-            Section("字体") {
+            Section("外观与字体") {
                 Button { fontFamily = "system" } label: { optionLabel("系统字体", selected: fontFamily == "system") }
                 Button { fontFamily = "noto-sans" } label: { optionLabel("思源黑体", selected: fontFamily == "noto-sans") }
                 Button { fontFamily = "noto-serif" } label: { optionLabel("思源宋体", selected: fontFamily == "noto-serif") }
+                Toggle("液态玻璃托底", isOn: $glassBackdrop)
+                Menu("歌词不透明度") {
+                    Button { lyricOpacity = 1.0 } label: { optionLabel("100%", selected: lyricOpacity >= 0.95) }
+                    Button { lyricOpacity = 0.85 } label: { optionLabel("85%", selected: lyricOpacity >= 0.78 && lyricOpacity < 0.95) }
+                    Button { lyricOpacity = 0.70 } label: { optionLabel("70%", selected: lyricOpacity >= 0.62 && lyricOpacity < 0.78) }
+                    Button { lyricOpacity = 0.55 } label: { optionLabel("55%", selected: lyricOpacity < 0.62) }
+                }
                 if !ink.isEmpty { Button("恢复专辑配色") { ink = "" } }
             }
             if let trackKey {
@@ -316,12 +325,76 @@ private struct DesktopLyricsView: View {
         else { Text(title) }
     }
 
+    @ViewBuilder
+    private var lyricGlassPill: some View {
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        if #available(macOS 26.0, *) {
+            Color.clear
+                .glassEffect(.clear.tint(.black.opacity(0.26)), in: shape)
+                .overlay {
+                    shape.fill(
+                        LinearGradient(
+                            colors: [.black.opacity(0.30), .black.opacity(0.10)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                }
+                .overlay {
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [.white.opacity(0.32), .white.opacity(0.08)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.75
+                    )
+                }
+        } else {
+            shape.fill(.ultraThinMaterial)
+                .overlay { shape.fill(.black.opacity(0.28)) }
+                .overlay { shape.strokeBorder(.white.opacity(0.18), lineWidth: 0.75) }
+        }
+    }
+
+    @ViewBuilder
+    private var toolbarGlassSurface: some View {
+        let shape = Capsule()
+        if #available(macOS 26.0, *) {
+            Color.clear
+                .glassEffect(.clear.tint(.black.opacity(0.28)), in: shape)
+                .overlay {
+                    shape.fill(
+                        LinearGradient(
+                            colors: [.black.opacity(0.32), .black.opacity(0.12)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                }
+                .overlay {
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [.white.opacity(0.36), .white.opacity(0.10)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.75
+                    )
+                }
+        } else {
+            shape.fill(.regularMaterial)
+                .overlay { shape.strokeBorder(.white.opacity(0.16), lineWidth: 0.6) }
+        }
+    }
+
     var body: some View {
         GeometryReader { geometry in
           // Keep the lyric viewport stable when the controls are hidden so locking
           // does not shift the chosen lyric position or restart its animation.
           let toolbarHeight: CGFloat = min(80, geometry.size.height / 3)
           let lyricHeight = max(0, geometry.size.height - 2 * toolbarHeight)
+          let auraColor = Color(nsColor: musicManager.avgColor)
           ZStack(alignment: .top) {
             Group {
                 if controller.isEditing && musicManager.syncedLyrics.isEmpty {
@@ -334,23 +407,53 @@ private struct DesktopLyricsView: View {
                     MusicLyricsFocusView(desktop: true)
                 }
             }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, 24)
+                .padding(.vertical, glassBackdrop ? 8 : 0)
                 .frame(width: geometry.size.width, height: lyricHeight)
-                .shadow(color: .black.opacity(0.85), radius: 3, y: 1)
+                .background {
+                    if glassBackdrop {
+                        lyricGlassPill
+                            .padding(.horizontal, 12)
+                            .shadow(color: .black.opacity(0.24), radius: 14, y: 4)
+                            .transition(.opacity.combined(with: .scale(scale: 0.97)))
+                    }
+                }
+                .opacity(lyricOpacity)
+                .shadow(color: .black.opacity(0.78), radius: 2.5, y: 1)
+                .shadow(color: auraColor.opacity(0.42), radius: 12, y: 0)
                 .overlay { if controller.isEditing { LyricsDragArea(onDragBegin: { controller.trackDragUntilRelease() }).help("拖动歌词调整位置") } }
                 .offset(y: toolbarHeight)
             if controller.isEditing {
-                HStack(spacing: 7) {
-                    HStack(spacing: 4) {
+                HStack(spacing: 6) {
+                    HStack(spacing: 2) {
+                        Button { musicManager.previousTrack() } label: {
+                            HarborIcon(systemName: "backward.fill").harborFont(10, weight: .semibold).frame(width: 22, height: 22)
+                        }
+                        .help("上一首").accessibilityLabel("上一首")
+                        Button { musicManager.togglePlay() } label: {
+                            HarborIcon(systemName: musicManager.isPlaying ? "pause.fill" : "play.fill")
+                                .harborFont(11, weight: .bold)
+                                .contentTransition(.symbolEffect)
+                                .frame(width: 24, height: 22)
+                        }
+                        .help(musicManager.isPlaying ? "暂停" : "播放").accessibilityLabel(musicManager.isPlaying ? "暂停" : "播放")
+                        Button { musicManager.nextTrack() } label: {
+                            HarborIcon(systemName: "forward.fill").harborFont(10, weight: .semibold).frame(width: 22, height: 22)
+                        }
+                        .help("下一首").accessibilityLabel("下一首")
+                    }
+                    Divider().frame(height: 14)
+                    HStack(spacing: 3) {
                         Button { font = max(14, font - 1) } label: {
-                            HarborIcon(systemName: "minus").frame(width: 22, height: 22)
+                            HarborIcon(systemName: "minus").frame(width: 20, height: 22)
                         }
                         .disabled(font <= 14)
                         .help("缩小歌词字号").accessibilityLabel("缩小歌词字号")
                         Text("\(font)").monospacedDigit().frame(width: 20)
+                            .contentTransition(.numericText())
                             .accessibilityLabel("歌词字号 \(font)")
                         Button { font = min(42, font + 1) } label: {
-                            HarborIcon(systemName: "plus").frame(width: 22, height: 22)
+                            HarborIcon(systemName: "plus").frame(width: 20, height: 22)
                         }
                         .disabled(font >= 42)
                         .help("放大歌词字号").accessibilityLabel("放大歌词字号")
@@ -358,6 +461,12 @@ private struct DesktopLyricsView: View {
                     Divider().frame(height: 14)
                     ColorPicker("歌词颜色", selection: inkSelection, supportsOpacity: false)
                         .labelsHidden().help("歌词颜色")
+                    Button { glassBackdrop.toggle() } label: {
+                        HarborIcon(systemName: glassBackdrop ? "rectangle.fill" : "rectangle")
+                            .foregroundStyle(glassBackdrop ? Color.accentColor : .primary)
+                            .frame(width: 22, height: 22)
+                    }
+                    .help("切换液态玻璃托底").accessibilityLabel("切换液态玻璃托底")
                     desktopOptions
                     Divider().frame(height: 14)
                     Button { controller.setEditing(false) } label: {
@@ -369,22 +478,21 @@ private struct DesktopLyricsView: View {
                     }
                     .help("关闭桌面歌词").accessibilityLabel("关闭桌面歌词")
                 }
+                .buttonStyle(.plain)
+                .foregroundStyle(.white.opacity(0.92))
                 .fixedSize()
                 .controlSize(.small).harborFont(11, weight: .medium)
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(.white.opacity(0.12), lineWidth: 0.5)
-                        .allowsHitTesting(false)
-                }
-                .shadow(color: .black.opacity(0.16), radius: 10, y: 3)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background { toolbarGlassSurface }
+                .shadow(color: .black.opacity(0.26), radius: 14, y: 4)
                 .padding(.horizontal, 12).padding(.vertical, 3)
                 .frame(width: geometry.size.width, height: toolbarHeight, alignment: .center)
                 .offset(y: controller.controlsAbove ? 0 : toolbarHeight + lyricHeight)
+                .transition(.opacity.combined(with: .scale(scale: 0.94)))
             }
           }
-          .animation(reduceMotion ? nil : HarborMotion.reversible, value: controller.controlsAbove)
+          .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.84), value: controller.controlsAbove)
+          .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.84), value: glassBackdrop)
         }
         .onChange(of: pinned) { _, value in controller.setPinned(value) }
         .onChange(of: ink) { _, _ in FoliaWebViewHost.desktop.forceSyncOnAttach() }
@@ -404,6 +512,7 @@ struct MusicPlayerView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.notchTextContrast) private var contrast
+    @State private var musicViewportID = UUID()
     let albumArtNamespace: Namespace.ID
     let viewportHeight: CGFloat
     var hasUnidentifiedAudio = false
@@ -423,9 +532,32 @@ struct MusicPlayerView: View {
             HStack(spacing: 3) {
                 Button(action: { desktopLyrics.subtitleButtonPressed() }) {
                     HarborIcon(systemName: "captions.bubble.fill")
-                        .harborFont(12, weight: .medium)
+                        .harborFont(11.5, weight: .semibold)
+                        .foregroundStyle(desktopLyrics.isVisible ? .white : .white.opacity(0.82))
                         .frame(width: 26, height: 26)
-                        .background(.primary.opacity(desktopLyrics.isVisible ? 0.22 : 0.08), in: Circle())
+                        .background {
+                            Circle()
+                                .fill(
+                                    LinearGradient(
+                                        colors: desktopLyrics.isVisible
+                                            ? [Color.accentColor.opacity(0.45), Color.accentColor.opacity(0.22)]
+                                            : [.white.opacity(0.14), .white.opacity(0.05)],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                )
+                                .overlay {
+                                    Circle().strokeBorder(
+                                        LinearGradient(
+                                            colors: [.white.opacity(desktopLyrics.isVisible ? 0.45 : 0.24), .white.opacity(0.06)],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        ),
+                                        lineWidth: 0.75
+                                    )
+                                }
+                        }
+                        .shadow(color: desktopLyrics.isVisible ? Color.accentColor.opacity(0.35) : .clear, radius: 5, y: 1)
                 }
                 .buttonStyle(NotchControlStyle())
                 .help(!desktopLyrics.isVisible ? "启动桌面歌词" : desktopLyrics.isEditing ? "关闭桌面歌词" : "解锁桌面歌词")
@@ -437,15 +569,15 @@ struct MusicPlayerView: View {
         .animation(reduceMotion ? nil : HarborMotion.snappy, value: music.hasPanelMedia)
         .animation(reduceMotion ? nil : HarborMotion.snappy, value: hasUnidentifiedAudio)
         .onAppear {
-            if !UserDefaults.standard.bool(forKey: "lyricsFocusedMusicConfigured") {
+            if !vm.isSettingsPreviewInstance && !UserDefaults.standard.bool(forKey: "lyricsFocusedMusicConfigured") {
                 Defaults[.enableLyrics] = true
                 UserDefaults.standard.set(true, forKey: "lyricsFocusedMusicConfigured")
             }
-            MusicManager.shared.setMusicViewportVisible(true)
+            MusicManager.shared.setMusicViewportVisible(true, id: musicViewportID)
             MusicManager.shared.refreshLyrics()
         }
         .onDisappear {
-            MusicManager.shared.setMusicViewportVisible(false)
+            MusicManager.shared.setMusicViewportVisible(false, id: musicViewportID)
         }
     }
 
@@ -453,8 +585,8 @@ struct MusicPlayerView: View {
         GeometryReader { geometry in
             let tint = Color(nsColor: music.avgColor)
             RadialGradient(stops: [
-                .init(color: tint.opacity(0.28), location: 0),
-                .init(color: tint.opacity(0.15), location: 0.40),
+                .init(color: tint.opacity(0.32), location: 0),
+                .init(color: tint.opacity(0.16), location: 0.40),
                 .init(color: tint.opacity(0.05), location: 0.72),
                 .init(color: .clear, location: 1),
             ], center: UnitPoint(x: min(0.32, 64 / max(1, geometry.size.width)), y: 0.38),
@@ -471,11 +603,24 @@ private struct MusicStandbyView: View {
     let hasUnidentifiedAudio: Bool
 
     var body: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: 10) {
             HarborIcon(systemName: hasUnidentifiedAudio ? "waveform" : "music.note")
                 .harborFont(15, weight: .medium)
-                .frame(width: 29, height: 29)
-                .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                .frame(width: 31, height: 31)
+                .background {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [.white.opacity(0.14), .white.opacity(0.05)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(.white.opacity(0.18), lineWidth: 0.65)
+                        }
+                }
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -498,26 +643,47 @@ struct AlbumArtView: View {
     @ObservedObject var musicManager = MusicManager.shared
     @ObservedObject var vm: BoringViewModel
     let albumArtNamespace: Namespace.ID
+    @State private var hovering = false
 
     var body: some View {
         let cornerRadius = Defaults[.cornerRadiusScaling]
             ? MusicPlayerImageSizes.cornerRadiusInset.opened
             : MusicPlayerImageSizes.cornerRadiusInset.closed
+        let auraColor = Color(nsColor: musicManager.avgColor)
+        let targetScale: CGFloat = musicManager.isPlaying ? (hovering ? 1.04 : 1.0) : (hovering ? 0.96 : 0.93)
 
         Button(action: musicManager.openMusicApp) {
             ZStack(alignment: .bottomTrailing) {
                 artwork(cornerRadius: cornerRadius)
                     .matchedGeometryEffect(id: "albumArt", in: albumArtNamespace)
                     .overlay(glowOverlay(cornerRadius: cornerRadius))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [.white.opacity(0.38), .white.opacity(0.10), .white.opacity(0.18)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 0.75
+                            )
+                            .allowsHitTesting(false)
+                    }
                     .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
 
             }
         }
         .buttonStyle(NotchControlStyle())
         .accessibilityLabel("打开播放应用")
-        // simple scale animation instead of custom PhaseAnimator
-        .scaleEffect(musicManager.isPlaying ? 1.03 : 1.0)
-        .harborAnimation(HarborMotion.reversible, value: musicManager.isPlaying)
+        .shadow(
+            color: auraColor.opacity(musicManager.isPlaying ? 0.45 : 0.14),
+            radius: musicManager.isPlaying ? 12 : 5,
+            y: 3
+        )
+        .scaleEffect(targetScale)
+        .onHover { hovering = $0 }
+        .harborAnimation(.spring(response: 0.42, dampingFraction: 0.78), value: musicManager.isPlaying)
+        .harborAnimation(.spring(response: 0.28, dampingFraction: 0.8), value: hovering)
     }
 
     private func artwork(cornerRadius: CGFloat) -> some View {
@@ -528,9 +694,8 @@ struct AlbumArtView: View {
                 .frame(width: geo.size.width, height: geo.size.width)
                 .clipped()
                 .cornerRadius(cornerRadius, antialiased: true)
-                // keep a simple opacity transition when artwork updates
-                .id(musicManager.albumArt) // ensure SwiftUI considers this a content change
-                .transition(.opacity)
+                .id(musicManager.albumArt)
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 .harborAnimation(HarborMotion.smooth, value: musicManager.albumArt)
         }
         .aspectRatio(1, contentMode: .fit)
@@ -654,7 +819,7 @@ private struct MusicLiveMark: View {
     var body: some View {
         Group {
           if playing && signal.audible {
-            TimelineView(.animation(minimumInterval: 1.0 / 20, paused: !signal.audible || reduceMotion)) { _ in
+            TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 60), paused: !signal.audible || reduceMotion)) { _ in
                 let levels = signal.lightResponse()
                 Canvas { context, size in
                     let count = 7
@@ -750,7 +915,7 @@ struct MusicControlsView: View {
             VStack(alignment: .leading, spacing: 2) {
                 if showsLyricsStage {
                     songInfo.frame(height: 16)
-                    MusicLyricsFocusView()
+                    MusicLyricsFocusView(isSettingsPreview: vm.isSettingsPreviewInstance)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 } else {
                     nonLyricTrackStage
@@ -821,12 +986,16 @@ struct MusicControlsView: View {
             } else {
                 Text(trimmedTitle).notchReadableText()
                     .harborFont(14, weight: .semibold)
+                    .contentTransition(.opacity)
+                    .animation(reduceMotion ? nil : HarborMotion.smooth, value: trimmedTitle)
                     .layoutPriority(1)
             }
             if !sourceSubtitle.isEmpty {
                 Text(sourceSubtitle).notchReadableText()
                     .harborFont(11, weight: .medium)
                     .foregroundStyle(.secondary)
+                    .contentTransition(.opacity)
+                    .animation(reduceMotion ? nil : HarborMotion.smooth, value: sourceSubtitle)
             }
             Spacer(minLength: 3)
 
@@ -1297,8 +1466,28 @@ struct NotchHomeView: View {
             }
         }
         .frame(maxWidth: .infinity, minHeight: 64, alignment: .topLeading)
-        .padding(4)
-        .background(.primary.opacity(0.07), in: .rect(cornerRadius: 12))
+        .padding(6)
+        .background {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [.white.opacity(0.11), .white.opacity(0.04)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [.white.opacity(0.22), .white.opacity(0.06)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 0.65
+                        )
+                }
+        }
     }
 }
 
@@ -1362,6 +1551,7 @@ private func albumLyricInk(_ color: NSColor) -> NSColor {
 
 private struct MusicLyricsFocusView: View {
     var desktop: Bool = false
+    var isSettingsPreview = false
     @AppStorage("desktopLyricsInk") private var customInk = ""
     @AppStorage("desktopLyricsFont") private var desktopFont = 27
     @AppStorage("desktopLyricsFontFamily") private var desktopFontFamily = "system"
@@ -1451,7 +1641,7 @@ private struct MusicLyricsFocusView: View {
                 if !foliaFailed, let url = Bundle.main.url(forResource: "FoliaRail", withExtension: "html") {
                     FoliaLyricsRail(
                         file: url,
-                        host: desktop ? .desktop : .shared,
+                        host: desktop ? .desktop : (isSettingsPreview ? .settingsPreview : .shared),
                         music: music,
                         reduceMotion: reduceMotion,
                         lineCount: lineCount,
@@ -1471,7 +1661,7 @@ private struct MusicLyricsFocusView: View {
     }
 
     private var nativeRail: some View {
-        TimelineView(.animation(minimumInterval: reduceMotion ? 0.08 : 1.0 / 30, paused: !music.isPlaying)) { timeline in
+        TimelineView(.animation(minimumInterval: reduceMotion ? 0.08 : HarborMotion.frameInterval(fps: 60), paused: !music.isPlaying)) { timeline in
             let elapsed = music.estimatedPlaybackPosition(at: timeline.date)
             let frame = MusicLyricTimeline.frame(lines: music.syncedLyrics, plain: music.currentLyrics, elapsed: elapsed)
             let displayed = frame.isPrelude ? "前奏" : (frame.index != nil && frame.current.isEmpty) ? "间奏" : frame.current.isEmpty
@@ -1499,7 +1689,8 @@ private struct MusicLyricsFocusView: View {
                             } label: {
                                 lyricText(label, active: active, progress: fraction)
                                     .harborFont(desktop ? CGFloat(desktopFont) * (active ? 1 : 0.78) : (active ? (isCredit ? 12.5 : 15.5) : 12.5), weight: active ? .bold : .semibold)
-                                    .shadow(color: Color(red: 0.12, green: 0.16, blue: 0.24).opacity(0.68), radius: 1.5, y: 1)
+                                    .shadow(color: Color(red: 0.08, green: 0.10, blue: 0.16).opacity(0.72), radius: 1.8, y: 1)
+                                    .shadow(color: active ? Color(nsColor: music.avgColor).opacity(0.50) : .clear, radius: 6, y: 0)
                                     .lineLimit(active ? nil : 3)
                                     .multilineTextAlignment(.leading)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -1509,9 +1700,9 @@ private struct MusicLyricsFocusView: View {
                                     }
                             }
                             .buttonStyle(NotchControlStyle())
-                            .scaleEffect(active ? 1 : 0.88, anchor: .topLeading)
-                            .opacity(active ? 1 : distance < 0 ? 0.42 : (distance == 1 ? 0.78 : 0.48))
-                            .blur(radius: reduceMotion || active ? 0 : 0.5)
+                            .scaleEffect(active ? 1 : 0.89, anchor: .topLeading)
+                            .opacity(active ? 1 : distance < 0 ? 0.36 : (distance == 1 ? 0.76 : 0.42))
+                            .blur(radius: reduceMotion || active ? 0 : (abs(distance) == 1 ? 0.6 : 1.1))
                             .offset(y: trackOffset(index, around: current, in: geometry.size.height))
                             .transition(.identity)
                             .allowsHitTesting(index >= 0)
@@ -1527,7 +1718,7 @@ private struct MusicLyricsFocusView: View {
                     }
                 }
                 .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
-                .animation(reduceMotion ? nil : HarborMotion.reversible, value: current)
+                .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.84), value: current)
             }
             .mask(LinearGradient(
                 stops: [
@@ -1572,18 +1763,38 @@ private struct MonetLineSweep: TextRenderer {
     func draw(layout: Text.Layout, in context: inout GraphicsContext) {
         let total = layout.reduce(CGFloat.zero) { $0 + $1.typographicBounds.rect.width }
         var remaining = total * progress
+        let feather: CGFloat = 14
         for line in layout {
             let rect = line.typographicBounds.rect
             var base = context
-            base.opacity = 0.54
+            base.opacity = 0.46
             base.draw(line)
             if remaining > 0 {
-                var lit = context
-                let width = min(rect.width, remaining)
                 let rtl = line.first?.layoutDirection == .rightToLeft
-                let x = rtl ? rect.maxX - width : rect.minX
-                lit.clip(to: Path(CGRect(x: x, y: rect.minY - 3, width: width, height: rect.height + 6)))
-                lit.draw(line)
+                let solidWidth = min(rect.width, max(0, remaining - feather))
+                if solidWidth > 0 {
+                    var lit = context
+                    let x = rtl ? rect.maxX - solidWidth : rect.minX
+                    lit.clip(to: Path(CGRect(x: x, y: rect.minY - 3, width: solidWidth, height: rect.height + 6)))
+                    lit.draw(line)
+                }
+                // Soft feathered leading edge so karaoke sweep flows smoothly without a hard cut.
+                let headStart = solidWidth
+                let headEnd = min(rect.width, remaining)
+                let headWidth = max(0, headEnd - headStart)
+                if headWidth > 0.5 {
+                    let steps = 4
+                    let slice = headWidth / CGFloat(steps)
+                    for step in 0..<steps {
+                        var soft = context
+                        let frac = 1.0 - (Double(step) + 0.5) / Double(steps)
+                        soft.opacity = 0.46 + 0.54 * frac
+                        let offset = headStart + CGFloat(step) * slice
+                        let sx = rtl ? rect.maxX - offset - slice : rect.minX + offset
+                        soft.clip(to: Path(CGRect(x: sx, y: rect.minY - 3, width: slice + 0.5, height: rect.height + 6)))
+                        soft.draw(line)
+                    }
+                }
             }
             remaining -= rect.width
         }
@@ -1594,6 +1805,7 @@ private struct MonetLineSweep: TextRenderer {
 private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     static let shared = FoliaWebViewHost()
     static let desktop = FoliaWebViewHost(isDesktop: true)
+    static let settingsPreview = FoliaWebViewHost()
     private let isDesktop: Bool
 
     init(isDesktop: Bool = false) {
@@ -1894,7 +2106,7 @@ struct MusicSliderView: View {
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.1, paused: !isPlaying || dragging)) { timeline in
+        TimelineView(.animation(minimumInterval: 0.25, paused: !isPlaying || dragging)) { timeline in
             let currentValue = displayedValue(at: timeline.date)
             HStack(spacing: 9) {
                 timeLabel(dragging ? currentValue : hoverTime ?? currentValue)
@@ -1956,8 +2168,9 @@ struct MusicSliderView: View {
 
     private func timeLabel(_ seconds: Double) -> some View {
         Text(timeString(from: seconds)).notchReadableText()
-            .foregroundStyle(.white)
+            .foregroundStyle(.white.opacity(0.90))
             .harborFont(10, weight: .semibold).monospacedDigit()
+            .contentTransition(.numericText())
             .lineLimit(1)
             .fixedSize()
             .shadow(color: .black.opacity(0.70), radius: 2)
@@ -2006,23 +2219,33 @@ struct CustomSlider: View {
                 ? min(1, max(0, (value - range.lowerBound) / span)) : 0
             let engaging = dragging || hovering
             let trackHeight = baseTrackHeight + (engaging ? 2 : 0)
-            let marker = max(8, baseTrackHeight + 4)
+            let marker = max(9, baseTrackHeight + 5)
             let fill = width * progress
 
             ZStack(alignment: .leading) {
-                Capsule().fill(.primary.opacity(engaging ? 0.27 : 0.18))
+                Capsule().fill(.white.opacity(engaging ? 0.22 : 0.14))
+                    .overlay { Capsule().strokeBorder(.white.opacity(engaging ? 0.18 : 0.08), lineWidth: 0.5) }
                     .frame(height: trackHeight)
-                Capsule().fill(color.opacity(engaging ? 1 : 0.86))
+                Capsule().fill(
+                    LinearGradient(
+                        colors: [color.opacity(engaging ? 0.85 : 0.78), color.opacity(engaging ? 1.0 : 0.92)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+                    .shadow(color: color.opacity(engaging ? 0.55 : 0.25), radius: engaging ? 5 : 2)
                     .frame(width: fill, height: trackHeight)
                 if let hoverFraction, !dragging, onPreviewChange != nil {
-                    Capsule().fill(.primary.opacity(0.65))
+                    Capsule().fill(.white.opacity(0.75))
                         .frame(width: 1.5, height: 9)
                         .offset(x: min(max(width - 1.5, 0), width * hoverFraction))
                         .allowsHitTesting(false)
                 }
-                Circle().fill(color)
-                    .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                Circle().fill(.white)
+                    .overlay { Circle().strokeBorder(color.opacity(0.65), lineWidth: 1.2) }
+                    .shadow(color: color.opacity(0.55), radius: 4, y: 1)
                     .frame(width: marker, height: marker)
+                    .scaleEffect(dragging ? 1.15 : (engaging ? 1.0 : 0.65))
                     .offset(x: min(max(width - marker, 0), max(0, fill - marker / 2)))
                     .opacity(engaging ? 1 : 0)
             }

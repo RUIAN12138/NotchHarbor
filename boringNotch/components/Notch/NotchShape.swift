@@ -6,6 +6,7 @@
 // Original source: https://github.com/MrKai77/DynamicNotchKit
 // Modified by Alexander on 2025-05-18.
 
+import Defaults
 import SwiftUI
 
 struct NotchShape: Shape {
@@ -14,7 +15,8 @@ struct NotchShape: Shape {
     private var topCornerIsConvex: Bool
 
     static func panel(expanded: Bool) -> NotchShape {
-        let radius: CGFloat = expanded ? 28 : 16
+        let configured = CGFloat(min(32, max(16, Defaults[.liquidGlassCornerRadius])))
+        let radius: CGFloat = expanded ? configured : 16
         return NotchShape(topCornerRadius: radius, bottomCornerRadius: radius, topCornerIsConvex: true)
     }
 
@@ -78,9 +80,13 @@ struct NotchContentReveal: ViewModifier, Animatable {
         set { progress = newValue }
     }
     func body(content: Content) -> some View {
-        let visibility = notchPhase(progress, from: 0.28, to: 0.88)
-        let travel = notchPhase(progress, from: 0.18, to: 1)
-        content.opacity(Double(visibility)).offset(y: (travel - 1) * 8)
+        let visibility = notchPhase(progress, from: 0.22, to: 0.86)
+        let travel = notchPhase(progress, from: 0.14, to: 1)
+        let scale = 0.965 + 0.035 * travel
+        content
+            .opacity(Double(visibility))
+            .scaleEffect(scale, anchor: .top)
+            .offset(y: (travel - 1) * 6)
     }
 }
 
@@ -133,6 +139,11 @@ struct NotchWingVisibility: ViewModifier, Animatable {
 struct NotchGlassBackground: View, Animatable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
+    @Default(.notchGlassPreset) private var glassPreset
+    @Default(.notchTopDarkness) private var topDarkness
+    @Default(.notchBlackCoverage) private var blackCoverage
+    @Default(.notchEdgeHighlight) private var edgeHighlightStrength
+    @Default(.notchBottomCaustics) private var bottomCausticsStrength
     var shape: NotchShape
     var isExpanded: Bool
     var reduceTransparency: Bool
@@ -242,72 +253,140 @@ struct NotchGlassBackground: View, Animatable {
         return false
     }
 
+    private var effectiveGlassEnabled: Bool {
+        glassEnabled && glassPreset != .pureBlack
+    }
+
     var body: some View {
+        let isGlassVisible = clampedReveal > 0.001
         ZStack {
-            // Keep the system material in place while an optional desktop
-            // texture starts, and after it stops or is denied.
-            baseSurface
+            // 1. Native macOS 26 Liquid Glass compositor base kept unclipped so
+            //    its optical refraction & specular edge match the menu bar 1:1.
+            //    When fully closed, render flat black so WindowServer does zero
+            //    background glass blur/refraction work while idle.
+            if isGlassVisible {
+                baseSurface
+            } else {
+                shape.fill(.black)
+            }
 
-            if opticalSurfaceActive && desktopRefractionEnabled && clampedReveal > 0.08 {
-                NotchDesktopRefraction(shape: shape, intensity: effectiveLightIntensity,
+            // 2. Clipped optical overlays: only mounted while expanding/open.
+            ZStack {
+                if isGlassVisible && effectiveGlassEnabled && opticalSurfaceActive && desktopRefractionEnabled && clampedReveal > 0.08 {
+                    NotchDesktopRefraction(shape: shape, intensity: effectiveLightIntensity,
                                            previewCaptureSize: previewCaptureSize, textContrastChanged: textContrastChanged)
-                    .opacity(Double(notchPhase(clampedReveal, from: 0.08, to: 0.70)))
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-                    .transition(.identity)
-            }
+                        .opacity(Double(notchPhase(clampedReveal, from: 0.08, to: 0.70)))
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .transition(.identity)
+                }
 
-            if glassEnabled {
-                let conversation = min(1, max(0, agentConversationContrast))
-                NotchGlassBacking(darkAppearance: usesDarkGlassAppearance, conversation: conversation,
-                                  reduceTransparency: reduceTransparency, density: density)
-                    .opacity(Double(clampedReveal) * (usesDarkGlassAppearance ? 1 : Double(conversation)))
-            }
+                if isGlassVisible && effectiveGlassEnabled {
+                    let conversation = min(1, max(0, agentConversationContrast))
+                    NotchGlassBacking(
+                        darkAppearance: usesDarkGlassAppearance,
+                        conversation: conversation,
+                        reduceTransparency: reduceTransparency,
+                        transparency: transmission,
+                        topDarkness: topDarkness,
+                        blackCoverage: blackCoverage,
+                        bottomCaustics: bottomCausticsStrength,
+                        tint: tint
+                    )
+                    .opacity(Double(clampedReveal))
+                }
 
-            if usesSharedGlassShell && glassEnabled && !reduceTransparency {
-                if opticalSurfaceActive {
-                    // Optics and dark-to-clear depth are the same surface
-                    // with or without a captured background.
-                    opticalSurfaceLayer(edgeOnly: false)
-                } else if usesSystemGlass {
-                    systemGlassShoulder
-                    if #available(macOS 14.0, *), NotchOpticalSupport.isAvailable {
-                        opticalSurfaceLayer(edgeOnly: true)
-                    }
-                } else {
-                    // Clear glass needs a local pillow of contrast under the
-                    // controls. It is an off-centre ellipse with clear edges,
-                    // never a full-width horizontal strip.
-                    lowerContrastPillow.opacity(Double(clampedReveal))
-                    upperBlackFade.opacity(Double(clampedReveal))
-                    if clampedReveal > 0.001 && effectiveLightIntensity > 0 {
-                        NotchWaveBands(tint: tint, reduceMotion: reduceMotion, headerHeight: headerHeight,
-                                       hardwareWidth: hardwareWidth, motionActive: motionActive || attentionGlow,
-                                       musicSignal: musicSignal)
-                            .opacity(Double(clampedReveal) * effectiveLightIntensity)
+                if isGlassVisible && usesSharedGlassShell && effectiveGlassEnabled && !reduceTransparency {
+                    if usesSystemGlass {
+                        // On macOS 26+, never paint the legacy full-surface Metal
+                        // black-shoulder/white-fog shader over native Liquid Glass.
+                        // Reserve subtle edge optics strictly for live audio/attention.
+                        if (attentionGlow || musicSignal != nil), effectiveLightIntensity > 0,
+                           transmission < 0.90,
+                           #available(macOS 14.0, *), NotchOpticalSupport.isAvailable {
+                            let edgeFade = max(0.0, min(1.0, (0.90 - transmission) / 0.30))
+                            opticalSurfaceLayer(edgeOnly: true)
+                                .opacity(Double(clampedReveal) * effectiveLightIntensity * 0.24 * edgeFade)
+                        }
+                    } else if opticalSurfaceActive {
+                        opticalSurfaceLayer(edgeOnly: false)
+                    } else {
+                        lowerContrastPillow.opacity(Double(clampedReveal))
+                        upperBlackFade.opacity(Double(clampedReveal))
+                        if effectiveLightIntensity > 0 {
+                            NotchWaveBands(tint: tint, reduceMotion: reduceMotion, headerHeight: headerHeight,
+                                           hardwareWidth: hardwareWidth, motionActive: motionActive || attentionGlow,
+                                           musicSignal: musicSignal)
+                                .opacity(Double(clampedReveal) * effectiveLightIntensity)
+                        }
                     }
                 }
+
+                // Fade the physical cutout into the material without covering the
+                // content. Only the non-shared fallback needs this extra seam.
+                if isGlassVisible && effectiveGlassEnabled && !reduceTransparency && headerHeight > 0 && !usesSharedGlassShell {
+                    hardwareCutoutFade.opacity(Double(clampedReveal))
+                }
+
+                // One black shell over the same outline. It starts fully opaque,
+                // retreats upward from the bottom while the shell opens, and is
+                // completely gone at reveal == 1.
+                if clampedReveal < 0.999 {
+                    blackVeil
+                }
             }
+            .clipShape(shape)
 
-            // Fade the physical cutout into the material without covering the
-            // content. Only the non-shared fallback needs this extra seam.
-            if glassEnabled && !reduceTransparency && headerHeight > 0 && !usesSharedGlassShell {
-                hardwareCutoutFade.opacity(Double(clampedReveal))
-            }
-
-            // One black shell over the same outline. It starts fully opaque,
-            // retreats upward from the bottom while the shell opens, and is
-            // completely gone at reveal == 1 so it never covers the expanded
-            // shoulder absorption or the clear lower lip.
-            blackVeil
-
-            if glassEnabled && !reduceTransparency {
-                edgeHighlights
+            // 3. Crisp menu-bar-style Liquid Glass meniscus rim & hairline outer contour.
+            if effectiveGlassEnabled && !reduceTransparency {
+                if isGlassVisible {
+                    liquidGlassRimOverlay
+                }
+                if hoverAmount > 0.001 || (isGlassVisible && !usesSystemGlass) {
+                    edgeHighlights
+                }
             }
         }
-        .clipShape(shape)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    /// Exact menu-bar-matched Liquid Glass specular rim & hairline outer contour.
+    private var liquidGlassRimOverlay: some View {
+        let rim = min(1, max(0, edgeHighlightStrength)) * Double(clampedReveal)
+        return ZStack {
+            // Razor-thin top curved specular highlight (identical to HarborPopoverLiquidGlassBackground)
+            shape.fill(
+                LinearGradient(
+                    stops: [
+                        .init(color: Color.white.opacity(0.11 * rim), location: 0.0),
+                        .init(color: .clear, location: 0.09),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            // Crisp 1px top-lit liquid-glass rim
+            shape
+                .stroke(
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.white.opacity(0.38 * rim), location: 0.0),
+                            .init(color: Color.white.opacity(0.14 * rim), location: 0.18),
+                            .init(color: Color.white.opacity(0.07 * rim), location: 0.56),
+                            .init(color: Color.white.opacity(0.22 * rim), location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1.0
+                )
+            // Hairline dark outer contour for crisp separation over any wallpaper
+            let outerStrokeOpacity = transmission >= 0.85 ? 0.08 : (0.12 + 0.30 * (1.0 - transmission))
+            shape
+                .stroke(Color.black.opacity(outerStrokeOpacity * Double(clampedReveal)), lineWidth: 0.5)
+        }
+        .allowsHitTesting(false)
     }
 
     /// The closed black is a spatial veil rather than a uniform opacity. Its
@@ -511,71 +590,100 @@ struct NotchGlassBackground: View, Animatable {
 
     @ViewBuilder
     private var baseSurface: some View {
-        // The material layer stays whole (dimming compositor glass flattens its
-        // highlights); what the transparency slider thins is the ink behind it,
-        // through `density`. Without Screen Recording the desktop refraction
-        // never mounts, so `density` is the only thing keeping the surface from
-        // reading as a solid dark panel.
-        if !glassEnabled {
+        if !effectiveGlassEnabled {
             shape.fill(.black)
         } else if reduceTransparency {
             shape.fill(Color(nsColor: .windowBackgroundColor))
         } else if #available(macOS 26.0, *) {
-            // SiriGlass pairs clear compositor glass with an independent
-            // optical ink/light layer. A light smoky tint preserves depth
-            // while keeping the water-drop clarity and highlights crisp.
-            Color.clear
-                .glassEffect(opticalSurfaceActive ? .clear.tint(.black.opacity(0.045 * density)) : .regular, in: shape)
+            // 高通透区间直接使用零着色的纯净 .glassEffect(.clear)，与系统菜单栏完全一致
+            if transmission >= 0.85 {
+                Color.clear
+                    .glassEffect(.clear, in: shape)
+            } else {
+                let tintOpacity = (usesDarkGlassAppearance ? 0.06 : 0.04) * max(0.0, (0.85 - transmission) / 0.85)
+                Color.clear
+                    .glassEffect(.clear.tint((usesDarkGlassAppearance ? Color.black : Color.white).opacity(tintOpacity)), in: shape)
+            }
         } else {
-            shape.fill(.regularMaterial)
+            shape.fill(.ultraThinMaterial)
         }
     }
 }
 
-/// A graphite backing behind the optical surface. The conversation adds
-/// contrast without changing the shell when the input gets keyboard focus.
+/// Menu-bar-matched "上黑下透" Liquid Glass backing with customizable black
+/// coverage depth (e.g. 50% for true half-black / half-transparent glass).
 private struct NotchGlassBacking: View {
     let darkAppearance: Bool
     let conversation: CGFloat
     let reduceTransparency: Bool
-    let density: Double
-
-    private func ink(_ opacity: Double) -> Double { 1 - pow(1 - opacity, density) }
+    let transparency: Double
+    var topDarkness: Double = 0.88
+    var blackCoverage: Double = 0.42
+    var bottomCaustics: Double = 0.35
+    var tint: Color? = nil
 
     var body: some View {
         if reduceTransparency {
-            Color(red: 0.09, green: 0.10, blue: 0.12)
+            Color(red: 0.07, green: 0.08, blue: 0.10)
         } else {
             let emphasis = Double(conversation)
-            let graphite: SIMD3<Double> = darkAppearance ? .init(0.052, 0.062, 0.079) : .init(0.095, 0.106, 0.129)
-            let lower = graphite + (.init(0.13, 0.15, 0.18) - graphite) * emphasis
-            let graphiteColor = Color(red: graphite.x, green: graphite.y, blue: graphite.z)
-            let lowerGlass = Color(red: lower.x, green: lower.y, blue: lower.z)
-            // Dark glass sits on top of an already dark menu bar, so the body
-            // ceiling is kept low and `ink(_:)` (driven by `density`) is what
-            // makes the transparency slider do visible work.
-            let bodyOpacity = darkAppearance ? 0.76 + 0.12 * emphasis : 0.94
-            let controlOpacity = darkAppearance ? 0.80 + 0.10 * emphasis : 0.92
-            let lipOpacity = darkAppearance ? 0.34 : 0.40
-            let lowerOpacity = bodyOpacity + ((darkAppearance ? 0.70 : 0.74) - bodyOpacity) * emphasis
+            let dark = min(1.0, max(0.0, topDarkness))
+            let cov = min(0.95, max(0.0, blackCoverage))
+            let clearness = min(1.0, max(0.0, transparency))
+            // >= 90% 通透度时完全移除黑幕与暗雾，保留系统菜单栏级纯透液态玻璃
+            let veilFactor = clearness >= 0.90 ? 0.0 : pow((0.90 - clearness) / 0.90, 1.8)
+            let effectiveDark = dark * veilFactor
+            let lowerTint = clearness >= 0.90
+                ? 0.0
+                : max(0.0, pow((0.90 - clearness) / 0.90, 1.4) * 0.45 + 0.12 * emphasis * veilFactor)
+            let obsidian = Color(red: 0.02, green: 0.025, blue: 0.038)
 
-            LinearGradient(stops: [
-                .init(color: .black, location: 0),
-                .init(color: graphiteColor.opacity(ink(bodyOpacity)), location: 0.29),
-                .init(color: graphiteColor.opacity(ink(bodyOpacity - 0.045 * emphasis)), location: 0.58),
-                .init(color: lowerGlass.opacity(ink(lowerOpacity)), location: 0.91),
-                .init(color: graphiteColor.opacity(ink(controlOpacity - 0.32 * emphasis)), location: 0.966),
-                .init(color: graphiteColor.opacity(ink(lipOpacity)), location: 1),
-            ], startPoint: .top, endPoint: .bottom)
-            .mask {
-                LinearGradient(stops: [
-                    .init(color: .black.opacity(0.32), location: 0),
-                    .init(color: .black.opacity(0.85), location: 0.018),
-                    .init(color: .black, location: 0.055),
-                    .init(color: .black, location: 0.945),
-                    .init(color: .black.opacity(0.85), location: 0.982),
-                    .init(color: .black.opacity(0.32), location: 1),
-                ], startPoint: .leading, endPoint: .trailing)
+            // Dynamic stops driven by blackCoverage so 0% is pure clear glass,
+            // 50% is crisp half-black / half-transparent, and 85% covers almost
+            // the whole panel while leaving a clear glass bottom lip.
+            let p1 = min(0.88, cov * 0.68)
+            let p2 = min(0.92, max(p1 + 0.04, cov))
+            let fadeSpan = max(0.14, min(0.28, (1.0 - cov) * 0.55 + 0.08))
+            let p3 = min(0.96, p2 + fadeSpan * 0.46)
+            let p4 = min(0.99, p2 + fadeSpan)
+
+            let topA = min(1.0, effectiveDark + 0.08 * emphasis * veilFactor)
+            let holdA = min(1.0, effectiveDark * 0.96 + 0.06 * emphasis * veilFactor)
+            let kneeA = min(0.95, effectiveDark * 0.72 + 0.10 * emphasis * veilFactor)
+            let midClearA = min(0.80, effectiveDark * 0.18 + lowerTint * 0.45)
+            let lipA = min(0.65, lowerTint * 0.30)
+            let bottomA = min(0.55, lowerTint * 0.12)
+
+            ZStack {
+                if clearness >= 0.90 {
+                    Color.clear
+                } else if cov <= 0.005 || effectiveDark <= 0.005 {
+                    LinearGradient(stops: [
+                        .init(color: obsidian.opacity(lowerTint * 0.40), location: 0.0),
+                        .init(color: Color.black.opacity(bottomA), location: 1.0),
+                    ], startPoint: .top, endPoint: .bottom)
+                } else {
+                    LinearGradient(stops: [
+                        .init(color: Color.black.opacity(topA), location: 0.0),
+                        .init(color: Color.black.opacity(holdA), location: p1),
+                        .init(color: obsidian.opacity(kneeA), location: p2),
+                        .init(color: obsidian.opacity(midClearA), location: p3),
+                        .init(color: Color.black.opacity(lipA), location: p4),
+                        .init(color: Color.black.opacity(bottomA), location: 1.0),
+                    ], startPoint: .top, endPoint: .bottom)
+                }
+
+                // Subtle menu-bar-style bottom glass edge lift (zero milky fog)
+                if bottomCaustics > 0.01 {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.72),
+                            .init(color: (tint ?? Color.white).opacity(0.065 * bottomCaustics), location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
             }
         }
     }
@@ -590,7 +698,7 @@ struct CompactAlertEdgeLight: View {
 
     var body: some View {
         ZStack {
-            TimelineView(.animation(minimumInterval: reduceMotion ? 0.25 : 1.0 / 24,
+            TimelineView(.animation(minimumInterval: reduceMotion ? 0.25 : HarborMotion.frameInterval(fps: 60),
                                     paused: countdown.isPaused || hovered)) { _ in
                 let now = ContinuousClock.now
                 let remaining = countdown.fractionRemaining(at: now)
@@ -671,7 +779,7 @@ struct AgentCompletionHalo: View {
 
     var body: some View {
         let base = targetSize
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { timeline in
+        TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 60), paused: reduceMotion)) { timeline in
             let elapsed = max(0, timeline.date.timeIntervalSince(startedAt))
             let progress = min(1, elapsed / max(0.2, duration))
             let fade = reduceMotion ? 0.85 : notchPhase(progress, from: 0, to: 0.06)
@@ -1187,26 +1295,30 @@ struct NotchControlSurface<S: InsettableShape>: View {
             shape
                 .fill(
                     LinearGradient(
-                        colors: [
-                            .white.opacity((isHovered ? 0.23 : emphasized ? 0.17 : 0.10) + rimBoost),
-                            .white.opacity(emphasized ? 0.065 : 0.025),
-                            .black.opacity(isHovered ? 0.10 : 0.22),
+                        stops: [
+                            .init(color: .white.opacity((isHovered ? 0.24 : emphasized ? 0.18 : 0.11) + rimBoost), location: 0),
+                            .init(color: .white.opacity(emphasized ? 0.06 : 0.025), location: 0.48),
+                            .init(color: .black.opacity(isHovered ? 0.08 : 0.18), location: 1),
                         ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
+                        startPoint: .top,
+                        endPoint: .bottom
                     )
                 )
                 .overlay {
                     shape.strokeBorder(
                         LinearGradient(
-                            colors: [.white.opacity((isHovered || emphasized ? 0.37 : 0.19) + rimBoost),
-                                     .white.opacity(0.035), .white.opacity(0.12)],
-                            startPoint: .topLeading, endPoint: .bottomTrailing
+                            stops: [
+                                .init(color: .white.opacity((isHovered || emphasized ? 0.46 : 0.26) + rimBoost), location: 0),
+                                .init(color: .white.opacity(0.06), location: 0.52),
+                                .init(color: .white.opacity(0.16), location: 1),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
                         ),
-                        lineWidth: 0.6
+                        lineWidth: 0.75
                     )
                 }
-                .background(.black.opacity(emphasized ? 0.30 : 0.26), in: shape)
+                .background(.black.opacity(emphasized ? 0.26 : 0.20), in: shape)
         } else {
             shape.fill(.primary.opacity(isHovered ? 0.14 : emphasized ? 0.11 : 0.055))
         }

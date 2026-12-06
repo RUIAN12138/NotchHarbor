@@ -31,7 +31,8 @@ class MusicManager: ObservableObject {
     private var debounceIdleTask: Task<Void, Never>?
     private var lyricsTask: Task<Void, Never>?
     private var timelineResyncTask: Task<Void, Never>?
-    private var isMusicViewportVisible = false
+    private var visibleMusicViewports: Set<UUID> = []
+    private var isMusicViewportVisible: Bool { !visibleMusicViewports.isEmpty }
     private var lastAvailablePlayback: PlaybackState?
     private var isDesktopLyricsVisible = false
     private var lyricsRequestID = UUID()
@@ -710,10 +711,12 @@ class MusicManager: ObservableObject {
     }
 
     @MainActor
-    func setMusicViewportVisible(_ visible: Bool) {
-        guard isMusicViewportVisible != visible else { return }
-        isMusicViewportVisible = visible
-        if visible {
+    func setMusicViewportVisible(_ visible: Bool, id: UUID) {
+        let wasVisible = isMusicViewportVisible
+        if visible { visibleMusicViewports.insert(id) }
+        else { visibleMusicViewports.remove(id) }
+        guard wasVisible != isMusicViewportVisible else { return }
+        if isMusicViewportVisible {
             refreshSupplementalSources()
             Task { @MainActor [weak self] in
                 await self?.refreshTimelinePosition()
@@ -945,8 +948,11 @@ class MusicManager: ObservableObject {
     }
     
     
-    func syncVolumeFromActiveApp() async {
-        guard let bundleID = bundleIdentifier, !bundleID.isEmpty else { return }
+    @MainActor
+    private func syncVolumeFromActiveApp() async {
+        guard let bundleID = bundleIdentifier, let controller = commandController,
+              !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty else { return }
+        let source = selectedSourceID
         
         var script: String?
         if bundleID == "com.apple.Music" {
@@ -958,17 +964,11 @@ class MusicManager: ObservableObject {
             return
         }
         
-        if let volumeScript = script,
-           let result = try? await AppleScriptHelper.execute(volumeScript) {
-            let volumeValue = result.int32Value
-            let currentVolume = Double(volumeValue) / 100.0
-            
-            await MainActor.run {
-                if abs(currentVolume - self.volume) > 0.01 {
-                    self.volume = currentVolume
-                }
-            }
-        }
+        guard let script, let result = try? await AppleScriptHelper.execute(script),
+              !Task.isCancelled, bundleIdentifier == bundleID, selectedSourceID == source,
+              commandController === controller else { return }
+        let currentVolume = Double(result.int32Value) / 100.0
+        if abs(currentVolume - volume) > 0.01 { volume = currentVolume }
     }
 }
 

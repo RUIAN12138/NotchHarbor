@@ -49,7 +49,7 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
         VStack(spacing: 8) {
             hero
                 .frame(height: 168)
-                .harborLiquidGlassCard(radius: 18, emphasized: true)
+                .harborLiquidGlassCard(radius: 15, emphasized: true)
 
             HStack(spacing: 3) {
                 ForEach(hardwareTabs) { metric in tab(metric) }
@@ -65,7 +65,7 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
                         memoryDetail()
                     } else {
                         detail(focused)
-                            .harborLiquidGlassCard(radius: 18)
+                            .harborLiquidGlassCard(radius: 15)
                     }
                 }
                 .id(focused)
@@ -215,18 +215,12 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
                     }
                     .frame(width: 34, height: 34)
 
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(data.caption)
-                            .harborFont(9, weight: .semibold, design: .rounded)
-                            .foregroundStyle(palette.secondary)
-                            .monospacedDigit()
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                        Text(metric == .system ? "明细" : "实时")
-                            .harborFont(8, weight: .medium)
-                            .foregroundStyle(palette.tertiary)
-                            .lineLimit(1)
-                    }
+                    Text(data.caption)
+                        .harborFont(9.5, weight: .semibold, design: .rounded)
+                        .foregroundStyle(palette.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                     Spacer(minLength: 0)
                 }
             }
@@ -661,7 +655,7 @@ private struct PowerPulseDot: View {
         if reduceMotion {
             dot
         } else {
-            TimelineView(.animation(minimumInterval: 1.0 / 20)) { context in
+            TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 15))) { context in
                 let phase = context.date.timeIntervalSinceReferenceDate
                     .truncatingRemainder(dividingBy: 2.0) / 2.0
                 ZStack {
@@ -1056,10 +1050,6 @@ private struct PowerAppsBreakdownView: View {
                     appRow(row, denom: denom, topCores: topCores)
                 }
                 Spacer(minLength: 0)
-                Text("估算 · 按当前 CPU + GPU 能耗权重分摊整机功耗")
-                    .harborFont(8.5, weight: .medium)
-                    .foregroundStyle(palette.tertiary)
-                    .lineLimit(1)
             }
         }
     }

@@ -28,6 +28,10 @@
 		CD12A11000000000000000B1 /* HarborWaveforms.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD12A11000000000000000B2; };
 		CD12A11000000000000000E1 /* HarborDesign.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD12A11000000000000000E2; };
 		CD0011111111111111111101 /* UnifiedActivities.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD0011111111111111111102; };
+		CD0099110000000000000001 /* NativeIslandAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD0099110000000000000002 /* NativeIslandAttributes.swift */; };
+		CD0099110000000000000003 /* NativeDynamicIslandBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD0099110000000000000004 /* NativeDynamicIslandBridge.swift */; };
+		CD0099110000000000000005 /* ThinkingOrbsEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD0099110000000000000006 /* ThinkingOrbsEngine.swift */; };
+		CD0099110000000000000007 /* HarborFloatingDock.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD0099110000000000000008 /* HarborFloatingDock.swift */; };
 		DEC017111111111111111101 /* AgentConversationHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEC017111111111111111102; };
 		CD0077777777777777777701 /* ClipboardHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD0077777777777777777702 /* ClipboardHistoryStore.swift */; };
 		CD0077777777777777777703 /* ClipboardHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD0077777777777777777704 /* ClipboardHistoryView.swift */; };
@@ -219,6 +223,10 @@
 		CD12A11000000000000000B2 /* HarborWaveforms.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarborWaveforms.swift; sourceTree = "<group>"; };
 		CD12A11000000000000000E2 /* HarborDesign.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarborDesign.swift; sourceTree = "<group>"; };
 		CD0011111111111111111102 /* UnifiedActivities.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnifiedActivities.swift; sourceTree = "<group>"; };
+		CD0099110000000000000002 /* NativeIslandAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeIslandAttributes.swift; sourceTree = "<group>"; };
+		CD0099110000000000000004 /* NativeDynamicIslandBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeDynamicIslandBridge.swift; sourceTree = "<group>"; };
+		CD0099110000000000000006 /* ThinkingOrbsEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThinkingOrbsEngine.swift; sourceTree = "<group>"; };
+		CD0099110000000000000008 /* HarborFloatingDock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarborFloatingDock.swift; sourceTree = "<group>"; };
 		DEC017111111111111111102 /* AgentConversationHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentConversationHistory.swift; sourceTree = "<group>"; };
 		1100290B2E847E2800035A57 /* NSItemProvider+LoadHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NSItemProvider+LoadHelpers.swift"; sourceTree = "<group>"; };
 		110029262E84FD4C00035A57 /* TemporaryFileStorageService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemporaryFileStorageService.swift; sourceTree = "<group>"; };
@@ -756,6 +764,10 @@
 				CD12A11000000000000000B2 /* HarborWaveforms.swift */,
 				CD12A11000000000000000E2 /* HarborDesign.swift */,
 				CD0011111111111111111102 /* UnifiedActivities.swift */,
+				CD0099110000000000000002 /* NativeIslandAttributes.swift */,
+				CD0099110000000000000004 /* NativeDynamicIslandBridge.swift */,
+				CD0099110000000000000006 /* ThinkingOrbsEngine.swift */,
+				CD0099110000000000000008 /* HarborFloatingDock.swift */,
 				AABBCCDD0000000000000002 /* HarborMorphArt.swift */,
 				AABBCCDD0000000000000005 /* HarborMorphLiveIcon.swift */,
 				DEC017111111111111111102 /* AgentConversationHistory.swift */,
@@ -1016,6 +1028,10 @@
 				CD12A11000000000000000B1 /* HarborWaveforms.swift in Sources */,
 				CD12A11000000000000000E1 /* HarborDesign.swift in Sources */,
 				CD0011111111111111111101 /* UnifiedActivities.swift in Sources */,
+				CD0099110000000000000001 /* NativeIslandAttributes.swift in Sources */,
+				CD0099110000000000000003 /* NativeDynamicIslandBridge.swift in Sources */,
+				CD0099110000000000000005 /* ThinkingOrbsEngine.swift in Sources */,
+				CD0099110000000000000007 /* HarborFloatingDock.swift in Sources */,
 				DEC017111111111111111101 /* AgentConversationHistory.swift in Sources */,
 				DEC017222222222222222111 /* AgentReplyMotion.swift in Sources */,
 				DEC019222222222222222111 /* AgentVoiceReply.swift in Sources */,

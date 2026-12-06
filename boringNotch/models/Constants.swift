@@ -36,6 +36,34 @@ enum HideNotchOption: String, Defaults.Serializable {
     case never
 }
 
+enum HarborPresentationMode: String, Defaults.Serializable, CaseIterable {
+    case notch
+    case floatingDock
+
+    var displayName: String {
+        switch self {
+        case .notch: return "刘海"
+        case .floatingDock: return "边缘浮窗"
+        }
+    }
+}
+
+enum HarborFloatingDockEdge: String, Defaults.Serializable, CaseIterable {
+    case left
+    case right
+    case top
+    case bottom
+
+    var displayName: String {
+        switch self {
+        case .left: return "左边缘"
+        case .right: return "右边缘"
+        case .top: return "顶部"
+        case .bottom: return "底部"
+        }
+    }
+}
+
 // Define notification names at file scope
 extension Notification.Name {
     static let mediaControllerChanged = Notification.Name("mediaControllerChanged")
@@ -70,6 +98,24 @@ enum OptionKeyAction: String, CaseIterable, Identifiable, Defaults.Serializable 
 
 enum CollapsedShellStyle: String, Defaults.Serializable { case hidden, notch, island }
 
+enum NotchGlassPreset: String, CaseIterable, Identifiable, Defaults.Serializable {
+    case clearFlow
+    case crystalGlow
+    case obsidian
+    case pureBlack
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .clearFlow: "通透液态"
+        case .crystalGlow: "晶透流光"
+        case .obsidian: "深邃黑曜"
+        case .pureBlack: "经典纯黑"
+        }
+    }
+}
+
 enum HarborAppearance: String, CaseIterable, Defaults.Serializable {
     case system, light, dark
 
@@ -99,7 +145,7 @@ extension Defaults.Keys {
     static let releaseName = Key<String>("releaseName", default: "Flying Rabbit 🐇🪽")
     
     // MARK: Behavior
-    static let minimumHoverDuration = Key<TimeInterval>("minimumHoverDuration", default: 0.45)
+    static let minimumHoverDuration = Key<TimeInterval>("minimumHoverDuration", default: 0.10)
     static let showIslandSideActivities = Key<Bool>("showIslandSideActivities", default: false)
     static let expandNotchForAlerts = Key<Bool>("expandNotchForAlerts", default: false)
     static let notchWeatherCity = Key<String>("notchWeatherCity", default: "")
@@ -126,21 +172,38 @@ extension Defaults.Keys {
     static let hideFromScreenRecording = Key<Bool>("hideFromScreenRecording", default: false)
     
     // MARK: Appearance
+    static let notchOpenSpeed = Key<Double>("notchOpenSpeed", default: 0.42)
+    static let notchCloseSpeed = Key<Double>("notchCloseSpeed", default: 0.36)
+    static let harborPresentationMode = Key<HarborPresentationMode>("harborPresentationMode", default: .floatingDock)
+    static let floatingDockEdge = Key<HarborFloatingDockEdge>("floatingDockEdge", default: .left)
+    static let floatingDockOffsetRatio = Key<Double>("floatingDockOffsetRatio", default: 0.56)
+    static let floatingDockScreenUUID = Key<String?>("floatingDockScreenUUID", default: nil)
+    static let floatingDockAutoHide = Key<Bool>("floatingDockAutoHide", default: true)
     static let collapsedShellStyle = Key<CollapsedShellStyle>("collapsedShellStyle", default: .hidden)
     static let restingExtension = Key<Double>("restingExtension", default: 16)
     static let splitIslandEnabled = Key<Bool>("splitIslandEnabled", default: true)
+    static let nativeDynamicIslandEnabled = Key<Bool>("nativeDynamicIslandEnabled", default: true)
+    static let nativeDynamicIslandReplacesClosedWings = Key<Bool>("nativeDynamicIslandReplacesClosedWings", default: true)
+    static let nativeDynamicIslandAppMode = Key<Bool>("nativeDynamicIslandAppMode", default: true)
+    static let nativeDynamicIslandAgentAlerts = Key<Bool>("nativeDynamicIslandAgentAlerts", default: true)
+    static let nativeDynamicIslandKeepAliveIdle = Key<Bool>("nativeDynamicIslandKeepAliveIdle", default: false)
     static let lyricLineCount = Key<Int>("lyricLineCount", default: 2)
     static let largerPanel = Key<Bool>("largerPanel", default: false)
     static let appAppearance = Key<HarborAppearance>("notchHarborAppearance", default: .system)
     static let settingsLanguage = Key<String>("notchHarborSettingsLanguage", default: "zh-Hans")
-    static let liquidGlassCornerRadius = Key<Double>("harborLiquidGlassCornerRadius", default: 20)
+    static let notchGlassPreset = Key<NotchGlassPreset>("harborNotchGlassPreset", default: .clearFlow)
+    static let notchTopDarkness = Key<Double>("harborNotchTopDarkness", default: 0.88)
+    static let notchBlackCoverage = Key<Double>("harborNotchBlackCoverage", default: 0.42)
+    static let notchEdgeHighlight = Key<Double>("harborNotchEdgeHighlight", default: 0.80)
+    static let notchBottomCaustics = Key<Double>("harborNotchBottomCaustics", default: 0.35)
+    static let liquidGlassCornerRadius = Key<Double>("harborLiquidGlassCornerRadius", default: 24)
     static let liquidGlassThickness = Key<Double>("harborLiquidGlassThickness", default: 0.65)
     static let liquidGlassIOR = Key<Double>("harborLiquidGlassIOR", default: 1.52)
     static let liquidGlassDispersion = Key<Double>("harborLiquidGlassDispersion", default: 0.62)
     static let liquidGlassLightAngle = Key<Double>("harborLiquidGlassLightAngle", default: 315)
     static let siriGlassEnabled = Key<Bool>("siriGlassEnabled", default: true)
-    static let siriGlassIntensity = Key<Double>("siriGlassIntensity", default: 1)
-    static let siriGlassTransparency = Key<Double>("siriGlassTransparency", default: 0.5)
+    static let siriGlassIntensity = Key<Double>("siriGlassIntensity", default: 0.65)
+    static let siriGlassTransparency = Key<Double>("siriGlassTransparency", default: 0.72)
     static let desktopRefractionEnabled = Key<Bool>("desktopRefractionEnabled", default: false)
     static let showEmojis = Key<Bool>("showEmojis", default: false)
     //static let alwaysShowTabs = Key<Bool>("alwaysShowTabs", default: true)

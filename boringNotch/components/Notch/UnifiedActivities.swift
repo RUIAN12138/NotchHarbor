@@ -1739,27 +1739,51 @@ struct NotchWingActivityView: View {
     /// Which agent app this satellite belongs to, used to fetch its icon.
     private var source: String { activity.source ?? name }
 
+    @State private var leftHovered = false
+    @State private var rightHovered = false
+
     var body: some View {
         HStack(spacing: 0) {
             Button(action: open) {
                 Group {
                     if activity.kind == "music" {
-                        Image(nsImage: MusicManager.shared.albumArt).resizable().aspectRatio(contentMode: .fill)
-                            .frame(width: 21, height: 21).clipShape(RoundedRectangle(cornerRadius: 5))
+                        Image(nsImage: music.albumArt).resizable().aspectRatio(contentMode: .fill)
+                            .frame(width: 22, height: 22)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(
+                                        LinearGradient(
+                                            colors: [.white.opacity(0.45), .white.opacity(0.08)],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        ),
+                                        lineWidth: 0.75
+                                    )
+                            )
+                            .shadow(color: Color(nsColor: wingAccent).opacity(0.42), radius: 4, y: 1)
+                            .id(music.albumArt)
+                            .transition(.opacity.combined(with: .scale(scale: 0.88)))
+                            .animation(reduceMotion ? nil : HarborMotion.snappy, value: music.albumArt)
                     } else if activity.kind == "clipboard-copy" {
                         HarborIcon(systemName: "clipboard")
+                            .foregroundStyle(.white.opacity(0.92))
                     } else if activity.kind == "headphones", let headphone {
                         DeviceArt(alert: headphone, size: 27)
                     } else {
-                        ActivityAvatar(activity: activity, size: 18)
+                        ActivityAvatar(activity: activity, size: 19)
+                            .shadow(color: .white.opacity(0.18), radius: 3)
                     }
                 }
+                    .scaleEffect(leftHovered && !reduceMotion ? 1.09 : 1.0)
+                    .animation(reduceMotion ? nil : HarborMotion.snappy, value: leftHovered)
                     .accessibilityHidden(true)
                     .frame(width: SystemIslandHoverGeometry.agentWingWidth, height: height)
                     .modifier(NotchWingVisibility(progress: reveal, side: -1))
                     .clipped()
                     .contentShape(Rectangle())
             }
+            .onHover { leftHovered = $0 }
             .accessibilityLabel("展开 \(name)")
             .accessibilityIdentifier("agent-island-left-wing")
             Group {
@@ -1767,39 +1791,54 @@ struct NotchWingActivityView: View {
                 Button(action: open) {
                     Group {
                         if activity.kind == "music" {
-                            TimelineView(.animation(minimumInterval: 1.0 / 24, paused: reduceMotion || reveal == 0 || !signal.audible)) { _ in
+                            TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 60), paused: reduceMotion || reveal == 0 || !signal.audible)) { _ in
                                 let bands = signal.lightResponse()
-                                HStack(spacing: 1.5) {
-                                    ForEach(0..<6, id: \.self) { i in
-                                        Capsule().frame(width: 2, height: 3 + 12 * CGFloat(min(1, max(0, bands[i * 3]))))
+                                let accent = Color(nsColor: wingAccent)
+                                HStack(spacing: 1.8) {
+                                    ForEach(0..<5, id: \.self) { i in
+                                        let level = signal.audible ? CGFloat(min(1, max(0, bands[i * 3]))) : 0.14
+                                        Capsule()
+                                            .fill(
+                                                LinearGradient(
+                                                    colors: [.white.opacity(0.94), accent],
+                                                    startPoint: .top,
+                                                    endPoint: .bottom
+                                                )
+                                            )
+                                            .frame(width: 2.2, height: 3.5 + 12.5 * level)
                                     }
                                 }
-                                .foregroundStyle(Color(nsColor: wingAccent))
+                                .shadow(color: accent.opacity(0.45), radius: 3)
                             }
                         } else if activity.kind == "clipboard-copy" {
-                            HarborIcon(systemName: "checkmark").foregroundStyle(.green)
+                            HarborIcon(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                         } else if activity.kind == "headphones", let headphone {
                             HeadphoneBatteryRing(level: headphone.battery, size: 18, showsValue: false)
                         } else if activity.isGeneratingAgentReply {
                             AgentReplyGenerationSparkle()
                         } else if activity.kind == "agent", let phase = activity.progress?.islandPhase {
-                            if phase == .processing {
-                                AgentNotchProcessingSpinner(color: phase.tint)
+                            let orbDesign = ThinkingOrbDesign.resolveForActivity(activity)
+                            if phase == .processing || phase == .runningTool || phase == .compacting {
+                                ThinkingOrbLiveView(design: orbDesign, size: .small, diameter: 14, tint: phase.tint, darkBackground: true)
                             } else {
                                 HarborIcon(systemName: phase.symbol)
                                     .foregroundStyle(phase.tint)
+                                    .shadow(color: phase.tint.opacity(0.45), radius: 3)
                             }
                         } else {
-                            HarborIcon(systemName: "chevron.down").foregroundStyle(.white.opacity(0.8))
+                            HarborIcon(systemName: "chevron.down").foregroundStyle(.white.opacity(0.84))
                         }
                     }
-                    .harborFont(10, weight: .semibold)
+                    .harborFont(10.5, weight: .semibold)
+                    .scaleEffect(rightHovered && !reduceMotion ? 1.09 : 1.0)
+                    .animation(reduceMotion ? nil : HarborMotion.snappy, value: rightHovered)
                     .accessibilityHidden(true)
                         .frame(width: SystemIslandHoverGeometry.agentWingWidth, height: height)
                         .modifier(NotchWingVisibility(progress: reveal, side: 1))
                         .clipped()
                         .contentShape(Rectangle())
                 }
+                .onHover { rightHovered = $0 }
                 .accessibilityLabel("\(action)，展开详情")
                 .accessibilityIdentifier("agent-island-right-wing")
             }
@@ -1828,8 +1867,7 @@ struct NotchSatelliteIsland: View {
 
     @ObservedObject private var music = MusicManager.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Bumped on a slow timer, not by a repeating effect: the glyph plays one
-      /// colour band per tick and then sits completely still.
+    @State private var hovered = false
 
     private var name: String { activity.title.components(separatedBy: " · ").first ?? "Agent" }
     private var diameter: CGFloat { SystemIslandHoverGeometry.SplitIsland.diameter(for: height) }
@@ -1837,11 +1875,30 @@ struct NotchSatelliteIsland: View {
     var body: some View {
         Button(action: open) {
             ZStack {
-                Circle().fill(Color.black)
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.black, Color(white: 0.07)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .overlay {
+                        Circle().strokeBorder(
+                            LinearGradient(
+                                colors: [.white.opacity(hovered ? 0.38 : 0.22), .clear, .white.opacity(0.08)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 0.75
+                        )
+                    }
                 emblem
-                    .frame(width: diameter - 14, height: diameter - 14)
+                    .frame(width: diameter - 12, height: diameter - 12)
             }
             .frame(width: diameter, height: diameter)
+            .scaleEffect(hovered && !reduceMotion ? 1.07 : 1.0)
+            .animation(reduceMotion ? nil : HarborMotion.snappy, value: hovered)
             // One island per agent, never one per state: folded states are
             // counted here instead, the way a Live Activity stacks updates.
             .overlay(alignment: .bottomTrailing) {
@@ -1861,6 +1918,7 @@ struct NotchSatelliteIsland: View {
             }
             .contentShape(Circle())
         }
+        .onHover { hovered = $0 }
         .buttonStyle(NotchControlStyle())
         .foregroundStyle(.white)
         .help("\(name) · \(activity.kind == "agent" ? activity.agentCurrentAction : activity.detail)"
@@ -3035,7 +3093,31 @@ private struct AgentNotchTaskRow: View {
         .accessibilityValue("\(status)，\(activity)")
         .accessibilityIdentifier("agent-session-summary")
         .background {
-            RoundedRectangle(cornerRadius: 10).fill(.primary.opacity(previewOpen && !reviewing ? 0.13 : isHovered ? 0.07 : 0))
+            let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+            shape
+                .fill(
+                    LinearGradient(
+                        colors: previewOpen && !reviewing
+                            ? [.white.opacity(0.14), .white.opacity(0.05)]
+                            : isHovered
+                                ? [.white.opacity(0.09), .white.opacity(0.03)]
+                                : [.clear, .clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .overlay {
+                    if isHovered || (previewOpen && !reviewing) {
+                        shape.strokeBorder(
+                            LinearGradient(
+                                colors: [.white.opacity(0.24), .white.opacity(0.05)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 0.65
+                        )
+                    }
+                }
         }
         .overlay(alignment: .bottom) {
             Rectangle().fill(.primary.opacity(0.12)).frame(height: 0.5)
@@ -3071,8 +3153,12 @@ private struct AgentNotchTaskRow: View {
             if item.hasPendingAgentApproval {
                 Circle().fill(.red).frame(width: 6, height: 6).accessibilityHidden(true)
             } else if working {
-                AgentNotchProcessingSpinner(color: accent).frame(width: 12, height: 12)
-                    .accessibilityHidden(true)
+                AgentNotchProcessingSpinner(
+                    color: accent,
+                    design: ThinkingOrbDesign.resolveForActivity(item)
+                )
+                .frame(width: 14, height: 14)
+                .accessibilityHidden(true)
             } else {
                 HarborIcon(systemName: statusSymbol).harborFont(10, weight: .semibold)
                     .accessibilityHidden(true)
@@ -3135,7 +3221,7 @@ private struct AgentReplyGenerationSparkle: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: reduceMotion)) { context in
+        TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 30), paused: reduceMotion)) { context in
             let pulse = reduceMotion ? 1.0 : (sin(context.date.timeIntervalSinceReferenceDate * 5) + 1) / 2
             HarborIcon(systemName: "sparkles")
                 .foregroundStyle(.white.opacity(0.65 + 0.35 * pulse))
@@ -3147,21 +3233,18 @@ private struct AgentReplyGenerationSparkle: View {
 private struct AgentNotchProcessingSpinner: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let color: Color
-    private let symbols = ["·", "✢", "✳", "∗", "✻", "✽"]
-    private let frameInterval = 0.15
+    var design: ThinkingOrbDesign = .working
+    var size: CGFloat = 14
 
     var body: some View {
-        if reduceMotion { symbol(1) }
-        else {
-            TimelineView(.periodic(from: .now, by: frameInterval)) { context in
-                symbol(Int(context.date.timeIntervalSinceReferenceDate / frameInterval) % symbols.count)
-            }
-        }
-    }
-
-    private func symbol(_ phase: Int) -> some View {
-        Text(symbols[phase]).harborFont(12, weight: .bold)
-            .foregroundStyle(color).frame(width: 12, alignment: .center)
+        ThinkingOrbLiveView(
+            design: design,
+            size: .small,
+            diameter: size,
+            tint: color,
+            darkBackground: true,
+            isPaused: reduceMotion
+        )
     }
 }
 
@@ -4048,34 +4131,174 @@ private struct ActivityActionButton: View {
 }
 
 
+extension ThinkingOrbDesign {
+    @MainActor
+    static func resolveForActivity(_ item: IslandActivity) -> ThinkingOrbDesign {
+        let phase = item.progress?.islandPhase
+        let lastTool = item.progress?.recentTools?.last?.tool ?? item.progress?.lastTool
+        let hasChildren = item.progress?.children.contains(where: \.active) == true
+        let requiresAttention = item.hasPendingAgentApproval || phase == .waitingForApproval || phase == .waitingForInput || phase == .failed
+        let isTerminal = phase == .finished || item.kind == "agent-completion"
+        return ThinkingOrbDesign.resolveSemantic(
+            phase: item.progress?.phase,
+            kind: item.kind,
+            lastTool: lastTool,
+            hasActiveChildren: hasChildren,
+            requiresAttention: requiresAttention,
+            isTerminal: isTerminal,
+            isThinkingOnly: phase == .processing
+        )
+    }
+}
+
+struct AgentHUDDynamicQuotaAvatar: View {
+    let brand: NativeIslandAgentBrand
+    var size: CGFloat = 20
+    var showRing: Bool = true
+    var subscriptCount: Int = 0
+    @ObservedObject private var hub = UnifiedActivities.shared
+
+    private var quotaPair: (Double?, Double?) {
+        let now = Date().timeIntervalSince1970
+        guard let provider = hub.agentUsage.first(where: {
+            AgentProviderUsage.matchesProviderID($0.id, query: brand.rawValue)
+        }) else {
+            return (nil, nil)
+        }
+        if provider.isGeminiDualPool {
+            let dual = provider.geminiDualArcLevels(at: now)
+            let p1 = dual.outerMajorGemini.map { min(1.0, max(0.0, $0 / 100.0)) }
+            let p2 = dual.outerMinorClaudeGPT.map { min(1.0, max(0.0, $0 / 100.0)) }
+            if p1 != nil || p2 != nil { return (p1, p2) }
+        }
+        let current = provider.windows.filter { provider.isCurrent($0, at: now) }
+        if let first = current.first {
+            let p1 = min(1.0, max(0.0, first.remaining / 100.0))
+            let p2 = current.dropFirst().first.map { min(1.0, max(0.0, $0.remaining / 100.0)) }
+            return (p1, p2)
+        }
+        return (nil, nil)
+    }
+
+    var body: some View {
+        let q = quotaPair
+        let lineW = max(1.4, size * 0.11)
+        ZStack(alignment: .bottomTrailing) {
+            ZStack {
+                if showRing {
+                    if let q1 = q.0, let q2 = q.1 {
+                        Circle().stroke(Color.primary.opacity(0.14), lineWidth: lineW)
+                        Circle()
+                            .trim(from: 0, to: max(0.04, min(1, q1)) * 0.46)
+                            .stroke(ringColor(q1), style: StrokeStyle(lineWidth: lineW, lineCap: .round))
+                            .rotationEffect(.degrees(98))
+                        Circle()
+                            .trim(from: 0, to: max(0.04, min(1, q2)) * 0.46)
+                            .stroke(ringColor(q2, secondary: true), style: StrokeStyle(lineWidth: lineW, lineCap: .round))
+                            .rotationEffect(.degrees(-82))
+                    } else if let q1 = q.0 {
+                        Circle().stroke(Color.primary.opacity(0.14), lineWidth: lineW)
+                        Circle()
+                            .trim(from: 0, to: max(0.04, min(1, q1)))
+                            .stroke(ringColor(q1), style: StrokeStyle(lineWidth: lineW, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                    } else {
+                        Circle().stroke(brand.brandColor.opacity(0.75), lineWidth: lineW * 0.85)
+                    }
+                }
+
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: size * 0.78, height: size * 0.78)
+                    .shadow(color: .black.opacity(0.14), radius: 1, x: 0, y: 0.5)
+
+                if let img = AgentApplicationIcons.hudAssetImage(for: brand) {
+                    Image(nsImage: img)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: size * 0.56, height: size * 0.56)
+                        .clipShape(Circle())
+                } else if let fallback = AgentApplicationIcons.icon(for: brand.rawValue) {
+                    Image(nsImage: fallback)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: size * 0.56, height: size * 0.56)
+                } else {
+                    Image(systemName: brand.taskSymbolName)
+                        .font(.system(size: size * 0.44, weight: .bold))
+                        .foregroundStyle(brand.brandColor)
+                }
+            }
+            .frame(width: size, height: size)
+
+            if subscriptCount > 1 {
+                Text("\(subscriptCount)")
+                    .font(.system(size: max(7, size * 0.38), weight: .bold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 2.5)
+                    .frame(minWidth: max(9, size * 0.48), minHeight: max(9, size * 0.48))
+                    .background(Color.black.opacity(0.90), in: Capsule())
+                    .overlay(Capsule().stroke(Color.white.opacity(0.7), lineWidth: 0.7))
+                    .offset(x: 2, y: 2)
+            }
+        }
+    }
+
+    private func ringColor(_ remaining: Double, secondary: Bool = false) -> Color {
+        if remaining <= 0.16 { return Color(red: 0.96, green: 0.28, blue: 0.28) }
+        if remaining <= 0.38 { return Color(red: 0.98, green: 0.68, blue: 0.16) }
+        return secondary ? Color(red: 0.22, green: 0.78, blue: 0.98) : Color(red: 0.16, green: 0.84, blue: 0.46)
+    }
+}
+
 struct ActivityAvatar: View {
     var activity: IslandActivity?
     var size: CGFloat
     private var source: String {
         activity?.source?.lowercased() ?? activity?.title.components(separatedBy: " · ").first?.lowercased() ?? ""
     }
+    private var isAgentItem: Bool {
+        activity?.kind == "agent" || activity?.kind == "agent-completion"
+            || activity?.kind == "agent-quota-reset" || activity?.isGeneratingAgentReply == true
+    }
     var body: some View {
         Group {
-            if activity?.kind == "agent" || activity?.kind == "agent-quota-reset" || activity?.isGeneratingAgentReply == true,
-               let icon = AgentApplicationIcons.icon(for: source) {
-                Image(nsImage: icon).resizable().interpolation(.high).scaledToFit()
+            if isAgentItem {
+                AgentHUDDynamicQuotaAvatar(
+                    brand: NativeIslandAgentBrand(source: source),
+                    size: size,
+                    showRing: true
+                )
             } else {
-                Image(systemName: activity?.kind == "agent-quota-reset" && source == "gemini"
-                      ? "sparkles" : activity?.symbol ?? "circle")
+                Image(systemName: activity?.symbol ?? "circle")
                     .resizable().scaledToFit().padding(3)
+                    .foregroundStyle(.primary)
             }
         }
         .frame(width: size, height: size)
         .harborIconMotion()
-        .accessibilityLabel(activity?.kind == "agent" ? source : activity?.title ?? "活动")
+        .accessibilityLabel(isAgentItem ? source : activity?.title ?? "活动")
     }
 }
 
 @MainActor
 enum AgentApplicationIcons {
     static var cache: [String: NSImage] = [:]
+    static var hudAssetCache: [NativeIslandAgentBrand: NSImage] = [:]
     static var agentNotchURL: URL? {
         NSWorkspace.shared.urlForApplication(withBundleIdentifier: "io.github.lihao505.AgentNotch")
+    }
+    static func hudAssetImage(for brand: NativeIslandAgentBrand) -> NSImage? {
+        guard brand != .generic else { return nil }
+        if let hit = hudAssetCache[brand] { return hit }
+        if let url = Bundle.main.url(forResource: brand.iconFileName, withExtension: "png", subdirectory: "BrandIcons"),
+           let img = NSImage(contentsOf: url) {
+            hudAssetCache[brand] = img
+            return img
+        }
+        return nil
     }
     @discardableResult
     static func open(activity: IslandActivity) -> Bool {

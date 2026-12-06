@@ -447,14 +447,25 @@ final class MenuCPUMonitor: ObservableObject {
     static let history: TimeInterval = 60
     @Published private(set) var points: [Point] = []
     private var previous: host_cpu_load_info_data_t?
+    private var sampler: Task<Void, Never>?
 
-    private init() {
-        Task { [weak self] in
-            while let self {
+    private init() {}
+
+    func start() {
+        guard sampler == nil else { return }
+        sampler = Task { [weak self] in
+            while !Task.isCancelled, let self {
                 self.sample()
-                try? await Task.sleep(for: .seconds(1))
+                do { try await Task.sleep(for: .seconds(1)) }
+                catch { break }
             }
         }
+    }
+
+    func stop() {
+        sampler?.cancel()
+        sampler = nil
+        previous = nil
     }
 
     private func sample() {
@@ -550,11 +561,14 @@ enum AgentUsageStatusLabel {
 
 struct AgentUsagePopover: View {
     @ObservedObject private var hub = UnifiedActivities.shared
+    @ObservedObject private var nativeIsland = NativeDynamicIslandController.shared
     @ObservedObject private var apiUsage = AgentAPIUsageLedger.shared
     @ObservedObject private var deepSeek = DeepSeekBalanceStore.shared
     @AppStorage(AgentUsageSelection.key) private var preferred = ""
     @AppStorage(AgentQuickReplySource.preferenceKey) private var quickReplySource = AgentQuickReplySource.current
     @Default(.appAppearance) private var appAppearance
+    @Default(.harborPresentationMode) private var presentationMode
+    @Default(.floatingDockEdge) private var floatingDockEdge
     @Environment(\.colorScheme) private var colorScheme
     /// Resolve the palette from the stored preference itself instead of waiting
     /// for `.preferredColorScheme` to round-trip through the presentation. That
@@ -570,6 +584,7 @@ struct AgentUsagePopover: View {
     @State private var selectedWindowIndex: Int = 0
     @State private var heatmapMode: QuotaHeatmapMode = .daily
     @State private var isRefreshingUsage = false
+    @State private var expandedAccountProvider: AgentProviderUsage? = nil
     @AppStorage(PageMemory.pageKey) private var recentPage = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var measured = false
@@ -649,6 +664,7 @@ struct AgentUsagePopover: View {
         .padding(11)
         .frame(width: 332, height: 632, alignment: .top)
         .background(HarborPopoverLiquidGlassBackground(scheme: resolvedScheme))
+        .overlay { expandedAccountOverlay }
         .environment(\.colorScheme, resolvedScheme)
         .preferredColorScheme(appAppearance.colorScheme)
         .accessibilityIdentifier("agent-usage-details")
@@ -666,15 +682,18 @@ struct AgentUsagePopover: View {
         }
         .onChange(of: inspectedTabID) { _, _ in
             selectedWindowIndex = 0
+            expandedAccountProvider = nil
         }
-        .task {
+        .task(id: page == .overview || page == .power) {
+            guard page == .overview || page == .power else { return }
             let telemetry = MenuPowerTelemetry.shared
             while !Task.isCancelled {
                 let reading = await telemetry.read()
                 guard !Task.isCancelled else { return }
                 if sample != reading { sample = reading }
                 if !measured { measured = true }
-                do { try await Task.sleep(for: .seconds(1)) }
+                let interval: Duration = page == .power ? .seconds(1) : .seconds(2)
+                do { try await Task.sleep(for: interval) }
                 catch { break }
             }
         }
@@ -713,6 +732,7 @@ struct AgentUsagePopover: View {
 
     private func switchTo(_ destination: Page) {
         guard destination != page else { return }
+        expandedAccountProvider = nil
         let order = Page.allCases
         if let from = order.firstIndex(of: page),
            let to = order.firstIndex(of: destination) {
@@ -755,40 +775,32 @@ struct AgentUsagePopover: View {
         }
     }
 
-    // MARK: - Overview Page (总览 — 紧凑高密度一屏概览)
+    // MARK: - Overview Page (总览 — 清晰 3 卡片层级)
 
     private var overviewPage: some View {
         let now = Date().timeIntervalSince1970
         let liveAgents = hub.activities.filter { $0.kind == "agent" && $0.expires > now }
-        return VStack(alignment: .leading, spacing: 8) {
-            // 1. Agent Quota & Activity Hero Card
+        return VStack(alignment: .leading, spacing: 9) {
+            // 1. Primary Agent Hero Card
             Button {
                 if case .provider(let provider) = selection {
                     inspectedTabID = provider.id
                 }
                 switchTo(.quota)
             } label: {
-                VStack(alignment: .leading, spacing: 7) {
+                VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 7) {
-                        QuotaBrandSquareBadge(id: selectedBrandID, size: 20)
+                        QuotaBrandSquareBadge(id: selectedBrandID, size: 22)
                         Text(overviewTitle(for: selection))
-                            .harborFont(13.5, weight: .bold)
+                            .harborFont(14, weight: .bold)
                             .foregroundStyle(palette.primary)
                         if case .provider(let provider) = selection,
                            let badge = accountTierTitle(for: provider), !badge.isEmpty {
                             Text(badge)
-                                .harborFont(9.5, weight: .semibold)
-                                .foregroundStyle(palette.secondary)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1.5)
-                                .background(palette.subtleFill, in: Capsule())
-                        }
-                        Spacer(minLength: 4)
-                        if preferred.isEmpty {
-                            Text("自动跟随")
-                                .harborFont(9.5, weight: .medium)
+                                .harborFont(10.5, weight: .semibold)
                                 .foregroundStyle(palette.tertiary)
                         }
+                        Spacer(minLength: 4)
                         LucideIcon(glyph: .chevronRight, size: 12, strokeWidth: 1.75)
                             .foregroundStyle(palette.tertiary)
                     }
@@ -805,110 +817,177 @@ struct AgentUsagePopover: View {
                                 .foregroundStyle(palette.primary)
                                 .lineLimit(1)
                             Spacer(minLength: 4)
-                            Text(liveAgents.count > 1 ? "\(liveAgents.count) 个任务进行中" : featuredAgent.detail)
+                            Text(liveAgents.count > 1 ? "\(liveAgents.count) 个任务" : featuredAgent.detail)
                                 .harborFont(9.5, weight: .medium)
                                 .foregroundStyle(palette.tertiary)
                                 .lineLimit(1)
                         }
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 4.5)
-                        .background(palette.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .padding(.vertical, 5)
+                        .background(palette.subtleFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                     }
                 }
-                .padding(10)
+                .padding(11)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .modifier(ObsidianCardModifier(radius: 14))
+                .harborLiquidGlassCard(radius: 15, emphasized: true)
                 .contentShape(Rectangle())
             }
             .buttonStyle(HarborJellyButtonStyle())
 
-            // 2. All-Agents Quick Glance & Jump Grid (slender 3-col grid)
+            // 2. Native Dynamic Island Quick Control Card
+            if nativeIsland.isSupportedInBuild {
+                overviewNativeIslandCard
+            }
+
+            // 3. Unified All-Agents Glance Card
             overviewAgentsStrip(now: now)
 
-            // 3. Power Snapshot Card
-            Button {
-                switchTo(.power)
-            } label: {
-                VStack(alignment: .leading, spacing: 7) {
-                    HStack(spacing: 6) {
-                        LucideIcon(glyph: .zap, size: 12, strokeWidth: 1.75)
-                            .foregroundStyle(palette.emerald)
-                        Text("能量与电源")
-                            .harborFont(11.5, weight: .semibold)
-                            .foregroundStyle(palette.primary)
-                        if let sample {
-                            HStack(spacing: 4) {
-                                Circle()
-                                    .fill(sample.pluggedIn ? palette.emerald : palette.amber)
-                                    .frame(width: 5, height: 5)
-                                Text(sample.pluggedIn ? "已接电源" : "电池供电")
-                                    .harborFont(9.5, weight: .medium)
-                                    .foregroundStyle(palette.secondary)
-                            }
-                            .padding(.horizontal, 6.5)
-                            .padding(.vertical, 1.5)
-                            .background(palette.subtleFill, in: Capsule())
-                        }
-                        Spacer(minLength: 4)
-                        LucideIcon(glyph: .chevronRight, size: 12, strokeWidth: 1.75)
-                            .foregroundStyle(palette.tertiary)
-                    }
-                    MenuPowerSection(sample: sample, measured: measured)
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .modifier(ObsidianCardModifier(radius: 14))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(HarborJellyButtonStyle())
-
-            // 4. Hardware Vitals 4-Tile Strip
-            MenuVitalsLine {
+            // 4. Unified System Power & Hardware Vitals Card
+            OverviewSystemSummaryCard(sample: sample, measured: measured) {
                 switchTo(.power)
             }
 
-            // 5. System Auxiliary Telemetry Strip
-            HarborHardwareInfoBar()
+            Spacer(minLength: 0)
         }
+    }
+
+    private var overviewNativeIslandCard: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(nativeIsland.isActivityActive ? palette.emerald : palette.tertiary)
+                    .frame(width: 6, height: 6)
+                Text("双岛与形态")
+                    .harborFont(11, weight: .semibold)
+                    .foregroundStyle(palette.primary)
+                Text(nativeIsland.statusDescription)
+                    .harborFont(9.5, weight: .medium)
+                    .foregroundStyle(palette.tertiary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button {
+                    nativeIsland.sendTestAgentNotification()
+                } label: {
+                    Text("测通知")
+                        .harborFont(9.5, weight: .semibold)
+                        .foregroundStyle(palette.primary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(palette.subtleFill, in: Capsule())
+                }
+                .buttonStyle(HarborJellyButtonStyle())
+            }
+
+            HStack(spacing: 6) {
+                ForEach(HarborPresentationMode.allCases, id: \.rawValue) { mode in
+                    let isSelected = presentationMode == mode
+                    Button {
+                        presentationMode = mode
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: mode == .notch ? "dock.rectangle" : "sidebar.left")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(mode.displayName)
+                                .harborFont(10, weight: isSelected ? .semibold : .medium)
+                        }
+                        .foregroundStyle(isSelected ? palette.primary : palette.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(isSelected ? palette.activeFill : palette.subtleFill)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(isSelected ? palette.primary.opacity(0.22) : palette.hairline, lineWidth: 0.7)
+                                )
+                        )
+                    }
+                    .buttonStyle(HarborJellyButtonStyle())
+                }
+            }
+
+            if presentationMode == .floatingDock {
+                HStack(spacing: 4.5) {
+                    ForEach(HarborFloatingDockEdge.allCases, id: \.rawValue) { edge in
+                        let isSelected = floatingDockEdge == edge
+                        Button {
+                            HarborFloatingDockController.shared.snap(to: edge)
+                        } label: {
+                            Text(edge.displayName)
+                                .harborFont(9.5, weight: isSelected ? .semibold : .medium)
+                                .foregroundStyle(isSelected ? palette.primary : palette.secondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(isSelected ? palette.activeFill : palette.subtleFill)
+                                )
+                        }
+                        .buttonStyle(HarborJellyButtonStyle())
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .harborLiquidGlassCard(radius: 15)
     }
 
     private func overviewAgentsStrip(now: Double) -> some View {
         let items = Array(quotaPillItems.prefix(6))
         let cols = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
-        return LazyVGrid(columns: cols, spacing: 6) {
-            ForEach(items) { item in
-                let isCurrent = AgentProviderUsage.matchesProviderID(item.id, query: selectedBrandID)
-                let reading = overviewCompactReading(for: item.id, now: now)
-                Button {
-                    inspectedTabID = item.id
-                    switchTo(.quota)
-                } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 4.5) {
-                            QuotaBrandCircleBadge(id: item.id, size: 14)
-                            Text(item.shortTitle)
-                                .harborFont(9.5, weight: isCurrent ? .semibold : .medium)
-                                .foregroundStyle(isCurrent ? palette.primary : palette.secondary)
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text("Agent 额度")
+                    .harborFont(11, weight: .semibold)
+                    .foregroundStyle(palette.secondary)
+                Spacer()
+            }
+            LazyVGrid(columns: cols, spacing: 6) {
+                ForEach(items) { item in
+                    let isCurrent = AgentProviderUsage.matchesProviderID(item.id, query: selectedBrandID)
+                    let reading = overviewCompactReading(for: item.id, now: now)
+                    Button {
+                        inspectedTabID = item.id
+                        switchTo(.quota)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3.5) {
+                            HStack(spacing: 4.5) {
+                                QuotaBrandCircleBadge(id: item.id, size: 14)
+                                Text(item.shortTitle)
+                                    .harborFont(9.5, weight: isCurrent ? .semibold : .medium)
+                                    .foregroundStyle(isCurrent ? palette.primary : palette.secondary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                            }
+                            Text(reading)
+                                .harborFont(13, weight: .bold, design: .rounded)
+                                .foregroundStyle(reading == "—" ? palette.tertiary : palette.primary)
+                                .monospacedDigit()
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.8)
+                                .minimumScaleFactor(0.75)
                         }
-                        Text(reading)
-                            .harborFont(12.5, weight: .bold, design: .rounded)
-                            .foregroundStyle(reading == "—" ? palette.tertiary : palette.primary)
-                            .monospacedDigit()
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6.5)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(isCurrent ? palette.activeFill : palette.subtleFill)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(isCurrent ? palette.primary.opacity(0.22) : palette.hairline, lineWidth: 0.7)
+                                )
+                        )
+                        .contentShape(Rectangle())
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .harborLiquidGlassCard(radius: 11, emphasized: isCurrent)
-                    .contentShape(Rectangle())
+                    .buttonStyle(HarborJellyButtonStyle())
                 }
-                .buttonStyle(HarborJellyButtonStyle())
-                .help("查看 \(item.title) 额度详情")
             }
         }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .harborLiquidGlassCard(radius: 15)
     }
 
     private func overviewCompactReading(for id: String, now: Double) -> String {
@@ -918,7 +997,7 @@ struct AgentUsagePopover: View {
         guard let provider = hub.agentUsage.first(where: { AgentProviderUsage.matchesProviderID($0.id, query: id) }) else {
             return "—"
         }
-        if let win = heroOrderedWindows(provider).first, provider.isCurrent(win, at: now) {
+        if let win = heroOrderedWindows(provider).first(where: { provider.isCurrent($0, at: now) }) {
             return "\(Int(win.remaining.rounded()))%"
         }
         if let bill = provider.billing, let balance = bill.balance {
@@ -1227,7 +1306,7 @@ struct AgentUsagePopover: View {
             quotaLeftColumn(provider: provider, windows: windows, featured: featuredWindow, activeIndex: safeIdx, now: now)
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .harborLiquidGlassCard(radius: 14, emphasized: true)
+                .harborLiquidGlassCard(radius: 15, emphasized: true)
 
             // 3. Compact Horizontal Account Strip
             accountCard(for: provider, windows: windows, now: now)
@@ -1235,12 +1314,12 @@ struct AgentUsagePopover: View {
             // 4. Cost Estimation + 22-Day Vertical Spark-Bars
             costEstimationSection(for: provider, now: now)
                 .padding(10)
-                .harborLiquidGlassCard(radius: 14)
+                .harborLiquidGlassCard(radius: 15)
 
             // 5. Token Activity Heatmap (7x28 with Daily / Weekly / Cumulative pills)
             tokenActivitySection(for: provider)
                 .padding(10)
-                .harborLiquidGlassCard(radius: 14)
+                .harborLiquidGlassCard(radius: 15)
         }
     }
 
@@ -1360,14 +1439,10 @@ struct AgentUsagePopover: View {
                 }
                 emeraldQuotaBar(remaining: balance > 0 ? 100 : 0, height: 7)
             } else {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(provider.isGeminiDualPool ? "等待同步 Antigravity / Gemini 额度" : "暂无实时额度窗口")
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(provider.isAwaitingSync ? "等待同步" : "暂无实时额度")
                         .harborFont(12, weight: .semibold)
                         .foregroundStyle(palette.primary)
-                    Text("将在后台自动轮询 CodexBar 或本机 CLI 用量状态。")
-                        .harborFont(10, weight: .regular)
-                        .foregroundStyle(palette.tertiary)
-                        .fixedSize(horizontal: false, vertical: true)
                     emeraldQuotaBar(remaining: 0, height: 6.5)
                 }
             }
@@ -1400,64 +1475,240 @@ struct AgentUsagePopover: View {
     }
 
     private func accountCard(for provider: AgentProviderUsage, windows: [AgentUsageWindow], now: Double) -> some View {
-        let tier = accountTierTitle(for: provider) ?? "Standard"
-        let creditsText: String = {
-            if let credits = provider.creditsRemaining {
+        let tier = accountTierTitle(for: provider) ?? "—"
+        let isBalanceOnly = provider.billing?.balance != nil && provider.windows.isEmpty
+        let creditsText: String? = {
+            if isBalanceOnly { return "正常" }
+            if let credits = provider.creditsRemaining, credits > 0 {
                 return credits == floor(credits)
                     ? "\(Int(credits))"
                     : credits.formatted(.number.precision(.fractionLength(0...2)))
             }
-            if let balance = provider.billing?.balance, let code = provider.billing?.currencyCode {
-                return AgentUsageSelection.amount(balance, code)
-            }
-            return "0"
+            return nil
         }()
-        let resets = provider.resetCount ?? 0
+        let resetsText = provider.resetCount.map { "\($0)次" }
 
-        return HoloFloatAccountCard {
-            HStack(spacing: 10) {
-            QuotaMetallicMiniCard(id: provider.id)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("账户方案")
-                    .harborFont(9.5, weight: .medium)
-                    .foregroundStyle(palette.tertiary)
-                Text(tier)
-                    .harborFont(13, weight: .bold)
-                    .foregroundStyle(palette.primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+        return Button {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.82)) {
+                expandedAccountProvider = provider
             }
+        } label: {
+            HoloFloatAccountCard {
+                HStack(spacing: 11) {
+                    QuotaMetallicMiniCard(id: provider.id)
 
-            Spacer(minLength: 4)
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        Text("账户方案")
+                            .harborFont(8.5, weight: .semibold)
+                            .foregroundStyle(palette.tertiary)
+                            .tracking(0.4)
+                        Text(tier)
+                            .harborFont(15, weight: .bold, design: .rounded)
+                            .foregroundStyle(palette.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
 
-            if provider.isGeminiDualPool && !windows.isEmpty {
-                GeminiDualArcGauge(levels: provider.geminiDualArcLevels(at: now))
-                    .frame(width: 22, height: 22)
+                    Spacer(minLength: 6)
+
+                    if let creditsText {
+                        VStack(alignment: .trailing, spacing: 1.5) {
+                            Text(isBalanceOnly ? "状态" : "积分")
+                                .harborFont(8.5, weight: .medium)
+                                .foregroundStyle(palette.tertiary)
+                            Text(creditsText)
+                                .harborFont(11.5, weight: .bold, design: .rounded)
+                                .foregroundStyle(palette.primary)
+                                .monospacedDigit()
+                        }
+                    }
+
+                    if let resetsText {
+                        VStack(alignment: .trailing, spacing: 1.5) {
+                            Text("重置")
+                                .harborFont(8.5, weight: .medium)
+                                .foregroundStyle(palette.tertiary)
+                            Text(resetsText)
+                                .harborFont(11.5, weight: .bold, design: .rounded)
+                                .foregroundStyle(palette.primary)
+                                .monospacedDigit()
+                        }
+                    }
+                }
             }
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("展开完整会员卡片")
+        .zIndex(2)
+    }
 
-            VStack(alignment: .trailing, spacing: 2) {
-                Text(provider.billing?.balance != nil && provider.windows.isEmpty ? "状态" : "积分")
-                    .harborFont(9.5, weight: .medium)
-                    .foregroundStyle(palette.tertiary)
-                Text(provider.billing?.balance != nil && provider.windows.isEmpty ? "正常" : creditsText)
-                    .harborFont(11.5, weight: .bold, design: .rounded)
-                    .foregroundStyle(palette.primary)
-                    .monospacedDigit()
-            }
+    @ViewBuilder
+    private var expandedAccountOverlay: some View {
+        if let provider = expandedAccountProvider {
+            let now = Date().timeIntervalSince1970
+            ZStack {
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(
+                        RadialGradient(
+                            colors: resolvedScheme == .dark
+                                ? [Color.black.opacity(0.68), Color.black.opacity(0.46)]
+                                : [Color.black.opacity(0.30), Color.black.opacity(0.18)],
+                            center: .center,
+                            startRadius: 30,
+                            endRadius: 340
+                        )
+                    )
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.84)) {
+                            expandedAccountProvider = nil
+                        }
+                    }
 
-            VStack(alignment: .trailing, spacing: 2) {
-                Text("重置")
-                    .harborFont(9.5, weight: .medium)
-                    .foregroundStyle(palette.tertiary)
-                Text("\(resets)次")
-                    .harborFont(11.5, weight: .bold, design: .rounded)
-                    .foregroundStyle(palette.primary)
-                    .monospacedDigit()
+                expandedAccountCardView(for: provider, now: now)
+                    .frame(width: 292)
+                    .transition(
+                        .asymmetric(
+                            insertion: .opacity
+                                .combined(with: .scale(scale: 0.88))
+                                .combined(with: .offset(y: 18)),
+                            removal: .opacity
+                                .combined(with: .scale(scale: 0.92))
+                                .combined(with: .offset(y: 8))
+                        )
+                    )
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .transition(.opacity)
+            .zIndex(50)
+        }
+    }
+
+    private func currentMonthTokens(for provider: AgentProviderUsage, now: Double) -> Int {
+        if let activity = provider.dailyActivity, !activity.isEmpty {
+            let cal = Calendar.current
+            let comps = cal.dateComponents([.year, .month], from: Date(timeIntervalSince1970: now))
+            if let year = comps.year, let month = comps.month {
+                let prefix = String(format: "%04d-%02d-", year, month)
+                let sum = activity.reduce(0) { acc, pt in
+                    pt.dayKey.hasPrefix(prefix) ? acc + pt.tokens : acc
+                }
+                if sum > 0 { return sum }
             }
         }
-        .zIndex(2)
+        return provider.localTokens30Days ?? provider.tokens1Day ?? 0
+    }
+
+    private func expandedAccountCardView(for provider: AgentProviderUsage, now: Double) -> some View {
+        let tier = accountTierTitle(for: provider) ?? "—"
+        let isPinned = !preferred.isEmpty && AgentProviderUsage.matchesProviderID(provider.id, query: preferred)
+        let isBalanceOnly = provider.billing?.balance != nil && provider.windows.isEmpty
+        let monthlyTokens = currentMonthTokens(for: provider, now: now)
+        let monthlyLabel = (isBalanceOnly && monthlyTokens == 0) ? "可用余额" : "本月用量"
+        let monthlyValue: String = {
+            if isBalanceOnly, monthlyTokens == 0, let bill = provider.billing, let balance = bill.balance {
+                return AgentUsageSelection.amount(balance, bill.currencyCode)
+            }
+            return compactTokens(monthlyTokens) + " Tokens"
+        }()
+        let updatedText: String = {
+            guard !provider.isAwaitingSync else { return "同步中" }
+            let d = Date(timeIntervalSince1970: provider.updatedAt)
+            return "更新于 " + d.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
+        }()
+
+        return HoloExpandedAccountCard(brandID: provider.id, dailyActivity: provider.dailyActivity ?? []) { parallax in
+            VStack(alignment: .leading, spacing: 14) {
+                // 1. Minimal Header: Brand Badge + Name + Status + Close
+                HStack(spacing: 9) {
+                    QuotaBrandSquareBadge(id: provider.id, size: 28)
+                        .offset(x: parallax.width * 0.40, y: parallax.height * 0.40)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(quotaDisplayName(for: provider))
+                            .harborFont(15, weight: .bold)
+                            .foregroundStyle(palette.primary)
+                            .lineLimit(1)
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(provider.isAwaitingSync ? palette.amber : palette.emerald)
+                                .frame(width: 5, height: 5)
+                            Text(isPinned ? "已固定菜单栏" : (provider.isAwaitingSync ? "同步中" : "实时同步"))
+                                .harborFont(9, weight: .medium)
+                                .foregroundStyle(palette.secondary)
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Button {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.84)) {
+                            expandedAccountProvider = nil
+                        }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(palette.secondary)
+                            .frame(width: 24, height: 24)
+                            .background(
+                                Circle()
+                                    .fill(palette.subtleFill)
+                                    .overlay(Circle().strokeBorder(palette.hairline, lineWidth: 0.7))
+                            )
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(HarborJellyButtonStyle())
+                    .accessibilityLabel("收起卡片")
+                }
+
+                // 2. Hero Plan & Brushed Metallic Chip
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("账户方案")
+                            .harborFont(9.5, weight: .medium)
+                            .foregroundStyle(palette.tertiary)
+                        Text(tier)
+                            .harborFont(30, weight: .bold, design: .rounded)
+                            .foregroundStyle(palette.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    .offset(x: parallax.width * 0.55, y: parallax.height * 0.45)
+
+                    Spacer(minLength: 4)
+
+                    HoloCardMetallicChip(isDark: resolvedScheme == .dark)
+                        .offset(x: parallax.width * 0.35, y: parallax.height * 0.35)
+                }
+
+                Spacer(minLength: 18)
+
+                // 3. Minimal Bottom Readout: 本月用量 + 更新时间
+                HStack(alignment: .lastTextBaseline, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(monthlyLabel)
+                            .harborFont(9.5, weight: .medium)
+                            .foregroundStyle(palette.tertiary)
+                        Text(monthlyValue)
+                            .harborFont(18, weight: .bold, design: .rounded)
+                            .foregroundStyle(palette.primary)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .offset(x: parallax.width * 0.30, y: parallax.height * 0.25)
+
+                    Spacer(minLength: 6)
+
+                    Text(updatedText)
+                        .harborFont(9.5, weight: .medium)
+                        .foregroundStyle(palette.tertiary)
+                        .monospacedDigit()
+                }
+            }
+            .frame(minHeight: 174, alignment: .topLeading)
+        }
     }
 
     private func costEstimationSection(for provider: AgentProviderUsage, now: Double) -> some View {
@@ -1468,10 +1719,7 @@ struct AgentUsagePopover: View {
             if let used = provider.billing?.used, let code = provider.billing?.currencyCode {
                 return AgentUsageSelection.amount(used, code)
             }
-            if let bal = provider.billing?.balance, let code = provider.billing?.currencyCode {
-                return AgentUsageSelection.amount(bal, code)
-            }
-            return "$0"
+            return "—"
         }()
 
         let cost1Text: String = {
@@ -1759,20 +2007,8 @@ struct AgentUsagePopover: View {
         if let plan = provider.planName, !plan.isEmpty {
             return plan
         }
-        if provider.id == "antigravity" {
-            return provider.windows.contains(where: AgentProviderUsage.isClaudeGPTWindow) ? "Gemini + 3P" : "Antigravity"
-        }
-        if provider.id == "gemini" {
-            return "Google AI"
-        }
         if provider.id == "deepseek" || (provider.billing != nil && provider.windows.isEmpty) {
             return "API 计费"
-        }
-        if provider.id == "claude" {
-            return "Pro"
-        }
-        if provider.id == "codex" {
-            return "Pro"
         }
         return nil
     }
@@ -1982,10 +2218,35 @@ private struct QuotaBrandGlyph: View {
     let size: CGFloat
     let tint: Color
 
+    private static var hudCache: [String: NSImage] = [:]
+
+    @MainActor
+    private static func agentHUDImage(for id: String) -> NSImage? {
+        let lower = id.lowercased()
+        let key: String = switch lower {
+        case "codex", "openai", "gpt": "codex"
+        case "doubao-desktop": "doubao"
+        default: lower
+        }
+        if let hit = hudCache[key] { return hit }
+        if let url = Bundle.main.url(forResource: key, withExtension: "png", subdirectory: "BrandIcons"),
+           let img = NSImage(contentsOf: url) {
+            hudCache[key] = img
+            return img
+        }
+        return nil
+    }
+
     var body: some View {
         if id == AgentUsageSelection.replyAPIID {
             LucideIcon(glyph: .network, size: size, strokeWidth: 1.75)
                 .foregroundStyle(tint)
+        } else if let hudImage = Self.agentHUDImage(for: id) {
+            Image(nsImage: hudImage)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: size, height: size)
         } else if id.lowercased() == "antigravity" {
             AntigravityLobeMark()
                 .fill(tint)
@@ -2048,31 +2309,49 @@ private struct HoloFloatAccountCard<Content: View>: View {
     @State private var cardSize = CGSize(width: 300, height: 45)
     @State private var hovered = false
     @State private var idleFloat = false
+    private let onTap: (() -> Void)?
     private let content: Content
 
-    init(@ViewBuilder content: () -> Content) {
+    init(onTap: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
+        self.onTap = onTap
         self.content = content()
     }
 
     private var isDark: Bool { colorScheme == .dark }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         let tiltX = hovered ? Double(0.5 - unit.y) * 10 : 0
         let tiltY = hovered ? Double(unit.x - 0.5) * 14 : 0
-        let heat = hovered ? 1.0 : 0.58
+        let heat = hovered ? 1.0 : 0.52
 
         let card = content
-            .padding(.horizontal, 10)
-            .padding(.vertical, 9)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
             .background {
                 ZStack {
-                    shape.fill(isDark ? Color.black.opacity(0.34) : Color.white.opacity(0.46))
+                    shape.fill(
+                        LinearGradient(
+                            stops: isDark
+                                ? [
+                                    .init(color: Color(red: 0.05, green: 0.06, blue: 0.08).opacity(0.84), location: 0.0),
+                                    .init(color: Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.68), location: 0.52),
+                                    .init(color: Color(red: 0.04, green: 0.05, blue: 0.07).opacity(0.76), location: 1.0),
+                                ]
+                                : [
+                                    .init(color: Color.white.opacity(0.82), location: 0.0),
+                                    .init(color: Color(red: 0.94, green: 0.95, blue: 0.98).opacity(0.68), location: 0.55),
+                                    .init(color: Color(red: 0.90, green: 0.92, blue: 0.96).opacity(0.74), location: 1.0),
+                                ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
                     LinearGradient(
                         stops: [
-                            .init(color: Color.white.opacity(isDark ? 0.13 : 0.30), location: 0.0),
+                            .init(color: Color.white.opacity(isDark ? 0.13 : 0.36), location: 0.0),
                             .init(color: Color.clear, location: 0.34),
-                            .init(color: Color.white.opacity(0.025), location: 1.0),
+                            .init(color: Color.white.opacity(isDark ? 0.03 : 0.10), location: 1.0),
                         ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
@@ -2081,12 +2360,13 @@ private struct HoloFloatAccountCard<Content: View>: View {
             }
             .clipShape(shape)
             .overlay {
-                HoloCardFoil(unit: unit, strength: heat)
+                HoloCardFoil(unit: unit, strength: heat * 0.82)
                     .clipShape(shape)
                     .allowsHitTesting(false)
             }
             .overlay {
                 HoloCardStarDust(unit: unit, hovered: hovered)
+                    .opacity(0.68)
                     .clipShape(shape)
                     .allowsHitTesting(false)
             }
@@ -2095,20 +2375,19 @@ private struct HoloFloatAccountCard<Content: View>: View {
                     .strokeBorder(
                         AngularGradient(
                             colors: [
-                                Color.white.opacity(isDark ? 0.62 : 0.85),
-                                Color(red: 0.35, green: 0.86, blue: 1.0).opacity(0.45),
-                                Color.clear,
-                                Color(red: 1.0, green: 0.56, blue: 0.80).opacity(0.34),
-                                Color(red: 1.0, green: 0.84, blue: 0.48).opacity(0.26),
-                                Color.white.opacity(isDark ? 0.46 : 0.70),
+                                Color.white.opacity(isDark ? 0.58 : 0.88),
+                                Color(red: 0.38, green: 0.84, blue: 1.0).opacity(0.36),
+                                Color.white.opacity(isDark ? 0.12 : 0.24),
+                                Color(red: 1.0, green: 0.62, blue: 0.82).opacity(0.28),
+                                Color(red: 1.0, green: 0.86, blue: 0.54).opacity(0.22),
+                                Color.white.opacity(isDark ? 0.44 : 0.72),
                             ],
                             center: .center,
                             startAngle: .degrees(-90 + tiltY * 2.6),
                             endAngle: .degrees(270 + tiltY * 2.6)
                         ),
-                        lineWidth: 0.9
+                        lineWidth: 0.95
                     )
-                    .opacity(0.9)
             }
             // 主体浮出：the face lifts and turns while its backdrop stays flat.
             .rotation3DEffect(.degrees(tiltX), axis: (x: 1, y: 0, z: 0), perspective: 0.62)
@@ -2267,7 +2546,7 @@ private struct HoloCardStarDust: View {
     ]
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: reduceMotion)) { timeline in
+        TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: hovered ? 30 : 15), paused: reduceMotion)) { timeline in
             Canvas { context, size in
                 let t = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
                 let dx = CGFloat(unit.x - 0.5) * 15
@@ -2328,6 +2607,567 @@ private struct QuotaMetallicMiniCard: View {
         .frame(width: 44, height: 27)
         .shadow(color: .black.opacity(0.26), radius: 2.5, x: 0, y: 1)
         .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Expanded 3D Holographic Membership Card
+
+/// Full-size interactive 3D holographic floating card shown when tapping the compact account strip.
+/// Combines multi-axis 3D tilt, floating levitation, sweeping rainbow foil, cursor specular spotlight,
+/// laser-etched micro-refraction lines, rotating prismatic rim, and multi-depth star-dust + sparkle particles.
+private struct HoloCardMetallicChip: View {
+    let isDark: Bool
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        ZStack {
+            shape.fill(
+                LinearGradient(
+                    stops: isDark
+                        ? [
+                            .init(color: Color(red: 0.42, green: 0.45, blue: 0.50), location: 0.0),
+                            .init(color: Color(red: 0.72, green: 0.75, blue: 0.80), location: 0.45),
+                            .init(color: Color(red: 0.36, green: 0.39, blue: 0.44), location: 0.82),
+                            .init(color: Color(red: 0.58, green: 0.61, blue: 0.66), location: 1.0),
+                        ]
+                        : [
+                            .init(color: Color(red: 0.78, green: 0.80, blue: 0.84), location: 0.0),
+                            .init(color: Color(red: 0.96, green: 0.97, blue: 0.99), location: 0.48),
+                            .init(color: Color(red: 0.70, green: 0.73, blue: 0.78), location: 0.80),
+                            .init(color: Color(red: 0.88, green: 0.90, blue: 0.94), location: 1.0),
+                        ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+            Canvas { context, size in
+                let line = Color.black.opacity(isDark ? 0.34 : 0.24)
+                var p = Path()
+                p.move(to: CGPoint(x: 0, y: size.height * 0.36))
+                p.addLine(to: CGPoint(x: size.width, y: size.height * 0.36))
+                p.move(to: CGPoint(x: 0, y: size.height * 0.64))
+                p.addLine(to: CGPoint(x: size.width, y: size.height * 0.64))
+                p.move(to: CGPoint(x: size.width * 0.34, y: 0))
+                p.addLine(to: CGPoint(x: size.width * 0.34, y: size.height))
+                p.move(to: CGPoint(x: size.width * 0.66, y: 0))
+                p.addLine(to: CGPoint(x: size.width * 0.66, y: size.height))
+                context.stroke(p, with: .color(line), lineWidth: 0.65)
+            }
+            shape.strokeBorder(Color.white.opacity(isDark ? 0.36 : 0.72), lineWidth: 0.7)
+        }
+        .frame(width: 30, height: 22)
+        .shadow(color: .black.opacity(isDark ? 0.35 : 0.14), radius: 2, x: 0, y: 1)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct HoloCardSubtleHeatmap: View {
+    let points: [AgentDailyUsagePoint]
+    let isDark: Bool
+
+    private static let weeks = 22
+    private static let rows = 7
+
+    private static let dayKeyFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    var body: some View {
+        let levels = buildLevels()
+        let ink = isDark ? Color.white : Color(red: 0.08, green: 0.14, blue: 0.24)
+        Canvas { context, size in
+            let cols = CGFloat(Self.weeks)
+            let rCount = CGFloat(Self.rows)
+            let gap: CGFloat = 3.0
+            let cellW = (size.width - gap * (cols - 1)) / cols
+            let cellH = (size.height - gap * (rCount - 1)) / rCount
+            let side = max(2, min(cellW, cellH))
+            let xStep = (size.width - side) / max(1, cols - 1)
+            let yStep = (size.height - side) / max(1, rCount - 1)
+
+            for col in 0..<Self.weeks {
+                for row in 0..<Self.rows {
+                    let lv = levels[col][row]
+                    if lv < 0 { continue }
+                    let rect = CGRect(x: CGFloat(col) * xStep, y: CGFloat(row) * yStep, width: side, height: side)
+                    let alpha: Double = switch lv {
+                    case 0: isDark ? 0.055 : 0.05
+                    case 1: isDark ? 0.16 : 0.14
+                    case 2: isDark ? 0.28 : 0.24
+                    case 3: isDark ? 0.44 : 0.36
+                    default: isDark ? 0.64 : 0.52
+                    }
+                    context.fill(
+                        Path(roundedRect: rect, cornerRadius: 2.0),
+                        with: .color(ink.opacity(alpha))
+                    )
+                }
+            }
+        }
+        .mask {
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.0),
+                    .init(color: .white.opacity(0.65), location: 0.28),
+                    .init(color: .white.opacity(0.92), location: 0.72),
+                    .init(color: .white.opacity(0.28), location: 1.0),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        .opacity(isDark ? 0.42 : 0.34)
+        .allowsHitTesting(false)
+    }
+
+    private func buildLevels() -> [[Int]] {
+        var cal = Calendar(identifier: .gregorian)
+        cal.firstWeekday = 2
+        let today = cal.startOfDay(for: Date())
+        let weekdayIndex = (cal.component(.weekday, from: today) + 5) % 7
+        let currentWeekStart = cal.date(byAdding: .day, value: -weekdayIndex, to: today) ?? today
+        let gridStart = cal.date(byAdding: .day, value: -(Self.weeks - 1) * 7, to: currentWeekStart) ?? today
+
+        var tokenMap: [String: Double] = [:]
+        for pt in points {
+            tokenMap[pt.dayKey] = Double(pt.tokens)
+        }
+        let fmt = Self.dayKeyFormatter
+        var rawValues = Array(repeating: Array(repeating: 0.0, count: Self.rows), count: Self.weeks)
+        var isFuture = Array(repeating: Array(repeating: false, count: Self.rows), count: Self.weeks)
+        for col in 0..<Self.weeks {
+            for row in 0..<Self.rows {
+                guard let date = cal.date(byAdding: .day, value: col * 7 + row, to: gridStart) else { continue }
+                if date > today {
+                    isFuture[col][row] = true
+                } else {
+                    rawValues[col][row] = tokenMap[fmt.string(from: date)] ?? 0
+                }
+            }
+        }
+        let positiveLogs = rawValues.flatMap { $0 }.filter { $0 > 0 }.map { log1p($0) }
+        let maxLog = positiveLogs.max() ?? 1
+        let minLog = positiveLogs.min() ?? 0
+        let span = max(0.5, maxLog - minLog)
+
+        var levels = Array(repeating: Array(repeating: 0, count: Self.rows), count: Self.weeks)
+        for col in 0..<Self.weeks {
+            for row in 0..<Self.rows {
+                if isFuture[col][row] {
+                    levels[col][row] = -1
+                } else {
+                    let v = rawValues[col][row]
+                    if v <= 0 {
+                        levels[col][row] = 0
+                    } else {
+                        let norm = (log1p(v) - minLog) / span
+                        levels[col][row] = norm >= 0.78 ? 4 : norm >= 0.50 ? 3 : norm >= 0.22 ? 2 : 1
+                    }
+                }
+            }
+        }
+        return levels
+    }
+}
+
+private struct HoloExpandedAccountCard<Content: View>: View {
+    let brandID: String
+    let dailyActivity: [AgentDailyUsagePoint]
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var unit = CGPoint(x: 0.5, y: 0.5)
+    @State private var cardSize = CGSize(width: 292, height: 206)
+    @State private var hovered = false
+    @State private var idleFloat = false
+    private let content: (CGSize) -> Content
+
+    init(brandID: String, dailyActivity: [AgentDailyUsagePoint] = [], @ViewBuilder content: @escaping (CGSize) -> Content) {
+        self.brandID = brandID
+        self.dailyActivity = dailyActivity
+        self.content = content
+    }
+
+    private var isDark: Bool { colorScheme == .dark }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let tiltX = hovered ? Double(0.5 - unit.y) * 15 : (idleFloat ? 1.5 : -1.5)
+        let tiltY = hovered ? Double(unit.x - 0.5) * 18 : (idleFloat ? -1.8 : 1.8)
+        let parallax = CGSize(
+            width: hovered ? CGFloat(unit.x - 0.5) * 9 : 0,
+            height: hovered ? CGFloat(unit.y - 0.5) * 7 : 0
+        )
+        let heat = hovered ? 1.0 : 0.66
+
+        let cardFace = content(parallax)
+            .padding(16)
+            .background {
+                ZStack {
+                    if #available(macOS 26.0, *) {
+                        Color.clear
+                            .glassEffect(.clear, in: shape)
+                    }
+                    // 上黑下透 / 上霜白下高透 卡片本体渐变，匹配主面板日夜双模式
+                    shape.fill(
+                        LinearGradient(
+                            stops: isDark
+                                ? [
+                                    .init(color: Color(red: 0.05, green: 0.06, blue: 0.09).opacity(0.88), location: 0.0),
+                                    .init(color: Color(red: 0.07, green: 0.08, blue: 0.12).opacity(0.74), location: 0.48),
+                                    .init(color: Color(red: 0.09, green: 0.10, blue: 0.15).opacity(0.58), location: 1.0),
+                                ]
+                                : [
+                                    .init(color: Color(red: 0.96, green: 0.97, blue: 0.99).opacity(0.88), location: 0.0),
+                                    .init(color: Color(red: 0.92, green: 0.94, blue: 0.98).opacity(0.76), location: 0.52),
+                                    .init(color: Color.white.opacity(0.62), location: 1.0),
+                                ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    // Restrained brushed metallic sheen
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.white.opacity(isDark ? 0.07 : 0.18), location: 0.0),
+                            .init(color: Color.clear, location: 0.34),
+                            .init(color: Color.white.opacity(isDark ? 0.025 : 0.08), location: 1.0),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    // 半隐 Token 活动热力图背景
+                    HoloCardSubtleHeatmap(points: dailyActivity, isDark: isDark)
+                        .padding(.horizontal, 14)
+                        .padding(.top, 52)
+                        .padding(.bottom, 16)
+                        .offset(x: parallax.width * -0.35, y: parallax.height * -0.35)
+                        .allowsHitTesting(false)
+                    // 大号 Agent 品牌背景图标
+                    QuotaBrandGlyph(
+                        id: brandID,
+                        size: 132,
+                        tint: isDark ? Color.white : Color.black
+                    )
+                    .opacity(isDark ? 0.24 : 0.22)
+                    .offset(x: 74 + parallax.width * -0.8, y: 2 + parallax.height * -0.8)
+                    .allowsHitTesting(false)
+                }
+            }
+            .clipShape(shape)
+            // 1. Soft holographic rainbow diffraction foil
+            .overlay {
+                HoloExpandedFoil(unit: unit, hovered: hovered, strength: heat, isDark: isDark)
+                    .clipShape(shape)
+                    .allowsHitTesting(false)
+            }
+            // 2. Micro-etched diagonal refraction lines
+            .overlay {
+                HoloExpandedScanlines(unit: unit, hovered: hovered, isDark: isDark)
+                    .clipShape(shape)
+                    .allowsHitTesting(false)
+            }
+            // 3. Soft cursor-following specular sheen (no blown-out glare)
+            .overlay {
+                HoloExpandedGlare(unit: unit, hovered: hovered, isDark: isDark)
+                    .clipShape(shape)
+                    .allowsHitTesting(false)
+            }
+            // 4. Multi-depth floating star-dust & 4-point cross sparkles
+            .overlay {
+                HoloExpandedParticles(unit: unit, hovered: hovered)
+                    .clipShape(shape)
+                    .allowsHitTesting(false)
+            }
+            // 5. Restrained rotating prismatic rim border
+            .overlay {
+                shape
+                    .strokeBorder(
+                        AngularGradient(
+                            colors: [
+                                Color.white.opacity(isDark ? 0.44 : 0.72),
+                                Color(red: 0.32, green: 0.86, blue: 1.0).opacity(isDark ? 0.42 : 0.36),
+                                Color(red: 0.60, green: 0.48, blue: 1.0).opacity(isDark ? 0.34 : 0.28),
+                                Color(red: 1.0, green: 0.48, blue: 0.80).opacity(isDark ? 0.36 : 0.28),
+                                Color(red: 1.0, green: 0.82, blue: 0.46).opacity(isDark ? 0.30 : 0.24),
+                                Color.white.opacity(isDark ? 0.38 : 0.64),
+                            ],
+                            center: .center,
+                            startAngle: .degrees(-90 + tiltY * 3.0),
+                            endAngle: .degrees(270 + tiltY * 3.0)
+                        ),
+                        lineWidth: 1.05
+                    )
+            }
+            .rotation3DEffect(.degrees(tiltX), axis: (x: 1, y: 0, z: 0), perspective: 0.56)
+            .rotation3DEffect(.degrees(tiltY), axis: (x: 0, y: 1, z: 0), perspective: 0.56)
+            .scaleEffect(hovered ? 1.02 : 1.0)
+            .offset(y: hovered ? -3.5 : (idleFloat ? -2.5 : 2.5))
+            .contentShape(shape)
+            .background {
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { cardSize = proxy.size }
+                        .onChange(of: proxy.size) { _, size in cardSize = size }
+                }
+            }
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let point):
+                    hovered = true
+                    unit = CGPoint(
+                        x: min(1, max(0, point.x / max(1, cardSize.width))),
+                        y: min(1, max(0, point.y / max(1, cardSize.height)))
+                    )
+                case .ended:
+                    hovered = false
+                    unit = CGPoint(x: 0.5, y: 0.5)
+                }
+            }
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.easeInOut(duration: 3.8).repeatForever(autoreverses: true)) {
+                    idleFloat = true
+                }
+            }
+
+        return cardFace
+            // Drifting contact shadow
+            .background {
+                shape
+                    .fill(Color.black.opacity(isDark ? 0.54 : 0.22))
+                    .blur(radius: hovered ? 20 : 15)
+                    .scaleEffect(x: 0.94, y: 0.92)
+                    .offset(x: -tiltY * 1.5, y: 16 + tiltX * 0.95)
+            }
+            // Subtle chromatic aura behind the floating card
+            .background {
+                shape
+                    .fill(
+                        AngularGradient(
+                            colors: [
+                                Color(red: 0.24, green: 0.80, blue: 1.0).opacity(isDark ? 0.34 : 0.24),
+                                Color(red: 0.56, green: 0.44, blue: 1.0).opacity(isDark ? 0.32 : 0.22),
+                                Color(red: 1.0, green: 0.44, blue: 0.76).opacity(isDark ? 0.28 : 0.18),
+                                Color(red: 1.0, green: 0.80, blue: 0.44).opacity(isDark ? 0.22 : 0.16),
+                                Color(red: 0.24, green: 0.80, blue: 1.0).opacity(isDark ? 0.34 : 0.24),
+                            ],
+                            center: .center,
+                            startAngle: .degrees(tiltY * 2.2),
+                            endAngle: .degrees(360 + tiltY * 2.2)
+                        )
+                    )
+                    .blur(radius: 24)
+                    .opacity(0.46 * heat)
+                    .scaleEffect(hovered ? 1.04 : 1.01)
+                    .offset(x: -tiltY * 0.6, y: -tiltX * 0.5)
+            }
+            .animation(
+                reduceMotion ? nil : .interactiveSpring(response: 0.22, dampingFraction: 0.76),
+                value: unit
+            )
+            .animation(
+                reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.78),
+                value: hovered
+            )
+    }
+}
+
+private struct HoloExpandedFoil: View {
+    let unit: CGPoint
+    let hovered: Bool
+    let strength: Double
+    let isDark: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || hovered)) { timeline in
+            let t = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
+            let autoX = hovered ? unit.x : CGFloat(0.5 + 0.34 * sin(t * 0.70))
+            let autoY = hovered ? unit.y : CGFloat(0.5 + 0.20 * cos(t * 0.52))
+            let shift = Double(autoX - 0.5)
+
+            AngularGradient(
+                colors: [
+                    Color.clear,
+                    Color(red: 0.28, green: 0.88, blue: 1.0).opacity(isDark ? 0.22 : 0.18),
+                    Color(red: 0.56, green: 0.50, blue: 1.0).opacity(isDark ? 0.18 : 0.15),
+                    Color(red: 1.0, green: 0.44, blue: 0.78).opacity(isDark ? 0.18 : 0.15),
+                    Color(red: 1.0, green: 0.82, blue: 0.42).opacity(isDark ? 0.14 : 0.12),
+                    Color(red: 0.36, green: 0.92, blue: 0.76).opacity(isDark ? 0.14 : 0.11),
+                    Color.clear,
+                ],
+                center: UnitPoint(x: autoX, y: autoY),
+                startAngle: .degrees(-45 + shift * 95),
+                endAngle: .degrees(315 + shift * 95)
+            )
+            .blur(radius: 10)
+            .mask {
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: .white.opacity(0.82), location: max(0.06, min(0.84, autoX - 0.18))),
+                        .init(color: .white.opacity(0.22), location: min(0.94, autoX + 0.24)),
+                        .init(color: .clear, location: 1.0),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            }
+            .opacity((isDark ? 0.48 : 0.42) * strength)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+private struct HoloExpandedGlare: View {
+    let unit: CGPoint
+    let hovered: Bool
+    let isDark: Bool
+
+    var body: some View {
+        RadialGradient(
+            colors: [
+                Color.white.opacity(hovered ? (isDark ? 0.12 : 0.20) : (isDark ? 0.04 : 0.08)),
+                Color(red: 0.72, green: 0.92, blue: 1.0).opacity(hovered ? 0.05 : 0.02),
+                Color.clear,
+            ],
+            center: UnitPoint(x: unit.x, y: unit.y),
+            startRadius: 8,
+            endRadius: hovered ? 145 : 115
+        )
+        .allowsHitTesting(false)
+    }
+}
+
+private struct HoloExpandedScanlines: View {
+    let unit: CGPoint
+    let hovered: Bool
+    let isDark: Bool
+
+    var body: some View {
+        Canvas { context, size in
+            let step: CGFloat = 7.5
+            let shift = (unit.x - 0.5) * 16
+            let diag = size.width + size.height
+            var x: CGFloat = -size.height + shift.truncatingRemainder(dividingBy: step)
+            let color = (isDark ? Color.white : Color(red: 0.35, green: 0.45, blue: 0.65))
+                .opacity(hovered ? (isDark ? 0.036 : 0.032) : 0.018)
+            while x < diag {
+                var p = Path()
+                p.move(to: CGPoint(x: x, y: 0))
+                p.addLine(to: CGPoint(x: x + size.height, y: size.height))
+                context.stroke(p, with: .color(color), lineWidth: 0.55)
+                x += step
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+private struct HoloExpandedParticles: View {
+    let unit: CGPoint
+    let hovered: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private struct Mote {
+        let x: CGFloat
+        let y: CGFloat
+        let size: CGFloat
+        let depth: CGFloat
+        let speed: CGFloat
+        let phase: CGFloat
+        let isSparkle: Bool
+    }
+
+    private static let particles: [Mote] = [
+        Mote(x: 0.08, y: 0.12, size: 2.0, depth: 0.95, speed: 0.44, phase: 0.2, isSparkle: true),
+        Mote(x: 0.14, y: 0.32, size: 1.4, depth: 0.58, speed: 0.32, phase: 1.5, isSparkle: false),
+        Mote(x: 0.19, y: 0.58, size: 2.2, depth: 0.86, speed: 0.38, phase: 2.9, isSparkle: false),
+        Mote(x: 0.10, y: 0.80, size: 1.6, depth: 0.72, speed: 0.28, phase: 4.1, isSparkle: false),
+        Mote(x: 0.25, y: 0.18, size: 1.3, depth: 0.50, speed: 0.46, phase: 0.8, isSparkle: false),
+        Mote(x: 0.29, y: 0.46, size: 2.5, depth: 1.00, speed: 0.35, phase: 5.0, isSparkle: true),
+        Mote(x: 0.34, y: 0.72, size: 1.5, depth: 0.64, speed: 0.30, phase: 3.3, isSparkle: false),
+        Mote(x: 0.39, y: 0.90, size: 1.8, depth: 0.78, speed: 0.41, phase: 1.2, isSparkle: false),
+        Mote(x: 0.44, y: 0.10, size: 2.1, depth: 0.88, speed: 0.36, phase: 4.6, isSparkle: false),
+        Mote(x: 0.49, y: 0.36, size: 1.3, depth: 0.54, speed: 0.29, phase: 2.1, isSparkle: false),
+        Mote(x: 0.53, y: 0.64, size: 2.4, depth: 0.94, speed: 0.42, phase: 0.5, isSparkle: true),
+        Mote(x: 0.58, y: 0.84, size: 1.4, depth: 0.60, speed: 0.27, phase: 3.8, isSparkle: false),
+        Mote(x: 0.63, y: 0.22, size: 2.2, depth: 0.90, speed: 0.39, phase: 1.8, isSparkle: true),
+        Mote(x: 0.68, y: 0.50, size: 1.5, depth: 0.66, speed: 0.33, phase: 4.4, isSparkle: false),
+        Mote(x: 0.73, y: 0.76, size: 2.0, depth: 0.82, speed: 0.45, phase: 2.4, isSparkle: false),
+        Mote(x: 0.78, y: 0.14, size: 1.6, depth: 0.70, speed: 0.31, phase: 5.5, isSparkle: false),
+        Mote(x: 0.83, y: 0.40, size: 2.6, depth: 1.00, speed: 0.40, phase: 3.0, isSparkle: true),
+        Mote(x: 0.88, y: 0.66, size: 1.4, depth: 0.56, speed: 0.34, phase: 0.9, isSparkle: false),
+        Mote(x: 0.92, y: 0.26, size: 1.9, depth: 0.84, speed: 0.43, phase: 2.0, isSparkle: true),
+        Mote(x: 0.90, y: 0.86, size: 1.7, depth: 0.74, speed: 0.37, phase: 4.9, isSparkle: false),
+        Mote(x: 0.22, y: 0.92, size: 1.5, depth: 0.62, speed: 0.26, phase: 1.4, isSparkle: false),
+        Mote(x: 0.46, y: 0.54, size: 1.6, depth: 0.68, speed: 0.35, phase: 3.6, isSparkle: false),
+        Mote(x: 0.66, y: 0.08, size: 1.8, depth: 0.76, speed: 0.41, phase: 5.2, isSparkle: false),
+        Mote(x: 0.76, y: 0.92, size: 2.2, depth: 0.92, speed: 0.39, phase: 0.4, isSparkle: true),
+        Mote(x: 0.15, y: 0.44, size: 1.2, depth: 0.48, speed: 0.25, phase: 2.7, isSparkle: false),
+        Mote(x: 0.84, y: 0.52, size: 1.3, depth: 0.52, speed: 0.30, phase: 4.2, isSparkle: false),
+        Mote(x: 0.36, y: 0.26, size: 2.0, depth: 0.85, speed: 0.44, phase: 1.1, isSparkle: true),
+        Mote(x: 0.56, y: 0.42, size: 1.4, depth: 0.60, speed: 0.28, phase: 3.5, isSparkle: false),
+    ]
+
+    private static let spectrum: [Color] = [
+        .white,
+        Color(red: 0.52, green: 0.94, blue: 1.0),
+        Color(red: 0.78, green: 0.68, blue: 1.0),
+        Color(red: 1.0, green: 0.66, blue: 0.86),
+        Color(red: 1.0, green: 0.88, blue: 0.54),
+    ]
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: hovered ? 30 : 20), paused: reduceMotion)) { timeline in
+            Canvas { context, size in
+                let t = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
+                let dx = CGFloat(unit.x - 0.5) * 22
+                let dy = CGFloat(unit.y - 0.5) * 18
+
+                for (index, mote) in Self.particles.enumerated() {
+                    let driftX = sin(t * Double(mote.speed) + Double(mote.phase)) * 0.014
+                    let driftY = cos(t * Double(mote.speed) * 0.85 + Double(mote.phase)) * 0.018
+                    let x = (mote.x + CGFloat(driftX)) * size.width + dx * mote.depth
+                    let y = (mote.y + CGFloat(driftY)) * size.height + dy * mote.depth
+                    let twinkle = 0.55 + 0.45 * sin(t * 2.1 + Double(mote.phase) * 1.4)
+                    let alpha = (hovered ? 1.0 : 0.76) * Double(mote.depth) * twinkle
+                    let tint = Self.spectrum[index % Self.spectrum.count]
+
+                    if mote.isSparkle {
+                        let r = mote.size * (hovered ? 3.4 : 2.8) * CGFloat(0.75 + 0.25 * twinkle)
+                        let glowR = r * 1.9
+                        context.fill(
+                            Path(ellipseIn: CGRect(x: x - glowR, y: y - glowR, width: glowR * 2, height: glowR * 2)),
+                            with: .color(tint.opacity(0.16 * alpha))
+                        )
+                        var star = Path()
+                        star.move(to: CGPoint(x: x, y: y - r))
+                        star.addQuadCurve(to: CGPoint(x: x + r, y: y), control: CGPoint(x: x + r * 0.14, y: y - r * 0.14))
+                        star.addQuadCurve(to: CGPoint(x: x, y: y + r), control: CGPoint(x: x + r * 0.14, y: y + r * 0.14))
+                        star.addQuadCurve(to: CGPoint(x: x - r, y: y), control: CGPoint(x: x - r * 0.14, y: y + r * 0.14))
+                        star.addQuadCurve(to: CGPoint(x: x, y: y - r), control: CGPoint(x: x - r * 0.14, y: y - r * 0.14))
+                        star.closeSubpath()
+                        context.fill(star, with: .color(tint.opacity(min(1, 0.95 * alpha))))
+                    } else {
+                        let glowSide = mote.size * 3.8
+                        context.fill(
+                            Path(ellipseIn: CGRect(x: x - glowSide / 2, y: y - glowSide / 2, width: glowSide, height: glowSide)),
+                            with: .color(tint.opacity(0.18 * alpha))
+                        )
+                        context.fill(
+                            Path(ellipseIn: CGRect(x: x - mote.size / 2, y: y - mote.size / 2, width: mote.size, height: mote.size)),
+                            with: .color(tint.opacity(min(1, 1.0 * alpha)))
+                        )
+                    }
+                }
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 
@@ -2692,6 +3532,111 @@ private struct MenuPowerSection: View {
     }
 }
 
+private struct OverviewSystemSummaryCard: View {
+    let sample: MenuPowerSample?
+    let measured: Bool
+    let openDetail: () -> Void
+
+    @ObservedObject private var monitor = HarborHardwareMonitor.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    private var palette: HarborPalette { HarborPalette(scheme: colorScheme) }
+
+    var body: some View {
+        let hw = monitor.sample
+        let cpuFrac = hw?.cpu ?? 0
+        let gpuFrac = hw?.gpu ?? 0
+        let memFrac = (hw?.memoryTotal ?? 0) > 0 ? (hw?.memoryFraction ?? 0) : 0
+        let tempVal = hw?.cpuTemperature
+        let tempFrac = tempVal.map { min(1, max(0, ($0 - 30) / 65)) } ?? 0
+
+        Button(action: openDetail) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    LucideIcon(glyph: .zap, size: 12.5, strokeWidth: 1.75)
+                        .foregroundStyle(palette.primary)
+                    Text("系统与功耗")
+                        .harborFont(12, weight: .semibold)
+                        .foregroundStyle(palette.primary)
+                    if let sample {
+                        Circle()
+                            .fill(sample.pluggedIn ? palette.emerald : palette.amber)
+                            .frame(width: 5, height: 5)
+                    }
+                    Spacer(minLength: 4)
+                    if let sys = sample?.system {
+                        Text(sys.formatted(.number.precision(.fractionLength(1))) + " W")
+                            .harborFont(12, weight: .bold, design: .rounded)
+                            .foregroundStyle(palette.primary)
+                            .monospacedDigit()
+                    }
+                    LucideIcon(glyph: .chevronRight, size: 12, strokeWidth: 1.75)
+                        .foregroundStyle(palette.tertiary)
+                }
+
+                // 4-column monochrome hardware vitals
+                HStack(spacing: 8) {
+                    vitalItem("CPU", value: percent(hw?.cpu), level: cpuFrac)
+                    vitalItem("GPU", value: percent(hw?.gpu), level: gpuFrac)
+                    vitalItem("内存", value: memory(hw), level: memFrac)
+                    vitalItem("温度", value: tempVal.map { "\(Int($0.rounded()))°C" } ?? "—", level: tempFrac)
+                }
+
+                Rectangle()
+                    .fill(palette.hairline)
+                    .frame(height: 1)
+
+                // 3-column power flow
+                MenuPowerSection(sample: sample, measured: measured)
+            }
+            .padding(11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .harborLiquidGlassCard(radius: 15)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(HarborJellyButtonStyle())
+        .onAppear { monitor.start() }
+        .onDisappear { monitor.stop() }
+    }
+
+    private func vitalItem(_ title: String, value: String, level: Double) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .harborFont(9, weight: .medium)
+                .foregroundStyle(palette.tertiary)
+            Text(value)
+                .harborFont(12.5, weight: .bold, design: .rounded)
+                .foregroundStyle(palette.primary)
+                .monospacedDigit()
+                .contentTransition(.numericText())
+                .animation(reduceMotion ? nil : HarborMotion.quick, value: value)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(palette.trackFill)
+                    Capsule()
+                        .fill(palette.primary.opacity(0.84))
+                        .frame(width: geo.size.width * CGFloat(min(1, max(0, level))))
+                }
+            }
+            .frame(height: 3)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func percent(_ value: Double?) -> String {
+        guard let value else { return "—" }
+        return "\((value * 100).rounded().formatted())%"
+    }
+
+    private func memory(_ sample: HarborHardwareSample?) -> String {
+        guard let sample, sample.memoryTotal > 0 else { return "—" }
+        let gigabytes = sample.memoryUsed / 1_073_741_824
+        return gigabytes.formatted(.number.precision(.fractionLength(gigabytes < 10 ? 1 : 0))) + "G"
+    }
+}
+
 private struct MenuVitalsLine: View {
     @ObservedObject private var monitor = HarborHardwareMonitor.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -2961,7 +3906,7 @@ private struct MenuMemoryTrend: View {
                     }
                 }
                 measuredApps = true
-                do { try await Task.sleep(for: .seconds(2)) }
+                do { try await Task.sleep(for: .seconds(3)) }
                 catch { break }
             }
         }

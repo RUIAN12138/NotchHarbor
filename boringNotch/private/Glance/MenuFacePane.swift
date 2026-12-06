@@ -204,20 +204,10 @@ struct MenuFacePane: View {
                 }
 
                 Spacer(minLength: 4)
-
-                HStack(spacing: 3.5) {
-                    LucideIcon(glyph: .shieldCheck, size: 10.5, strokeWidth: 1.75)
-                        .foregroundStyle(palette.tertiary)
-                    Text(privacyNote)
-                        .harborFont(9, weight: .medium)
-                        .foregroundStyle(palette.tertiary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                }
             }
         }
         .padding(11)
-        .harborLiquidGlassCard(radius: 14, emphasized: true)
+        .harborLiquidGlassCard(radius: 15, emphasized: true)
     }
 
     private var enrollmentProgressBar: some View {
@@ -394,7 +384,7 @@ struct MenuFacePane: View {
             .background(palette.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .padding(11)
-        .harborLiquidGlassCard(radius: 14)
+        .harborLiquidGlassCard(radius: 15)
     }
 
     private func setupTile(

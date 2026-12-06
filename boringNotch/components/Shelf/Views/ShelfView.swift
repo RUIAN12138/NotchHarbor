@@ -224,12 +224,27 @@ struct ShelfView: View {
         } label: {
             HarborIcon(systemName: "trash")
                 .harborFont(10, weight: .medium)
-                .foregroundStyle(.secondary)
-                .frame(width: 20, height: 20)
+                .foregroundStyle(.primary.opacity(0.76))
+                .frame(width: 22, height: 22)
                 .background {
                     Circle()
-                        .fill(.primary.opacity(0.07))
-                        .overlay(Circle().strokeBorder(.primary.opacity(0.08), lineWidth: 1))
+                        .fill(
+                            LinearGradient(
+                                colors: [.white.opacity(0.12), .black.opacity(0.22)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .overlay(
+                            Circle().strokeBorder(
+                                LinearGradient(
+                                    colors: [.white.opacity(0.30), .white.opacity(0.06)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 0.75
+                            )
+                        )
                 }
                 .contentShape(Circle())
         }
@@ -267,18 +282,45 @@ struct ShelfView: View {
 }
 
 
-// Matching surfaces for the storage and direct-sharing targets.
+// Matching liquid-glass surfaces for the storage and direct-sharing targets.
 struct ShelfTileSurface: View {
     let targeted: Bool
     let highlighted: Bool
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 13)
-            .fill(targeted ? Color.accentColor.opacity(0.12) : Color.primary.opacity(highlighted ? 0.09 : 0.052))
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        shape
+            .fill(
+                LinearGradient(
+                    stops: targeted
+                        ? [
+                            .init(color: Color.accentColor.opacity(0.22), location: 0),
+                            .init(color: Color.accentColor.opacity(0.09), location: 1),
+                        ]
+                        : [
+                            .init(color: Color.white.opacity(highlighted ? 0.11 : 0.065), location: 0),
+                            .init(color: Color.white.opacity(highlighted ? 0.045 : 0.022), location: 0.45),
+                            .init(color: Color.black.opacity(highlighted ? 0.14 : 0.18), location: 1),
+                        ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
             .overlay {
-                RoundedRectangle(cornerRadius: 13)
-                    .strokeBorder(targeted ? Color.accentColor.opacity(0.75) : Color.primary.opacity(0.15),
-                                  lineWidth: targeted ? 1.6 : 0.8)
+                shape.strokeBorder(
+                    targeted
+                        ? LinearGradient(colors: [Color.accentColor.opacity(0.88), Color.accentColor.opacity(0.45)], startPoint: .top, endPoint: .bottom)
+                        : LinearGradient(
+                            stops: [
+                                .init(color: Color.white.opacity(highlighted ? 0.34 : 0.24), location: 0),
+                                .init(color: Color.white.opacity(0.06), location: 0.46),
+                                .init(color: Color.white.opacity(0.12), location: 1),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                    lineWidth: targeted ? 1.5 : 0.8
+                )
             }
     }
 }
