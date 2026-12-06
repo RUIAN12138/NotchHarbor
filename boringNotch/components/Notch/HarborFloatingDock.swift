@@ -12,6 +12,41 @@ enum HarborFloatingDockPhase: Equatable {
     case expanded   // 展开态：点击图标/预览条后，展开与内容尺寸严丝合缝的完整功能窗口
 }
 
+enum HarborNotchDragStage: Equatable {
+    case inactive
+    case approaching(progress: Double)
+    case primed
+
+    var progress: Double {
+        switch self {
+        case .inactive: return 0
+        case .approaching(let progress): return progress
+        case .primed: return 1
+        }
+    }
+
+    var isPrimed: Bool { self == .primed }
+}
+
+private struct HarborFloatingDockAnchors: Equatable {
+    var rail: CGRect = .zero
+    var icons: [NotchPage: CGRect] = [:]
+}
+
+private struct HarborFloatingDockAnchorsPreferenceKey: PreferenceKey {
+    static let defaultValue = HarborFloatingDockAnchors()
+
+    static func reduce(value: inout HarborFloatingDockAnchors, nextValue: () -> HarborFloatingDockAnchors) {
+        let next = nextValue()
+        if next.rail != .zero { value.rail = next.rail }
+        value.icons.merge(next.icons) { _, new in new }
+    }
+}
+
+private enum HarborFloatingDockCoordinateSpace {
+    static let name = "HarborFloatingDockRoot"
+}
+
 @MainActor
 final class HarborFloatingDockState: ObservableObject {
     @Published var phase: HarborFloatingDockPhase = Defaults[.floatingDockAutoHide] ? .tucked : .rail
@@ -23,6 +58,8 @@ final class HarborFloatingDockState: ObservableObject {
     @Published var hoveredPage: NotchPage? = nil
     @Published var weatherRefreshRevision: Int = 0
     @Published var clipboardJustCopied: Bool = false
+    @Published fileprivate var anchors = HarborFloatingDockAnchors()
+    @Published var notchDragStage: HarborNotchDragStage = .inactive
 
     var isExpanded: Bool { phase == .expanded }
     var isPreviewing: Bool { phase == .preview && hoveredPage != nil }
@@ -138,6 +175,9 @@ final class HarborFloatingDockController: NSObject {
     private var defaultsCancellables: Set<AnyCancellable> = []
 
     private var externalFileDragActive: Bool = false
+    private var dragStartSnapshot: (frame: CGRect, edge: HarborFloatingDockEdge)?
+    private var notchPreviewPanel: NSPanel?
+    private var notchPreviewHost: NSHostingController<AnyView>?
 
     // 布局基准常数：紧贴屏幕边缘 (edgeInset = 0)
     private let edgeInset: CGFloat = 0
@@ -145,6 +185,11 @@ final class HarborFloatingDockController: NSObject {
     private let railGap: CGFloat = 10
     private let tuckedThickness: CGFloat = 10
     private let tuckedLength: CGFloat = 78
+    private let previewPillLength: CGFloat = 240
+    private let previewPillThickness: CGFloat = 36
+    private let notchApproachDistance: CGFloat = 96
+    private let notchCommitDistance: CGFloat = 40
+    private let notchExitHysteresis: CGFloat = 16
 
     private override init() {
         super.init()
@@ -173,6 +218,7 @@ final class HarborFloatingDockController: NSObject {
         state.edge = Defaults[.floatingDockEdge]
         state.phase = Defaults[.floatingDockAutoHide] ? .tucked : .rail
         state.hoveredPage = nil
+        state.notchDragStage = .inactive
         floatingVM.close(allowDuringGuide: true)
 
         ensurePanel()
@@ -210,6 +256,8 @@ final class HarborFloatingDockController: NSObject {
             completion?()
             return
         }
+        hideNotchDropPreview()
+        dragStartSnapshot = nil
         cancelAllTimers()
         removeMonitors()
         defaultsCancellables.removeAll()
@@ -262,8 +310,14 @@ final class HarborFloatingDockController: NSObject {
         panel?.contentViewController = nil
         panel = nil
         hostingController = nil
+        notchPreviewPanel?.orderOut(nil)
+        notchPreviewPanel?.contentViewController = nil
+        notchPreviewPanel = nil
+        notchPreviewHost = nil
         state.phase = .rail
         state.isPinned = false
+        state.isDraggingDock = false
+        state.notchDragStage = .inactive
         state.hoveredPage = nil
         floatingVM.close(allowDuringGuide: true)
     }
@@ -460,18 +514,7 @@ final class HarborFloatingDockController: NSObject {
     }
 
     fileprivate func previewPillSize(for page: NotchPage) -> CGSize {
-        switch page {
-        case .agent:
-            return CGSize(width: 300, height: 40)
-        case .music:
-            return CGSize(width: 268, height: 40)
-        case .clipboard:
-            return CGSize(width: 274, height: 40)
-        case .shelf:
-            return CGSize(width: 256, height: 40)
-        case .calendar:
-            return CGSize(width: 268, height: 40)
-        }
+        CGSize(width: previewPillLength, height: previewPillThickness)
     }
 
     /// 逐页严丝合缝计算完整展开面板高度，彻底消除剪贴板/Agent 等页面底部大块空白
@@ -624,22 +667,42 @@ final class HarborFloatingDockController: NSObject {
         }
     }
 
-    fileprivate func previewScreenRect() -> CGRect {
+    private func screenRect(forViewRect rect: CGRect) -> CGRect? {
+        guard let panel, let hostView = hostingController?.view, !rect.isEmpty else { return nil }
+        return panel.convertToScreen(hostView.convert(rect, to: nil))
+    }
+
+    fileprivate func previewPillScreenRect() -> CGRect {
         let rail = railScreenRect()
         let page = state.hoveredPage ?? state.activePage
         let pill = previewPillSize(for: page)
-        let pillRect: CGRect
-        switch state.edge {
-        case .left:
-            pillRect = CGRect(x: rail.maxX + railGap, y: rail.midY - pill.height / 2, width: pill.width, height: pill.height)
-        case .right:
-            pillRect = CGRect(x: rail.minX - railGap - pill.width, y: rail.midY - pill.height / 2, width: pill.width, height: pill.height)
-        case .top:
-            pillRect = CGRect(x: rail.midX - pill.width / 2, y: rail.minY - railGap - pill.height, width: pill.width, height: pill.height)
-        case .bottom:
-            pillRect = CGRect(x: rail.midX - pill.width / 2, y: rail.maxY + railGap, width: pill.width, height: pill.height)
+        let visible = (panel?.screen ?? targetScreen()).visibleFrame
+        let iconCenter = state.anchors.icons[page].flatMap(screenRect(forViewRect:)).map {
+            CGPoint(x: $0.midX, y: $0.midY)
         }
-        return rail.union(pillRect)
+        let pillRect: CGRect
+
+        switch state.edge {
+        case .left, .right:
+            let desiredY = iconCenter?.y ?? rail.midY
+            let minY = visible.minY + pill.height / 2 + 4
+            let maxY = max(minY, visible.maxY - pill.height / 2 - 4)
+            let centerY = min(maxY, max(minY, desiredY))
+            let x = state.edge == .left ? rail.maxX + railGap : rail.minX - railGap - pill.width
+            pillRect = CGRect(x: x, y: centerY - pill.height / 2, width: pill.width, height: pill.height)
+        case .top, .bottom:
+            let desiredX = iconCenter?.x ?? rail.midX
+            let minX = visible.minX + pill.width / 2 + 4
+            let maxX = max(minX, visible.maxX - pill.width / 2 - 4)
+            let centerX = min(maxX, max(minX, desiredX))
+            let y = state.edge == .top ? rail.minY - railGap - pill.height : rail.maxY + railGap
+            pillRect = CGRect(x: centerX - pill.width / 2, y: y, width: pill.width, height: pill.height)
+        }
+        return pillRect
+    }
+
+    fileprivate func previewScreenRect() -> CGRect {
+        railScreenRect().union(previewPillScreenRect())
     }
 
     fileprivate func expandedScreenRect() -> CGRect {
@@ -674,6 +737,7 @@ final class HarborFloatingDockController: NSObject {
     fileprivate func updateDragPosition(origin: NSPoint) {
         guard let panel else { return }
         if !state.isDraggingDock {
+            dragStartSnapshot = (frame: panel.frame, edge: state.edge)
             cancelAllTimers()
             state.isDraggingDock = true
             if state.phase == .tucked {
@@ -688,10 +752,21 @@ final class HarborFloatingDockController: NSObject {
             panel.ignoresMouseEvents = false
         }
         panel.setFrameOrigin(origin)
+        updateNotchDragPreview()
     }
 
     fileprivate func finishDragAndSnap() {
         guard state.isDraggingDock else { return }
+        if state.notchDragStage.isPrimed {
+            commitNotchDrop()
+            return
+        }
+        if state.notchDragStage != .inactive {
+            cancelDragAndRestore()
+            return
+        }
+        hideNotchDropPreview()
+        dragStartSnapshot = nil
         state.isDraggingDock = false
 
         let rail = railScreenRect()
@@ -731,6 +806,127 @@ final class HarborFloatingDockController: NSObject {
         Defaults[.floatingDockOffsetRatio] = ratio
         repositionPanel(animated: true)
         evaluatePointerState(at: NSEvent.mouseLocation)
+    }
+
+    // MARK: - 拖近刘海的可取消切换预告
+
+    private func physicalNotchRect(for screen: NSScreen) -> CGRect {
+        let topInset = screen.safeAreaInsets.top
+        if topInset > 0,
+           let left = screen.auxiliaryTopLeftArea,
+           let right = screen.auxiliaryTopRightArea {
+            let minX = left.maxX
+            let maxX = right.minX
+            if maxX > minX {
+                return CGRect(x: minX, y: screen.frame.maxY - topInset, width: maxX - minX, height: topInset)
+            }
+        }
+        let fallbackWidth: CGFloat = 200
+        let menuBarHeight = max(24, screen.frame.maxY - screen.visibleFrame.maxY)
+        return CGRect(
+            x: screen.frame.midX - fallbackWidth / 2,
+            y: screen.frame.maxY - menuBarHeight,
+            width: fallbackWidth,
+            height: menuBarHeight
+        )
+    }
+
+    private func evaluatedNotchDragStage(distance: CGFloat) -> HarborNotchDragStage {
+        if state.notchDragStage.isPrimed, distance <= notchCommitDistance + notchExitHysteresis {
+            return .primed
+        }
+        if case .approaching = state.notchDragStage,
+           distance > notchApproachDistance + notchExitHysteresis {
+            return .inactive
+        }
+        if distance <= notchCommitDistance { return .primed }
+        if distance <= notchApproachDistance ||
+            (state.notchDragStage != .inactive && distance <= notchApproachDistance + notchExitHysteresis) {
+            let progress = min(1, max(0, (notchApproachDistance - distance) / (notchApproachDistance - notchCommitDistance)))
+            return .approaching(progress: progress)
+        }
+        return .inactive
+    }
+
+    private func updateNotchDragPreview() {
+        guard state.isDraggingDock else { return }
+        let point = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? panel?.screen ?? targetScreen()
+        let notch = physicalNotchRect(for: screen).insetBy(dx: -6, dy: -6)
+        let dx = max(notch.minX - point.x, 0, point.x - notch.maxX)
+        let dy = max(notch.minY - point.y, 0, point.y - notch.maxY)
+        let distance = hypot(dx, dy)
+        let stage = evaluatedNotchDragStage(distance: distance)
+
+        if state.notchDragStage != stage { state.notchDragStage = stage }
+        guard stage != .inactive else {
+            notchPreviewPanel?.orderOut(nil)
+            return
+        }
+        showNotchDropPreview(stage, on: screen, notchRect: notch)
+    }
+
+    private func showNotchDropPreview(_ stage: HarborNotchDragStage, on screen: NSScreen, notchRect: CGRect) {
+        let panelSize = CGSize(width: max(300, notchRect.width + 84), height: max(58, notchRect.height + 24))
+        let panelX = min(screen.frame.maxX - panelSize.width, max(screen.frame.minX, notchRect.midX - panelSize.width / 2))
+        let panelFrame = CGRect(x: panelX, y: screen.frame.maxY - panelSize.height, width: panelSize.width, height: panelSize.height)
+
+        if notchPreviewPanel == nil {
+            let preview = NSPanel(
+                contentRect: panelFrame,
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            preview.isOpaque = false
+            preview.backgroundColor = .clear
+            preview.hasShadow = false
+            preview.level = .statusBar
+            preview.hidesOnDeactivate = false
+            preview.ignoresMouseEvents = true
+            preview.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+            let host = NSHostingController(rootView: AnyView(HarborNotchDropPreviewView(stage: stage)))
+            host.sizingOptions = []
+            host.view.wantsLayer = true
+            host.view.layer?.backgroundColor = NSColor.clear.cgColor
+            preview.contentViewController = host
+            notchPreviewPanel = preview
+            notchPreviewHost = host
+        }
+        notchPreviewHost?.rootView = AnyView(HarborNotchDropPreviewView(stage: stage))
+        notchPreviewPanel?.setFrame(panelFrame, display: true)
+        notchPreviewPanel?.orderFrontRegardless()
+    }
+
+    fileprivate func cancelDragAndRestore() {
+        guard state.isDraggingDock else { return }
+        state.isDraggingDock = false
+        hideNotchDropPreview()
+        defer { dragStartSnapshot = nil }
+        guard let panel, let snapshot = dragStartSnapshot else { return }
+        state.edge = snapshot.edge
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            panel.setFrame(snapshot.frame, display: true)
+        } else {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.26
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().setFrame(snapshot.frame, display: true)
+            }
+        }
+        updatePointerRouting()
+    }
+
+    private func commitNotchDrop() {
+        state.isDraggingDock = false
+        hideNotchDropPreview()
+        dragStartSnapshot = nil
+        Defaults[.harborPresentationMode] = .notch
+    }
+
+    private func hideNotchDropPreview() {
+        state.notchDragStage = .inactive
+        notchPreviewPanel?.orderOut(nil)
     }
 
     // MARK: - 统一平滑动画切换（贴边 ↔ 图标栏 ↔ 悬停简略条 ↔ 点击完整展开）
@@ -905,6 +1101,10 @@ final class HarborFloatingDockController: NSObject {
             }
         }
         keyDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.keyCode == 53, let self, self.state.isDraggingDock {
+                Task { @MainActor in self.cancelDragAndRestore() }
+                return nil
+            }
             if event.keyCode == 53, let self, self.state.isExpanded {
                 Task { @MainActor in
                     self.state.isPinned = false
@@ -1008,6 +1208,14 @@ final class HarborFloatingDockController: NSObject {
         let rail = railScreenRect()
         guard rail.contains(screenPoint) else { return nil }
 
+        for page in pages {
+            if let frame = state.anchors.icons[page].flatMap(screenRect(forViewRect:)),
+               frame.insetBy(dx: -2, dy: -2).contains(screenPoint) {
+                return page
+            }
+        }
+
+        // 首轮布局尚未上报锚点时才使用近似命中，随后始终采用真实图标 frame。
         switch state.edge {
         case .left, .right:
             let iconsTop = rail.maxY - 22
@@ -1128,6 +1336,36 @@ final class HarborFloatingDockController: NSObject {
     }
 }
 
+// MARK: - 刘海投放预告（独立、鼠标穿透、与真实刘海中心对齐）
+
+private struct HarborNotchDropPreviewView: View {
+    let stage: HarborNotchDragStage
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: stage.isPrimed ? "arrow.up.to.line" : "dock.rectangle")
+                .font(.system(size: 12, weight: .semibold))
+            if stage.isPrimed {
+                Text("松开切换")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .lineLimit(1)
+            }
+        }
+        .foregroundStyle(Color.white.opacity(0.94))
+        .frame(width: stage.isPrimed ? 126 : 58, height: 32)
+        .background(Color.black.opacity(0.88), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.white.opacity(stage.isPrimed ? 0.42 : 0.20), lineWidth: 0.8)
+        )
+        .scaleEffect(reduceMotion ? 1 : 0.94 + stage.progress * 0.06)
+        .opacity(0.42 + stage.progress * 0.58)
+        .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.82), value: stage)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
 // MARK: - 高对比通透玻璃表面
 
 private struct FloatingDockGlassSurface: View {
@@ -1215,6 +1453,11 @@ private struct HarborFloatingDockView: View {
         .environment(\.colorScheme, resolvedScheme)
         .environment(\.usesSharedGlassShell, false)
         .preferredColorScheme(appAppearance.colorScheme)
+        .coordinateSpace(name: HarborFloatingDockCoordinateSpace.name)
+        .onPreferenceChange(HarborFloatingDockAnchorsPreferenceKey.self) { anchors in
+            guard state.anchors != anchors else { return }
+            state.anchors = anchors
+        }
         .task(id: "\(notchWeatherCity)|\(state.weatherRefreshRevision)") {
             await refreshDockWeather(city: notchWeatherCity)
         }
@@ -1235,24 +1478,35 @@ private struct HarborFloatingDockView: View {
         case .left:
             HStack(alignment: .center, spacing: 10) {
                 iconRail
-                if let secondaryPanel { secondaryPanel }
+                if let secondaryPanel { secondaryPanel.offset(previewPanelOffset) }
             }
         case .right:
             HStack(alignment: .center, spacing: 10) {
-                if let secondaryPanel { secondaryPanel }
+                if let secondaryPanel { secondaryPanel.offset(previewPanelOffset) }
                 iconRail
             }
         case .top:
             VStack(alignment: .center, spacing: 10) {
                 iconRail
-                if let secondaryPanel { secondaryPanel }
+                if let secondaryPanel { secondaryPanel.offset(previewPanelOffset) }
             }
         case .bottom:
             VStack(alignment: .center, spacing: 10) {
-                if let secondaryPanel { secondaryPanel }
+                if let secondaryPanel { secondaryPanel.offset(previewPanelOffset) }
                 iconRail
             }
         }
+    }
+
+    private var previewPanelOffset: CGSize {
+        guard state.isPreviewing,
+              let page = state.hoveredPage,
+              let icon = state.anchors.icons[page],
+              !state.anchors.rail.isEmpty else { return .zero }
+        if isVerticalRail {
+            return CGSize(width: 0, height: icon.midY - state.anchors.rail.midY)
+        }
+        return CGSize(width: icon.midX - state.anchors.rail.midX, height: 0)
     }
 
     // MARK: - 贴边隐藏极简微光条
@@ -1326,6 +1580,19 @@ private struct HarborFloatingDockView: View {
         .shadow(color: Color.black.opacity(resolvedScheme == .dark ? 0.36 : 0.14), radius: 14, x: 0, y: 4)
 
         return content
+            .background(
+                GeometryReader { proxy in
+                    Color.clear.preference(
+                        key: HarborFloatingDockAnchorsPreferenceKey.self,
+                        value: HarborFloatingDockAnchors(
+                            rail: proxy.frame(in: .named(HarborFloatingDockCoordinateSpace.name))
+                        )
+                    )
+                }
+            )
+            .scaleEffect(reduceMotion ? 1 : 1 - state.notchDragStage.progress * 0.06)
+            .opacity(1 - state.notchDragStage.progress * 0.25)
+            .animation(reduceMotion ? nil : HarborMotion.quick, value: state.notchDragStage)
     }
 
     private var utilityButtonsVertical: some View {
@@ -1464,6 +1731,16 @@ private struct HarborFloatingDockView: View {
             if inside { onHoverPage(page) }
         }
         .help(page.title)
+        .background(
+            GeometryReader { proxy in
+                Color.clear.preference(
+                    key: HarborFloatingDockAnchorsPreferenceKey.self,
+                    value: HarborFloatingDockAnchors(
+                        icons: [page: proxy.frame(in: .named(HarborFloatingDockCoordinateSpace.name))]
+                    )
+                )
+            }
+        )
     }
 
     // MARK: - 悬停一阶：Agent HUD 风格简略信息条（点击才展开完整窗口）
@@ -1479,13 +1756,15 @@ private struct HarborFloatingDockView: View {
 
         Button(action: onClickPreview) {
             hoverPreviewContent(for: page)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .frame(height: 38)
-                .background(FloatingDockGlassSurface(cornerRadius: 19, scheme: resolvedScheme))
+                .padding(.horizontal, 10)
+                .frame(width: 240, height: 36, alignment: .leading)
+                .clipped()
+                .background(FloatingDockGlassSurface(cornerRadius: 18, scheme: resolvedScheme))
+                .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .shadow(color: Color.black.opacity(resolvedScheme == .dark ? 0.34 : 0.14), radius: 14, x: 0, y: 4)
         }
         .buttonStyle(.plain)
+        .frame(width: 240, height: 36)
         .id(page)
         .transition(
             reduceMotion
