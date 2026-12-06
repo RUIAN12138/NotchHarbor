@@ -1585,19 +1585,19 @@ struct AgentUsagePopover: View {
         }
     }
 
-    private func currentMonthTokens(for provider: AgentProviderUsage, now: Double) -> Int {
-        if let activity = provider.dailyActivity, !activity.isEmpty {
-            let cal = Calendar.current
-            let comps = cal.dateComponents([.year, .month], from: Date(timeIntervalSince1970: now))
-            if let year = comps.year, let month = comps.month {
-                let prefix = String(format: "%04d-%02d-", year, month)
-                let sum = activity.reduce(0) { acc, pt in
-                    pt.dayKey.hasPrefix(prefix) ? acc + pt.tokens : acc
-                }
-                if sum > 0 { return sum }
-            }
+    private func currentMonthTokens(for provider: AgentProviderUsage, now: Double) -> Int? {
+        guard let activity = provider.dailyActivity, !activity.isEmpty else { return nil }
+        let cal = Calendar.current
+        let comps = cal.dateComponents([.year, .month], from: Date(timeIntervalSince1970: now))
+        guard let year = comps.year, let month = comps.month else { return nil }
+        let prefix = String(format: "%04d-%02d-", year, month)
+        var hasCurrentMonthActivity = false
+        let sum = activity.reduce(0) { acc, pt in
+            guard pt.dayKey.hasPrefix(prefix) else { return acc }
+            hasCurrentMonthActivity = true
+            return acc + pt.tokens
         }
-        return provider.localTokens30Days ?? provider.tokens1Day ?? 0
+        return hasCurrentMonthActivity ? sum : nil
     }
 
     private func expandedAccountCardView(for provider: AgentProviderUsage, now: Double) -> some View {
@@ -1605,11 +1605,12 @@ struct AgentUsagePopover: View {
         let isPinned = !preferred.isEmpty && AgentProviderUsage.matchesProviderID(provider.id, query: preferred)
         let isBalanceOnly = provider.billing?.balance != nil && provider.windows.isEmpty
         let monthlyTokens = currentMonthTokens(for: provider, now: now)
-        let monthlyLabel = (isBalanceOnly && monthlyTokens == 0) ? "可用余额" : "本月用量"
+        let monthlyLabel = (isBalanceOnly && monthlyTokens == nil) ? "可用余额" : "本月用量"
         let monthlyValue: String = {
-            if isBalanceOnly, monthlyTokens == 0, let bill = provider.billing, let balance = bill.balance {
+            if isBalanceOnly, monthlyTokens == nil, let bill = provider.billing, let balance = bill.balance {
                 return AgentUsageSelection.amount(balance, bill.currencyCode)
             }
+            guard let monthlyTokens else { return "—" }
             return compactTokens(monthlyTokens) + " Tokens"
         }()
         let updatedText: String = {

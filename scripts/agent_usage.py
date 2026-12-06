@@ -1104,11 +1104,11 @@ def _enrich_local_history(home, now, entries):
             lbl = (win.get('label') or '').lower()
             return any(tok in lbl for tok in ('claude', 'gpt', '3p', 'sonnet', 'opus'))
         gem_windows = [dict(w) for w in agy_entry['windows'] if not _is_third_party_pool(w)]
-        if not gem_windows:
-            gem_windows = [dict(w) for w in agy_entry['windows']]
-        if gem_entry is None:
+        # Never fall back to the complete Antigravity pool: an all-third-party
+        # result means that Gemini has no projectable Google AI quota.
+        if gem_entry is None and gem_windows:
             entries['gemini'] = dict(id='gemini', updatedAt=agy_entry.get('updatedAt') or now, windows=gem_windows[:8])
-        else:
+        elif gem_entry is not None and gem_windows:
             gem_entry['windows'] = gem_windows[:8]
             gem_entry['updatedAt'] = max(gem_entry.get('updatedAt') or 0, agy_entry.get('updatedAt') or now)
     elif gem_entry and gem_entry.get('windows') and agy_entry and not agy_entry.get('windows'):

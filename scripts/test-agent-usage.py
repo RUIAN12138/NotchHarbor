@@ -210,7 +210,8 @@ with tempfile.TemporaryDirectory() as directory:
     assert len(c_entry['dailyActivity']) == 3
     assert c_entry['resetCount'] == 0
 
-    next_reset = datetime.fromtimestamp(now + 2 * 86400, timezone.utc).isoformat()
+    # Use a real weekly rollover, not a two-day jitter that the v4 ledger intentionally ignores.
+    next_reset = datetime.fromtimestamp(now + 6 * 86400, timezone.utc).isoformat()
     widget.write_text(json.dumps(dict(entries=[
         dict(
             provider='codex',
@@ -274,4 +275,22 @@ with tempfile.TemporaryDirectory(prefix='notch-google-plan-test-') as directory:
     assert res['gemini']['planName'] == 'AI Pro'
     assert len(res['gemini']['windows']) == 2
     assert all('claude' not in (w.get('label') or '').lower() for w in res['gemini']['windows'])
-print('PASS: Antigravity & Gemini shared Google AI plan (base64 protobuf) and Gemini quota projection')
+
+    # An all-third-party Antigravity pool must never be projected into Gemini.
+    override.write_text(json.dumps([
+        dict(
+            provider='antigravity',
+            updatedAt=stamp,
+            usageRows=[
+                dict(title='Claude and GPT · Five hour limit remaining', window=dict(usedPercent=61, windowMinutes=300, resetsAt=reset)),
+                dict(title='Claude Sonnet · Weekly limit remaining', window=dict(usedPercent=42, windowMinutes=10080, resetsAt=reset)),
+            ],
+        )
+    ]))
+    third_party_only = {entry['id']: entry for entry in collect_provider_usage(home, now, None)}
+    assert 'gemini' not in third_party_only or not third_party_only['gemini'].get('windows')
+
+    assert agent_usage._extract_google_plan_from_text('{"membership":"g1-ultra-tier"}') == 'AI Ultra'
+    assert agent_usage._extract_google_plan_from_text('{"tier":"free-tier"}') == 'Free'
+    assert agent_usage._extract_google_plan_from_text('{"tier":"unrelated-account"}') is None
+print('PASS: Antigravity & Gemini shared Google AI plan (base64 protobuf), strict pool filtering and Pro/Ultra/Free detection')
