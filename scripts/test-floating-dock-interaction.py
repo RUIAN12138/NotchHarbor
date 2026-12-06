@@ -14,6 +14,9 @@ assert 'icon.midX - state.anchors.rail.midX' in text
 assert 'frame.insetBy(dx: -2, dy: -2).contains(screenPoint)' in text
 assert 'Defaults[.harborPresentationMode] = .notch' in text
 assert 'cancelDragAndRestore()' in text
+assert 'HarborNotchIconConvergence.offset(' in text
+assert 'HarborDockGeometry.clampedCenter(' in text
+assert 'HarborNotchDropPreviewView(stage: stage, pages: availablePages)' in text
 
 APPROACH = 96.0
 COMMIT = 40.0
@@ -61,4 +64,22 @@ assert aligned_center(900, 36, 0, 900) == 878
 assert aligned_center(0, 240, 0, 1440) == 124
 assert aligned_center(1440, 240, 0, 1440) == 1316
 
-print('PASS: unified 240x36 preview, real icon anchors, screen clamping, Escape/cancel hooks and 20 notch-drag state cycles')
+
+def converging_icon_offset(index, count, progress):
+    spread = (index - (count - 1) / 2) * 27
+    return spread * (1 - progress), 15 * (1 - progress)
+
+
+# Every real page symbol follows a monotone path to the same physical preview
+# centre; the commit state has exactly zero residual offset for every icon.
+for count in (4, 5):
+    previous = None
+    for progress in (0, 0.25, 0.5, 0.75, 1):
+        offsets = [converging_icon_offset(i, count, progress) for i in range(count)]
+        distances = [(x*x + y*y) ** 0.5 for x, y in offsets]
+        if previous is not None:
+            assert all(current <= old + 1e-9 for current, old in zip(distances, previous))
+        previous = distances
+    assert all(offset == (0, 0) for offset in offsets)
+
+print('PASS: unified 240x36 preview, real icon anchors, icon convergence, screen clamping, Escape/cancel hooks and 20 notch-drag state cycles')

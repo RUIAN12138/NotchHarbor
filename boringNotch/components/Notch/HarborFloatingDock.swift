@@ -47,6 +47,23 @@ private enum HarborFloatingDockCoordinateSpace {
     static let name = "HarborFloatingDockRoot"
 }
 
+private enum HarborDockGeometry {
+    static func clampedCenter(_ desired: CGFloat, length: CGFloat, visible: CGRect, vertical: Bool) -> CGFloat {
+        let lower = (vertical ? visible.minY : visible.minX) + length / 2 + 4
+        let upper = max(lower, (vertical ? visible.maxY : visible.maxX) - length / 2 - 4)
+        return min(upper, max(lower, desired))
+    }
+}
+
+private enum HarborNotchIconConvergence {
+    static func offset(index: Int, count: Int, progress: Double, reduceMotion: Bool) -> CGSize {
+        let convergence = CGFloat(reduceMotion ? 1 : progress)
+        let center = Double(count - 1) / 2
+        let spread = CGFloat(Double(index) - center) * 27
+        return CGSize(width: spread * (1 - convergence), height: 15 * (1 - convergence))
+    }
+}
+
 @MainActor
 final class HarborFloatingDockState: ObservableObject {
     @Published var phase: HarborFloatingDockPhase = Defaults[.floatingDockAutoHide] ? .tucked : .rail
@@ -685,16 +702,12 @@ final class HarborFloatingDockController: NSObject {
         switch state.edge {
         case .left, .right:
             let desiredY = iconCenter?.y ?? rail.midY
-            let minY = visible.minY + pill.height / 2 + 4
-            let maxY = max(minY, visible.maxY - pill.height / 2 - 4)
-            let centerY = min(maxY, max(minY, desiredY))
+            let centerY = HarborDockGeometry.clampedCenter(desiredY, length: pill.height, visible: visible, vertical: true)
             let x = state.edge == .left ? rail.maxX + railGap : rail.minX - railGap - pill.width
             pillRect = CGRect(x: x, y: centerY - pill.height / 2, width: pill.width, height: pill.height)
         case .top, .bottom:
             let desiredX = iconCenter?.x ?? rail.midX
-            let minX = visible.minX + pill.width / 2 + 4
-            let maxX = max(minX, visible.maxX - pill.width / 2 - 4)
-            let centerX = min(maxX, max(minX, desiredX))
+            let centerX = HarborDockGeometry.clampedCenter(desiredX, length: pill.width, visible: visible, vertical: false)
             let y = state.edge == .top ? rail.minY - railGap - pill.height : rail.maxY + railGap
             pillRect = CGRect(x: centerX - pill.width / 2, y: y, width: pill.width, height: pill.height)
         }
@@ -885,7 +898,7 @@ final class HarborFloatingDockController: NSObject {
             preview.hidesOnDeactivate = false
             preview.ignoresMouseEvents = true
             preview.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-            let host = NSHostingController(rootView: AnyView(HarborNotchDropPreviewView(stage: stage)))
+            let host = NSHostingController(rootView: AnyView(HarborNotchDropPreviewView(stage: stage, pages: availablePages)))
             host.sizingOptions = []
             host.view.wantsLayer = true
             host.view.layer?.backgroundColor = NSColor.clear.cgColor
@@ -893,7 +906,7 @@ final class HarborFloatingDockController: NSObject {
             notchPreviewPanel = preview
             notchPreviewHost = host
         }
-        notchPreviewHost?.rootView = AnyView(HarborNotchDropPreviewView(stage: stage))
+        notchPreviewHost?.rootView = AnyView(HarborNotchDropPreviewView(stage: stage, pages: availablePages))
         notchPreviewPanel?.setFrame(panelFrame, display: true)
         notchPreviewPanel?.orderFrontRegardless()
     }
@@ -942,7 +955,7 @@ final class HarborFloatingDockController: NSObject {
         updatePointerRouting()
     }
 
-    private func scheduleHoverPreview(page: NotchPage) {
+    private func scheduleHoverPreview(page: NotchPage, screenPoint: NSPoint? = nil) {
         hoverPreviewTask?.cancel()
         hoverLeaveTask?.cancel()
         hoverLeaveTask = nil
@@ -951,7 +964,7 @@ final class HarborFloatingDockController: NSObject {
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, let self, !self.state.isDraggingDock, !self.state.isExpanded else { return }
             self.hoverPreviewTask = nil
-            let point = NSEvent.mouseLocation
+            let point = screenPoint ?? NSEvent.mouseLocation
             guard self.railScreenRect().insetBy(dx: -8, dy: -8).contains(point) else { return }
             let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             withAnimation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.presentation(compact: true)) {
@@ -1156,7 +1169,7 @@ final class HarborFloatingDockController: NSObject {
             if insideRail {
                 cancelLeaveAndTuckTimers()
                 if hoverPreviewTask == nil, let hovered = page(at: point) {
-                    scheduleHoverPreview(page: hovered)
+                    scheduleHoverPreview(page: hovered, screenPoint: point)
                 }
             } else {
                 hoverPreviewTask?.cancel()
@@ -1340,29 +1353,56 @@ final class HarborFloatingDockController: NSObject {
 
 private struct HarborNotchDropPreviewView: View {
     let stage: HarborNotchDragStage
+    let pages: [NotchPage]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 7) {
-            Image(systemName: stage.isPrimed ? "arrow.up.to.line" : "dock.rectangle")
-                .font(.system(size: 12, weight: .semibold))
-            if stage.isPrimed {
-                Text("松开切换")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .lineLimit(1)
+        ZStack {
+            // The real page symbols leave their rail formation and converge on
+            // the physical notch centre. At the commit boundary they collapse
+            // into the handoff glyph instead of merely fading the whole rail.
+            ForEach(Array(pages.enumerated()), id: \.element.id) { index, page in
+                let convergence = CGFloat(reduceMotion ? 1 : stage.progress)
+                let iconOffset = HarborNotchIconConvergence.offset(
+                    index: index,
+                    count: pages.count,
+                    progress: stage.progress,
+                    reduceMotion: reduceMotion
+                )
+                Image(systemName: page.symbolName)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.92))
+                    .frame(width: 22, height: 22)
+                    .offset(iconOffset)
+                    .scaleEffect(0.82 + convergence * 0.18)
+                    .opacity(stage.isPrimed ? 0 : 0.30 + stage.progress * 0.70)
             }
+
+            HStack(spacing: 7) {
+                Image(systemName: stage.isPrimed ? "arrow.up.to.line" : "dock.rectangle")
+                    .font(.system(size: 12, weight: .semibold))
+                if stage.isPrimed {
+                    Text("松开切换")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .lineLimit(1)
+                }
+            }
+            .foregroundStyle(Color.white.opacity(0.94))
+            .padding(.horizontal, stage.isPrimed ? 15 : 18)
+            .frame(height: 32)
+            .background(Color.black.opacity(0.88), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.white.opacity(stage.isPrimed ? 0.42 : 0.20), lineWidth: 0.8)
+            )
+            .scaleEffect(reduceMotion ? 1 : 0.94 + stage.progress * 0.06)
+            .opacity(stage.isPrimed ? 1 : max(0, (stage.progress - 0.58) / 0.42))
         }
-        .foregroundStyle(Color.white.opacity(0.94))
-        .frame(width: stage.isPrimed ? 126 : 58, height: 32)
-        .background(Color.black.opacity(0.88), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.white.opacity(stage.isPrimed ? 0.42 : 0.20), lineWidth: 0.8)
-        )
-        .scaleEffect(reduceMotion ? 1 : 0.94 + stage.progress * 0.06)
         .opacity(0.42 + stage.progress * 0.58)
         .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.82), value: stage)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(stage.isPrimed ? "松开切换为刘海形态" : "正在收拢到刘海")
     }
 }
 
@@ -2036,3 +2076,200 @@ private struct HarborFloatingDockView: View {
         }
     }
 }
+
+#if DEBUG
+// DEBUG-only, screenshot-free acceptance against the real AppKit panel and
+// SwiftUI anchor reports. Excluded from Release and never runs without the
+// explicit --floating-dock-acceptance launch argument.
+@MainActor
+extension HarborFloatingDockController {
+    func runFloatingDockAcceptance() async {
+        let originalPresentation = Defaults[.harborPresentationMode]
+        let originalEdge = Defaults[.floatingDockEdge]
+        let originalOffset = Defaults[.floatingDockOffsetRatio]
+        let originalAutoHide = Defaults[.floatingDockAutoHide]
+        let originalScreen = Defaults[.floatingDockScreenUUID]
+        let originalShelf = Defaults[.boringShelf]
+        let originalAppearance = Defaults[.appAppearance]
+        var lines = ["Notch Harbor floating-dock DEBUG acceptance", "physicalScreens=\(NSScreen.screens.count)"]
+        var failures = 0
+
+        func check(_ condition: @autoclosure () -> Bool, _ name: String) {
+            let passed = condition()
+            lines.append("\(passed ? "PASS" : "FAIL") \(name)")
+            if !passed { failures += 1 }
+        }
+
+        func near(_ lhs: CGFloat, _ rhs: CGFloat, tolerance: CGFloat = 1) -> Bool {
+            abs(lhs - rhs) <= tolerance
+        }
+
+        func settle(_ seconds: Double = 0.18) async {
+            CATransaction.flush()
+            hostingController?.view.layoutSubtreeIfNeeded()
+            try? await Task.sleep(for: .seconds(seconds))
+            CATransaction.flush()
+            hostingController?.view.layoutSubtreeIfNeeded()
+        }
+
+        Defaults[.harborPresentationMode] = .floatingDock
+        Defaults[.floatingDockAutoHide] = false
+        Defaults[.floatingDockOffsetRatio] = 0.5
+        Defaults[.boringShelf] = true
+        start(animated: false)
+        await settle(0.35)
+        check(isStarted && panel != nil, "real floating panel starts")
+        check(availablePages.count == 5, "Agent/music/clipboard/shelf/calendar pages are all available")
+
+        let edges: [HarborFloatingDockEdge] = [.left, .right, .top, .bottom]
+        for screen in NSScreen.screens {
+            if let uuid = screen.displayUUID { Defaults[.floatingDockScreenUUID] = uuid }
+            lines.append("SCREEN \(screen.localizedName) frame=\(NSStringFromRect(screen.frame)) visible=\(NSStringFromRect(screen.visibleFrame))")
+            for edge in edges {
+                Defaults[.floatingDockEdge] = edge
+                state.edge = edge
+                state.phase = .rail
+                state.hoveredPage = nil
+                repositionPanel(animated: false)
+                await settle()
+                let vertical = edge == .left || edge == .right
+
+                for page in availablePages {
+                    guard let icon = state.anchors.icons[page].flatMap(screenRect(forViewRect:)) else {
+                        check(false, "\(edge)/\(page) reports a real icon anchor")
+                        continue
+                    }
+                    let iconPoint = CGPoint(x: icon.midX, y: icon.midY)
+                    check(self.page(at: iconPoint) == page, "\(edge)/\(page) exact icon hit")
+                    evaluatePointerState(at: iconPoint)
+                    await settle(0.14)
+                    check(state.phase == .preview && state.hoveredPage == page, "\(edge)/\(page) hover selects only its own preview")
+                    let pill = previewPillScreenRect()
+                    check(near(pill.width, 240, tolerance: 0.01) && near(pill.height, 36, tolerance: 0.01), "\(edge)/\(page) preview is 240x36")
+                    if vertical {
+                        let expected = HarborDockGeometry.clampedCenter(icon.midY, length: 36, visible: screen.visibleFrame, vertical: true)
+                        check(near(pill.midY, expected), "\(edge)/\(page) vertical icon/pill centre error <= 1pt")
+                    } else {
+                        let expected = HarborDockGeometry.clampedCenter(icon.midX, length: 240, visible: screen.visibleFrame, vertical: false)
+                        check(near(pill.midX, expected), "\(edge)/\(page) horizontal icon/pill centre error <= 1pt")
+                    }
+
+                    clickIcon(for: page)
+                    await settle(0.28)
+                    check(state.phase == .expanded && state.activePage == page, "\(edge)/\(page) expands the correct functional page")
+                    let card = activeCardSize(in: screen.visibleFrame)
+                    check(card.width >= 340 && card.height >= 104, "\(edge)/\(page) expanded content has a valid live layout")
+                    collapseToRail(force: true)
+                    await settle(0.25)
+                    check(state.phase == .rail && state.hoveredPage == nil, "\(edge)/\(page) closes without a stale preview")
+                }
+
+                evaluatePointerState(at: CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY))
+                await settle(0.42)
+                check(state.phase == .rail && state.hoveredPage == nil, "\(edge) fast leave leaves no residual page")
+            }
+        }
+
+        // Two adjacent display frames exercise safe clamping across a virtual
+        // multi-display topology without pretending a second physical screen.
+        let virtualDisplays = [
+            CGRect(x: 0, y: 0, width: 1440, height: 900),
+            CGRect(x: 1440, y: -300, width: 1920, height: 1080),
+        ]
+        for (index, visible) in virtualDisplays.enumerated() {
+            let x = HarborDockGeometry.clampedCenter(visible.minX, length: 240, visible: visible, vertical: false)
+            let y = HarborDockGeometry.clampedCenter(visible.maxY, length: 36, visible: visible, vertical: true)
+            check(x - 120 >= visible.minX && x + 120 <= visible.maxX, "virtual display \(index + 1) horizontal safe-area clamp")
+            check(y - 18 >= visible.minY && y + 18 <= visible.maxY, "virtual display \(index + 1) vertical safe-area clamp")
+        }
+
+        for appearance in [HarborAppearance.light, .dark, .system] {
+            Defaults[.appAppearance] = appearance
+            if let panel { applyAppearance(to: panel) }
+            await settle(0.08)
+            check(panel?.isVisible == true, "\(appearance) appearance keeps the panel usable")
+        }
+
+        Defaults[.floatingDockEdge] = .top
+        state.edge = .top
+        state.phase = .rail
+        repositionPanel(animated: false)
+        await settle()
+        guard let screen = panel?.screen ?? NSScreen.main else {
+            lines.append("FAIL no screen for notch handoff")
+            failures += 1
+            stop(animated: false)
+            Defaults[.harborPresentationMode] = originalPresentation
+            Defaults[.floatingDockEdge] = originalEdge
+            Defaults[.floatingDockOffsetRatio] = originalOffset
+            Defaults[.floatingDockAutoHide] = originalAutoHide
+            Defaults[.floatingDockScreenUUID] = originalScreen
+            Defaults[.boringShelf] = originalShelf
+            Defaults[.appAppearance] = originalAppearance
+            try? lines.joined(separator: "\n").write(toFile: "/tmp/notchharbor-ui-acceptance.log", atomically: true, encoding: .utf8)
+            exit(1)
+        }
+        let notch = physicalNotchRect(for: screen).insetBy(dx: -6, dy: -6)
+        let restingFrame = panel?.frame ?? .zero
+        let restingEdge = state.edge
+
+        for cycle in 1...20 {
+            state.isDraggingDock = true
+            dragStartSnapshot = (frame: restingFrame, edge: restingEdge)
+            state.notchDragStage = .inactive
+            state.notchDragStage = evaluatedNotchDragStage(distance: 96)
+            showNotchDropPreview(state.notchDragStage, on: screen, notchRect: notch)
+            check(state.notchDragStage != .inactive, "drag cycle \(cycle) enters approach preview")
+            state.notchDragStage = evaluatedNotchDragStage(distance: 40)
+            showNotchDropPreview(state.notchDragStage, on: screen, notchRect: notch)
+            await settle(0.04)
+            check(state.notchDragStage.isPrimed && notchPreviewPanel?.isVisible == true, "drag cycle \(cycle) shows primed notch preview")
+            if let previewFrame = notchPreviewPanel?.frame {
+                check(near(previewFrame.midX, notch.midX), "drag cycle \(cycle) preview stays on the physical notch centre")
+            } else {
+                check(false, "drag cycle \(cycle) has a preview frame")
+            }
+            for index in availablePages.indices {
+                let offset = HarborNotchIconConvergence.offset(index: index, count: availablePages.count, progress: 1, reduceMotion: false)
+                check(offset == .zero, "drag cycle \(cycle)/icon \(index + 1) converges to the notch centre")
+                let reduced = HarborNotchIconConvergence.offset(index: index, count: availablePages.count, progress: 0.4, reduceMotion: true)
+                check(reduced == .zero, "drag cycle \(cycle)/icon \(index + 1) honours reduced motion")
+            }
+            check(Defaults[.harborPresentationMode] == .floatingDock, "drag cycle \(cycle) does not persist while previewing")
+            cancelDragAndRestore()
+            await settle(0.32)
+            check(!state.isDraggingDock && state.notchDragStage == .inactive, "drag cycle \(cycle) cancel resets state")
+            check(near(panel?.frame.minX ?? -1000, restingFrame.minX) && near(panel?.frame.minY ?? -1000, restingFrame.minY), "drag cycle \(cycle) cancel restores the original frame")
+            check(notchPreviewPanel?.isVisible != true, "drag cycle \(cycle) cancel leaves no preview panel")
+            check(Defaults[.harborPresentationMode] == .floatingDock, "drag cycle \(cycle) cancel never commits notch mode")
+        }
+
+        state.isDraggingDock = true
+        dragStartSnapshot = (frame: restingFrame, edge: restingEdge)
+        state.notchDragStage = .primed
+        showNotchDropPreview(.primed, on: screen, notchRect: notch)
+        commitNotchDrop()
+        check(Defaults[.harborPresentationMode] == .notch, "release inside the confirm zone commits notch mode once")
+        check(!state.isDraggingDock && notchPreviewPanel?.isVisible != true, "committed handoff leaves no drag or preview residue")
+        Defaults[.harborPresentationMode] = .floatingDock
+
+        stop(animated: false)
+        check(panel == nil && notchPreviewPanel == nil, "stop tears down both real panels")
+        check(globalPointerMonitor == nil && localPointerMonitor == nil && keyDownMonitor == nil, "stop cancels global/local event monitors")
+        check(hoverPreviewTask == nil && hoverLeaveTask == nil && autoTuckTask == nil, "stop cancels hover and tuck timers")
+
+        Defaults[.harborPresentationMode] = originalPresentation
+        Defaults[.floatingDockEdge] = originalEdge
+        Defaults[.floatingDockOffsetRatio] = originalOffset
+        Defaults[.floatingDockAutoHide] = originalAutoHide
+        Defaults[.floatingDockScreenUUID] = originalScreen
+        Defaults[.boringShelf] = originalShelf
+        Defaults[.appAppearance] = originalAppearance
+        lines.append("RESULT \(failures == 0 ? "PASS" : "FAIL") failures=\(failures)")
+        let report = lines.joined(separator: "\n") + "\n"
+        try? report.write(toFile: "/tmp/notchharbor-ui-acceptance.log", atomically: true, encoding: .utf8)
+        print(report)
+        exit(failures == 0 ? 0 : 1)
+    }
+}
+#endif

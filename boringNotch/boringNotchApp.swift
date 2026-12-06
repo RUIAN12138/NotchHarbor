@@ -965,6 +965,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if DEBUG
+        if CommandLine.arguments.contains("--floating-dock-acceptance") {
+            Task { @MainActor in
+                await HarborFloatingDockController.shared.runFloatingDockAcceptance()
+            }
+            return
+        }
+        #endif
         let managedLogin = CommandLine.arguments.contains("--background-login")
         if managedLogin && !HarborLoginItem.managedEnabled {
             NSApp.terminate(nil)
