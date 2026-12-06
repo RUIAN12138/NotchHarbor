@@ -8,14 +8,27 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
     @ObservedObject private var history = HarborWaveHistory.shared
     @AppStorage(HarborMenuMetric.key) private var menuMode = HarborMenuMetric.quota
     @AppStorage(HarborWaveMetric.key) private var pinned = HarborWaveMetric.cpu
+    @AppStorage("harborPowerDetailMetric") private var selected = HarborWaveMetric.memory
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @Namespace private var tabNamespace
-    @State private var selected = HarborWaveMetric.system
     @State private var highlighted: HarborWaveMetric?
     @State private var peakMetrics: Set<HarborWaveMetric> = []
 
     private let hardwareTabs: [HarborWaveMetric] = [.cpu, .gpu, .temperature, .memory]
     private var focused: HarborWaveMetric { highlighted ?? selected }
+    private var palette: HarborPalette { HarborPalette(scheme: colorScheme) }
+
+    private func tint(for metric: HarborWaveMetric) -> Color {
+        switch metric {
+        case .cpu: HarborHardwareRings.cpuTint
+        case .gpu: HarborHardwareRings.gpuTint
+        case .memory: HarborHardwareRings.memoryTint
+        case .temperature: palette.amber
+        case .battery: palette.emerald
+        default: palette.amber
+        }
+    }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -104,41 +117,48 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
         } else {
             status = measured ? "无功率读数" : "正在采样"
         }
+        let statusTint = fast ? palette.emeraldBright
+            : charging ? palette.emerald
+            : sample?.pluggedIn == true ? palette.blue : palette.amber
         return HStack(spacing: 5) {
             LucideIcon(glyph: sample?.pluggedIn == true ? .plug : .battery, size: 12)
+                .foregroundStyle(statusTint)
             Text(status)
                 .lineLimit(1)
-            if fast { PowerPulseDot(tint: .mint) }
+            if fast { PowerPulseDot(tint: statusTint) }
         }
         .harborFont(11, weight: .semibold)
+        .foregroundStyle(statusTint)
         .padding(.horizontal, 9)
         .padding(.vertical, 6)
-        .background(.primary.opacity(0.075), in: Capsule())
-        .overlay(Capsule().strokeBorder(.primary.opacity(0.085), lineWidth: 0.7))
+        .background(statusTint.opacity(0.13), in: Capsule())
+        .overlay(Capsule().strokeBorder(statusTint.opacity(0.24), lineWidth: 0.7))
     }
 
     // MARK: - Hardware tabs
 
     private func tab(_ metric: HarborWaveMetric) -> some View {
-        Button { select(metric) } label: {
+        let accent = tint(for: metric)
+        return Button { select(metric) } label: {
             HStack(spacing: 5) {
                 LucideIcon(glyph: metric.powerGlyph, size: 13)
+                    .foregroundStyle(selected == metric ? accent : accent.opacity(0.72))
                     .scaleEffect(selected == metric ? 1.08 : 1)
                 Text(metric.title)
                     .lineLimit(1)
                 if isPinned(metric) {
-                    Circle().fill(.primary.opacity(0.65)).frame(width: 4, height: 4)
+                    Circle().fill(accent).frame(width: 4, height: 4)
                 }
             }
             .harborFont(11.5, weight: selected == metric ? .semibold : .medium)
-            .foregroundStyle(selected == metric ? Color.primary : Color.primary.opacity(0.68))
+            .foregroundStyle(selected == metric ? accent : palette.secondary)
             .frame(maxWidth: .infinity, minHeight: 32)
             .background {
                 if selected == metric {
                     Capsule()
-                        .fill(.primary.opacity(0.115))
+                        .fill(accent.opacity(0.16))
                         .matchedGeometryEffect(id: "power-tab-selection", in: tabNamespace)
-                        .overlay(Capsule().strokeBorder(.primary.opacity(0.09), lineWidth: 0.7))
+                        .overlay(Capsule().strokeBorder(accent.opacity(0.26), lineWidth: 0.7))
                 }
             }
             .contentShape(Capsule())
@@ -159,10 +179,14 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
         let peak = samples.max { abs($0.value) < abs($1.value) }
         let display = metric.text(live)
         let hot = metric == .temperature && (live ?? 0) > 85
+        let accent = tint(for: metric)
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 LucideIcon(glyph: metric.powerGlyph, size: 15)
-                Text(metric.title).harborFont(14, weight: .semibold)
+                    .foregroundStyle(accent)
+                Text(metric.title)
+                    .harborFont(14, weight: .semibold)
+                    .foregroundStyle(accent)
                 if hot { PowerPulseDot(tint: .orange) }
                 Spacer(minLength: 4)
                 iconButton(isPinned(metric) ? .pinOff : .pin,
@@ -204,7 +228,7 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
             }
 
             PowerTrendChart(samples: samples, window: start...now, metric: metric,
-                            peak: enabled ? peak : nil)
+                            peak: enabled ? peak : nil, tint: accent)
                 .id(metric)
                 .frame(maxHeight: .infinity)
 
@@ -339,6 +363,17 @@ private struct PowerSankey: View {
 
     private var activeMetric: HarborWaveMetric { highlighted ?? selected }
     private var flowInk: Color { appearance == .dark ? .white : .black }
+    private var palette: HarborPalette { HarborPalette(scheme: appearance) }
+
+    private func flowTint(_ metric: HarborWaveMetric?) -> Color {
+        switch metric {
+        case .cpu?: HarborHardwareRings.cpuTint
+        case .gpu?: HarborHardwareRings.gpuTint
+        case .system?: palette.amber
+        case .battery?: palette.blue
+        default: palette.emerald
+        }
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -430,7 +465,7 @@ private struct PowerSankey: View {
                              text: detail.text,
                              unit: detail.unit,
                              fraction: detail.fraction,
-                             tint: metric == .system ? .primary : metric.tint,
+                             tint: flowTint(metric),
                              active: active,
                              action: { choose(metric) })
             .onHover { over in
@@ -471,7 +506,7 @@ private struct PowerSankey: View {
                         .fill(.primary.opacity(0.10))
                         .overlay(alignment: .bottom) {
                             Rectangle()
-                                .fill(.primary.opacity(0.28))
+                                .fill(flowTint(.battery).opacity(0.55))
                                 .frame(height: 26 * level)
                         }
                         .clipShape(Capsule())
@@ -544,7 +579,7 @@ private struct PowerSankey: View {
         for route in routes {
             let active = route.metric == activeMetric
             let dimmed = highlighted != nil && !active
-            let accent = route.metric?.tint ?? ink
+            let accent = flowTint(route.metric)
             let path = route.path
             let clip = revealRect(route, reveal: reveal, size: size)
             let lineWidth = route.width
@@ -553,7 +588,7 @@ private struct PowerSankey: View {
                 context.drawLayer { layer in
                     layer.clip(to: Path(clip))
                     layer.stroke(path,
-                                 with: .color(ink.opacity(dimmed ? 0.045 : active ? 0.28 : 0.12)),
+                                 with: .color(accent.opacity(dimmed ? 0.045 : active ? 0.34 : 0.18)),
                                  style: StrokeStyle(lineWidth: 0.9, lineCap: .round, dash: [2, 3]))
                 }
                 continue
@@ -561,18 +596,18 @@ private struct PowerSankey: View {
 
             context.drawLayer { layer in
                 layer.clip(to: Path(clip))
-                layer.stroke(path, with: .color((active ? accent : ink).opacity(dimmed ? 0.03 : active ? 0.15 : 0.065)),
+                layer.stroke(path, with: .color(accent.opacity(dimmed ? 0.03 : active ? 0.20 : 0.10)),
                              style: StrokeStyle(lineWidth: lineWidth + 6, lineCap: .round))
                 layer.stroke(path, with: .linearGradient(
                     Gradient(colors: active
-                        ? [accent.opacity(0.12), accent.opacity(0.58), accent.opacity(0.14)]
-                        : [ink.opacity(dimmed ? 0.04 : 0.12),
-                           ink.opacity(dimmed ? 0.10 : 0.27),
-                           ink.opacity(dimmed ? 0.04 : 0.14)]),
+                        ? [accent.opacity(0.12), accent.opacity(0.66), accent.opacity(0.14)]
+                        : [accent.opacity(dimmed ? 0.03 : 0.08),
+                           accent.opacity(dimmed ? 0.08 : 0.34),
+                           accent.opacity(dimmed ? 0.03 : 0.08)]),
                     startPoint: route.start, endPoint: route.end
                 ), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                 layer.stroke(path,
-                             with: .color((active ? accent : flowInk).opacity(dimmed ? 0.03 : active ? 0.46 : 0.18)),
+                             with: .color(accent.opacity(dimmed ? 0.03 : active ? 0.52 : 0.26)),
                              style: StrokeStyle(lineWidth: max(0.7, lineWidth * 0.20), lineCap: .round))
             }
         }
@@ -609,7 +644,7 @@ private struct PowerSankey: View {
 
         for (index, route) in layout.routes.enumerated() where route.watts >= 0.15 {
             let isActive = route.metric == active
-            let accent = route.metric?.tint ?? ink
+            let accent = flowTint(route.metric)
             let speed = 0.34 + 0.46 * route.fraction
             let count = isActive ? 4 : 2
             for dot in 0..<count {
@@ -623,14 +658,14 @@ private struct PowerSankey: View {
                     Path(ellipseIn: CGRect(x: point.x - outer, y: point.y - outer,
                                            width: outer * 2, height: outer * 2)),
                     with: .radialGradient(
-                        Gradient(colors: [(isActive ? accent : ink).opacity(glow * (isActive ? 0.30 : 0.16)), .clear]),
+                        Gradient(colors: [accent.opacity(glow * (isActive ? 0.34 : 0.22)), .clear]),
                         center: point, startRadius: 0, endRadius: outer
                     )
                 )
                 context.fill(
                     Path(ellipseIn: CGRect(x: point.x - radius, y: point.y - radius,
                                            width: radius * 2, height: radius * 2)),
-                    with: .color((isActive ? accent : ink).opacity(glow * (isActive ? 0.94 : 0.62)))
+                    with: .color(accent.opacity(glow * (isActive ? 0.96 : 0.70)))
                 )
             }
 
@@ -831,6 +866,7 @@ private struct PowerTrendChart: View {
     let window: ClosedRange<Date>
     let metric: HarborWaveMetric
     let peak: HarborWavePoint?
+    let tint: Color
 
     @State private var hoverFraction: Double?
 
@@ -881,7 +917,7 @@ private struct PowerTrendChart: View {
                 Spacer(minLength: 0)
                 if let reading {
                     Text("\(max(0, Int(window.upperBound.timeIntervalSince(reading.date).rounded()))) 秒前 · \(metric.text(reading.value))\(metric.unit)")
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(tint)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(.primary.opacity(0.06), in: Capsule())
@@ -934,26 +970,26 @@ private struct PowerTrendChart: View {
                 area.addLine(to: CGPoint(x: start.x, y: size.height))
                 area.closeSubpath()
                 context.fill(area, with: .linearGradient(
-                    Gradient(colors: [.primary.opacity(0.20), .clear]),
+                    Gradient(colors: [tint.opacity(0.22), .clear]),
                     startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)
                 ))
-                context.stroke(path, with: .color(.primary.opacity(0.12)),
+                context.stroke(path, with: .color(tint.opacity(0.14)),
                                style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round))
-                context.stroke(path, with: .color(.primary.opacity(0.88)),
+                context.stroke(path, with: .color(tint.opacity(0.92)),
                                style: StrokeStyle(lineWidth: 2.1, lineCap: .round, lineJoin: .round))
             }
             let outer = CGRect(x: end.x - 5, y: end.y - 5, width: 10, height: 10)
-            context.fill(Path(ellipseIn: outer), with: .color(.primary.opacity(0.14)))
+            context.fill(Path(ellipseIn: outer), with: .color(tint.opacity(0.16)))
             context.fill(Path(ellipseIn: CGRect(x: end.x - 2.2, y: end.y - 2.2, width: 4.4, height: 4.4)),
-                         with: .color(.primary.opacity(0.9)))
+                         with: .color(tint.opacity(0.92)))
         }
 
         if let peak {
             let point = position(peak)
-            context.stroke(horizontal(point.y), with: .color(.primary.opacity(0.24)),
+            context.stroke(horizontal(point.y), with: .color(tint.opacity(0.32)),
                            style: StrokeStyle(lineWidth: 0.8, dash: [3, 3]))
             context.stroke(Path(ellipseIn: CGRect(x: point.x - 3.5, y: point.y - 3.5, width: 7, height: 7)),
-                           with: .color(.primary.opacity(0.8)), lineWidth: 1)
+                           with: .color(tint.opacity(0.85)), lineWidth: 1)
         }
         if let reading {
             let point = position(reading)
@@ -961,9 +997,9 @@ private struct PowerTrendChart: View {
                 path.move(to: CGPoint(x: point.x, y: 0))
                 path.addLine(to: CGPoint(x: point.x, y: size.height))
             }
-            context.stroke(marker, with: .color(.primary.opacity(0.42)), lineWidth: 0.8)
+            context.stroke(marker, with: .color(tint.opacity(0.5)), lineWidth: 0.8)
             context.fill(Path(ellipseIn: CGRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6)),
-                         with: .color(.primary))
+                         with: .color(tint))
         }
     }
 }

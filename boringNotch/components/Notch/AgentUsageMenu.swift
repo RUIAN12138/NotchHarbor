@@ -567,15 +567,12 @@ struct AgentUsagePopover: View {
     @State private var heatmapMode: QuotaHeatmapMode = .daily
     @State private var isRefreshingUsage = false
     @AppStorage(PageMemory.pageKey) private var recentPage = ""
-    @AppStorage(PageMemory.atKey) private var recentPageAt = 0.0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var measured = false
     @State private var sample: MenuPowerSample?
 
     private enum PageMemory {
         static let pageKey = "agentUsageRecentPage"
-        static let atKey = "agentUsageRecentPageAt"
-        static let window: TimeInterval = 45
     }
 
     private enum Page: String, CaseIterable {
@@ -654,8 +651,9 @@ struct AgentUsagePopover: View {
             if let initialProvider {
                 inspectedTabID = initialProvider
                 page = .quota
-            } else if let remembered = Page(rawValue: recentPage), remembered != .quota,
-                      Date().timeIntervalSince1970 - recentPageAt < PageMemory.window {
+            } else if let remembered = Page(rawValue: recentPage) {
+                // The panel is a workspace, not a transient popover: opening
+                // it again should land exactly where the last visit ended.
                 page = remembered
             } else {
                 page = .overview
@@ -720,13 +718,7 @@ struct AgentUsagePopover: View {
     }
 
     private func remember(_ destination: Page) {
-        guard destination != .quota else {
-            recentPage = ""
-            recentPageAt = 0
-            return
-        }
         recentPage = destination.rawValue
-        recentPageAt = Date().timeIntervalSince1970
     }
 
     private var pageTransition: AnyTransition {
