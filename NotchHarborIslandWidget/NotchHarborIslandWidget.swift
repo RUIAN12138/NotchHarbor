@@ -238,41 +238,35 @@ struct NotchHarborLiveActivityWidget: Widget {
 
                 // 下半区：无时间、无冗余、高可读性信息排布
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 9) {
-                        // 主行：实际任务名称 + 当前工具/额度单色胶囊（不再重复时间与品牌名）
+                    VStack(alignment: .leading, spacing: 7) {
+                        // 主行：任务名称 + 当前工具/额度，不重复品牌与状态。
                         HStack(alignment: .center, spacing: 10) {
                             Text(s.title)
-                                .font(.system(size: 18, weight: .bold))
+                                .font(.system(size: 17, weight: .bold))
                                 .foregroundStyle(.white)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
+                                .layoutPriority(1)
 
                             Spacer(minLength: 8)
 
                             middleRightContextPill(s)
                         }
 
-                        // 电池或系统 HUD：简约黑白进度条
                         if (s.kind == .battery || s.kind == .hud), let frac = s.progressFraction {
                             progressBarRow(fraction: frac)
                         }
 
-                        // 次行：清晰可读详情 + 可选步数（0 步时隐藏，无多余重复图标）
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text(s.subtitle)
-                                .font(.system(size: 13.5, weight: .regular))
+                                .font(.system(size: 13, weight: .regular))
                                 .foregroundStyle(.white.opacity(0.76))
                                 .lineLimit(2)
                                 .truncationMode(.tail)
 
                             Spacer(minLength: 8)
 
-                            if s.kind == .agent && s.stepCount > 0 {
-                                Text("\(s.stepCount) 步")
-                                    .font(.system(size: 12, weight: .medium).monospacedDigit())
-                                    .foregroundStyle(.white.opacity(0.45))
-                                    .lineLimit(1)
-                            } else if s.kind != .agent && !s.badgeValueText.isEmpty && s.kind != .clipboard {
+                            if s.kind != .agent && !s.badgeValueText.isEmpty && s.kind != .clipboard {
                                 Text(s.badgeValueText)
                                     .font(.system(size: 12, weight: .medium).monospacedDigit())
                                     .foregroundStyle(.white.opacity(0.48))
@@ -280,16 +274,18 @@ struct NotchHarborLiveActivityWidget: Widget {
                             }
                         }
 
-                        // 审批直接交互行（允许执行 / 拒绝 / 详情）
+                        // 审批操作替换元信息行，避免展开岛继续增高。
                         if s.kind == .agent && s.urgency == .approval,
                            let reqID = s.approvalRequestID, let sesID = s.approvalSessionID {
                             approvalActionRow(reqID: reqID, sesID: sesID, state: s)
+                        } else {
+                            agentMetadataRow(s)
                         }
                     }
                     .frame(minWidth: 360, maxWidth: .infinity, alignment: .topLeading)
                     .padding(.horizontal, 14)
-                    .padding(.top, 8)
-                    .padding(.bottom, 11)
+                    .padding(.top, 7)
+                    .padding(.bottom, 10)
                 }
             } compactLeading: {
                 // 紧凑态左侧：不同工具叠加，同一工具多会话数字下标
@@ -581,6 +577,41 @@ struct NotchHarborLiveActivityWidget: Widget {
             }
         }
         .frame(height: 5)
+    }
+
+    // MARK: - 高价值单行元信息（最多三项，不重复主行内容）
+
+    private func agentMetadataItems(_ s: NotchHarborIslandContentState) -> [String] {
+        guard s.kind == .agent else { return [] }
+        var items: [String] = []
+        if s.activeCount > 1 { items.append("\(s.activeCount) 运行") }
+        if s.attentionCount > 0 { items.append("\(s.attentionCount) 待处理") }
+        if s.stepCount > 0 { items.append("\(s.stepCount) 步") }
+        if !s.currentToolName.isEmpty && !s.quotaBadgeText.isEmpty {
+            items.append(s.quotaBadgeText)
+        }
+        return Array(items.prefix(3))
+    }
+
+    @ViewBuilder
+    private func agentMetadataRow(_ s: NotchHarborIslandContentState) -> some View {
+        let items = agentMetadataItems(s)
+        if !items.isEmpty {
+            HStack(spacing: 8) {
+                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                    if index > 0 {
+                        Text("·")
+                            .foregroundStyle(.white.opacity(0.28))
+                    }
+                    Text(item)
+                        .lineLimit(1)
+                }
+            }
+            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.58))
+            .frame(height: 16, alignment: .leading)
+            .accessibilityLabel(items.joined(separator: "，"))
+        }
     }
 
     // MARK: - 审批快捷按钮行
