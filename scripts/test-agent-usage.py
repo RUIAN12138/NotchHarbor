@@ -43,6 +43,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert collect_usage(root, now) == snapshot
 assert window(dict(used_percent=True, window_minutes=300, resets_at=now)) is None
 assert window(dict(used_percent=float('nan'), window_minutes=300, resets_at=now)) is None
+assert window(dict(used_percent=10**400, window_minutes=300, resets_at=now)) is None
 assert window(dict(used_percent=101, window_minutes=300, resets_at=now)) is None
 assert window(dict(used_percent=23, window_minutes=0, resets_at=now)) is None
 assert validate_cached(dict(updatedAt=now, primary='PRIVATE'), now) is None
@@ -58,6 +59,8 @@ with tempfile.TemporaryDirectory() as directory:
     reset = datetime.fromtimestamp(now + 86400, timezone.utc).isoformat()
     daily = dict(usedPercent=33, windowMinutes=1440, resetsAt=reset)
     widget.write_text(json.dumps(dict(entries=[
+        dict(provider='deepseek', updatedAt=stamp, primary=dict(usedPercent=0, resetDescription=["invalid"])),
+        dict(provider='invalid', updatedAt=stamp, primary=dict(usedPercent=10**400)),
         dict(provider='claude', updatedAt=stamp, primary=dict(usedPercent=45, windowMinutes=10080, resetsAt=reset),
              secondary=dict(usedPercent=85, windowMinutes=300, resetsAt=reset), quotaOwnerKey='PRIVATE_ACCOUNT'),
         dict(provider='gemini', updatedAt=stamp, usageRows=[dict(title='Gemini Pro', window=daily),
@@ -213,7 +216,7 @@ with tempfile.TemporaryDirectory() as directory:
             provider='codex',
             updatedAt=datetime.fromtimestamp(now + 86405, timezone.utc).isoformat(),
             primary=dict(usedPercent=0, windowMinutes=300, resetsAt=next_reset),
-            secondary=dict(usedPercent=3, windowMinutes=10080, resetsAt=reset),
+            secondary=dict(usedPercent=0, windowMinutes=10080, resetsAt=next_reset),
         )
     ])))
     after_reset = {entry['id']: entry for entry in collect_provider_usage(home, now + 86405, None)}

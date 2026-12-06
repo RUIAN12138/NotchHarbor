@@ -556,7 +556,11 @@ struct AgentUsagePopover: View {
     @AppStorage(AgentQuickReplySource.preferenceKey) private var quickReplySource = AgentQuickReplySource.current
     @Default(.appAppearance) private var appAppearance
     @Environment(\.colorScheme) private var colorScheme
-    private var palette: HarborPalette { HarborPalette(scheme: colorScheme) }
+    /// Resolve the palette from the stored preference itself instead of waiting
+    /// for `.preferredColorScheme` to round-trip through the presentation. That
+    /// round-trip is what briefly painted dark text on the dark quota page.
+    private var resolvedScheme: ColorScheme { appAppearance.colorScheme ?? colorScheme }
+    private var palette: HarborPalette { HarborPalette(scheme: resolvedScheme) }
     private var apiEnabled: Bool { quickReplySource == .api }
 
     @Namespace private var quotaTabNamespace
@@ -599,6 +603,7 @@ struct AgentUsagePopover: View {
 
     var initialProvider: String? = nil
     var readMemoryApps: () async -> Data = { Data() }
+    var readPowerApps: () async -> Data = { Data() }
     let openSettings: () -> Void
 
     private var effectivePreferred: String {
@@ -636,15 +641,15 @@ struct AgentUsagePopover: View {
                     .transition(pageTransition)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .harborLiquidLensDrag()
             .clipped()
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: page)
+            .animation(reduceMotion ? nil : .spring(duration: 0.30, bounce: 0.08), value: page)
 
             footerBar
         }
         .padding(11)
         .frame(width: 332, height: 632, alignment: .top)
-        .background(HarborPopoverLiquidGlassBackground())
+        .background(HarborPopoverLiquidGlassBackground(scheme: resolvedScheme))
+        .environment(\.colorScheme, resolvedScheme)
         .preferredColorScheme(appAppearance.colorScheme)
         .accessibilityIdentifier("agent-usage-details")
         .onAppear {
@@ -713,7 +718,7 @@ struct AgentUsagePopover: View {
            let to = order.firstIndex(of: destination) {
             pageStep = to > from ? 1 : -1
         }
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) { page = destination }
+        withAnimation(reduceMotion ? nil : .spring(duration: 0.30, bounce: 0.08)) { page = destination }
         remember(destination)
     }
 
@@ -722,7 +727,14 @@ struct AgentUsagePopover: View {
     }
 
     private var pageTransition: AnyTransition {
-        .opacity
+        let step = CGFloat(pageStep)
+        return .asymmetric(
+            insertion: .opacity
+                .combined(with: .offset(x: step * 16))
+                .combined(with: .scale(scale: 0.985, anchor: .top)),
+            removal: .opacity
+                .combined(with: .offset(x: -step * 10))
+        )
     }
 
     // MARK: - Pages
@@ -735,7 +747,7 @@ struct AgentUsagePopover: View {
         case .quota:
             quotaPage
         case .power:
-            MenuPowerFlowDetail(sample: sample, measured: measured) {
+            MenuPowerFlowDetail(sample: sample, measured: measured, readPowerApps: readPowerApps) {
                 MenuMemoryTrend(readApps: readMemoryApps)
             }
         case .face:
@@ -1402,7 +1414,8 @@ struct AgentUsagePopover: View {
         }()
         let resets = provider.resetCount ?? 0
 
-        return HStack(spacing: 10) {
+        return HoloFloatAccountCard {
+            HStack(spacing: 10) {
             QuotaMetallicMiniCard(id: provider.id)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -1442,10 +1455,9 @@ struct AgentUsagePopover: View {
                     .foregroundStyle(palette.primary)
                     .monospacedDigit()
             }
+            }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .harborLiquidGlassCard(radius: 13)
+        .zIndex(2)
     }
 
     private func costEstimationSection(for provider: AgentProviderUsage, now: Double) -> some View {
@@ -2021,6 +2033,270 @@ private struct QuotaBrandSquareBadge: View {
         .frame(width: size, height: size)
         .shadow(color: .black.opacity(0.20), radius: 2.5, x: 0, y: 1)
         .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Holographic Floating Account Card
+
+/// A native SwiftUI take on holo-card-studio's layered card language:
+/// a receding sanctuary backdrop, a drifting contact shadow, a lifted subject
+/// with a lit rim, plus rainbow diffraction and foreground star dust.
+private struct HoloFloatAccountCard<Content: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var unit = CGPoint(x: 0.5, y: 0.5)
+    @State private var cardSize = CGSize(width: 300, height: 45)
+    @State private var hovered = false
+    @State private var idleFloat = false
+    private let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    private var isDark: Bool { colorScheme == .dark }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        let tiltX = hovered ? Double(0.5 - unit.y) * 10 : 0
+        let tiltY = hovered ? Double(unit.x - 0.5) * 14 : 0
+        let heat = hovered ? 1.0 : 0.58
+
+        let card = content
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .background {
+                ZStack {
+                    shape.fill(isDark ? Color.black.opacity(0.34) : Color.white.opacity(0.46))
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.white.opacity(isDark ? 0.13 : 0.30), location: 0.0),
+                            .init(color: Color.clear, location: 0.34),
+                            .init(color: Color.white.opacity(0.025), location: 1.0),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                }
+            }
+            .clipShape(shape)
+            .overlay {
+                HoloCardFoil(unit: unit, strength: heat)
+                    .clipShape(shape)
+                    .allowsHitTesting(false)
+            }
+            .overlay {
+                HoloCardStarDust(unit: unit, hovered: hovered)
+                    .clipShape(shape)
+                    .allowsHitTesting(false)
+            }
+            .overlay {
+                shape
+                    .strokeBorder(
+                        AngularGradient(
+                            colors: [
+                                Color.white.opacity(isDark ? 0.62 : 0.85),
+                                Color(red: 0.35, green: 0.86, blue: 1.0).opacity(0.45),
+                                Color.clear,
+                                Color(red: 1.0, green: 0.56, blue: 0.80).opacity(0.34),
+                                Color(red: 1.0, green: 0.84, blue: 0.48).opacity(0.26),
+                                Color.white.opacity(isDark ? 0.46 : 0.70),
+                            ],
+                            center: .center,
+                            startAngle: .degrees(-90 + tiltY * 2.6),
+                            endAngle: .degrees(270 + tiltY * 2.6)
+                        ),
+                        lineWidth: 0.9
+                    )
+                    .opacity(0.9)
+            }
+            // 主体浮出：the face lifts and turns while its backdrop stays flat.
+            .rotation3DEffect(.degrees(tiltX), axis: (x: 1, y: 0, z: 0), perspective: 0.62)
+            .rotation3DEffect(.degrees(tiltY), axis: (x: 0, y: 1, z: 0), perspective: 0.62)
+            .scaleEffect(hovered ? 1.012 : 1.0)
+            .offset(y: hovered ? -1.6 : (idleFloat ? -0.6 : 0.6))
+            .contentShape(shape)
+            .background {
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { cardSize = proxy.size }
+                        .onChange(of: proxy.size) { _, size in cardSize = size }
+                }
+            }
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let point):
+                    hovered = true
+                    unit = CGPoint(
+                        x: min(1, max(0, point.x / max(1, cardSize.width))),
+                        y: min(1, max(0, point.y / max(1, cardSize.height)))
+                    )
+                case .ended:
+                    hovered = false
+                    unit = CGPoint(x: 0.5, y: 0.5)
+                }
+            }
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.easeInOut(duration: 4.2).repeatForever(autoreverses: true)) {
+                    idleFloat = true
+                }
+            }
+
+        return card
+            // 动态接触软阴影：drifts away from the lifted edge.
+            .background {
+                shape
+                    .fill(Color.black.opacity(isDark ? 0.42 : 0.14))
+                    .blur(radius: hovered ? 11 : 7)
+                    .scaleEffect(x: 0.965, y: 0.91)
+                    .offset(x: -tiltY * 1.45, y: 6.5 + tiltX * 0.85)
+            }
+            // 远景圣域：a chromatic plinth that recedes against the card.
+            .background {
+                shape
+                    .fill(
+                        LinearGradient(
+                            colors: isDark
+                                ? [Color(red: 0.20, green: 0.78, blue: 1.0).opacity(0.30),
+                                   Color(red: 0.56, green: 0.40, blue: 1.0).opacity(0.34),
+                                   Color(red: 1.0, green: 0.42, blue: 0.72).opacity(0.22)]
+                                : [Color(red: 0.35, green: 0.78, blue: 1.0).opacity(0.22),
+                                   Color(red: 0.72, green: 0.52, blue: 1.0).opacity(0.20),
+                                   Color(red: 1.0, green: 0.58, blue: 0.76).opacity(0.16)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .blur(radius: 11)
+                    .opacity(0.62 * heat)
+                    .scaleEffect(hovered ? 1.018 : 1.0)
+                    .offset(x: -tiltY * 0.45, y: -tiltX * 0.38)
+            }
+            .animation(
+                reduceMotion ? nil : .interactiveSpring(response: 0.24, dampingFraction: 0.78),
+                value: unit
+            )
+            .animation(
+                reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.80),
+                value: hovered
+            )
+            .accessibilityElement(children: .contain)
+    }
+}
+
+private struct HoloCardFoil: View {
+    let unit: CGPoint
+    let strength: Double
+
+    var body: some View {
+        GeometryReader { _ in
+            let shift = Double(unit.x - 0.5)
+            AngularGradient(
+                colors: [
+                    Color.clear,
+                    Color(red: 0.32, green: 0.92, blue: 1.0).opacity(0.30),
+                    Color(red: 0.56, green: 0.52, blue: 1.0).opacity(0.24),
+                    Color(red: 1.0, green: 0.42, blue: 0.78).opacity(0.26),
+                    Color(red: 1.0, green: 0.80, blue: 0.38).opacity(0.18),
+                    Color.clear,
+                ],
+                center: UnitPoint(x: unit.x, y: unit.y),
+                startAngle: .degrees(-50 + shift * 80),
+                endAngle: .degrees(310 + shift * 80)
+            )
+            .blur(radius: 5)
+            .mask {
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: .white.opacity(0.85), location: max(0.04, min(0.86, unit.x - 0.16))),
+                        .init(color: .white.opacity(0.18), location: min(0.96, unit.x + 0.20)),
+                        .init(color: .clear, location: 1.0),
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            }
+            .opacity(0.62 * strength)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+private struct HoloCardStarDust: View {
+    let unit: CGPoint
+    let hovered: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private struct Mote {
+        let x: CGFloat
+        let y: CGFloat
+        let size: CGFloat
+        let glow: CGFloat
+        let speed: CGFloat
+        let phase: CGFloat
+    }
+
+    private static let dust: [Mote] = [
+        Mote(x: 0.05, y: 0.22, size: 1.7, glow: 0.95, speed: 0.42, phase: 0.3),
+        Mote(x: 0.10, y: 0.70, size: 1.2, glow: 0.62, speed: 0.31, phase: 1.7),
+        Mote(x: 0.16, y: 0.40, size: 2.0, glow: 0.82, speed: 0.37, phase: 2.8),
+        Mote(x: 0.22, y: 0.82, size: 1.1, glow: 0.50, speed: 0.26, phase: 4.2),
+        Mote(x: 0.28, y: 0.16, size: 1.5, glow: 0.74, speed: 0.46, phase: 0.9),
+        Mote(x: 0.34, y: 0.56, size: 2.3, glow: 0.98, speed: 0.34, phase: 5.1),
+        Mote(x: 0.40, y: 0.30, size: 1.1, glow: 0.55, speed: 0.29, phase: 3.4),
+        Mote(x: 0.46, y: 0.78, size: 1.6, glow: 0.72, speed: 0.41, phase: 1.1),
+        Mote(x: 0.52, y: 0.20, size: 2.1, glow: 0.90, speed: 0.36, phase: 4.8),
+        Mote(x: 0.57, y: 0.62, size: 1.2, glow: 0.58, speed: 0.28, phase: 2.2),
+        Mote(x: 0.63, y: 0.38, size: 1.8, glow: 0.80, speed: 0.44, phase: 0.6),
+        Mote(x: 0.69, y: 0.80, size: 1.0, glow: 0.48, speed: 0.25, phase: 3.9),
+        Mote(x: 0.74, y: 0.18, size: 2.2, glow: 0.92, speed: 0.39, phase: 1.9),
+        Mote(x: 0.80, y: 0.58, size: 1.4, glow: 0.66, speed: 0.33, phase: 4.5),
+        Mote(x: 0.86, y: 0.32, size: 1.9, glow: 0.84, speed: 0.45, phase: 2.5),
+        Mote(x: 0.91, y: 0.72, size: 1.2, glow: 0.60, speed: 0.30, phase: 5.6),
+        Mote(x: 0.95, y: 0.24, size: 1.5, glow: 0.70, speed: 0.40, phase: 3.1),
+        Mote(x: 0.50, y: 0.48, size: 1.8, glow: 0.76, speed: 0.32, phase: 0.1),
+    ]
+
+    private static let spectrum: [Color] = [
+        .white,
+        Color(red: 0.58, green: 0.94, blue: 1.0),
+        Color(red: 1.0, green: 0.70, blue: 0.86),
+        Color(red: 1.0, green: 0.88, blue: 0.58),
+    ]
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: reduceMotion)) { timeline in
+            Canvas { context, size in
+                let t = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
+                let dx = CGFloat(unit.x - 0.5) * 15
+                let dy = CGFloat(unit.y - 0.5) * 8
+
+                for (index, mote) in Self.dust.enumerated() {
+                    let driftX = sin(t * Double(mote.speed) + Double(mote.phase)) * 0.010
+                    let driftY = cos(t * Double(mote.speed) * 0.82 + Double(mote.phase)) * 0.030
+                    let x = (mote.x + CGFloat(driftX)) * size.width + dx * mote.glow
+                    let y = (mote.y + CGFloat(driftY)) * size.height + dy * mote.glow
+                    let twinkle = 0.68 + 0.32 * sin(t * 1.7 + Double(mote.phase) * 1.3)
+                    let alpha = (hovered ? 1.0 : 0.66) * Double(mote.glow) * twinkle
+                    let tint = Self.spectrum[index % Self.spectrum.count]
+                    let glowSide = mote.size * 3.4
+
+                    context.fill(
+                        Path(ellipseIn: CGRect(x: x - glowSide / 2, y: y - glowSide / 2,
+                                               width: glowSide, height: glowSide)),
+                        with: .color(tint.opacity(0.16 * alpha))
+                    )
+                    context.fill(
+                        Path(ellipseIn: CGRect(x: x - mote.size / 2, y: y - mote.size / 2,
+                                               width: mote.size, height: mote.size)),
+                        with: .color(tint.opacity(min(1, 1.05 * alpha)))
+                    )
+                }
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 
@@ -2697,7 +2973,7 @@ private struct MenuMemoryTrend: View {
         return HStack(spacing: 6) {
             Image(nsImage: app.icon)
                 .resizable()
-                .saturation(0)
+                .interpolation(.high)
                 .frame(width: 16, height: 16)
                 .accessibilityHidden(true)
             Text(verbatim: app.name)

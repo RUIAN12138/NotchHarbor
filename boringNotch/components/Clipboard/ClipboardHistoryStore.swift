@@ -478,7 +478,7 @@ final class ClipboardHistoryStore: ObservableObject {
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)
             .first?
             .appendingPathComponent("ClipboardHistory", isDirectory: true)
-        return ClipboardHistoryStore(persistenceDirectory: directory)
+        return ClipboardHistoryStore(persistenceDirectory: directory, announcesNewContent: true)
     }()
 
     @Published private(set) var items: [ClipboardHistoryEntry] = []
@@ -515,6 +515,8 @@ final class ClipboardHistoryStore: ObservableObject {
     private var resetInFlight = false
     private var resetWaiters: [CheckedContinuation<Void, Never>] = []
     private let pollInterval: TimeInterval
+    /// Only the live singleton posts island toasts; tests and previews stay silent.
+    private let announcesNewContent: Bool
 
     private var timer: Timer?
     private var isRunning = false
@@ -533,7 +535,8 @@ final class ClipboardHistoryStore: ObservableObject {
         pollInterval: TimeInterval = 0.45,
         workQueue: DispatchQueue = DispatchQueue(label: "boringNotch.clipboard.history.read"),
         persistenceDirectory: URL? = nil,
-        persistenceQueue: DispatchQueue? = nil
+        persistenceQueue: DispatchQueue? = nil,
+        announcesNewContent: Bool = false
     ) {
         self.pasteboard = pasteboard
         self.maxItems = max(1, maxItems)
@@ -542,6 +545,7 @@ final class ClipboardHistoryStore: ObservableObject {
         self.maxReadBytes = max(1, maxReadBytes)
         self.pollInterval = pollInterval
         self.workQueue = workQueue
+        self.announcesNewContent = announcesNewContent
 
         if let persistenceDirectory {
             self.archive = ClipboardHistoryArchive(
@@ -1208,9 +1212,31 @@ final class ClipboardHistoryStore: ObservableObject {
         removedFingerprints.remove(fingerprint)
         trimToLimits()
         historyDidChange()
+        if existingIndex == nil, let newest = items.first {
+            announceNewClipboard(newest)
+        }
         if case .image = kind, let id = items.first(where: { $0.fingerprint == fingerprint })?.id {
             recognizeImageText(for: id)
         }
+    }
+
+    /// Builds a short, non-sensitive-by-type toast for the island. The store
+    /// already drops concealed / transient pasteboard types before we get here.
+    private func announceNewClipboard(_ entry: ClipboardHistoryEntry) {
+        guard announcesNewContent else { return }
+        let detail: String
+        switch entry.kind {
+        case .text:
+            detail = entry.title.replacingOccurrences(of: "\n", with: " ")
+        case .image(let image):
+            detail = "\(image.pixelWidth) × \(image.pixelHeight)"
+        case .files:
+            detail = entry.fileDisplayNames.first ?? "文件"
+        }
+        UnifiedActivities.shared.announceClipboard(
+            kindLabel: entry.kindLabel,
+            detail: String(detail.prefix(30))
+        )
     }
 
     func recognizeImageText(for id: UUID) {

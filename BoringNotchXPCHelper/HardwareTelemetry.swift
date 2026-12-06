@@ -183,6 +183,8 @@ final class HelperSMCReader {
 struct HelperComponentPower: Equatable, Sendable {
     var cpu: Double?
     var gpu: Double?
+    var dram: Double?
+    var ane: Double?
 }
 
 /// Delta of the macOS energy counters, sampled only while the power page is visible.
@@ -255,13 +257,14 @@ final class HelperEnergyReader {
 
         let elapsed = date.duration(to: now).components
         let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
-        guard (0.2...5).contains(seconds) else { return HelperComponentPower() }
+        guard (0.2...8).contains(seconds) else { return HelperComponentPower() }
 
         var power = HelperComponentPower()
+        var clusterCPU = 0.0
+        var hasClusterCPU = false
         for entry in entries {
             let channel = entry as CFDictionary
             guard let name = channelName(channel)?.takeUnretainedValue() as String?,
-                  name == "CPU Energy" || name == "GPU Energy",
                   let unit = channelUnit(channel)?.takeUnretainedValue() as String? else { continue }
             let scale: Double
             switch unit {
@@ -272,17 +275,29 @@ final class HelperEnergyReader {
             default: continue
             }
             let value = Double(channelValue(channel, 0)) * scale / seconds
-            // A non-moving counter is ambiguous on newer macOS versions.
             guard value > 0, value <= 300 else { continue }
-            if name == "CPU Energy" { power.cpu = value }
-            else { power.gpu = value }
+            if name == "CPU Energy" {
+                power.cpu = value
+            } else if name == "GPU Energy" {
+                power.gpu = value
+            } else if name == "DRAM" || name == "DRAM Energy" {
+                power.dram = (power.dram ?? 0) + value
+            } else if name == "ANE" || name == "ANE Energy" || name.hasPrefix("ANE") {
+                power.ane = (power.ane ?? 0) + value
+            } else if (name.hasPrefix("ECPU") || name.hasPrefix("PCPU")) && !name.contains("SRAM") {
+                clusterCPU += value
+                hasClusterCPU = true
+            }
+        }
+        if power.cpu == nil && hasClusterCPU && clusterCPU > 0 {
+            power.cpu = clusterCPU
         }
         return power
     }
 }
 
-/// Reads the sensors the sandboxed app cannot touch: SMC temperatures/fan and
-/// the IOReport GPU energy counter. Runs inside the unsandboxed helper.
+/// Reads the sensors the sandboxed app cannot touch: SMC temperatures/fan/rails
+/// and IOReport energy counters. Runs inside the unsandboxed helper.
 final class HelperHardwareTelemetry {
     private let smc = HelperSMCReader()
     private let energy = HelperEnergyReader()
@@ -293,8 +308,12 @@ final class HelperHardwareTelemetry {
     private let cpuKeys = ["Tp09", "Tp01", "Tp05", "Tp0T", "Tp0P", "Tc0P"]
     private let gpuKeys = ["Tg0D", "Tg05", "Tg0P", "TG0P"]
     private let fanKeys = ["F0Ac", "F1Ac"]
+    private let cpuPowerKeys = ["PC0R", "PCPR", "PCPC"]
+    private let gpuPowerKeys = ["PG0R", "PGPR"]
+    private let displayPowerKeys = ["PBLC", "PBLR"]
+    private let dramPowerKeys = ["PM0R", "PMVR"]
 
-    func read() -> HardwareSensorPayload {
+    func read(screenBrightness: Double? = nil) -> HardwareSensorPayload {
         let now = Date()
         if cachedSensors == nil || now.timeIntervalSince(cachedAt) >= 3 {
             let cpu = cpuKeys.compactMap(temperature).max()
@@ -310,10 +329,30 @@ final class HelperHardwareTelemetry {
             cachedAt = now
         }
         let power = energy?.sample() ?? HelperComponentPower()
-        return HardwareSensorPayload(cpuPower: power.cpu, gpuPower: power.gpu,
-                                     cpuTemperature: cachedSensors?.cpu,
-                                     gpuTemperature: cachedSensors?.gpu,
-                                     fanRPM: cachedSensors?.fan)
+        let cpuW = power.cpu ?? firstPower(cpuPowerKeys)
+        let gpuW = power.gpu ?? firstPower(gpuPowerKeys)
+        let dramW = power.dram ?? firstPower(dramPowerKeys)
+        let displayW = firstPower(displayPowerKeys)
+        return HardwareSensorPayload(
+            cpuPower: cpuW,
+            gpuPower: gpuW,
+            dramPower: dramW,
+            anePower: power.ane,
+            displayPower: displayW,
+            screenBrightness: screenBrightness,
+            cpuTemperature: cachedSensors?.cpu,
+            gpuTemperature: cachedSensors?.gpu,
+            fanRPM: cachedSensors?.fan
+        )
+    }
+
+    private func firstPower(_ keys: [String]) -> Double? {
+        for key in keys {
+            if let value = smc?.double(key), value.isFinite, (0.02...180).contains(value) {
+                return value
+            }
+        }
+        return nil
     }
 
     private func temperature(_ key: String) -> Double? {

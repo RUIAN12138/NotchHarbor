@@ -34,7 +34,12 @@ WIDGET_SNAPSHOT = Path('Library/Group Containers/Y5PE65HELJ.com.steipete.codexba
 
 
 def number(value):
-    return value if type(value) in (int, float) and math.isfinite(value) else None
+    if type(value) not in (int, float):
+        return None
+    try:
+        return value if math.isfinite(value) else None
+    except OverflowError:
+        return None
 
 
 def window(value):
@@ -271,7 +276,7 @@ def widget_provider(entry, now):
         # Its 0/100 percentage is a synthetic availability flag, not quota.
         primary = usage_body.get('primary')
         description = primary.get('resetDescription') if isinstance(primary, dict) else None
-        match = re.match(r'^\s*([¥￥$])\s*([0-9]+(?:\.[0-9]+)?)', description or '')
+        match = re.match(r'^\s*([¥￥$])\s*([0-9]+(?:\.[0-9]+)?)', description) if isinstance(description, str) else None
         if match:
             amount = float(match.group(2))
             if amount <= 1e12:
@@ -668,12 +673,15 @@ def _load_local_history_cache(home, now):
                         sec = rl.get('secondary')
                         if isinstance(sec, dict):
                             rst = number(sec.get('resets_at'))
-                            if rst is not None and now - 35 * 86400 <= rst <= now + 14 * 86400:
+                            # A resets_at in the future is the end of a window
+                            # that has not happened yet. Counting those inflated
+                            # the ledger with cycles the user never saw reset.
+                            if rst is not None and now - 35 * 86400 <= rst <= now:
                                 wk_epochs.add(round(rst / 3600))
                 except (OSError, ValueError, TypeError):
                     continue
             if wk_epochs:
-                data.setdefault('codex', {})['observedResets'] = max(0, len(wk_epochs) - 1)
+                data.setdefault('codex', {})['observedResets'] = len(wk_epochs)
         except OSError:
             pass
 
@@ -1008,6 +1016,38 @@ def _enrich_local_history(home, now, entries):
             entry['resetCount'] = int(h['observedResets'])
 
 
+_RESET_LABEL_NOISE = (
+    'session', 'weekly', 'five hour', '5-hour', 'limit remaining', 'remaining',
+    'quota', 'window', '会话', '每周', '5 小时', '5小时', '五小时', '额度',
+)
+
+
+def _reset_window_key(minutes, label):
+    """Stable key for a quota window.
+
+    Codex and Claude label the same 5h / weekly windows inconsistently across
+    CLI versions ("会话" vs empty, "Session" vs empty). Label is a display
+    detail, not identity. Keep only model tokens when a provider exposes two
+    pools of the same duration, so Gemini and Claude/GPT stay separate.
+    """
+    try:
+        mins = int(minutes or 0)
+    except (TypeError, ValueError):
+        mins = 0
+    text = str(label or '').casefold()
+    for noise in _RESET_LABEL_NOISE:
+        text = text.replace(noise, ' ')
+    parts = [p for p in re.findall(r'[a-z0-9]+|[\u4e00-\u9fff]+', text)
+             if p not in ('and', 'the', 'of')]
+    return f"{mins}:{'-'.join(parts[:3])}"
+
+
+def _canonical_legacy_reset_key(key):
+    raw = str(key or '')
+    minutes, _, label = raw.partition(':')
+    return _reset_window_key(minutes, label)
+
+
 def _update_reset_counts(home, now, entries):
     if not entries:
         return
@@ -1029,12 +1069,40 @@ def _update_reset_counts(home, now, entries):
             continue
         rec = ledger.get(pid) if isinstance(ledger.get(pid), dict) else {'count': 0, 'windows': {}}
         count = int(rec.get('count', 0)) if isinstance(rec.get('count'), (int, float)) else 0
-        seen = rec.get('windows') if isinstance(rec.get('windows'), dict) else {}
-        for w in entry.get('windows') or []:
+        old_seen = rec.get('windows') if isinstance(rec.get('windows'), dict) else {}
+        migrated = rec.get('version') != 3
+        seen = {}
+        duplicates = False
+        for old_key, old_value in old_seen.items():
+            key = _canonical_legacy_reset_key(old_key)
+            value = number(old_value)
+            if key in seen:
+                duplicates = True
+                if value is not None:
+                    seen[key] = max(seen.get(key) or 0, value)
+            else:
+                seen[key] = value
+        if migrated:
+            # v1 wrote both "300:会话" and "300:" for the same window and also
+            # imported future weekly epochs. v2 could still have absorbed a
+            # stale 5h window before weekly-only tracking landed. Rebuild the
+            # counter from completed weekly epochs once.
+            observed = entry.get('resetCount', 0)
+            if isinstance(observed, (int, float)) and observed > 0:
+                count = int(observed)
+            elif duplicates:
+                count = min(count, len([v for v in seen.values() if number(v) is not None
+                                        and number(v) <= now]))
+            dirty = True
+        tracked_windows = [w for w in (entry.get('windows') or [])
+                           if (number(w.get('windowMinutes')) or 0) >= 10080]
+        if not tracked_windows:
+            tracked_windows = list(entry.get('windows') or [])
+        for w in tracked_windows:
             rst = number(w.get('resetsAt'))
             if rst is None:
                 continue
-            wkey = f"{w.get('windowMinutes') or 0}:{w.get('label') or ''}"
+            wkey = _reset_window_key(w.get('windowMinutes'), w.get('label'))
             prev = number(seen.get(wkey))
             if prev is not None and rst > prev + 60 and prev <= now + 60:
                 count += 1
@@ -1043,10 +1111,10 @@ def _update_reset_counts(home, now, entries):
                 seen[wkey] = rst
                 dirty = True
         observed = entry.get('resetCount', 0)
-        if observed > count:
+        if observed > count and not migrated:
             count = observed
             dirty = True
-        rec = {'count': min(1_000_000, max(0, count)), 'windows': seen}
+        rec = {'count': min(1_000_000, max(0, count)), 'windows': seen, 'version': 3}
         ledger[pid] = rec
         entry['resetCount'] = rec['count']
 

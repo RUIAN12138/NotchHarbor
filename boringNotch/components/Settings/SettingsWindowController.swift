@@ -23,7 +23,7 @@ class SettingsWindowController: NSWindowController {
     static let shared = SettingsWindowController()
     private let previewSession = SettingsPreviewSession()
     private weak var themeCover: AppearanceTransitionCover?
-    var previewModel: (() -> BoringViewModel?)?
+    var previewModel: ((NSScreen?) -> BoringViewModel?)?
     private var updaterController: SPUStandardUpdaterController?
     
     private init() {
@@ -90,13 +90,14 @@ class SettingsWindowController: NSWindowController {
     
     func switchAppearance(to mode: HarborAppearance, animated: Bool) {
         guard Defaults[.appAppearance] != mode else { return }
-        let appearance = mode.name.flatMap { NSAppearance(named: $0) }
         let choices: [NSAppearance.Name] = [.aqua, .darkAqua]
         let previousPalette = window?.effectiveAppearance.bestMatch(from: choices)
+        themeCover?.removeFromSuperview()
+        themeCover = nil
         let cover = animated ? makeThemeCover() : nil
 
         Defaults[.appAppearance] = mode
-        NSApp.appearance = appearance
+        Self.applyAppearancePreference()
 
         guard let cover else { return }
         // Let AppKit and SwiftUI resolve the new appearance under the cover.
@@ -120,7 +121,6 @@ class SettingsWindowController: NSWindowController {
         guard let window, window.isVisible, !window.isMiniaturized, let content = window.contentView,
               let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { return nil }
         content.cacheDisplay(in: content.bounds, to: bitmap)
-        themeCover?.removeFromSuperview()
         let image = NSImage(size: content.bounds.size)
         image.addRepresentation(bitmap)
         let cover = AppearanceTransitionCover(frame: content.bounds)
@@ -133,20 +133,31 @@ class SettingsWindowController: NSWindowController {
         return cover
     }
 
+    static func applyAppearancePreference() {
+        let name = Defaults[.appAppearance].name
+        guard NSApp.appearance?.name != name else { return }
+        NSApp.appearance = name.flatMap(NSAppearance.init(named:))
+    }
+
     func showWindow() {
         guard let window else { return }
-        previewSession.liveModel = previewModel?()
         NSApp.setActivationPolicy(.regular)
         // Run after the notch panel's non-activating mouse event has finished.
-        DispatchQueue.main.async { [weak window] in
-            guard let window else { return }
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, let window else { return }
             if NSApp.isHidden { NSApp.unhide(nil) }
             NSApp.activate(ignoringOtherApps: true)
             if window.isMiniaturized { window.deminiaturize(nil) }
             if !window.isVisible { window.center() }
             window.makeKeyAndOrderFront(nil)
             window.orderFrontRegardless()
+            self.refreshPreviewDisplay()
         }
+    }
+
+    private func refreshPreviewDisplay() {
+        let model = previewModel?(window?.screen)
+        if previewSession.liveModel !== model { previewSession.liveModel = model }
     }
     
     override func close() {
@@ -176,6 +187,11 @@ extension SettingsWindowController: NSWindowDelegate {
     func windowDidBecomeKey(_ notification: Notification) {
         // Ensure app is in regular mode when window becomes key
         NSApp.setActivationPolicy(.regular)
+        refreshPreviewDisplay()
+    }
+
+    func windowDidChangeScreen(_ notification: Notification) {
+        if window?.isVisible == true { refreshPreviewDisplay() }
     }
     
     func windowDidResignKey(_ notification: Notification) {

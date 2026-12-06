@@ -10,6 +10,10 @@ struct HarborHardwareSample: Equatable {
     var gpu: Double?
     var cpuPower: Double?
     var gpuPower: Double?
+    var dramPower: Double?
+    var anePower: Double?
+    var displayPower: Double?
+    var screenBrightness: Double?
     var memoryUsed: Double
     var memoryTotal: Double
     var pressure: MenuMemorySnapshot.Pressure
@@ -72,6 +76,10 @@ actor HarborHardwareTelemetry {
             gpu: gpuUtilization(),
             cpuPower: sensors?.cpuPower,
             gpuPower: sensors?.gpuPower,
+            dramPower: sensors?.dramPower,
+            anePower: sensors?.anePower,
+            displayPower: sensors?.displayPower,
+            screenBrightness: sensors?.screenBrightness,
             memoryUsed: memory?.used ?? 0,
             memoryTotal: memory?.total ?? Double(ProcessInfo.processInfo.physicalMemory),
             pressure: memory?.pressure ?? .unknown,

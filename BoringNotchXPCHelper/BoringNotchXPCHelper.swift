@@ -97,6 +97,67 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
 
     /// Keep the ranking to apps the user actually launched, not Apple's
     /// background services (MenuBarAgent and friends routinely hold several GB).
+    @objc func appPowerRanking(with reply: @escaping (Data) -> Void) {
+        DispatchQueue.global(qos: .utility).async {
+            struct Row: Encodable {
+                let path: String
+                let cores: Double
+            }
+            struct Payload: Encodable {
+                let totalCores: Double
+                let rows: [Row]
+            }
+            struct Snapshot {
+                var total: Double = 0
+                var apps: [String: Double] = [:]
+            }
+
+            func snapshot() -> Snapshot {
+                var result = Snapshot()
+                let limit = proc_listallpids(nil, 0)
+                guard limit > 0 else { return result }
+                var pids = [pid_t](repeating: 0, count: Int(limit) + 128)
+                let count = pids.withUnsafeMutableBytes {
+                    proc_listallpids($0.baseAddress, Int32($0.count))
+                }
+                var pathBuffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+                for pid in pids.prefix(max(0, Int(count))) where pid > 0 {
+                    var usage = rusage_info_v4()
+                    let status = withUnsafeMutablePointer(to: &usage) { pointer in
+                        pointer.withMemoryRebound(to: Optional<UnsafeMutableRawPointer>.self, capacity: 1) {
+                            proc_pid_rusage(pid, RUSAGE_INFO_V4, $0)
+                        }
+                    }
+                    guard status == 0 else { continue }
+                    let cpuSeconds = Double(usage.ri_user_time + usage.ri_system_time) / 1_000_000_000
+                    result.total += cpuSeconds
+                    guard proc_pidpath(pid, &pathBuffer, UInt32(pathBuffer.count)) > 0,
+                          let path = String(validatingCString: pathBuffer),
+                          !Self.isSystemBundle(path),
+                          let bundleEnd = path.range(of: ".app/")?.upperBound else { continue }
+                    let root = String(path[..<path.index(before: bundleEnd)])
+                    result.apps[root, default: 0] += cpuSeconds
+                }
+                return result
+            }
+
+            let first = snapshot()
+            Thread.sleep(forTimeInterval: 0.65)
+            let second = snapshot()
+            let elapsed = 0.65
+            let totalCores = max(0, (second.total - first.total) / elapsed)
+            let rows = second.apps.compactMap { path, total -> Row? in
+                let delta = total - (first.apps[path] ?? total)
+                let cores = max(0, delta / elapsed)
+                return cores > 0.001 ? Row(path: path, cores: cores) : nil
+            }
+            .sorted { $0.cores == $1.cores ? $0.path < $1.path : $0.cores > $1.cores }
+            .prefix(6)
+            let payload = Payload(totalCores: totalCores, rows: Array(rows))
+            reply((try? JSONEncoder().encode(payload)) ?? Data())
+        }
+    }
+
     private static func isSystemBundle(_ path: String) -> Bool {
         let systemRoots = ["/System/", "/usr/", "/bin/", "/sbin/", "/private/", "/cores/", "/Library/Apple/"]
         return systemRoots.contains { path.hasPrefix($0) }
@@ -107,7 +168,11 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
 
     @objc func hardwareSensors(with reply: @escaping (Data) -> Void) {
         hardwareTelemetryQueue.async {
-            let payload = self.hardwareTelemetry.read()
+            var brightness: Float = 0
+            let brightnessValue: Double? = self.displayServicesGetBrightness(displayID: CGMainDisplayID(), out: &brightness)
+                ? Double(max(0, min(1, brightness)))
+                : nil
+            let payload = self.hardwareTelemetry.read(screenBrightness: brightnessValue)
             reply((try? JSONEncoder().encode(payload)) ?? Data())
         }
     }

@@ -127,13 +127,21 @@ final class HarborWaveHistory: ObservableObject {
         guard task == nil else { return }
         task = Task { [weak self] in
             while !Task.isCancelled {
-                let reading = await HarborHardwareTelemetry.shared.sample()
+                let tickStart = ContinuousClock.now
+                async let readingTask = HarborHardwareTelemetry.shared.sample()
+                async let powerTask = MenuPowerTelemetry.shared.read()
+                let (reading, power) = await (readingTask, powerTask)
                 guard !Task.isCancelled, let self else { return }
-                let power = await MenuPowerTelemetry.shared.read()
-                guard !Task.isCancelled else { return }
                 self.append(reading, power: power)
-                do { try await Task.sleep(for: .milliseconds(1000)) }
-                catch { return }
+                let elapsed = tickStart.duration(to: ContinuousClock.now)
+                let remaining = Duration.milliseconds(1000) - elapsed
+                if remaining > .milliseconds(80) {
+                    do { try await Task.sleep(for: remaining) }
+                    catch { return }
+                } else {
+                    do { try await Task.sleep(for: .milliseconds(80)) }
+                    catch { return }
+                }
             }
         }
     }

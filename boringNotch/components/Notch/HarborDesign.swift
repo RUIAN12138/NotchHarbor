@@ -270,31 +270,31 @@ struct HarborPalette {
     var isDark: Bool { scheme == .dark }
 
     var primary: Color {
-        isDark ? Color(red: 0.96, green: 0.97, blue: 0.99) : Color(red: 0.08, green: 0.09, blue: 0.12)
+        isDark ? Color.white : Color(red: 0.09, green: 0.10, blue: 0.12)
     }
 
     var secondary: Color {
-        isDark ? Color(red: 0.90, green: 0.93, blue: 0.98).opacity(0.66) : Color(red: 0.16, green: 0.19, blue: 0.25).opacity(0.68)
+        isDark ? Color(red: 0.74, green: 0.76, blue: 0.80) : Color(red: 0.22, green: 0.24, blue: 0.29).opacity(0.76)
     }
 
     var tertiary: Color {
-        isDark ? Color(red: 0.86, green: 0.90, blue: 0.97).opacity(0.45) : Color(red: 0.22, green: 0.25, blue: 0.32).opacity(0.50)
+        isDark ? Color(red: 0.56, green: 0.59, blue: 0.64).opacity(0.84) : Color(red: 0.28, green: 0.31, blue: 0.36).opacity(0.58)
     }
 
     var hairline: Color {
-        isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.085)
+        isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.09)
     }
 
     var subtleFill: Color {
-        isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.045)
+        isDark ? Color.white.opacity(0.055) : Color.black.opacity(0.045)
     }
 
     var activeFill: Color {
-        isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.085)
+        isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.095)
     }
 
     var trackFill: Color {
-        isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.10)
+        isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.10)
     }
 
     var emerald: Color {
@@ -318,7 +318,7 @@ struct HarborPalette {
     }
 
     var outerRim: Color {
-        isDark ? Color.black.opacity(0.68) : Color.black.opacity(0.24)
+        isDark ? Color.black.opacity(0.62) : Color.black.opacity(0.18)
     }
 }
 
@@ -388,20 +388,38 @@ struct HarborSurfaceTensionShape: Shape {
     }
 }
 
-// MARK: - Popover Glass Surface (Frosted vs Physical Height-Map Liquid Glass)
+// MARK: - Popover Glass Surface (Deep Translucent Liquid Glass)
 
-/// Supports instant switching between:
-/// 1. `.frosted` (毛玻璃): classic frosted blur material with calibrated light/dark tint.
-/// 2. `.liquid` (液态玻璃): height-map Metal shader (`liquidGlassSurface`) with zero blur,
-///    zero milky white fill, normal-derived Fresnel, RGB chromatic dispersion, slender
-///    high-power specular arc, thin dark outer rim, and brightened chromatic caustics.
+/// Fallback behind-window translucent backdrop for macOS < 26.
+private struct HarborVisualEffectBackdrop: NSViewRepresentable {
+    var material: NSVisualEffectView.Material = .hudWindow
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = .behindWindow
+        view.state = .active
+        view.isEmphasized = false
+        view.wantsLayer = true
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {
+        view.material = material
+        view.state = .active
+    }
+}
+
+/// Deep, crystal-clear black translucent Liquid Glass (QuotaView-style):
+/// lets desktop wallpaper light and color breathe through without milky gray fog,
+/// framed by a slender top specular arc and a crisp 1px micro-glow rim.
 struct HarborPopoverLiquidGlassBackground: View {
     var cornerRadius: CGFloat? = nil
+    /// The caller can pin the scheme to the same value its content palette uses.
+    /// Without this the backdrop could resolve a different appearance than the
+    /// text during an appearance switch.
+    var scheme: ColorScheme? = nil
     @Default(.liquidGlassCornerRadius) private var configuredCornerRadius
-    @Default(.liquidGlassThickness) private var thickness
-    @Default(.liquidGlassIOR) private var ior
-    @Default(.liquidGlassDispersion) private var dispersion
-    @Default(.liquidGlassLightAngle) private var lightAngle
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -409,48 +427,88 @@ struct HarborPopoverLiquidGlassBackground: View {
         CGFloat(cornerRadius ?? configuredCornerRadius)
     }
 
-    private var isDark: Bool { colorScheme == .dark }
+    private var resolvedScheme: ColorScheme { scheme ?? colorScheme }
+    private var isDark: Bool { resolvedScheme == .dark }
 
     var body: some View {
-        let shape = HarborSurfaceTensionShape(
-            cornerRadius: effectiveRadius,
-            pinch: CGFloat(1.4 + 2.2 * thickness)
-        )
+        let shape = RoundedRectangle(cornerRadius: effectiveRadius, style: .continuous)
 
         if reduceTransparency {
             shape
                 .fill(isDark
-                      ? Color(red: 0.08, green: 0.09, blue: 0.11)
+                      ? Color(red: 0.06, green: 0.065, blue: 0.08)
                       : Color(red: 0.96, green: 0.965, blue: 0.98))
-                .overlay(shape.stroke(HarborPalette(scheme: colorScheme).hairline, lineWidth: 1))
+                .overlay(shape.strokeBorder(HarborPalette(scheme: resolvedScheme).hairline, lineWidth: 1))
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         } else {
-            // 液态玻璃：高度图法线折射 + RGB 色散 + 细暗边 + 高次幂弧形高光 + 焦散光斑（无模糊、无白色主体填充）
             ZStack {
-                if #available(macOS 26.0, *) {
-                    Color.clear
-                        .glassEffect(.clear, in: shape)
-                }
+                // A focus-independent backdrop. macOS 26's `.glassEffect`
+                // re-samples the desktop whenever the popover becomes key,
+                // so the whole panel lightened after the first click. The
+                // visual-effect view keeps the same luminance and still lets
+                // the wallpaper breathe through the glass.
+                HarborVisualEffectBackdrop(material: isDark ? .hudWindow : .underWindowBackground)
+                    .clipShape(shape)
+                shape.fill(
+                    isDark
+                        ? Color.black.opacity(0.40)
+                        : Color.white.opacity(0.38)
+                )
 
-                if #available(macOS 14.0, *), NotchOpticalSupport.isAvailable {
-                    GeometryReader { proxy in
-                        let w = max(2, proxy.size.width)
-                        let h = max(2, proxy.size.height)
-                        let rad = Float(lightAngle * .pi / 180.0)
-                        Rectangle()
-                            .fill(.clear)
-                            .colorEffect(
-                                ShaderLibrary.default.liquidGlassSurface(
-                                    .float4(Float(w), Float(h), Float(effectiveRadius), Float(thickness)),
-                                    .float4(Float(ior), Float(dispersion), rad, isDark ? 1.0 : 0.0)
-                                )
-                            )
-                    }
-                } else {
-                    shape
-                        .stroke(HarborPalette(scheme: colorScheme).outerRim, lineWidth: 1)
-                }
+                // Restrained vertical optical depth: deep obsidian-tinted rim,
+                // crystal-clear center so wallpaper luminance shines through cleanly.
+                shape.fill(
+                    LinearGradient(
+                        stops: isDark
+                            ? [
+                                .init(color: Color.black.opacity(0.24), location: 0.0),
+                                .init(color: Color.black.opacity(0.14), location: 0.44),
+                                .init(color: Color.black.opacity(0.28), location: 1.0),
+                            ]
+                            : [
+                                .init(color: Color.white.opacity(0.24), location: 0.0),
+                                .init(color: Color.white.opacity(0.12), location: 0.48),
+                                .init(color: Color.white.opacity(0.22), location: 1.0),
+                            ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+
+                // Slender top specular sheen
+                shape
+                    .fill(
+                        LinearGradient(
+                            stops: [
+                                .init(color: Color.white.opacity(isDark ? 0.065 : 0.24), location: 0.0),
+                                .init(color: Color.clear, location: 0.14),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+
+                // Slender top-edge specular arc + 1px micro-glow rim
+                shape.strokeBorder(
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.white.opacity(isDark ? 0.34 : 0.72), location: 0.0),
+                            .init(color: Color.white.opacity(isDark ? 0.14 : 0.28), location: 0.16),
+                            .init(color: (isDark ? Color.white : Color.black).opacity(isDark ? 0.06 : 0.08), location: 0.54),
+                            .init(color: (isDark ? Color.white : Color.black).opacity(isDark ? 0.12 : 0.12), location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1
+                )
+
+                // Crisp dark outer contour for clean separation over bright wallpapers
+                shape.stroke(
+                    HarborPalette(scheme: resolvedScheme).outerRim,
+                    lineWidth: 0.75
+                )
             }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -458,70 +516,69 @@ struct HarborPopoverLiquidGlassBackground: View {
     }
 }
 
-/// 内嵌液态玻璃卡片：适配浅色/深色主题，不铺白色底、靠边缘折射、高光弧与细暗边出层次。
+/// 内嵌液态玻璃卡片：极淡深色半透明托底 + 纤细顶部弧形高光 + 1px 微光描边。
 struct HarborLiquidGlassCard: ViewModifier {
     var radius: CGFloat = 14
     var emphasized: Bool = false
-    @Default(.liquidGlassThickness) private var thickness
-    @Default(.liquidGlassDispersion) private var dispersion
-    @Default(.liquidGlassLightAngle) private var lightAngle
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private var isDark: Bool { colorScheme == .dark }
 
     func body(content: Content) -> some View {
-        let shape = HarborSurfaceTensionShape(
-            cornerRadius: radius,
-            pinch: CGFloat(0.7 + 0.9 * thickness)
-        )
-        let angleRad = lightAngle * .pi / 180.0
-        let startPt = UnitPoint(x: 0.5 + 0.5 * cos(angleRad), y: 0.5 + 0.5 * sin(angleRad))
-        let endPt = UnitPoint(x: 0.5 - 0.5 * cos(angleRad), y: 0.5 - 0.5 * sin(angleRad))
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
 
         if reduceTransparency {
             content
                 .background(
                     shape.fill(isDark
-                               ? Color(red: 0.11, green: 0.12, blue: 0.15)
-                               : Color(red: 0.92, green: 0.93, blue: 0.96))
+                               ? Color(red: 0.10, green: 0.11, blue: 0.13)
+                               : Color(red: 0.92, green: 0.93, blue: 0.95))
                 )
-                .overlay(shape.stroke(HarborPalette(scheme: colorScheme).hairline, lineWidth: 0.9))
+                .overlay(shape.strokeBorder(HarborPalette(scheme: colorScheme).hairline, lineWidth: 1))
         } else {
-            // Liquid glass card: crystal clear interior, normal-aligned slender specular arc,
-            // subtle chromatic dispersion edge glint, and thin dark surface-tension contour.
             content
                 .background {
-                    shape.fill(
-                        isDark
-                            ? Color.black.opacity(emphasized ? 0.22 : 0.14)
-                            : Color.black.opacity(emphasized ? 0.032 : 0.020)
-                    )
+                    ZStack {
+                        shape.fill(
+                            isDark
+                                ? Color.black.opacity(emphasized ? 0.30 : 0.21)
+                                : Color.white.opacity(emphasized ? 0.36 : 0.25)
+                        )
+                        // Subtle top inner glass reflection
+                        shape.fill(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: Color.white.opacity(isDark ? (emphasized ? 0.055 : 0.035) : (emphasized ? 0.28 : 0.18)), location: 0.0),
+                                    .init(color: Color.clear, location: 0.28),
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                    }
                 }
                 .overlay {
-                    // Slender high-contrast specular arc + subtle RGB dispersion bevel
-                    shape.stroke(
+                    // Slender top arc highlight + 1px micro-glow monochrome border
+                    shape.strokeBorder(
                         LinearGradient(
                             stops: [
-                                .init(color: (isDark ? Color.white : Color.white).opacity((emphasized ? 0.46 : 0.34) * (0.6 + 0.4 * thickness)), location: 0.0),
-                                .init(color: Color(red: 0.42, green: 0.84, blue: 1.0).opacity(0.20 * dispersion), location: 0.22),
-                                .init(color: Color.clear, location: 0.52),
-                                .init(color: Color(red: 1.0, green: 0.56, blue: 0.78).opacity(0.18 * dispersion), location: 0.78),
-                                .init(color: (isDark ? Color.white : Color.black).opacity(isDark ? 0.16 : 0.10), location: 1.0),
+                                .init(color: Color.white.opacity(isDark ? (emphasized ? 0.28 : 0.20) : (emphasized ? 0.72 : 0.54)), location: 0.0),
+                                .init(color: Color.white.opacity(isDark ? (emphasized ? 0.11 : 0.075) : 0.22), location: 0.22),
+                                .init(color: (isDark ? Color.white : Color.black).opacity(isDark ? 0.045 : 0.075), location: 0.62),
+                                .init(color: (isDark ? Color.white : Color.black).opacity(isDark ? 0.095 : 0.11), location: 1.0),
                             ],
-                            startPoint: startPt,
-                            endPoint: endPt
+                            startPoint: .top,
+                            endPoint: .bottom
                         ),
-                        lineWidth: 0.95
+                        lineWidth: 1
                     )
                 }
                 .overlay {
-                    // Thin dark outer contour
                     shape.stroke(
-                        isDark ? Color.black.opacity(0.42) : Color.black.opacity(0.16),
-                        lineWidth: 0.65
+                        isDark ? Color.black.opacity(0.36) : Color.black.opacity(0.08),
+                        lineWidth: 0.5
                     )
-                    .padding(-0.4)
                 }
         }
     }

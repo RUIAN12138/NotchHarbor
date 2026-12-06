@@ -1412,10 +1412,18 @@ struct ContentView: View {
             if presentedAlert.kind == "clipboard-copy" {
                 HStack(spacing: 7) {
                     CompactAlertIcon(alert: presentedAlert, size: 22).id(presentedAlert.id)
-                    Text(presentedAlert.title).notchReadableText().harborFont(13, weight: .semibold)
+                    Text(presentedAlert.detail.isEmpty
+                         ? presentedAlert.title
+                         : presentedAlert.title + " · " + presentedAlert.detail)
+                        .notchReadableText()
+                        .harborFont(12, weight: .semibold)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .minimumScaleFactor(0.86)
                 }
                 .frame(height: 38)
                 .frame(maxWidth: .infinity)
+                .padding(.horizontal, 8)
                 .padding(.top, vm.compactAlertTopInset)
                 .allowsHitTesting(false)
             } else if presentedAlert.id.hasPrefix(AgentReplyMotionSettings.previewPrefix) {
@@ -1915,11 +1923,18 @@ struct ContentView: View {
             withAnimation(reduceMotion ? nil : animationSpring) { vm.open() }
             return
         }
-        if ["headphones", "music", "clipboard-copy"].contains(active.kind) {
+        if active.kind == "clipboard-copy" {
+            // A new pasteboard item is an FYI, not a navigation request:
+            // park it in the compact island and leave the current page alone.
+            seenAutoAlerts[active.id] = active.expires
+            showCompactAlert(active)
+            return
+        }
+        if ["headphones", "music"].contains(active.kind) {
             withAnimation(reduceMotion ? nil : animationSpring) {
                 alertDetail = nil
                 vm.setCompactAlertPresented(false)
-                (active.kind == "clipboard-copy" ? NotchPage.clipboard : .music).activate(coordinator: coordinator, activities: activities)
+                NotchPage.music.activate(coordinator: coordinator, activities: activities)
                 selectedRouteBeforeOpening = true
                 vm.open()
             }
@@ -2145,7 +2160,11 @@ struct ContentView: View {
         if isTestingAgentHeadMotion || alert.kind == "headphone-lid" {
             return .seconds(max(0.1, alert.expires - Date().timeIntervalSince1970))
         }
-        if alert.kind == "clipboard-copy" { return .milliseconds(1800) }
+        if alert.kind == "clipboard-copy" {
+            // A fresh pasteboard capture carries a preview; give it enough
+            // time to be read while staying a lightweight island toast.
+            return alert.id.hasPrefix("clipboard-new:") ? .milliseconds(2600) : .milliseconds(1800)
+        }
         if alert.isCompactWeather || alert.kind == "agent-quota-reset" { return .seconds(4) }
         return .seconds(alert.kind == "preview" ? 10 : 6)
     }

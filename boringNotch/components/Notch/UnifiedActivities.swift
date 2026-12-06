@@ -880,7 +880,9 @@ final class UnifiedActivities: ObservableObject {
         let approvals = liveCommandApprovalActivities
         let liveIDs = Set(approvals.map(\.id))
         return approvals + activities.filter { !liveIDs.contains($0.id) && (
-            $0.kind == "preview" || $0.kind == "calendar" || $0.kind == "agent-quota-reset" || $0.kind == "weather-warning" || $0.agentAttentionKey != nil)
+            $0.kind == "preview" || $0.kind == "calendar" || $0.kind == "agent-quota-reset"
+                || $0.kind == "weather-warning" || $0.kind == "clipboard-copy"
+                || $0.agentAttentionKey != nil)
         } + completionNotices + [headphoneLidNotice].compactMap { $0 }
     }
 
@@ -1431,6 +1433,21 @@ final class UnifiedActivities: ObservableObject {
         let file = directory.appendingPathComponent("completed-agents.json")
         let recent = (completedAgentSessions + recentlyEndedSessions).sorted(by: Self.newerSession)
         if let data = try? JSONEncoder().encode(recent) { try? data.write(to: file, options: .atomic) }
+    }
+
+    /// A newly captured pasteboard item parks briefly in the island without
+    /// taking over an approval or a running agent. Clicking it opens history.
+    func announceClipboard(kindLabel: String, detail: String) {
+        let alert = IslandActivity(
+            id: "clipboard-new:" + UUID().uuidString,
+            kind: "clipboard-copy",
+            title: kindLabel + "已复制",
+            detail: detail,
+            symbol: "doc.on.clipboard",
+            priority: 42,
+            expires: Date().timeIntervalSince1970 + 8
+        )
+        publish(activities.filter { !$0.id.hasPrefix("clipboard-new:") } + [alert])
     }
 
     func announceAirDrop(success: Bool) {

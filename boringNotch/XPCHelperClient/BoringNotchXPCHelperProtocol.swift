@@ -13,6 +13,7 @@ import Foundation
     func pendingCodexApprovals(with reply: @escaping (Data) -> Void)
     func submitCodexApproval(_ requestID: String, sessionID: String, choice: String, with reply: @escaping (String) -> Void)
     func appMemoryRanking(with reply: @escaping (Data) -> Void)
+    func appPowerRanking(with reply: @escaping (Data) -> Void)
     func hardwareSensors(with reply: @escaping (Data) -> Void)
     func isAccessibilityAuthorized(with reply: @escaping (Bool) -> Void)
     func requestAccessibilityAuthorization()
@@ -30,6 +31,10 @@ import Foundation
 struct HardwareSensorPayload: Codable, Sendable {
     var cpuPower: Double?
     var gpuPower: Double?
+    var dramPower: Double?
+    var anePower: Double?
+    var displayPower: Double?
+    var screenBrightness: Double?
     var cpuTemperature: Double?
     var gpuTemperature: Double?
     var fanRPM: Double?

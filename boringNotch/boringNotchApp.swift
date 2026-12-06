@@ -161,12 +161,6 @@ private final class HarborStatusPopover: NSObject, NSPopoverDelegate {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] enabled in self?.setEnabled(enabled) }
             .store(in: &observers)
-        Defaults.publisher(.appAppearance).map(\.newValue).removeDuplicates()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] mode in
-                self?.popover.appearance = mode.name.flatMap(NSAppearance.init(named:))
-            }
-            .store(in: &observers)
         UnifiedActivities.shared.objectWillChange
             .merge(with: AgentAPIUsageLedger.shared.objectWillChange,
                    NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).map { _ in () })
@@ -245,7 +239,7 @@ private final class HarborStatusPopover: NSObject, NSPopoverDelegate {
             let points = history.series[metric] ?? []
             HarborMenuMetric.applyWave(
                 to: button, metric: metric, points: points,
-                reading: metric.text(points.last?.value, totalMemory: history.latest?.memoryTotal ?? 0) + metric.unit)
+                reading: metric.text(points.last?.value, totalMemory: history.latest?.memoryTotal ?? 0))
             if waveObservation == nil {
                 waveObservation = history.$series
                     .receive(on: DispatchQueue.main)
@@ -313,14 +307,15 @@ private final class HarborStatusPopover: NSObject, NSPopoverDelegate {
         guard let button else { return }
         let id = UUID()
         presentationID = id
-        let content = AgentUsagePopover(initialProvider: provider, readMemoryApps: { await XPCHelperClient.shared.appMemoryRanking() }) { [weak self] in
+        let content = AgentUsagePopover(initialProvider: provider,
+                                        readMemoryApps: { await XPCHelperClient.shared.appMemoryRanking() },
+                                        readPowerApps: { await XPCHelperClient.shared.appPowerRanking() }) { [weak self] in
             self?.popover.performClose(nil)
             SettingsWindowController.shared.showWindow()
         }
         .buttonStyle(HarborJellyButtonStyle())
         let host = NSHostingController(rootView: content)
         host.sizingOptions = []
-        popover.appearance = Defaults[.appAppearance].name.flatMap(NSAppearance.init(named:))
         popover.contentViewController = host
         popover.contentSize = Self.fixedPopoverSize
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
@@ -663,20 +658,22 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.terminate(nil)
             return
         }
-        SettingsWindowController.shared.previewModel = { [weak self] in
+        SettingsWindowController.shared.previewModel = { [weak self] screen in
             guard let self else { return nil }
-            if Defaults[.showOnAllDisplays], let uuid = NSScreen.main?.displayUUID, let model = self.viewModels[uuid] {
+            if Defaults[.showOnAllDisplays], let uuid = (screen ?? NSScreen.main)?.displayUUID,
+               let model = self.viewModels[uuid] {
                 return model
             }
             return self.window.flatMap { ($0 as? BoringNotchSkyLightWindow)?.shelfViewModel }
                 ?? self.viewModels.values.first ?? self.vm
         }
+        SettingsWindowController.applyAppearancePreference()
         harborStatusPopover = HarborStatusPopover()
         appearanceCancellable = Defaults.publisher(.appAppearance)
             .map(\.newValue)
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
-            .sink { mode in NSApp.appearance = mode.name.flatMap { NSAppearance(named: $0) } }
+            .sink { _ in SettingsWindowController.applyAppearancePreference() }
         Task { @MainActor in
             AgentInteraction.shared.startCompletionMonitoring()
             _ = CalendarManager.shared

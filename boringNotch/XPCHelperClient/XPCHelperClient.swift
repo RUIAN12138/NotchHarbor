@@ -70,6 +70,14 @@ final class XPCHelperClient {
     }
     
     @MainActor
+    func appPowerRanking() async -> Data {
+        let service = ensureRemoteService()
+        return (try? await service.withContinuation { service, continuation in
+            service.appPowerRanking { continuation.resume(returning: $0) }
+        }) ?? Data()
+    }
+
+    @MainActor
     func appMemoryRanking() async -> Data {
         let service = ensureRemoteService()
         return (try? await service.withContinuation { service, continuation in
