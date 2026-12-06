@@ -20,7 +20,7 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
     var body: some View {
         VStack(spacing: 8) {
             hero
-                .frame(height: 268)
+                .frame(height: 288)
                 .harborLiquidGlassCard(radius: 20, emphasized: true)
 
             HStack(spacing: 3) {
@@ -385,26 +385,60 @@ private struct PowerSankey: View {
                 busButton(layout)
                     .position(x: layout.busX, y: layout.busY)
 
-                node("CPU", primary: componentText(.cpu).primary,
-                     secondary: componentText(.cpu).secondary,
-                     glyph: .cpu, metric: .cpu)
-                    .position(x: size.width - 45, y: layout.outputY(0))
+                branchRing(.cpu, layout: layout)
+                    .position(x: size.width - 48, y: layout.outputY(0))
 
-                node("GPU", primary: componentText(.gpu).primary,
-                     secondary: componentText(.gpu).secondary,
-                     glyph: .layers, metric: .gpu)
-                    .position(x: size.width - 45, y: layout.outputY(1))
+                branchRing(.gpu, layout: layout)
+                    .position(x: size.width - 48, y: layout.outputY(1))
 
-                node("系统", primary: watts(layout.otherWatts) + " W",
-                     secondary: layout.otherIsRemainder ? "其余" : "整机",
-                     glyph: .gauge, metric: .system)
-                    .position(x: size.width - 45, y: layout.outputY(2))
+                branchRing(.system, layout: layout)
+                    .position(x: size.width - 48, y: layout.outputY(2))
             }
             .onAppear {
                 reveal = 0
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.9)) { reveal = 1 }
             }
         }
+    }
+
+    /// The three power branches use the same ring card as the Status Trio
+    /// hardware summary: one glass card, a tinted ring, the live value in the
+    /// middle and the label underneath. CPU and GPU read as utilisation because
+    /// this Mac exposes no CPU energy counter; the system ring shows how much
+    /// of the machine's draw is left after the two compute branches.
+    private func branchRing(_ metric: HarborWaveMetric, layout: Layout) -> some View {
+        let active = metric == activeMetric
+        let cpuUse = hardware?.cpu
+        let gpuUse = hardware?.gpu
+        let system = layout.otherWatts ?? 0
+        let total = max(1, sample?.system ?? system)
+        let detail: (text: String, unit: String, fraction: Double) = {
+            switch metric {
+            case .cpu:
+                let value = min(1, max(0, cpuUse ?? 0))
+                return ("\(Int((value * 100).rounded()))", "%", value)
+            case .gpu:
+                let value = min(1, max(0, gpuUse ?? 0))
+                return ("\(Int((value * 100).rounded()))", "%", value)
+            default:
+                return (watts(system), "W", min(1, max(0, system / total)))
+            }
+        }()
+        let label: LocalizedStringKey = metric == .system ? "系统" : metric.title
+
+        return PowerRingNode(label: label,
+                             text: detail.text,
+                             unit: detail.unit,
+                             fraction: detail.fraction,
+                             tint: metric == .system ? .primary : metric.tint,
+                             active: active,
+                             action: { choose(metric) })
+            .onHover { over in
+                highlighted = over ? metric : (highlighted == metric ? nil : highlighted)
+            }
+            .help(metric == .system ? Text("整机功率趋势") : Text(metric.title))
+            .accessibilityLabel(metric == .system ? Text("系统支路") : Text(metric.title))
+            .accessibilityValue(Text(detail.text + detail.unit))
     }
 
     private func busButton(_ layout: Layout) -> some View {
@@ -424,15 +458,6 @@ private struct PowerSankey: View {
         }
         .buttonStyle(HarborJellyButtonStyle())
         .accessibilityLabel("本机母线")
-    }
-
-    private func componentText(_ metric: HarborWaveMetric) -> (primary: String, secondary: String) {
-        let power = metric == .cpu ? componentPower.cpu : componentPower.gpu
-        let use = utilizationText(metric == .cpu ? hardware?.cpu : hardware?.gpu)
-        if let power {
-            return (watts(power) + " W", use.map { "\($0) 使用率" } ?? "实时功耗")
-        }
-        return (use ?? "—", "利用率")
     }
 
     private func node(_ label: LocalizedStringKey, primary: String, secondary: String?,
@@ -519,6 +544,7 @@ private struct PowerSankey: View {
         for route in routes {
             let active = route.metric == activeMetric
             let dimmed = highlighted != nil && !active
+            let accent = route.metric?.tint ?? ink
             let path = route.path
             let clip = revealRect(route, reveal: reveal, size: size)
             let lineWidth = route.width
@@ -535,18 +561,18 @@ private struct PowerSankey: View {
 
             context.drawLayer { layer in
                 layer.clip(to: Path(clip))
-                layer.stroke(path, with: .color(ink.opacity(dimmed ? 0.03 : active ? 0.15 : 0.065)),
+                layer.stroke(path, with: .color((active ? accent : ink).opacity(dimmed ? 0.03 : active ? 0.15 : 0.065)),
                              style: StrokeStyle(lineWidth: lineWidth + 6, lineCap: .round))
                 layer.stroke(path, with: .linearGradient(
-                    Gradient(colors: [
-                        ink.opacity(dimmed ? 0.04 : 0.12),
-                        ink.opacity(dimmed ? 0.10 : active ? 0.52 : 0.27),
-                        ink.opacity(dimmed ? 0.04 : 0.14)
-                    ]),
+                    Gradient(colors: active
+                        ? [accent.opacity(0.12), accent.opacity(0.58), accent.opacity(0.14)]
+                        : [ink.opacity(dimmed ? 0.04 : 0.12),
+                           ink.opacity(dimmed ? 0.10 : 0.27),
+                           ink.opacity(dimmed ? 0.04 : 0.14)]),
                     startPoint: route.start, endPoint: route.end
                 ), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                 layer.stroke(path,
-                             with: .color(flowInk.opacity(dimmed ? 0.03 : active ? 0.42 : 0.18)),
+                             with: .color((active ? accent : flowInk).opacity(dimmed ? 0.03 : active ? 0.46 : 0.18)),
                              style: StrokeStyle(lineWidth: max(0.7, lineWidth * 0.20), lineCap: .round))
             }
         }
@@ -583,6 +609,7 @@ private struct PowerSankey: View {
 
         for (index, route) in layout.routes.enumerated() where route.watts >= 0.15 {
             let isActive = route.metric == active
+            let accent = route.metric?.tint ?? ink
             let speed = 0.34 + 0.46 * route.fraction
             let count = isActive ? 4 : 2
             for dot in 0..<count {
@@ -596,14 +623,14 @@ private struct PowerSankey: View {
                     Path(ellipseIn: CGRect(x: point.x - outer, y: point.y - outer,
                                            width: outer * 2, height: outer * 2)),
                     with: .radialGradient(
-                        Gradient(colors: [ink.opacity(glow * (isActive ? 0.28 : 0.16)), .clear]),
+                        Gradient(colors: [(isActive ? accent : ink).opacity(glow * (isActive ? 0.30 : 0.16)), .clear]),
                         center: point, startRadius: 0, endRadius: outer
                     )
                 )
                 context.fill(
                     Path(ellipseIn: CGRect(x: point.x - radius, y: point.y - radius,
                                            width: radius * 2, height: radius * 2)),
-                    with: .color(ink.opacity(glow * (isActive ? 0.92 : 0.62)))
+                    with: .color((isActive ? accent : ink).opacity(glow * (isActive ? 0.94 : 0.62)))
                 )
             }
 
@@ -612,9 +639,9 @@ private struct PowerSankey: View {
                 .truncatingRemainder(dividingBy: 1)
             let tail = max(0, head - 0.2)
             let segment = route.segment(from: tail, to: head)
-            context.stroke(segment, with: .color(ink.opacity(0.38)),
+            context.stroke(segment, with: .color(accent.opacity(0.34)),
                            style: StrokeStyle(lineWidth: max(2.2, route.width * 0.55), lineCap: .round))
-            context.stroke(segment, with: .color(ink.opacity(0.92)),
+            context.stroke(segment, with: .color(accent.opacity(0.92)),
                            style: StrokeStyle(lineWidth: max(1.1, route.width * 0.24), lineCap: .round))
         }
     }
@@ -636,9 +663,8 @@ private struct PowerSankey: View {
         var busY: CGFloat { size.height / 2 }
         var inputY: CGFloat { size.height * 0.28 }
         var batteryY: CGFloat { size.height * 0.72 }
-        func outputY(_ index: Int) -> CGFloat { 24 + (size.height - 48) * CGFloat(index) / 2 }
+        func outputY(_ index: Int) -> CGFloat { 34 + (size.height - 68) * CGFloat(index) / 2 }
 
-        var otherIsRemainder: Bool { components.cpu != nil && components.gpu != nil }
         var otherWatts: Double? {
             sample?.system.map { max(0, $0 - (components.cpu ?? 0) - (components.gpu ?? 0)) }
         }
@@ -661,7 +687,7 @@ private struct PowerSankey: View {
             for (index, metric) in [HarborWaveMetric.cpu, .gpu, .system].enumerated() {
                 let value = [components.cpu, components.gpu, otherWatts][index]
                 routes.append(Route(start: right,
-                                    end: CGPoint(x: size.width - 84, y: outputY(index)),
+                                    end: CGPoint(x: size.width - 90, y: outputY(index)),
                                     watts: value ?? 0, scale: scale, metric: metric))
             }
             return routes
@@ -727,6 +753,74 @@ private struct PowerSankey: View {
                 return hypot(at.x - point.x, at.y - point.y)
             }.min()
         }
+    }
+}
+
+/// A compact copy of the Status Trio ring card, sized for the three power
+/// branches. Keeping the ring, centre value and underlined label in the same
+/// order is what makes the block read at a glance instead of as three boxes of
+/// small print.
+private struct PowerRingNode: View {
+    let label: LocalizedStringKey
+    let text: String
+    let unit: String
+    let fraction: Double
+    let tint: Color
+    let active: Bool
+    let action: () -> Void
+
+    private let diameter: CGFloat = 42
+    private let lineWidth: CGFloat = 4.5
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                ZStack {
+                    Circle()
+                        .inset(by: lineWidth / 2)
+                        .stroke(.primary.opacity(0.075), lineWidth: lineWidth)
+                    if fraction > 0.006 {
+                        Circle()
+                            .inset(by: lineWidth / 2)
+                            .trim(from: 0, to: min(1, fraction))
+                            .stroke(tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                            .animation(.spring(duration: 0.55, bounce: 0.12), value: fraction)
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: 0) {
+                        Text(text)
+                            .harborFont(12.5, weight: .semibold, design: .rounded)
+                            .monospacedDigit()
+                        Text(unit)
+                            .harborFont(7.5, weight: .semibold)
+                            .foregroundStyle(.secondary)
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .padding(.horizontal, 3)
+                }
+                .frame(width: diameter, height: diameter)
+
+                Text(label)
+                    .harborFont(9, weight: .medium)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .padding(.vertical, 4)
+            .frame(width: 84, height: 64)
+            .background(.primary.opacity(active ? 0.10 : 0.035),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(active ? tint.opacity(0.42) : .primary.opacity(0.055),
+                                  lineWidth: active ? 1 : 0.75)
+            )
+            .scaleEffect(active ? 1.035 : 1)
+            .shadow(color: active ? tint.opacity(0.12) : .clear, radius: active ? 8 : 0)
+            .animation(.spring(duration: 0.32, bounce: 0.24), value: active)
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(HarborJellyButtonStyle())
     }
 }
 
