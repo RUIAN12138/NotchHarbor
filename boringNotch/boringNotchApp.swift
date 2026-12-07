@@ -1237,8 +1237,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             forName: Notification.Name.showOnboardingTutorial, object: nil, queue: .main
         ) { [weak self] notification in
             Task { @MainActor in
-                if notification.object as? String == "permissions-wizard" {
+                let kind = notification.object as? String
+                if kind == "permissions-wizard" {
                     self?.showOnboardingWindow(step: .welcome)
+                } else if kind == "stage-spotlight" {
+                    SettingsWindowController.shared.showWindow()
+                    HarborStageSpotlightController.shared.start(force: true)
+                } else if self?.isFloatingDockMode == true {
+                    SettingsWindowController.shared.showWindow()
+                    HarborStageSpotlightController.shared.start(force: true)
                 } else {
                     SettingsWindowController.shared.close()
                     NSApp.deactivate()
@@ -1247,10 +1254,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        if CommandLine.arguments.contains("--spotlight-guide") || coordinator.firstLaunch {
+        if CommandLine.arguments.contains("--spotlight-guide") || coordinator.firstLaunch || !HarborStageSpotlightController.shared.hasCompleted {
             Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(450))
-                NotchSpotlightGuideController.shared.start(force: true)
+                try? await Task.sleep(for: .milliseconds(480))
+                self.coordinator.firstLaunch = false
+                SettingsWindowController.shared.showWindow()
+                HarborStageSpotlightController.shared.start(force: true)
             }
             if coordinator.firstLaunch { playWelcomeSound() }
         } else if CommandLine.arguments.contains("--onboarding") {
@@ -1311,7 +1320,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 cleanupWindows()
             }
 
-            HarborFloatingDockController.shared.start(animated: true)
+            if !HarborFloatingDockController.shared.isDetachingFromNotch {
+                HarborFloatingDockController.shared.start(animated: true)
+            }
             Defaults[.nativeDynamicIslandEnabled] = true
             NativeDynamicIslandController.shared.setEnabled(true)
         } else {

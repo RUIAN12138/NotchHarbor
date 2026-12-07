@@ -258,17 +258,19 @@ struct BoringHeader: View {
     private var navBar: some View {
         GeometryReader { proxy in
             let destinations = availablePages
-            let width = min(24, proxy.size.width / CGFloat(destinations.count))
+            let gap: CGFloat = 2
+            let totalGap = CGFloat(max(0, destinations.count - 1)) * gap
+            let width = min(24, max(16, (proxy.size.width - totalGap) / CGFloat(destinations.count)))
             let hoveredIndex = hoveredDestination.flatMap { destinations.firstIndex(of: $0) }
-            HarborSelectionTrack(items: destinations, selection: currentPage, height: controlHitHeight, spacing: 0) {
-                HarborGlassKnob(width: max(0, width - 2), height: min(18, controlCapsuleHeight), stretch: wheelKnobStretch)
+            HarborSelectionTrack(items: destinations, selection: currentPage, height: controlHitHeight, spacing: gap) {
+                HarborGlassKnob(width: max(0, width - 2), height: min(19, controlCapsuleHeight), stretch: wheelKnobStretch)
                     .offset(y: vm.closedNotchSize.height > 0 ? 3 : 0)
             } item: { destination in
                 let index = destinations.firstIndex(of: destination)
                 let adjacent = index.flatMap { index in hoveredIndex.map { abs($0 - index) == 1 } } ?? false
                 navButton(destination, width: width, adjacentToHover: adjacent)
             }
-            .frame(width: width * CGFloat(destinations.count))
+            .frame(width: width * CGFloat(destinations.count) + totalGap)
             .frame(maxWidth: .infinity, alignment: .trailing)
             .contentShape(Rectangle())
             .onChange(of: currentPage) { _, _ in
@@ -291,8 +293,9 @@ struct BoringHeader: View {
     private func navButton(_ destination: NotchPage, width: CGFloat, adjacentToHover: Bool) -> some View {
         let selected = currentPage == destination
         let hovered = hoveredDestination == destination
-        let magnification: CGFloat = reduceMotion ? 0 : (hovered ? 1 : adjacentToHover ? 0.30 : 0)
-        let iconSize = min(16, max(11, width * 0.56))
+        let magnification: CGFloat = reduceMotion ? 0 : (hovered ? 1 : adjacentToHover ? 0.25 : 0)
+        let iconSize = min(13.5, max(11, width * 0.54))
+        let capsuleH = min(19, controlCapsuleHeight)
 
         return Button {
             if let previewPage {
@@ -304,9 +307,7 @@ struct BoringHeader: View {
         } label: {
             ZStack {
                 NotchControlSurface(shape: Capsule(), isHovered: hovered)
-                    // Leave vertical room for the whole button to rise without
-                    // being clipped by the physical top edge of the display.
-                    .frame(width: max(0, width), height: controlCapsuleHeight)
+                    .frame(width: max(0, width - 2), height: capsuleH)
                     .opacity(hovered && !selected ? 1 : 0)
                     .accessibilityHidden(true)
 
@@ -321,9 +322,8 @@ struct BoringHeader: View {
                         .accessibilityHidden(true)
                 }
             }
-            // Lift hovered content while the selected capsule travels behind it.
-            .scaleEffect(1 + magnification * 0.24, anchor: .bottom)
-            .offset(y: (vm.closedNotchSize.height > 0 ? 3 : 0) - magnification)
+            .scaleEffect(1 + magnification * 0.08, anchor: .center)
+            .offset(y: vm.closedNotchSize.height > 0 ? 3 : 0)
             .allowsHitTesting(false)
             .frame(width: width, height: controlHitHeight)
             .background { Color.clear }
@@ -345,16 +345,12 @@ struct BoringHeader: View {
 
     @ViewBuilder
     private func navGlyph(_ destination: NotchPage, size: CGFloat, hovered: Bool) -> some View {
-        // Iconsax-style pairing: each page owns a line glyph and a heavier
-        // variant of the same idea, and hover swaps one for the other with
-        // Apple's symbol replacement transition instead of moving the icon.
-        let pair = HarborNavSymbol.pair(for: destination.title)
-        Image(systemName: hovered ? pair.hover : pair.rest)
-            .harborFont(size, weight: hovered ? .bold : .semibold)
+        // Unified monochrome SF Symbol shared identically with Floating Dock mode.
+        Image(systemName: destination.symbolName)
+            .font(.system(size: size, weight: hovered ? .bold : .semibold))
             .symbolRenderingMode(.monochrome)
-            .contentTransition(.symbolEffect(.replace))
-            .animation(reduceMotion ? nil : .snappy(duration: 0.26), value: hovered)
-            .frame(width: size, height: size)
+            .imageScale(.medium)
+            .frame(width: size + 2, height: size + 2)
     }
 
     var body: some View {

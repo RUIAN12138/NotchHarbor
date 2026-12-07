@@ -33,7 +33,7 @@ private enum HarborSettingsPage: String, CaseIterable {
         switch self {
         case .appearance: "实时调整刘海、边缘浮窗与液态玻璃材质"
         case .general: "菜单栏、显示器、手势与天气设置"
-        case .agent: "账号授权、额度同步、审批与快捷回复"
+        case .agent: "审批、任务提醒、DeepSeek 余额与快捷回复"
         case .modules: "媒体播放、文件架、日历与设备提醒"
         case .advanced: "快捷键、强调色与系统窗口行为"
         case .about: "版本信息、自动更新与权限引导"
@@ -56,6 +56,8 @@ struct SettingsView: View {
     @Default(.settingsLanguage) private var settingsLanguage
     @Default(.harborPresentationMode) private var presentationMode
     @ObservedObject var previewSession = SettingsPreviewSession()
+    @ObservedObject private var stageSpotlight = HarborStageSpotlightController.shared
+    @State private var spotlightTargets: [HarborStageSpotlightStep: HarborSpotlightTargetAnchor] = [:]
     @State private var page: HarborSettingsPage = .appearance
     @State private var pageStep: Int = 1
     @State private var hoveredPage: HarborSettingsPage?
@@ -81,6 +83,7 @@ struct SettingsView: View {
                 heading
                 if page == .appearance {
                     HarborAppearancePreviewStage(liveModel: previewSession.liveModel)
+                        .harborSpotlightTarget(.livePreview, cornerRadius: 16)
                         .padding(.horizontal, 24)
                         .padding(.bottom, 10)
                 }
@@ -99,6 +102,21 @@ struct SettingsView: View {
             .padding(.top, 22)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(panelPaper)
+        }
+        .coordinateSpace(name: HarborStageSpotlightSpace.name)
+        .onPreferenceChange(HarborSpotlightTargetKey.self) { targets in
+            if spotlightTargets != targets { spotlightTargets = targets }
+        }
+        .overlay {
+            if stageSpotlight.isActive {
+                HarborStageSpotlightOverlay(targets: spotlightTargets, controller: stageSpotlight)
+                    .zIndex(99)
+            }
+        }
+        .onChange(of: stageSpotlight.isActive, initial: true) { _, active in
+            if active && page != .appearance {
+                page = .appearance
+            }
         }
         .frame(minWidth: 780, idealWidth: 920, maxWidth: .infinity, minHeight: 540, idealHeight: 700, maxHeight: .infinity)
         .background(panelPaper)
@@ -235,6 +253,9 @@ struct SettingsView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(HarborSettingsPressStyle())
+                .conditionalModifier(item == .agent) { button in
+                    button.harborSpotlightTarget(.agentSidebar, cornerRadius: 10)
+                }
                 .accessibilityAddTraits(item == page ? .isSelected : [])
                 .accessibilityIdentifier("harbor-settings-\(item.rawValue)")
                 .onHover { inside in
@@ -268,6 +289,7 @@ struct SettingsView: View {
                 .labelsHidden()
                 .pickerStyle(.segmented)
                 .frame(width: 190)
+                .harborSpotlightTarget(.modeSwitcher, cornerRadius: 8)
             }
         }
         .padding(.horizontal, 24)
@@ -993,6 +1015,10 @@ struct About: View {
                 if let updaterController {
                     UpdaterSettingsView(updater: updaterController.updater)
                     CheckForUpdatesView(updater: updaterController.updater)
+                }
+
+                Button("重播首次打开聚光灯引导") {
+                    NotificationCenter.default.post(name: .showOnboardingTutorial, object: "stage-spotlight")
                 }
 
                 Button("开始灵动岛点击引导") {
@@ -1893,7 +1919,7 @@ private struct AdvancedAndShortcutsView: View {
 private struct AdvancedAccentColorPickerRow: View {
     @Default(.useCustomAccentColor) private var useCustomAccentColor
     @Default(.customAccentColorData) private var customAccentColorData
-    @State private var customColor: Color = .accentColor
+    @State private var selectedPreset: Advanced.PresetAccentColor? = nil
 
     var body: some View {
         Picker("强调色来源", selection: $useCustomAccentColor) {
@@ -1904,8 +1930,8 @@ private struct AdvancedAccentColorPickerRow: View {
         if useCustomAccentColor {
             HStack(spacing: 10) {
                 ForEach(Advanced.PresetAccentColor.allCases) { preset in
-                    AccentCircleButton(isSelected: false, color: preset.color) {
-                        customColor = preset.color
+                    AccentCircleButton(isSelected: selectedPreset == preset, color: preset.color) {
+                        selectedPreset = preset
                         if let data = try? NSKeyedArchiver.archivedData(withRootObject: NSColor(preset.color), requiringSecureCoding: false) {
                             customAccentColorData = data
                             NotificationCenter.default.post(name: Notification.Name("AccentColorChanged"), object: nil)
@@ -1915,6 +1941,19 @@ private struct AdvancedAccentColorPickerRow: View {
                 Spacer()
             }
             .padding(.vertical, 4)
+            .onAppear(perform: syncSelectedPreset)
+        }
+    }
+
+    private func syncSelectedPreset() {
+        guard let data = customAccentColorData,
+              let saved = try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSColor.self, from: data),
+              let s1 = saved.usingColorSpace(.sRGB) else { return }
+        selectedPreset = Advanced.PresetAccentColor.allCases.first { preset in
+            guard let s2 = NSColor(preset.color).usingColorSpace(.sRGB) else { return false }
+            return abs(s1.redComponent - s2.redComponent) < 0.02
+                && abs(s1.greenComponent - s2.greenComponent) < 0.02
+                && abs(s1.blueComponent - s2.blueComponent) < 0.02
         }
     }
 }
@@ -2709,64 +2748,8 @@ private struct AgentSuggestionSettings: View {
     @State private var customReplySaveState: String?
     @FocusState private var focusedReplyBody: UUID?
 
-    @ObservedObject private var activities = UnifiedActivities.shared
-    @State private var authRefreshNotice: String?
-
-    private func providerSummary(_ id: String) -> String {
-        guard let p = activities.agentUsage.first(where: { $0.id == id }) else {
-            if id == "gemini" && AgentGoogleAuthHelper.hasGeminiOAuthCredentials {
-                return "已检测到 OAuth 凭据，等待刷新"
-            }
-            return "未授权或暂无实时额度"
-        }
-        let plan = p.planName ?? "方案待识别"
-        if let win = p.windows.first {
-            return "\(plan) · 剩余 \(Int(win.remaining.rounded()))%"
-        }
-        return "\(plan) · 仅本地记录"
-    }
-
     var body: some View {
         Form {
-            Section {
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Antigravity (AGY)").font(.body.weight(.semibold))
-                        Text(providerSummary("antigravity")).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("登录授权") {
-                        AgentGoogleAuthHelper.authorizeAntigravity()
-                        authRefreshNotice = "已启动 Antigravity 授权流程，登录完成后自动同步额度与会员方案"
-                    }
-                    .buttonStyle(HarborSystemButtonStyle(.bordered))
-                }
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Gemini CLI / Google AI").font(.body.weight(.semibold))
-                        Text(providerSummary("gemini")).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("登录授权") {
-                        AgentGoogleAuthHelper.authorizeGemini()
-                        authRefreshNotice = "已启动 Gemini 登录授权，完成后将自动读取 OAuth 额度与会员方案"
-                    }
-                    .buttonStyle(HarborSystemButtonStyle(.bordered))
-                }
-                HStack {
-                    Text(authRefreshNotice ?? "参考 CodexBar：AGY 会直接读取本地运行中的 Antigravity 服务；Gemini 通过本机 OAuth 凭据读取额度与会员方案。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("立即刷新额度") {
-                        AgentGoogleAuthHelper.clearQuotaCachesAndRefresh()
-                        authRefreshNotice = "已清除冷却缓存并触发重新采集"
-                    }
-                    .controlSize(.small)
-                }
-            } header: {
-                HarborSectionHeader("账号授权与额度同步")
-            }
             Section("Codex 桌面审批") {
                 LabeledContent("原生审批卡片") {
                     HStack(spacing: 8) {

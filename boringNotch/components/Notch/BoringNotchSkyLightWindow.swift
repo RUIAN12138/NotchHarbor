@@ -59,6 +59,8 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
     private weak var panelTextInput: NSTextField?
     private var editsShelfName = false
     weak var shelfViewModel: BoringViewModel?
+    private var notchDetachTask: Task<Void, Never>?
+    private var notchDetachStartPoint: NSPoint?
 
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
         // The built-in notch straddles the menu bar's safe area, even when
@@ -141,18 +143,76 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
     }
 
     deinit {
+        notchDetachTask?.cancel()
         if let globalPointerMonitor { NSEvent.removeMonitor(globalPointerMonitor) }
         if let localPointerMonitor { NSEvent.removeMonitor(localPointerMonitor) }
     }
 
     override func sendEvent(_ event: NSEvent) {
         switch event.type {
-        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+        case .leftMouseDown:
             pressedInPanel = true
+            scheduleNotchDetachIfEligible()
+        case .leftMouseDragged:
+            if let start = notchDetachStartPoint {
+                let cur = NSEvent.mouseLocation
+                if hypot(cur.x - start.x, cur.y - start.y) > 10 {
+                    cancelNotchDetach()
+                }
+            }
+        case .leftMouseUp:
+            cancelNotchDetach()
+        case .rightMouseDown, .otherMouseDown:
+            pressedInPanel = true
+            cancelNotchDetach()
         default: break
         }
         super.sendEvent(event)
         refreshMouseRouting()
+    }
+
+    private func scheduleNotchDetachIfEligible() {
+        cancelNotchDetach()
+        guard Defaults[.harborPresentationMode] == .notch,
+              panelTextInput == nil,
+              let model = shelfViewModel,
+              !model.systemIslandPresentationActive,
+              !model.compactAlertPresented else { return }
+        let pt = NSEvent.mouseLocation
+        let eligible: Bool = {
+            if model.notchState == .closed {
+                return model.acceptsWindowPointer(at: pt)
+            }
+            if let screen = self.screen ?? NSScreen.main {
+                return pt.y >= screen.frame.maxY - model.expandedHeaderSize.height - 6
+            }
+            return false
+        }()
+        guard eligible else { return }
+        notchDetachStartPoint = pt
+        notchDetachTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(380))
+            guard !Task.isCancelled, let self else { return }
+            guard (NSEvent.pressedMouseButtons & 1) != 0,
+                  Defaults[.harborPresentationMode] == .notch,
+                  self.panelTextInput == nil else {
+                self.cancelNotchDetach()
+                return
+            }
+            self.cancelNotchDetach()
+            if Defaults[.enableHaptics] {
+                NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+            }
+            let cursor = NSEvent.mouseLocation
+            HarborFloatingDockController.shared.beginDragFromNotch(at: cursor)
+            Defaults[.harborPresentationMode] = .floatingDock
+        }
+    }
+
+    private func cancelNotchDetach() {
+        notchDetachTask?.cancel()
+        notchDetachTask = nil
+        notchDetachStartPoint = nil
     }
 
     func refreshMouseRouting() {

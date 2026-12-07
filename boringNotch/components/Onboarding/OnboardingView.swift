@@ -656,3 +656,427 @@ struct ClosedIslandGuideCue: View {
         }
     }
 }
+
+// MARK: - 首次打开 3 步舞台聚光灯功能引导（70% 遮罩 + 呼吸细白描边 + 400ms 平滑变形 + 白色气泡三角指向）
+
+enum HarborStageSpotlightStep: Int, CaseIterable, Hashable, Sendable {
+    case modeSwitcher = 0
+    case livePreview = 1
+    case agentSidebar = 2
+
+    var title: String {
+        switch self {
+        case .modeSwitcher: return "一键切换刘海与悬浮窗"
+        case .livePreview: return "所见即所得的实时预览"
+        case .agentSidebar: return "管理智能助手与核心模块"
+        }
+    }
+
+    var descriptionText: String {
+        switch self {
+        case .modeSwitcher:
+            return "在顶部刘海与屏幕边缘悬浮窗间自由切换，长按刘海或拖回顶部也能随时互转。"
+        case .livePreview:
+            return "直接点选预览中的图标与分页，实时查看液态玻璃材质与布局变化。"
+        case .agentSidebar:
+            return "在这里配置 Codex 审批、DeepSeek 余额，以及音乐、文件架与剪贴板等能力。"
+        }
+    }
+
+    var progressLabel: String {
+        "\(rawValue + 1)/\(Self.allCases.count)"
+    }
+
+    var buttonTitle: String {
+        rawValue == Self.allCases.count - 1 ? "知道了" : "下一步"
+    }
+
+    var padding: CGFloat {
+        switch self {
+        case .modeSwitcher: return 6
+        case .livePreview: return 6
+        case .agentSidebar: return 5
+        }
+    }
+
+    var defaultCornerRadius: CGFloat {
+        switch self {
+        case .modeSwitcher: return 10
+        case .livePreview: return 18
+        case .agentSidebar: return 12
+        }
+    }
+}
+
+enum HarborStageSpotlightSpace {
+    static let name = "HarborStageSpotlightSpace"
+}
+
+struct HarborSpotlightTargetAnchor: Equatable {
+    var rect: CGRect
+    var cornerRadius: CGFloat
+}
+
+struct HarborSpotlightTargetKey: PreferenceKey {
+    static var defaultValue: [HarborStageSpotlightStep: HarborSpotlightTargetAnchor] = [:]
+
+    static func reduce(
+        value: inout [HarborStageSpotlightStep: HarborSpotlightTargetAnchor],
+        nextValue: () -> [HarborStageSpotlightStep: HarborSpotlightTargetAnchor]
+    ) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+extension View {
+    func harborSpotlightTarget(_ step: HarborStageSpotlightStep, cornerRadius: CGFloat? = nil) -> some View {
+        background(
+            GeometryReader { proxy in
+                Color.clear.preference(
+                    key: HarborSpotlightTargetKey.self,
+                    value: [
+                        step: HarborSpotlightTargetAnchor(
+                            rect: proxy.frame(in: .named(HarborStageSpotlightSpace.name)),
+                            cornerRadius: cornerRadius ?? step.defaultCornerRadius
+                        )
+                    ]
+                )
+            }
+        )
+    }
+}
+
+@MainActor
+final class HarborStageSpotlightController: ObservableObject {
+    static let shared = HarborStageSpotlightController()
+    static let completedDefaultsKey = "hasCompletedStageSpotlightTourV1"
+
+    @Published private(set) var isActive: Bool = false
+    @Published private(set) var currentStep: HarborStageSpotlightStep = .modeSwitcher
+    private var keyMonitor: Any?
+
+    private init() {}
+
+    var hasCompleted: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.completedDefaultsKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.completedDefaultsKey) }
+    }
+
+    func start(force: Bool = false) {
+        if !force && hasCompleted { return }
+        currentStep = .modeSwitcher
+        isActive = true
+        installKeyMonitorIfNeeded()
+    }
+
+    func advance() {
+        let all = HarborStageSpotlightStep.allCases
+        if let idx = all.firstIndex(of: currentStep), idx + 1 < all.count {
+            withAnimation(.easeInOut(duration: 0.40)) {
+                currentStep = all[idx + 1]
+            }
+        } else {
+            finish()
+        }
+    }
+
+    func finish() {
+        hasCompleted = true
+        removeKeyMonitor()
+        isActive = false
+        currentStep = .modeSwitcher
+    }
+
+    private func installKeyMonitorIfNeeded() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.isActive else { return event }
+            if event.keyCode == 53 { // Escape
+                self.finish()
+                return nil
+            }
+            if event.keyCode == 36 || event.keyCode == 49 { // Return / Space
+                self.advance()
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func removeKeyMonitor() {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
+    }
+}
+
+private struct HarborBreathingWhiteRim: View, Animatable {
+    var hole: AnimatableSpotlightData
+    var breathing: Bool
+
+    var animatableData: AnimatableSpotlightData {
+        get { hole }
+        set { hole = newValue }
+    }
+
+    var body: some View {
+        let rect = hole.rect
+        let r = min(CGFloat(max(0, hole.radius)), min(rect.width, rect.height) / 2)
+        let shape = RoundedRectangle(cornerRadius: r, style: .continuous)
+
+        shape
+            .stroke(
+                Color.white.opacity(breathing ? 0.96 : 0.42),
+                lineWidth: breathing ? 2.0 : 1.2
+            )
+            .shadow(color: Color.white.opacity(breathing ? 0.48 : 0.12), radius: breathing ? 7 : 2)
+            .frame(width: rect.width, height: rect.height)
+            .position(x: rect.midX, y: rect.midY)
+    }
+}
+
+private enum HarborCalloutArrowEdge {
+    case top, bottom, leading, trailing
+}
+
+private struct HarborCalloutPointerTriangle: Shape {
+    let edge: HarborCalloutArrowEdge
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        switch edge {
+        case .top:
+            path.move(to: CGPoint(x: rect.midX, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        case .bottom:
+            path.move(to: CGPoint(x: rect.midX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        case .leading:
+            path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        case .trailing:
+            path.move(to: CGPoint(x: rect.maxX, y: rect.midY))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.minY))
+        }
+        path.closeSubpath()
+        return path
+    }
+}
+
+struct HarborStageSpotlightOverlay: View {
+    let targets: [HarborStageSpotlightStep: HarborSpotlightTargetAnchor]
+    @ObservedObject var controller: HarborStageSpotlightController
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var overlayOpacity: Double = 0
+    @State private var breathing: Bool = false
+    @State private var bubbleScale: CGFloat = 0.80
+    @State private var bubbleOpacity: Double = 0
+
+    private let bubbleWidth: CGFloat = 296
+    private let bubbleHeight: CGFloat = 128
+
+    var body: some View {
+        GeometryReader { proxy in
+            let bounds = CGRect(origin: .zero, size: proxy.size)
+            let step = controller.currentStep
+            let rawAnchor = targets[step] ?? HarborSpotlightTargetAnchor(
+                rect: CGRect(x: bounds.midX - 90, y: bounds.midY - 24, width: 180, height: 48),
+                cornerRadius: step.defaultCornerRadius
+            )
+            let pad = step.padding
+            let holeRect = SpotlightGuideGeometry.clamp(rawAnchor.rect.insetBy(dx: -pad, dy: -pad), inside: bounds)
+            let holeData = AnimatableSpotlightData(
+                x: holeRect.origin.x,
+                y: holeRect.origin.y,
+                width: holeRect.size.width,
+                height: holeRect.size.height,
+                radius: Double(rawAnchor.cornerRadius + 2)
+            )
+            let placement = bubblePlacement(for: holeRect, in: bounds, step: step)
+
+            ZStack(alignment: .topLeading) {
+                // 约 70% 黑色遮罩 + 平滑 400ms 变形的圆角镂空
+                SpotlightReverseCutoutShape(hole: holeData)
+                    .fill(Color.black.opacity(0.70), style: FillStyle(eoFill: true))
+                    .contentShape(Rectangle())
+                    .onTapGesture { /* 阻止误点穿透 */ }
+
+                // 镂空边缘慢慢呼吸的细白描边
+                HarborBreathingWhiteRim(hole: holeData, breathing: breathing)
+                    .allowsHitTesting(false)
+
+                // 白色说明气泡（带指向目标的小三角，从小弹到正常大小）
+                calloutBubble(step: step, placement: placement)
+                    .position(x: placement.center.x, y: placement.center.y)
+                    .scaleEffect(bubbleScale, anchor: placement.popAnchor)
+                    .opacity(bubbleOpacity)
+            }
+            .frame(width: bounds.width, height: bounds.height)
+            .opacity(overlayOpacity)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.40), value: step)
+        }
+        .ignoresSafeArea()
+        .onAppear {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.28)) {
+                overlayOpacity = 1
+            }
+            popBubbleIn()
+            if !reduceMotion {
+                withAnimation(.easeInOut(duration: 1.8).repeatForever(autoreverses: true)) {
+                    breathing = true
+                }
+            }
+        }
+        .onChange(of: controller.currentStep) { _, _ in
+            popBubbleIn()
+        }
+    }
+
+    private struct BubblePlacement {
+        var center: CGPoint
+        var arrowEdge: HarborCalloutArrowEdge
+        var arrowOffset: CGFloat
+        var popAnchor: UnitPoint
+    }
+
+    private func bubblePlacement(for hole: CGRect, in bounds: CGRect, step: HarborStageSpotlightStep) -> BubblePlacement {
+        let margin: CGFloat = 16
+        let gap: CGFloat = 14
+        let halfW = bubbleWidth / 2
+        let halfH = bubbleHeight / 2
+
+        // Sidebar item on the left -> place bubble to the right with a left-pointing triangle
+        if step == .agentSidebar || (hole.maxX + gap + bubbleWidth + margin <= bounds.width && hole.width < 220 && hole.minX < bounds.width * 0.30) {
+            let centerX = min(bounds.width - halfW - margin, hole.maxX + gap + halfW)
+            let centerY = min(bounds.height - halfH - margin, max(halfH + margin, hole.midY))
+            let arrowOff = min(halfH - 22, max(-(halfH - 22), hole.midY - centerY))
+            return BubblePlacement(center: CGPoint(x: centerX, y: centerY), arrowEdge: .leading, arrowOffset: arrowOff, popAnchor: .leading)
+        }
+
+        // Prefer below the hole when space permits
+        if hole.maxY + gap + bubbleHeight + margin <= bounds.height {
+            let centerX = min(bounds.width - halfW - margin, max(halfW + margin, hole.midX))
+            let centerY = hole.maxY + gap + halfH
+            let arrowOff = min(halfW - 24, max(-(halfW - 24), hole.midX - centerX))
+            return BubblePlacement(center: CGPoint(x: centerX, y: centerY), arrowEdge: .top, arrowOffset: arrowOff, popAnchor: .top)
+        }
+
+        // Fallback above the hole
+        let centerX = min(bounds.width - halfW - margin, max(halfW + margin, hole.midX))
+        let centerY = max(halfH + margin, hole.minY - gap - halfH)
+        let arrowOff = min(halfW - 24, max(-(halfW - 24), hole.midX - centerX))
+        return BubblePlacement(center: CGPoint(x: centerX, y: centerY), arrowEdge: .bottom, arrowOffset: arrowOff, popAnchor: .bottom)
+    }
+
+    private func calloutBubble(step: HarborStageSpotlightStep, placement: BubblePlacement) -> some View {
+        let isLast = step == HarborStageSpotlightStep.allCases.last
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(step.title)
+                .font(.system(size: 14.5, weight: .bold))
+                .foregroundStyle(Color.black.opacity(0.92))
+                .lineLimit(1)
+
+            Text(step.descriptionText)
+                .font(.system(size: 12.2, weight: .regular))
+                .foregroundStyle(Color.black.opacity(0.66))
+                .lineSpacing(2.5)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 2)
+
+            HStack(spacing: 10) {
+                Text(step.progressLabel)
+                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(Color.black.opacity(0.45))
+
+                Spacer()
+
+                Button {
+                    if isLast {
+                        dismissWithFadeOut()
+                    } else {
+                        controller.advance()
+                    }
+                } label: {
+                    Text(step.buttonTitle)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.90), in: Capsule(style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .frame(width: bubbleWidth, height: bubbleHeight, alignment: .topLeading)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.white)
+        )
+        .overlay(alignment: arrowAlignment(for: placement.arrowEdge)) {
+            HarborCalloutPointerTriangle(edge: placement.arrowEdge)
+                .fill(Color.white)
+                .frame(
+                    width: (placement.arrowEdge == .top || placement.arrowEdge == .bottom) ? 14 : 8,
+                    height: (placement.arrowEdge == .top || placement.arrowEdge == .bottom) ? 8 : 14
+                )
+                .offset(arrowOffset(for: placement))
+        }
+        .shadow(color: Color.black.opacity(0.32), radius: 18, x: 0, y: 8)
+    }
+
+    private func arrowAlignment(for edge: HarborCalloutArrowEdge) -> Alignment {
+        switch edge {
+        case .top: return .top
+        case .bottom: return .bottom
+        case .leading: return .leading
+        case .trailing: return .trailing
+        }
+    }
+
+    private func arrowOffset(for placement: BubblePlacement) -> CGSize {
+        switch placement.arrowEdge {
+        case .top: return CGSize(width: placement.arrowOffset, height: -7)
+        case .bottom: return CGSize(width: placement.arrowOffset, height: 7)
+        case .leading: return CGSize(width: -7, height: placement.arrowOffset)
+        case .trailing: return CGSize(width: 7, height: placement.arrowOffset)
+        }
+    }
+
+    private func popBubbleIn() {
+        if reduceMotion {
+            bubbleScale = 1.0
+            bubbleOpacity = 1.0
+            return
+        }
+        bubbleScale = 0.80
+        bubbleOpacity = 0.0
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
+            bubbleScale = 1.0
+            bubbleOpacity = 1.0
+        }
+    }
+
+    private func dismissWithFadeOut() {
+        if reduceMotion {
+            controller.finish()
+            return
+        }
+        withAnimation(.easeOut(duration: 0.28)) {
+            overlayOpacity = 0
+            bubbleScale = 0.92
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.29) {
+            controller.finish()
+        }
+    }
+}
+

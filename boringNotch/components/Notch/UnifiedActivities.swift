@@ -2307,7 +2307,7 @@ private struct AgentSessionsPage: View {
     private var listHeight: CGFloat {
         let reviewing = previewIndex.map { sessions[$0].agentAttentionKey == revealedApproval && revealedApproval != nil } ?? false
         let showingInlinePreview = previewIndex != nil && !reviewing
-        return AgentSessionListMetrics.height(for: max(1, visibleRows))
+        return AgentSessionListMetrics.height(for: max(AgentSessionListMetrics.compactCount, visibleRows))
             + (reviewing ? 120 : (showingInlinePreview ? AgentSessionListMetrics.inlinePreviewHeight : 0))
     }
 

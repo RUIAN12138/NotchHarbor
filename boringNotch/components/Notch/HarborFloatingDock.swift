@@ -195,6 +195,10 @@ final class HarborFloatingDockController: NSObject {
     private var dragStartSnapshot: (frame: CGRect, edge: HarborFloatingDockEdge)?
     private var notchPreviewPanel: NSPanel?
     private var notchPreviewHost: NSHostingController<AnyView>?
+    private(set) var isDetachingFromNotch: Bool = false
+    private var suppressNotchPreviewUntilMovedAway: Bool = false
+    private var externalDragGlobalMonitor: Any?
+    private var externalDragLocalMonitor: Any?
 
     // 布局基准常数：紧贴屏幕边缘 (edgeInset = 0)
     private let edgeInset: CGFloat = 0
@@ -533,7 +537,7 @@ final class HarborFloatingDockController: NSObject {
     fileprivate func previewPillSize(for page: NotchPage) -> CGSize {
         switch page {
         case .agent:
-            return CGSize(width: 304, height: 92)
+            return CGSize(width: 332, height: 94)
         case .music:
             return CGSize(width: 288, height: 74)
         case .shelf:
@@ -567,14 +571,9 @@ final class HarborFloatingDockController: NSObject {
             if floatingVM.agentDetailExpanded {
                 preferredH = 324
             } else {
-                let count = UnifiedActivities.shared.agentSessions.count
-                if count == 0 {
-                    preferredH = 114
-                } else {
-                    let visibleCount = min(4, count)
-                    let compactListH = CGFloat(68 + visibleCount * 38)
-                    preferredH = min(268, compactListH + max(0, state.dynamicAgentHeight))
-                }
+                let sessionCount = max(1, min(4, UnifiedActivities.shared.agentSessions.count))
+                let compactListH = CGFloat(92 + sessionCount * 38)
+                preferredH = min(248, max(compactListH, 134 + max(0, state.dynamicAgentHeight)))
             }
         }
 
@@ -755,6 +754,98 @@ final class HarborFloatingDockController: NSObject {
 
     // MARK: - 原生 AppKit 拖拽处理
 
+    /// 长按刘海脱出为边缘浮窗，并立即进入跟随光标拖拽态（参考 Agent HUD 双向形态切换）
+    func beginDragFromNotch(at screenPoint: NSPoint) {
+        isDetachingFromNotch = true
+        suppressNotchPreviewUntilMovedAway = true
+        stopExternalNotchDragMonitors()
+
+        if !isStarted {
+            start(animated: false)
+        }
+        guard let panel else {
+            isDetachingFromNotch = false
+            return
+        }
+        cancelAllTimers()
+        state.phase = .rail
+        state.hoveredPage = nil
+        state.notchDragStage = .inactive
+        state.isDraggingDock = true
+        floatingVM.close(allowDuringGuide: true)
+
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(screenPoint) }) ?? targetScreen()
+        let size = envelopeSize(for: state.edge, in: screen.visibleFrame)
+        panel.setContentSize(size)
+
+        let centeredOrigin = panelOriginForRailCenter(at: screenPoint, panelSize: size)
+        panel.setFrameOrigin(centeredOrigin)
+        dragStartSnapshot = (frame: panel.frame, edge: state.edge)
+        panel.ignoresMouseEvents = false
+        panel.alphaValue = 0
+        panel.orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.18
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = 1
+        }
+
+        let dragMask: NSEvent.EventTypeMask = [.leftMouseDragged, .mouseMoved, .leftMouseUp]
+        let handleEvent: (NSEvent) -> Void = { [weak self] event in
+            Task { @MainActor [weak self] in
+                guard let self, self.isDetachingFromNotch, let panel = self.panel else { return }
+                let pt = NSEvent.mouseLocation
+                if event.type == .leftMouseUp || (NSEvent.pressedMouseButtons & 1) == 0 {
+                    self.isDetachingFromNotch = false
+                    self.suppressNotchPreviewUntilMovedAway = false
+                    self.stopExternalNotchDragMonitors()
+                    self.finishDragAndSnap()
+                } else {
+                    let origin = self.panelOriginForRailCenter(at: pt, panelSize: panel.frame.size)
+                    self.updateDragPosition(origin: origin)
+                }
+            }
+        }
+        externalDragGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: dragMask, handler: handleEvent)
+        externalDragLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: dragMask) { event in
+            handleEvent(event)
+            return event
+        }
+    }
+
+    private func panelOriginForRailCenter(at screenPoint: NSPoint, panelSize: CGSize) -> NSPoint {
+        let rSize = railSize
+        switch state.edge {
+        case .left:
+            return NSPoint(
+                x: screenPoint.x - shadowMargin - rSize.width / 2,
+                y: screenPoint.y - panelSize.height / 2
+            )
+        case .right:
+            return NSPoint(
+                x: screenPoint.x - (panelSize.width - shadowMargin - rSize.width / 2),
+                y: screenPoint.y - panelSize.height / 2
+            )
+        case .top:
+            return NSPoint(
+                x: screenPoint.x - panelSize.width / 2,
+                y: screenPoint.y - (panelSize.height - shadowMargin - rSize.height / 2)
+            )
+        case .bottom:
+            return NSPoint(
+                x: screenPoint.x - panelSize.width / 2,
+                y: screenPoint.y - shadowMargin - rSize.height / 2
+            )
+        }
+    }
+
+    private func stopExternalNotchDragMonitors() {
+        if let externalDragGlobalMonitor { NSEvent.removeMonitor(externalDragGlobalMonitor) }
+        if let externalDragLocalMonitor { NSEvent.removeMonitor(externalDragLocalMonitor) }
+        externalDragGlobalMonitor = nil
+        externalDragLocalMonitor = nil
+    }
+
     fileprivate func updateDragPosition(origin: NSPoint) {
         guard let panel else { return }
         if !state.isDraggingDock {
@@ -877,9 +968,25 @@ final class HarborFloatingDockController: NSObject {
         let dx = max(notch.minX - point.x, 0, point.x - notch.maxX)
         let dy = max(notch.minY - point.y, 0, point.y - notch.maxY)
         let distance = hypot(dx, dy)
-        let stage = evaluatedNotchDragStage(distance: distance)
 
-        if state.notchDragStage != stage { state.notchDragStage = stage }
+        if suppressNotchPreviewUntilMovedAway {
+            if distance > notchApproachDistance + 18 {
+                suppressNotchPreviewUntilMovedAway = false
+            } else {
+                if state.notchDragStage != .inactive { state.notchDragStage = .inactive }
+                notchPreviewPanel?.orderOut(nil)
+                return
+            }
+        }
+
+        let previousPrimed = state.notchDragStage.isPrimed
+        let stage = evaluatedNotchDragStage(distance: distance)
+        if state.notchDragStage != stage {
+            state.notchDragStage = stage
+            if stage.isPrimed && !previousPrimed && Defaults[.enableHaptics] {
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            }
+        }
         guard stage != .inactive else {
             notchPreviewPanel?.orderOut(nil)
             return
@@ -1155,6 +1262,9 @@ final class HarborFloatingDockController: NSObject {
     }
 
     private func removeMonitors() {
+        stopExternalNotchDragMonitors()
+        isDetachingFromNotch = false
+        suppressNotchPreviewUntilMovedAway = false
         if let globalPointerMonitor { NSEvent.removeMonitor(globalPointerMonitor) }
         if let localPointerMonitor { NSEvent.removeMonitor(localPointerMonitor) }
         if let clickOutsideMonitor { NSEvent.removeMonitor(clickOutsideMonitor) }
@@ -1382,9 +1492,6 @@ private struct HarborNotchDropPreviewView: View {
 
     var body: some View {
         ZStack {
-            // The real page symbols leave their rail formation and converge on
-            // the physical notch centre. At the commit boundary they collapse
-            // into the handoff glyph instead of merely fading the whole rail.
             ForEach(Array(pages.enumerated()), id: \.element.id) { index, page in
                 let convergence = CGFloat(reduceMotion ? 1 : stage.progress)
                 let iconOffset = HarborNotchIconConvergence.offset(
@@ -1395,38 +1502,46 @@ private struct HarborNotchDropPreviewView: View {
                 )
                 Image(systemName: page.symbolName)
                     .font(.system(size: 12, weight: .semibold))
+                    .symbolRenderingMode(.monochrome)
                     .foregroundStyle(Color.white.opacity(0.92))
                     .frame(width: 22, height: 22)
                     .offset(iconOffset)
                     .scaleEffect(0.82 + convergence * 0.18)
-                    .opacity(stage.isPrimed ? 0 : 0.30 + stage.progress * 0.70)
+                    .opacity(stage.isPrimed ? 0 : 0.28 + stage.progress * 0.72)
             }
 
             HStack(spacing: 7) {
-                Image(systemName: stage.isPrimed ? "arrow.up.to.line" : "dock.rectangle")
-                    .font(.system(size: 12, weight: .semibold))
-                if stage.isPrimed {
-                    Text("松开切换")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .lineLimit(1)
-                }
+                Image(systemName: stage.isPrimed ? "arrow.up.to.line.circle.fill" : "dock.rectangle")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .contentTransition(.symbolEffect(.replace))
+                Text(stage.isPrimed ? "松开切换为刘海模式" : "拖近切换刘海")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
-            .foregroundStyle(Color.white.opacity(0.94))
-            .padding(.horizontal, stage.isPrimed ? 15 : 18)
-            .frame(height: 32)
-            .background(Color.black.opacity(0.88), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.white.opacity(stage.isPrimed ? 0.42 : 0.20), lineWidth: 0.8)
+            .foregroundStyle(Color.white.opacity(0.96))
+            .padding(.horizontal, stage.isPrimed ? 16 : 14)
+            .frame(height: 34)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(Color.black.opacity(0.92))
             )
-            .scaleEffect(reduceMotion ? 1 : 0.94 + stage.progress * 0.06)
-            .opacity(stage.isPrimed ? 1 : max(0, (stage.progress - 0.58) / 0.42))
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        Color.white.opacity(stage.isPrimed ? 0.68 : 0.24),
+                        lineWidth: stage.isPrimed ? 1.2 : 0.8
+                    )
+            )
+            .shadow(color: Color.white.opacity(stage.isPrimed ? 0.24 : 0), radius: stage.isPrimed ? 8 : 0)
+            .scaleEffect(reduceMotion ? 1 : (stage.isPrimed ? 1.03 : 0.92 + stage.progress * 0.08))
+            .opacity(stage.isPrimed ? 1 : max(0.25, (stage.progress - 0.15) / 0.85))
         }
         .opacity(0.42 + stage.progress * 0.58)
-        .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.82), value: stage)
+        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.80), value: stage)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(stage.isPrimed ? "松开切换为刘海形态" : "正在收拢到刘海")
+        .accessibilityLabel(stage.isPrimed ? "松开切换为刘海模式" : "正在收拢到刘海")
     }
 }
 
@@ -1668,6 +1783,8 @@ private struct HarborAnimatedIcon: View {
     private var symbol: some View {
         Image(systemName: kind.symbolName)
             .font(.system(size: size, weight: .semibold))
+            .symbolRenderingMode(.monochrome)
+            .imageScale(.medium)
             .foregroundStyle(tint)
     }
 
@@ -2245,21 +2362,31 @@ private struct HarborFloatingDockView: View {
                             .foregroundStyle(.tertiary)
                     }
                     if !quotaEntries.isEmpty {
-                        HStack(spacing: 7) {
+                        HStack(spacing: 6) {
                             ForEach(Array(quotaEntries.prefix(3)), id: \.provider.id) { item in
                                 let brand = NativeIslandAgentBrand(source: item.provider.id)
                                 let frac = min(1.0, max(0.0, item.remaining / 100.0))
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: 4) {
-                                        AgentHUDDynamicQuotaAvatar(brand: brand, size: 14, showRing: false)
-                                        Text(brand.shortBrandTitle)
-                                            .font(.system(size: 9.5, weight: .semibold))
+                                let compactLabel: String = {
+                                    switch item.provider.id {
+                                    case "antigravity": return "AGY"
+                                    case "deepseek": return "DS"
+                                    default: return brand.shortBrandTitle
+                                    }
+                                }()
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack(spacing: 3.5) {
+                                        AgentHUDDynamicQuotaAvatar(brand: brand, size: 13, showRing: false)
+                                        Text(compactLabel)
+                                            .font(.system(size: 10, weight: .semibold))
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
+                                            .minimumScaleFactor(0.82)
                                         Spacer(minLength: 2)
                                         Text("\(Int(item.remaining.rounded()))%")
                                             .font(.system(size: 10.5, weight: .bold).monospacedDigit())
                                             .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                            .fixedSize(horizontal: true, vertical: false)
                                     }
                                     GeometryReader { geo in
                                         ZStack(alignment: .leading) {
