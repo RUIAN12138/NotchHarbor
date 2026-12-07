@@ -484,7 +484,7 @@ struct ContentView: View {
 
     private var glassTint: Color? {
         guard isMusicHomePage, musicManager.isPlaying else { return nil }
-        return Color(nsColor: musicManager.avgColor)
+        return Color(nsColor: musicManager.glassSafeAccentColor)
     }
 
     /// The black shoulder always needs light icons unless high-transparency clear glass is active.

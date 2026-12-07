@@ -71,6 +71,19 @@ class MusicManager: ObservableObject {
     @Published var animations: BoringAnimations = .init()
     @Published var avgColor: NSColor = .white
     @Published private(set) var artworkAccentColor: NSColor = .white
+
+    /// A cover colour that is safe to wash a near-black panel with: the hue and
+    /// a little saturation survive, brightness is capped so a pale sleeve can
+    /// never turn the lower half of the island grey or white.
+    var glassSafeAccentColor: NSColor {
+        guard let rgb = avgColor.usingColorSpace(.deviceRGB) else { return NSColor(white: 0.10, alpha: 1) }
+        var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
+        rgb.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
+        return NSColor(hue: hue,
+                       saturation: min(0.62, saturation),
+                       brightness: min(0.34, max(0.10, brightness)),
+                       alpha: 1)
+    }
     @Published var bundleIdentifier: String? = nil
     @Published var songDuration: TimeInterval = 0
     @Published var elapsedTime: TimeInterval = 0

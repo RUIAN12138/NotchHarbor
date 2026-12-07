@@ -164,6 +164,10 @@ struct NotchGlassBackground: View, Animatable {
     var textContrastChanged: ((Bool?) -> Void)?
     private var agentConversationContrast: CGFloat
 
+    /// Opaque expanded shell colour (~#090909). Kept a hair off pure black so
+    /// the panel still separates from a black cutout and from the shadow.
+    static let expandedInk = Color(white: 0.035)
+
     /// Driven by `isExpanded`, but interpolated between states instead of
     /// switching. The stored value is what the animation engine mutates.
     private var reveal: CGFloat
@@ -290,7 +294,9 @@ struct NotchGlassBackground: View, Animatable {
                         transparency: transmission,
                         topDarkness: topDarkness,
                         blackCoverage: blackCoverage,
-                        bottomCaustics: bottomCausticsStrength,
+                        // Expanded: never lift the bottom edge with a white
+                        // caustic — on a light wallpaper it reads as grey fog.
+                        bottomCaustics: isExpanded ? 0 : bottomCausticsStrength,
                         tint: tint
                     )
                     .opacity(Double(clampedReveal))
@@ -333,6 +339,16 @@ struct NotchGlassBackground: View, Animatable {
                 // completely gone at reveal == 1.
                 if clampedReveal < 0.999 {
                     blackVeil
+                }
+
+                // Expanded shell: one opaque near-black card. Clear Liquid Glass
+                // (or a light `ultraThinMaterial`) would sample the desktop and
+                // read as a grey-white haze along the lower edge, so the opened
+                // panel must not transmit the backdrop at all. The collapsed
+                // notch keeps the menu-bar glass untouched.
+                if isGlassVisible && isExpanded {
+                    shape.fill(NotchGlassBackground.expandedInk)
+                        .opacity(Double(notchPhase(clampedReveal, from: 0.42, to: 0.985)))
                 }
             }
             .clipShape(shape)

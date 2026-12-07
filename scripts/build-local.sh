@@ -27,7 +27,14 @@ fi
 # failing the whole build on the .metal source.
 metal_exclusion=()
 metal_toolchain_ready=1
-if ! xcrun metal -v >/dev/null 2>&1; then
+# `metal -v` only proves the driver stub is on PATH; the compiler component is a
+# separate Xcode download. Probe the *toolchain* binary xcodebuild actually
+# invokes (xcrun may resolve to a downloaded toolchain that xcodebuild ignores).
+metal_probe_dir="$build_dir/metal-probe"
+mkdir -p "$metal_probe_dir"
+printf '#include <metal_stdlib>\nusing namespace metal;\nkernel void notch_probe() {}\n' > "$metal_probe_dir/probe.metal"
+metal_driver="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/bin/metal"
+if [[ ! -x "$metal_driver" ]] || ! "$metal_driver" -c "$metal_probe_dir/probe.metal" -o "$metal_probe_dir/probe.air" >/dev/null 2>&1; then
   metal_toolchain_ready=0
   metal_exclusion=("EXCLUDED_SOURCE_FILE_NAMES=NotchOpticalSurface.metal")
 fi

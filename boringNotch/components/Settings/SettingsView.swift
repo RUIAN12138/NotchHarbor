@@ -1500,7 +1500,7 @@ private struct HarborNotchPreview: View {
                 headerHeight: hardware.height, hardwareWidth: hardware.width,
                 hoverAmount: hovering && !expanded && !isCompletelyHiddenCollapsed ? 1 : 0,
                 usesSharedGlassShell: usesGlass,
-                tint: page == .music && music.isPlaying ? Color(nsColor: music.avgColor) : nil,
+                tint: page == .music && music.isPlaying ? Color(nsColor: music.glassSafeAccentColor) : nil,
                 glassEnabled: glassEnabled, lightIntensity: lightIntensity,
                 musicSignal: musicLightActive && musicSignal.audible ? musicSignal : nil,
                 desktopRefractionEnabled: desktopRefractionEnabled,

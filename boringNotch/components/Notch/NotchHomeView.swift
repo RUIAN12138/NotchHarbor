@@ -394,7 +394,7 @@ private struct DesktopLyricsView: View {
           // does not shift the chosen lyric position or restart its animation.
           let toolbarHeight: CGFloat = min(80, geometry.size.height / 3)
           let lyricHeight = max(0, geometry.size.height - 2 * toolbarHeight)
-          let auraColor = Color(nsColor: musicManager.avgColor)
+          let auraColor = Color(nsColor: musicManager.glassSafeAccentColor)
           ZStack(alignment: .top) {
             Group {
                 if controller.isEditing && musicManager.syncedLyrics.isEmpty {
@@ -583,11 +583,13 @@ struct MusicPlayerView: View {
 
     private var albumAtmosphere: some View {
         GeometryReader { geometry in
-            let tint = Color(nsColor: music.avgColor)
+            // Capped cover colour: a bright sleeve washes the panel, which is
+            // exactly the grey haze the bottom progress row sits on.
+            let tint = Color(nsColor: music.glassSafeAccentColor)
             RadialGradient(stops: [
-                .init(color: tint.opacity(0.32), location: 0),
-                .init(color: tint.opacity(0.16), location: 0.40),
-                .init(color: tint.opacity(0.05), location: 0.72),
+                .init(color: tint.opacity(0.26), location: 0),
+                .init(color: tint.opacity(0.12), location: 0.40),
+                .init(color: tint.opacity(0.04), location: 0.72),
                 .init(color: .clear, location: 1),
             ], center: UnitPoint(x: min(0.32, 64 / max(1, geometry.size.width)), y: 0.38),
                startRadius: 0, endRadius: min(310, max(geometry.size.height * 0.85, geometry.size.width * 0.56)))
