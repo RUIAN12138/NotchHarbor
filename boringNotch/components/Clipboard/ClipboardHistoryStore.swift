@@ -992,7 +992,20 @@ final class ClipboardHistoryStore: ObservableObject {
         guard !whole, let value = selectedSubstring(for: entry) else { return copy(entry) }
         guard !value.isEmpty else { return false }
         pasteboard.clearContents()
-        return finishCopy(pasteboard.setString(value, forType: .string), entry: entry)
+        let succeeded = pasteboard.setString(value, forType: .string)
+        if succeeded, case .image = entry.kind {
+            lastChangeCount = pasteboard.changeCount
+            generation &+= 1
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                let url = URL(string: trimmed).flatMap { ($0.scheme == "http" || $0.scheme == "https") ? $0 : nil }
+                let content = ClipboardTextContent(text: value, rtf: nil, html: nil, url: url)
+                insert(.text(content), fileReferences: nil, announce: false)
+            }
+            notice = ClipboardNotice(text: "已复制", style: .info)
+            return true
+        }
+        return finishCopy(succeeded, entry: entry)
     }
 
     private func selectedSubstring(for entry: ClipboardHistoryEntry) -> String? {
@@ -1166,7 +1179,8 @@ final class ClipboardHistoryStore: ObservableObject {
 
     private func insert(
         _ kind: ClipboardHistoryEntry.Kind,
-        fileReferences: [ClipboardFileReference]? = nil
+        fileReferences: [ClipboardFileReference]? = nil,
+        announce: Bool = true
     ) {
         let fingerprint = Self.fingerprint(for: kind, fileReferences: fileReferences)
         let byteCount = Self.approximateByteCount(for: kind)
@@ -1212,7 +1226,7 @@ final class ClipboardHistoryStore: ObservableObject {
         removedFingerprints.remove(fingerprint)
         trimToLimits()
         historyDidChange()
-        if existingIndex == nil, let newest = items.first {
+        if announce, existingIndex == nil, let newest = items.first {
             announceNewClipboard(newest)
         }
         if case .image = kind, let id = items.first(where: { $0.fingerprint == fingerprint })?.id {

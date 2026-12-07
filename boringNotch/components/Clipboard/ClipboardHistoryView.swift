@@ -130,6 +130,7 @@ struct ClipboardHistoryView: View {
             commitPendingSelectionIfNeeded()
             copyFeedbackTask?.cancel()
             vm.clipboardPendingSelectionID = nil
+            store.carouselPositions.removeAll()
             cancelHoverPreview()
         }
         .onChange(of: filter) { _, current in
@@ -140,7 +141,10 @@ struct ClipboardHistoryView: View {
             if let previewID, !ids.contains(previewID) { cancelHoverPreview() }
         }
         .onChange(of: vm.notchState) { _, state in
-            if state == .closed { cancelHoverPreview() }
+            if state == .closed {
+                store.carouselPositions.removeAll()
+                cancelHoverPreview()
+            }
         }
         .onChange(of: vm.systemIslandPresentationActive) { _, active in
             if active {
@@ -292,21 +296,6 @@ struct ClipboardHistoryView: View {
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .frame(height: resolvedCardHeight)
                 .reservesHorizontalNotchScrolling()
-                .onChange(of: copiedEntryID) { _, id in
-                    guard let id, previewID != id else { return }
-                    withAnimation(reduceMotion ? nil : HarborMotion.snappy) {
-                        proxy.scrollTo(id, anchor: .leading)
-                    }
-                }
-                // A copy made in another app lands at the head, which is off
-                // screen whenever the strip is scrolled. Without this the page
-                // looked frozen: the new card was there, just never in view.
-                .onChange(of: items.first?.id) { _, id in
-                    guard let id, id != copiedEntryID, !cardHover.scrolling else { return }
-                    withAnimation(reduceMotion ? nil : HarborMotion.snappy) {
-                        proxy.scrollTo(id, anchor: .leading)
-                    }
-                }
             }
             .id(filter)
             // Switching filters rebuilds the strip; without a fade the old

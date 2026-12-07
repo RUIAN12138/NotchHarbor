@@ -1993,7 +1993,7 @@ private struct HarborFloatingDockView: View {
         switch page {
         case .music: return .music
         case .shelf: return .tray
-        case .clipboard: return isCopied ? .check : .clipboard
+        case .clipboard: return .clipboard
         case .agent: return .terminal
         case .calendar: return .calendar
         }
