@@ -248,30 +248,31 @@ struct SettingsView: View {
     }
 
     private var heading: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(page.title)
-                    .harborFont(28, weight: .bold)
-                    .accessibilityAddTraits(.isHeader)
-                Text(page.subtitle)
-                    .harborFont(12, weight: .medium)
+        HStack(alignment: .center, spacing: 12) {
+            HStack(spacing: 9) {
+                HarborIcon(systemName: page.symbol)
+                    .harborFont(20, weight: .semibold)
                     .foregroundStyle(.secondary)
+                Text(page.title)
+                    .harborFont(24, weight: .bold)
+                    .accessibilityAddTraits(.isHeader)
             }
             Spacer()
             if page == .appearance {
                 Picker("主界面形态", selection: $presentationMode) {
                     ForEach(HarborPresentationMode.allCases, id: \.rawValue) { mode in
-                        Text(mode.displayName).tag(mode)
+                        Label(mode.displayName, systemImage: mode == .notch ? "dock.rectangle" : "sidebar.left")
+                            .tag(mode)
                     }
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
-                .frame(width: 176)
+                .frame(width: 190)
             }
         }
         .padding(.horizontal, 24)
         .padding(.top, 10)
-        .padding(.bottom, 12)
+        .padding(.bottom, 10)
     }
 
     @ViewBuilder
@@ -353,6 +354,7 @@ struct GeneralSettings: View {
     @AppStorage(HarborMenuMetric.key) private var menuMetric: HarborMenuMetric = .quota
     @AppStorage(HarborWaveMetric.key) private var waveMetric: HarborWaveMetric = .cpu
     @Default(.menubarIcon) private var showsMenuIcon
+    @Default(.harborPresentationMode) private var presentationMode
     @State private var screens: [(uuid: String, name: String)] = NSScreen.screens.compactMap { screen in
         guard let uuid = screen.displayUUID else { return nil }
         return (uuid, screen.localizedName)
@@ -437,71 +439,74 @@ struct GeneralSettings: View {
             }
 
             Section {
-                Picker(
-                    selection: $notchHeightMode,
-                    label:
-                        Text("Notch height on notch displays")
-                ) {
-                    Text("Match real notch height")
-                        .tag(WindowHeightMode.matchRealNotchSize)
-                    Text("Match menu bar height")
-                        .tag(WindowHeightMode.matchMenuBar)
-                    Text("Custom height")
-                        .tag(WindowHeightMode.custom)
-                }
-                .onChange(of: notchHeightMode) {
-                    NotificationCenter.default.post(
-                        name: Notification.Name.notchHeightChanged, object: nil)
-                }
-                if notchHeightMode == .custom {
-                    Slider(value: $notchHeight, in: 15...45, step: 1) {
-                        Text("Custom notch size - \(notchHeight, specifier: "%.0f")")
-                    }
-                    .onChange(of: notchHeight) {
-                        NotificationCenter.default.post(
-                            name: Notification.Name.notchHeightChanged, object: nil)
+                HStack {
+                    Image(systemName: "cloud.sun")
+                        .foregroundStyle(.secondary)
+                    TextField("天气城市（例如：北京）", text: $weatherCityInput)
+                        .onSubmit { notchWeatherCity = weatherCityInput.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    Button {
+                        notchWeatherCity = weatherCityInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    } label: {
+                        Label("保存", systemImage: "checkmark")
                     }
                 }
-                Picker("Notch height on non-notch displays", selection: $nonNotchHeightMode) {
-                    Text("Match menubar height")
-                        .tag(WindowHeightMode.matchMenuBar)
-                    Text("Standard height (32 pt)")
-                        .tag(WindowHeightMode.matchRealNotchSize)
-                    Text("Custom height")
-                        .tag(WindowHeightMode.custom)
-                }
-                .onChange(of: nonNotchHeightMode) {
-                    NotificationCenter.default.post(
-                        name: Notification.Name.notchHeightChanged, object: nil)
-                }
-                if nonNotchHeightMode == .custom {
-                    Slider(value: $nonNotchHeight, in: 0...40, step: 1) {
-                        Text("Custom notch size - \(nonNotchHeight, specifier: "%.0f")")
-                    }
-                    .onChange(of: nonNotchHeight) {
-                        NotificationCenter.default.post(
-                            name: Notification.Name.notchHeightChanged, object: nil)
-                    }
-                }
-            } header: {
-                HarborSectionHeader("Notch sizing")
-            }
-
-            NotchBehaviour()
-
-            Section {
+                .onAppear { weatherCityInput = notchWeatherCity }
                 Defaults.Toggle(key: .clipboardHistoryEnabled) {
-                    Text("记录剪贴板历史")
+                    Label("剪贴板历史", systemImage: "doc.on.clipboard")
                 }
             } header: {
-                HarborSectionHeader("剪贴板")
-            } footer: {
-                Text("最近 50 条，保存在本机，重启恢复。关闭或暂停后不记录新的复制内容，已有历史仍可使用；清空历史才会删除本机记录。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                HarborSectionHeader("天气与剪贴板")
             }
 
-            gestureControls()
+            if presentationMode == .notch {
+                Section {
+                    Picker(
+                        selection: $notchHeightMode,
+                        label:
+                            Label("刘海屏高度", systemImage: "rectangle.topthird.inset.filled")
+                    ) {
+                        Text("匹配物理刘海").tag(WindowHeightMode.matchRealNotchSize)
+                        Text("匹配菜单栏").tag(WindowHeightMode.matchMenuBar)
+                        Text("自定义").tag(WindowHeightMode.custom)
+                    }
+                    .onChange(of: notchHeightMode) {
+                        NotificationCenter.default.post(
+                            name: Notification.Name.notchHeightChanged, object: nil)
+                    }
+                    if notchHeightMode == .custom {
+                        Slider(value: $notchHeight, in: 15...45, step: 1) {
+                            Text("\(notchHeight, specifier: "%.0f") pt")
+                        }
+                        .onChange(of: notchHeight) {
+                            NotificationCenter.default.post(
+                                name: Notification.Name.notchHeightChanged, object: nil)
+                        }
+                    }
+                    Picker(selection: $nonNotchHeightMode, label: Label("非刘海屏高度", systemImage: "display")) {
+                        Text("匹配菜单栏").tag(WindowHeightMode.matchMenuBar)
+                        Text("标准 32 pt").tag(WindowHeightMode.matchRealNotchSize)
+                        Text("自定义").tag(WindowHeightMode.custom)
+                    }
+                    .onChange(of: nonNotchHeightMode) {
+                        NotificationCenter.default.post(
+                            name: Notification.Name.notchHeightChanged, object: nil)
+                    }
+                    if nonNotchHeightMode == .custom {
+                        Slider(value: $nonNotchHeight, in: 0...40, step: 1) {
+                            Text("\(nonNotchHeight, specifier: "%.0f") pt")
+                        }
+                        .onChange(of: nonNotchHeight) {
+                            NotificationCenter.default.post(
+                                name: Notification.Name.notchHeightChanged, object: nil)
+                        }
+                    }
+                } header: {
+                    HarborSectionHeader("刘海尺寸")
+                }
+
+                NotchBehaviour()
+                gestureControls()
+            }
 
         }
         .accentColor(.effectiveAccent)
@@ -575,16 +580,7 @@ struct GeneralSettings: View {
             } else {
                 LabeledContent("Agent 提问与审批提醒", value: String(localized: "弹出提醒"))
             }
-            HStack {
-                TextField("天气城市（例如：北京）", text: $weatherCityInput)
-                    .onSubmit { notchWeatherCity = weatherCityInput.trimmingCharacters(in: .whitespacesAndNewlines) }
-                Button("保存") {
-                    notchWeatherCity = weatherCityInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-            }
-            .onAppear { weatherCityInput = notchWeatherCity }
-            Text("日常天气显示在日历页。中国大陆城市收到新的官方气象预警时会弹出提醒。留空关闭天气。")
-                .font(.caption).foregroundStyle(.secondary)
+
             if openNotchOnHover {
                 Slider(value: $minimumHoverDuration, in: 0...0.6, step: 0.05) {
                     HStack {
@@ -1809,10 +1805,19 @@ private struct HarborAppearancePreviewStage: View {
 
 private struct ModulesSettingsView: View {
     private enum ModuleTab: String, CaseIterable {
-        case media = "媒体播放"
+        case media = "媒体"
         case shelf = "文件架"
-        case calendar = "日历与提醒"
-        case device = "电池与设备"
+        case calendar = "日历"
+        case device = "设备"
+
+        var symbol: String {
+            switch self {
+            case .media: "music.note"
+            case .shelf: "tray"
+            case .calendar: "calendar"
+            case .device: "battery.75percent"
+            }
+        }
     }
     @State private var selected: ModuleTab = .media
 
@@ -1820,7 +1825,7 @@ private struct ModulesSettingsView: View {
         VStack(spacing: 0) {
             Picker("功能模块", selection: $selected) {
                 ForEach(ModuleTab.allCases, id: \.self) { tab in
-                    Text(tab.rawValue).tag(tab)
+                    Label(tab.rawValue, systemImage: tab.symbol).tag(tab)
                 }
             }
             .labelsHidden()
@@ -1938,7 +1943,6 @@ struct Appearance: View {
     @Default(.liquidGlassThickness) private var liquidThickness
     @Default(.liquidGlassIOR) private var liquidIOR
     @Default(.liquidGlassDispersion) private var liquidDispersion
-    @Default(.liquidGlassLightAngle) private var liquidLightAngle
     @Default(.sliderColor) var sliderColor
     @Default(.siriGlassEnabled) var siriGlassEnabled
     @Default(.siriGlassIntensity) var siriGlassIntensity
@@ -1998,106 +2002,115 @@ struct Appearance: View {
     var body: some View {
         Form {
             Section("Color theme") { themeOptions }
-            Section("灵动岛布局") {
+            Section("形态与停靠") {
                 Picker("主界面形态", selection: $presentationMode) {
                     ForEach(HarborPresentationMode.allCases, id: \.rawValue) { mode in
-                        Text(mode.displayName).tag(mode)
+                        Label(mode.displayName, systemImage: mode == .notch ? "dock.rectangle" : "sidebar.left")
+                            .tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
 
                 if presentationMode == .floatingDock {
-                    Picker("浮窗吸附边缘", selection: $floatingDockEdge) {
+                    Picker("停靠边缘", selection: $floatingDockEdge) {
                         ForEach(HarborFloatingDockEdge.allCases, id: \.rawValue) { edge in
-                            Text(edge.displayName).tag(edge)
+                            Label(edge.displayName, systemImage: edgeSymbol(edge)).tag(edge)
                         }
                     }
                     .pickerStyle(.segmented)
                     .onChange(of: floatingDockEdge) { _, newEdge in
                         HarborFloatingDockController.shared.snap(to: newEdge)
                     }
-                    Toggle("闲置时贴边自动隐藏（鼠标靠边滑出）", isOn: $floatingDockAutoHide)
-                    Text("边缘浮窗模式：悬停图标显示简略信息条，点击图标或预览条展开与内容尺寸匹配的完整窗口；原生灵动岛将同步自动开启。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Toggle(isOn: $floatingDockAutoHide) {
+                        Label("闲置贴边隐藏", systemImage: "eye.slash")
+                    }
                 }
 
                 if presentationMode == .notch {
                     Picker("收起形态", selection: $collapsedStyle) {
-                        Text("完全收起").tag(CollapsedShellStyle.hidden)
-                        Text("刘海").tag(CollapsedShellStyle.notch)
-                        Text("灵动岛").tag(CollapsedShellStyle.island)
+                        Label("隐藏", systemImage: "minus").tag(CollapsedShellStyle.hidden)
+                        Label("刘海", systemImage: "rectangle.topthird.inset.filled").tag(CollapsedShellStyle.notch)
+                        Label("灵动岛", systemImage: "capsule.fill").tag(CollapsedShellStyle.island)
                     }
                     .pickerStyle(.segmented)
                     if collapsedStyle != .hidden {
                         Slider(value: $restingExtension, in: 0...36, step: 1) {
-                            Text("两侧延伸 · \(Int(restingExtension)) pt")
+                            Label("\(Int(restingExtension)) pt", systemImage: "arrow.left.and.right")
                         }
                     }
                     Defaults.Toggle(key: .splitIslandEnabled) {
-                        Text("分岛 · 同时显示两个活动")
+                        Label("分岛双活动", systemImage: "rectangle.split.2x1")
                     }
-                    Text("刘海模式下自动关闭系统原生灵动岛；第二个 Agent 或正在播放的音乐会分出一枚分岛小圆标。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Toggle("加大展开面板", isOn: $largerPanel)
-                        .onChange(of: largerPanel) {
-                            NotificationCenter.default.post(name: .notchHeightChanged, object: nil)
-                        }
+                    Toggle(isOn: $largerPanel) {
+                        Label("大号展开面板", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+                    .onChange(of: largerPanel) {
+                        NotificationCenter.default.post(name: .notchHeightChanged, object: nil)
+                    }
+                    Defaults.Toggle(key: .settingsIconInNotch) {
+                        Label("顶栏设置图标", systemImage: "gearshape")
+                    }
                 }
-
             }
 
             Section("原生灵动岛") {
                 if presentationMode == .notch {
                     HStack(spacing: 8) {
-                        Circle()
-                            .fill(Color.secondary.opacity(0.45))
-                            .frame(width: 8, height: 8)
+                        Image(systemName: "pause.circle")
+                            .foregroundStyle(.secondary)
                         Text("刘海形态下已自动关闭")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Button("切换为浮窗并开启") {
+                        Button {
                             presentationMode = .floatingDock
+                        } label: {
+                            Label("切至浮窗开启", systemImage: "sidebar.left")
                         }
                         .controlSize(.small)
                     }
                 } else {
-                    Toggle("Agent 审批与完成通知", isOn: $nativeDynamicIslandAgentAlerts)
-                    Toggle("闲时保持待命", isOn: $nativeDynamicIslandKeepAliveIdle)
+                    Toggle(isOn: $nativeDynamicIslandAgentAlerts) {
+                        Label("Agent 审批与完成通知", systemImage: "bell.badge")
+                    }
+                    Toggle(isOn: $nativeDynamicIslandKeepAliveIdle) {
+                        Label("闲时常驻待机岛", systemImage: "moon.zzz")
+                    }
 
                     HStack(spacing: 8) {
                         Circle()
                             .fill(nativeIsland.isActivityActive ? Color.green : Color.orange)
-                            .frame(width: 8, height: 8)
+                            .frame(width: 7, height: 7)
                         Text(nativeIsland.statusDescription)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                         Spacer()
-                        Button("测试通知") {
+                        Button {
                             NativeDynamicIslandController.shared.sendTestAgentNotification()
+                        } label: {
+                            Label("测试", systemImage: "bell")
                         }
                         .controlSize(.small)
-                        Button("重新上岛") {
+                        Button {
                             NativeDynamicIslandController.shared.restartIsland()
+                        } label: {
+                            Label("重连", systemImage: "arrow.clockwise")
                         }
                         .controlSize(.small)
                         if nativeIsland.isActivityActive {
-                            Button("收起") {
+                            Button {
                                 NativeDynamicIslandController.shared.dismissCurrentTransient()
+                            } label: {
+                                Image(systemName: "xmark")
                             }
                             .controlSize(.small)
+                            .help("收起当前灵动岛")
                         }
                     }
                 }
 
-                DisclosureGroup("刘海屏系统开启说明（DynamicEnabler）") {
-                    Text("macOS 27.3 在非内部构建的刘海屏 MacBook 上默认未开启系统灵动岛，可参考 DynamicEnabler 项目开启后再使用浮窗双岛联动。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                DisclosureGroup {
                     Button {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(NativeDynamicIslandController.dynamicEnablerAgentPrompt, forType: .string)
@@ -2107,22 +2120,14 @@ struct Appearance: View {
                         }
                     } label: {
                         Label(
-                            copiedDynamicEnablerPrompt ? "已复制参考指令" : "复制 DynamicEnabler 参考指令",
+                            copiedDynamicEnablerPrompt ? "已复制" : "复制 DynamicEnabler 开启指令",
                             systemImage: copiedDynamicEnablerPrompt ? "checkmark.circle.fill" : "doc.on.doc"
                         )
                     }
                     .controlSize(.small)
+                } label: {
+                    Label("DynamicEnabler 引导", systemImage: "wand.and.stars")
                 }
-            }
-
-
-            Section {
-                Defaults.Toggle(key: .settingsIconInNotch) {
-                    Text("Show settings icon in notch")
-                }
-
-            } header: {
-                HarborSectionHeader("Notch navigation")
             }
 
             Section {
@@ -2255,24 +2260,20 @@ struct Appearance: View {
 
                 HStack {
                     Spacer()
-                    Button("恢复默认玻璃参数") {
+                    Button {
                         applyGlassPreset(.clearFlow)
                         liquidCornerRadius = 24
                         liquidThickness = 0.65
                         liquidIOR = 1.52
                         liquidDispersion = 0.62
-                        liquidLightAngle = 315
+                    } label: {
+                        Label("恢复默认", systemImage: "arrow.counterclockwise")
                     }
                     .buttonStyle(HarborSystemButtonStyle(.bordered))
                     .controlSize(.small)
                 }
             } header: {
-                HarborSectionHeader("灵动岛液态玻璃")
-            } footer: {
-                Text("支持与菜单栏同款的上黑下透液态玻璃，所有参数都会实时同步到上方预览与桌面灵动岛。")
-                    .multilineTextAlignment(.leading)
-                    .foregroundStyle(.secondary)
-                    .font(.caption)
+                HarborSectionHeader("液态玻璃")
             }
 
             Section {
@@ -2330,6 +2331,15 @@ struct Appearance: View {
             edgeHighlight = 0.0
             bottomCaustics = 0.0
             siriGlassIntensity = 0.0
+        }
+    }
+
+    private func edgeSymbol(_ edge: HarborFloatingDockEdge) -> String {
+        switch edge {
+        case .left: "arrow.left.to.line"
+        case .right: "arrow.right.to.line"
+        case .top: "arrow.up.to.line"
+        case .bottom: "arrow.down.to.line"
         }
     }
 
