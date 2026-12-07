@@ -651,6 +651,7 @@ final class UnifiedActivities: ObservableObject {
     @Published private(set) var completedAgentSessions: [IslandActivity] = []
     var onAgentTurnFinished: ((IslandActivity) -> Void)?
     @Published private(set) var agentUsage: [AgentProviderUsage] = []
+    private var cachedBridgeDeepSeekUsage: AgentProviderUsage?
     private var nativeBalanceObservation: AnyCancellable?
     @Published var showPanel = false
     @Published var showDashboard = false
@@ -1248,11 +1249,8 @@ final class UnifiedActivities: ObservableObject {
         guard observeSystem else { return }
         nativeBalanceObservation = DeepSeekBalanceStore.shared.$snapshot
             .receive(on: RunLoop.main)
-            .sink { [weak self] snapshot in
-                guard let self else { return }
-                var providers = self.agentUsage.filter { $0.id != "deepseek" }
-                if let snapshot { providers.append(snapshot) }
-                if let data = try? JSONEncoder().encode(providers) { self.receiveUsage(data) }
+            .sink { [weak self] _ in
+                self?.refreshMergedDeepSeekUsage()
             }
         // Warm artwork metadata once; later audio lookups refresh it.
         BluetoothInfo.warmArtworkCacheOnce()
@@ -1394,20 +1392,61 @@ final class UnifiedActivities: ObservableObject {
         }
     }
 
-    private func receiveUsage(_ data: Data) {
-        guard data.count < 262_144 else { return }
-        let decoder = JSONDecoder()
-        let incoming: [AgentProviderUsage]
-        if let providers = try? decoder.decode([AgentProviderUsage].self, from: data) {
-            incoming = providers
-        } else if let legacy = try? decoder.decode(AgentUsageSnapshot.self, from: data) {
-            incoming = [legacy.provider]
-        } else {
-            return
+    private static func mergeDeepSeekUsage(bridge: AgentProviderUsage?, native: AgentProviderUsage?) -> AgentProviderUsage? {
+        let local = bridge.flatMap { entry -> AgentProviderUsage? in
+            let hasLocal = entry.localTokens30Days != nil || entry.tokens1Day != nil
+                || entry.tokensAllTime != nil || !(entry.dailyActivity ?? []).isEmpty
+            return hasLocal ? entry : nil
         }
-        var seen = Set<String>()
-        var safe = incoming.prefix(32).filter { $0.isValid && $0.id != "deepseek" && seen.insert($0.id).inserted }
-        if observeDevices, let native = DeepSeekBalanceStore.shared.snapshot, native.isValid { safe.append(native) }
+        guard let native, native.isValid else {
+            guard let local else { return nil }
+            let sanitized = AgentProviderUsage(
+                id: "deepseek",
+                updatedAt: local.updatedAt,
+                windows: [],
+                billing: nil,
+                localTokens30Days: local.localTokens30Days,
+                planName: local.planName,
+                creditsRemaining: nil,
+                tokens1Day: local.tokens1Day,
+                tokensAllTime: local.tokensAllTime,
+                cost1DayUSD: local.cost1DayUSD,
+                cost30DaysUSD: local.cost30DaysUSD,
+                resetCount: nil,
+                dailyActivity: local.dailyActivity
+            )
+            return sanitized.isValid ? sanitized : nil
+        }
+        guard let local else { return native }
+        let merged = AgentProviderUsage(
+            id: "deepseek",
+            updatedAt: max(native.updatedAt, local.updatedAt),
+            windows: native.windows,
+            billing: native.billing,
+            localTokens30Days: local.localTokens30Days ?? native.localTokens30Days,
+            planName: native.planName ?? local.planName,
+            creditsRemaining: native.creditsRemaining,
+            tokens1Day: local.tokens1Day ?? native.tokens1Day,
+            tokensAllTime: local.tokensAllTime ?? native.tokensAllTime,
+            cost1DayUSD: local.cost1DayUSD ?? native.cost1DayUSD,
+            cost30DaysUSD: local.cost30DaysUSD ?? native.cost30DaysUSD,
+            resetCount: native.resetCount,
+            dailyActivity: local.dailyActivity?.isEmpty == false ? local.dailyActivity : native.dailyActivity
+        )
+        return merged.isValid ? merged : native
+    }
+
+    private func refreshMergedDeepSeekUsage() {
+        var safe = agentUsage.filter { $0.id != "deepseek" }
+        let native = observeDevices ? DeepSeekBalanceStore.shared.snapshot : nil
+        if let merged = Self.mergeDeepSeekUsage(bridge: cachedBridgeDeepSeekUsage, native: native) {
+            safe.append(merged)
+        }
+        commitAgentUsage(safe)
+    }
+
+    private func commitAgentUsage(_ providers: [AgentProviderUsage]) {
+        var safe = providers
         safe.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         let nowTs = Date().timeIntervalSince1970
         recordQuotaChangesAndRotate(safe, now: nowTs)
@@ -1421,6 +1460,28 @@ final class UnifiedActivities: ObservableObject {
         if let encoded = try? JSONEncoder().encode(safe) {
             try? encoded.write(to: directory.appendingPathComponent("agent-usage.json"), options: .atomic)
         }
+    }
+
+    private func receiveUsage(_ data: Data) {
+        guard data.count < 262_144 else { return }
+        let decoder = JSONDecoder()
+        let incoming: [AgentProviderUsage]
+        if let providers = try? decoder.decode([AgentProviderUsage].self, from: data) {
+            incoming = providers
+        } else if let legacy = try? decoder.decode(AgentUsageSnapshot.self, from: data) {
+            incoming = [legacy.provider]
+        } else {
+            return
+        }
+        let incomingDeepSeek = incoming.prefix(32).first { $0.id == "deepseek" && $0.isValid }
+        cachedBridgeDeepSeekUsage = incomingDeepSeek
+        var seen = Set<String>()
+        var safe = incoming.prefix(32).filter { $0.isValid && $0.id != "deepseek" && seen.insert($0.id).inserted }
+        let native = observeDevices ? DeepSeekBalanceStore.shared.snapshot : nil
+        if let merged = Self.mergeDeepSeekUsage(bridge: incomingDeepSeek, native: native) {
+            safe.append(merged)
+        }
+        commitAgentUsage(safe)
     }
 
     private func receiveAgents(_ data: Data) {

@@ -1194,8 +1194,18 @@ def collect_provider_usage(home, now, codex_snapshot):
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             pass
     _enrich_local_history(home, now, entries)
-    # DeepSeek is queried directly by the app with its own Keychain credential.
-    return [entry for key, entry in entries.items() if key != 'deepseek']
+    # DeepSeek balance is queried directly by the app with its own Keychain credential.
+    # Only forward local token / estimated cost / daily activity stats from the bridge.
+    result = []
+    for key, entry in entries.items():
+        if key == 'deepseek':
+            sanitized = {k: v for k, v in entry.items() if k != 'billing'}
+            sanitized['windows'] = []
+            if any(sanitized.get(k) for k in ('localTokens30Days', 'tokens1Day', 'tokensAllTime', 'dailyActivity')):
+                result.append(sanitized)
+        else:
+            result.append(entry)
+    return result
 
 
 def _load_local_history_cache(home, now):
@@ -1206,7 +1216,7 @@ def _load_local_history_cache(home, now):
             if info.st_uid == os.getuid() and info.st_size <= 262_144:
                 cached = json.loads(cache_path.read_text())
                 stamp = number(cached.get('checkedAt'))
-                if isinstance(cached, dict) and cached.get('version') == 4 and stamp is not None and 0 <= now - stamp < HISTORY_CACHE_SECONDS:
+                if isinstance(cached, dict) and cached.get('version') == 5 and stamp is not None and 0 <= now - stamp < HISTORY_CACHE_SECONDS:
                     data = cached.get('data')
                     if isinstance(data, dict):
                         return data
@@ -1298,7 +1308,7 @@ def _load_local_history_cache(home, now):
                         claude_hist['totalCostUSD'] = round(float(c_all), 4)
     except (OSError, ValueError, TypeError):
         pass
-    local_claude_hist = _scan_claude_history(home, now)
+    local_claude_hist, local_deepseek_hist = _scan_claude_history(home, now)
     if local_claude_hist:
         if claude_hist is None:
             claude_hist = local_claude_hist
@@ -1314,6 +1324,8 @@ def _load_local_history_cache(home, now):
             claude_hist['tokens30Days'] = max(claude_hist.get('tokens30Days', 0), local_claude_hist.get('tokens30Days', 0))
     if claude_hist:
         data['claude'] = claude_hist
+    if local_deepseek_hist:
+        data['deepseek'] = local_deepseek_hist
 
     # 3. Antigravity (agy) local brain transcript & session activity rollup (numeric only)
     agy_hist = _scan_antigravity_history(home, now)
@@ -1331,7 +1343,7 @@ def _load_local_history_cache(home, now):
             tmp = cache_path.with_name(cache_path.name + '.' + uuid.uuid4().hex + '.tmp')
             fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             with os.fdopen(fd, 'w') as stream:
-                json.dump({'version': 4, 'checkedAt': now, 'data': data}, stream)
+                json.dump({'version': 5, 'checkedAt': now, 'data': data}, stream)
             tmp.replace(cache_path)
         except OSError:
             pass
@@ -1485,6 +1497,11 @@ def _estimate_model_cost_usd(model_name, input_tokens, output_tokens, cache_read
         rates = (0.10, 0.40, 0.025, 0.125)
     elif 'flash' in m:
         rates = (0.30, 2.50, 0.075, 0.375)
+    elif 'deepseek' in m:
+        if 'reasoner' in m or 'r1' in m:
+            rates = (0.55, 2.19, 0.14, 0.55)
+        else:
+            rates = (0.27, 1.10, 0.07, 0.27)
     elif 'gemini' in m:
         rates = (1.25, 10.00, 0.3125, 1.5625)
     elif m.startswith('gpt-5') or m.startswith('o3') or m.startswith('o4'):
@@ -1921,10 +1938,14 @@ def _scan_gemini_history(home, now):
 
 
 def _scan_claude_history(home, now):
-    """Scan local ~/.claude/projects/**/*.jsonl for numeric token & estimated cost rollup."""
+    """Scan local ~/.claude/projects/**/*.jsonl for numeric token & estimated cost rollup.
+
+    Splits records by model so deepseek* calls routed through Claude Code are attributed
+    to 'deepseek' while pure Claude models stay in 'claude' without double counting.
+    """
     root = home / '.claude/projects'
     if root.is_symlink() or not root.is_dir():
-        return None
+        return None, None
     cutoff = now - 366 * 86400
     deadline = time.monotonic() + 0.25
     candidates = []
@@ -1944,12 +1965,11 @@ def _scan_claude_history(home, now):
                 except OSError:
                     continue
     except OSError:
-        return None
+        return None, None
     if not candidates:
-        return None
+        return None, None
     candidates.sort(key=lambda item: item[0], reverse=True)
-    day_tokens = {}
-    day_costs = {}
+    buckets = {'claude': ({}, {}), 'deepseek': ({}, {})}
     seen_ids = set()
     for mtime, p in candidates[:128]:
         if time.monotonic() > deadline:
@@ -1989,33 +2009,41 @@ def _scan_claude_history(home, now):
             if not cutoff <= ts <= now + 86400:
                 continue
             dk = datetime.fromtimestamp(ts).astimezone().strftime('%Y-%m-%d')
-            day_tokens[dk] = min(10**14, day_tokens.get(dk, 0) + tot)
             model = msg.get('model') if isinstance(msg, dict) else None
-            cost = _estimate_model_cost_usd(model or 'claude-sonnet', inp, out, cache_read_tokens=cr, cache_write_tokens=cw)
+            model_lower = model.strip().lower() if isinstance(model, str) else ''
+            target = 'deepseek' if 'deepseek' in model_lower else 'claude'
+            day_tokens, day_costs = buckets[target]
+            day_tokens[dk] = min(10**14, day_tokens.get(dk, 0) + tot)
+            cost = _estimate_model_cost_usd(model if target == 'deepseek' else (model or 'claude-sonnet'), inp, out, cache_read_tokens=cr, cache_write_tokens=cw)
             if cost is not None and cost >= 0:
                 day_costs[dk] = min(1e9, day_costs.get(dk, 0.0) + cost)
-    if not day_tokens:
-        return None
+
     today_dt = datetime.fromtimestamp(now).astimezone()
     today_key = today_dt.strftime('%Y-%m-%d')
     cutoff_30d = (today_dt - timedelta(days=29)).strftime('%Y-%m-%d')
-    daily = []
-    for k in sorted(day_tokens.keys())[-220:]:
-        pt = dict(dayKey=k, tokens=day_tokens[k])
-        if k in day_costs and day_costs[k] > 0:
-            pt['costUSD'] = round(day_costs[k], 4)
-        daily.append(pt)
-    return dict(
-        tokensAllTime=sum(day_tokens.values()),
-        tokens1Day=day_tokens.get(today_key, 0),
-        tokens30Days=sum(v for k, v in day_tokens.items() if k >= cutoff_30d),
-        daily=daily,
-    )
+
+    def _finalize(day_tokens, day_costs):
+        if not day_tokens:
+            return None
+        daily = []
+        for k in sorted(day_tokens.keys())[-220:]:
+            pt = dict(dayKey=k, tokens=day_tokens[k])
+            if k in day_costs and day_costs[k] > 0:
+                pt['costUSD'] = round(day_costs[k], 4)
+            daily.append(pt)
+        return dict(
+            tokensAllTime=sum(day_tokens.values()),
+            tokens1Day=day_tokens.get(today_key, 0),
+            tokens30Days=sum(v for k, v in day_tokens.items() if k >= cutoff_30d),
+            daily=daily,
+        )
+
+    return _finalize(*buckets['claude']), _finalize(*buckets['deepseek'])
 
 
 def _enrich_local_history(home, now, entries):
     hist = _load_local_history_cache(home, now)
-    for pid in ('antigravity', 'gemini', 'claude'):
+    for pid in ('antigravity', 'gemini', 'claude', 'deepseek'):
         if pid not in entries and hist.get(pid, {}).get('daily'):
             entries[pid] = dict(id=pid, updatedAt=now, windows=[])
     # Project Antigravity's Claude/GPT model pool onto Claude when no separate Anthropic subscription window exists.
