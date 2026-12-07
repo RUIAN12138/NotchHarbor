@@ -585,6 +585,7 @@ struct AgentUsagePopover: View {
     @State private var heatmapMode: QuotaHeatmapMode = .daily
     @State private var isRefreshingUsage = false
     @State private var expandedAccountProvider: AgentProviderUsage? = nil
+    @State private var showResetExpiryDetail = false
     @AppStorage(PageMemory.pageKey) private var recentPage = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var measured = false
@@ -1550,7 +1551,7 @@ struct AgentUsagePopover: View {
 
                     if let resetsText {
                         VStack(alignment: .trailing, spacing: 1.5) {
-                            Text("重置")
+                            Text("剩余重置")
                                 .harborFont(8.5, weight: .medium)
                                 .foregroundStyle(palette.tertiary)
                             Text(resetsText)
@@ -1667,14 +1668,15 @@ struct AgentUsagePopover: View {
                         .offset(x: parallax.width * 0.35, y: parallax.height * 0.35)
                 }
 
-                // 2. Hero Plan Tier
+                // 2. Hero Readout (DeepSeek API 余额主显；订阅制 Agent 显示账户方案)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("账户方案")
+                    Text(isBalanceOnly ? "API 可用余额" : "账户方案")
                         .harborFont(9.5, weight: .medium)
                         .foregroundStyle(palette.tertiary)
-                    Text(tier)
+                    Text(isBalanceOnly ? monthlyValue : tier)
                         .harborFont(30, weight: .bold, design: .rounded)
                         .foregroundStyle(palette.primary)
+                        .monospacedDigit()
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                 }
@@ -1682,14 +1684,14 @@ struct AgentUsagePopover: View {
 
                 Spacer(minLength: 10)
 
-                // 3. Minimal Bottom Readout: 本月用量 + 重置次数 (no timestamp)
+                // 3. Minimal Bottom Readout: 本月用量/计费方式 + 可点击剩余重置次数（点击查看到期日期）
                 HStack(alignment: .bottom, spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(monthlyLabel)
+                        Text(isBalanceOnly ? "计费方式" : monthlyLabel)
                             .harborFont(9.5, weight: .medium)
                             .foregroundStyle(palette.tertiary)
-                        Text(monthlyValue)
-                            .harborFont(18, weight: .bold, design: .rounded)
+                        Text(isBalanceOnly ? "API 按量计费" : monthlyValue)
+                            .harborFont(isBalanceOnly ? 14 : 18, weight: .bold, design: .rounded)
                             .foregroundStyle(palette.primary)
                             .monospacedDigit()
                             .lineLimit(1)
@@ -1697,22 +1699,59 @@ struct AgentUsagePopover: View {
                     }
                     Spacer(minLength: 6)
                     if let resetsText {
-                        VStack(alignment: .trailing, spacing: 2) {
-                            Text("已重置")
-                                .harborFont(9.5, weight: .medium)
-                                .foregroundStyle(palette.tertiary)
-                            Text(resetsText)
-                                .harborFont(16, weight: .bold, design: .rounded)
-                                .foregroundStyle(palette.primary)
-                                .monospacedDigit()
-                                .lineLimit(1)
+                        Button {
+                            withAnimation(reduceMotion ? nil : HarborMotion.quick) {
+                                showResetExpiryDetail.toggle()
+                            }
+                        } label: {
+                            VStack(alignment: .trailing, spacing: 2) {
+                                HStack(spacing: 3) {
+                                    Text(showResetExpiryDetail ? "到期日期" : "剩余重置")
+                                        .harborFont(9.5, weight: .medium)
+                                        .foregroundStyle(palette.tertiary)
+                                    Image(systemName: showResetExpiryDetail ? "calendar" : "chevron.up.chevron.down")
+                                        .font(.system(size: 7.5, weight: .semibold))
+                                        .foregroundStyle(palette.tertiary)
+                                }
+                                if showResetExpiryDetail {
+                                    Text(resetExpiryDateText(for: provider, now: now))
+                                        .harborFont(12.5, weight: .bold, design: .rounded)
+                                        .foregroundStyle(palette.primary)
+                                        .monospacedDigit()
+                                        .lineLimit(1)
+                                } else {
+                                    Text(resetsText)
+                                        .harborFont(16, weight: .bold, design: .rounded)
+                                        .foregroundStyle(palette.primary)
+                                        .monospacedDigit()
+                                        .lineLimit(1)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(palette.subtleFill.opacity(showResetExpiryDetail ? 0.95 : 0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .help("点击切换查看重置次数到期日期")
                     }
                 }
                 .offset(x: parallax.width * 0.30, y: parallax.height * 0.25)
             }
             .frame(height: 170, alignment: .topLeading)
         }
+        .onDisappear { showResetExpiryDetail = false }
+    }
+
+    private func resetExpiryDateText(for provider: AgentProviderUsage, now: Double) -> String {
+        let ordered = heroOrderedWindows(provider)
+        if let resetEpoch = ordered.compactMap(\.resetsAt).filter({ $0 > now }).max() ?? ordered.compactMap(\.resetsAt).max() {
+            let date = Date(timeIntervalSince1970: resetEpoch)
+            let fmt = DateFormatter()
+            fmt.dateFormat = "MM月dd日 HH:mm"
+            return fmt.string(from: date)
+        }
+        return "周期结束自动更新"
     }
 
     private func costEstimationSection(for provider: AgentProviderUsage, now: Double) -> some View {
@@ -2953,15 +2992,17 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         .padding(.horizontal, 14)
                         .offset(x: parallax.width * -0.35, y: 12 + parallax.height * -0.35)
                         .allowsHitTesting(false)
-                    // 大号 Agent 品牌背景图标（错开右上角芯片，深色模式下自动反色单色图标）
+                    // 大号 Agent 品牌背景图标（统一去饱和单色水印质感，错开右上角芯片）
                     let isMonoDarkGlyph = isDark && ["codex", "openai", "gpt"].contains(brandID.lowercased())
+                    let isDeepSeek = brandID.lowercased() == "deepseek"
                     QuotaBrandGlyph(
                         id: brandID,
                         size: 126,
                         tint: isDark ? Color.white : Color.black
                     )
                     .modifier(ConditionalColorInvert(enabled: isMonoDarkGlyph))
-                    .opacity(isDark ? 0.22 : 0.18)
+                    .saturation(isDeepSeek ? 0 : 1)
+                    .opacity(isDeepSeek ? (isDark ? 0.15 : 0.12) : (isDark ? 0.22 : 0.18))
                     .offset(x: 76 + parallax.width * -0.8, y: 22 + parallax.height * -0.8)
                     .allowsHitTesting(false)
                 }

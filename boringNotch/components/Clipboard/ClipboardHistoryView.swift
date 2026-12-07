@@ -127,6 +127,7 @@ struct ClipboardHistoryView: View {
             await store.dismissInfoNotice(after: 2.5)
         }
         .onDisappear {
+            commitPendingSelectionIfNeeded()
             copyFeedbackTask?.cancel()
             vm.clipboardPendingSelectionID = nil
             cancelHoverPreview()
@@ -466,7 +467,9 @@ struct ClipboardHistoryView: View {
 
     private func hoverPreview(for entry: ClipboardHistoryEntry, layout: ClipboardPreviewLayout) -> some View {
         ClipboardExpandedPreview(entry: entry, layout: layout, selection: store.textSelection(for: entry),
-                                 onCopy: { copy(entry) }, onSelect: { range, toggles in
+                                 onCopy: { copy(entry) },
+                                 onCopySelection: { copySelectedTextNow(entry) },
+                                 onSelect: { range, toggles in
             if let pending = vm.clipboardPendingSelectionID, pending != entry.id {
                 store.clearTextSelection(id: pending)
             }
@@ -544,9 +547,30 @@ struct ClipboardHistoryView: View {
 
     private func closePreview(_ id: UUID) {
         guard previewID == id else { return }
+        commitPendingSelectionIfNeeded(for: id)
         previewID = nil
         hoveredPreviewID = nil
         vm.isClipboardPreviewActive = false
+    }
+
+    private func commitPendingSelectionIfNeeded(for id: UUID? = nil) {
+        guard let pending = vm.clipboardPendingSelectionID else { return }
+        if let id, pending != id { return }
+        vm.clipboardPendingSelectionID = nil
+        if store.copySelectedText(id: pending) {
+            store.clearTextSelection(id: pending)
+            showCopyFeedback(pending)
+        }
+    }
+
+    @discardableResult
+    private func copySelectedTextNow(_ entry: ClipboardHistoryEntry) -> Bool {
+        guard store.copyFromCard(entry, whole: false) else { return false }
+        vm.clipboardPendingSelectionID = nil
+        store.clearTextSelection(id: entry.id)
+        showCopyFeedback(entry.id)
+        if previewID == entry.id { closePreview(entry.id) }
+        return true
     }
 
     private func cancelHoverPreview() {
@@ -1087,6 +1111,7 @@ private struct ClipboardExpandedPreview: View {
     let layout: ClipboardPreviewLayout
     let selection: [NSRange]
     let onCopy: () -> Bool
+    let onCopySelection: () -> Bool
     let onSelect: (NSRange, Bool) -> Void
     let onClearSelection: () -> Void
     let onRecognizeImage: () -> Void
@@ -1111,13 +1136,27 @@ private struct ClipboardExpandedPreview: View {
                 if copyFailed {
                     Text("复制失败").font(.caption2).foregroundStyle(.red)
                 } else if entry.selectableText?.isEmpty == false {
-                    Label(selection.isEmpty ? "点选或拖选" : "离开后复制",
-                          systemImage: selection.isEmpty ? "cursorarrow" : "checkmark")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(selection.isEmpty ? Color.secondary : Color.primary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 4)
-                        .background(.primary.opacity(selection.isEmpty ? 0.045 : 0.10), in: Capsule())
+                    if selection.isEmpty {
+                        Label("点选或拖选", systemImage: "cursorarrow")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(Color.secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(.primary.opacity(0.045), in: Capsule())
+                    } else {
+                        Button {
+                            copyFailed = !onCopySelection()
+                        } label: {
+                            Label("点击或离开复制", systemImage: "checkmark")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Color.primary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(.primary.opacity(0.14), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("点击立即复制选中文字，或移开鼠标自动复制")
+                    }
                 }
             }
             .frame(height: 24)

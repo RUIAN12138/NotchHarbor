@@ -530,7 +530,10 @@ final class HarborFloatingDockController: NSObject {
     }
 
     fileprivate func previewPillSize(for page: NotchPage) -> CGSize {
-        CGSize(width: previewPillLength, height: previewPillThickness)
+        if page == .clipboard, !state.clipboardJustCopied, !ClipboardHistoryStore.shared.items.isEmpty {
+            return CGSize(width: 276, height: 78)
+        }
+        return CGSize(width: previewPillLength, height: previewPillThickness)
     }
 
     /// 统一展开面板宽度与紧凑高度，使各页内容与窗口严丝合缝，仅在 Agent 详情或内联预览时按需增高
@@ -1007,6 +1010,14 @@ final class HarborFloatingDockController: NSObject {
             }
         }
 
+        if let pending = floatingVM.clipboardPendingSelectionID {
+            floatingVM.clipboardPendingSelectionID = nil
+            if ClipboardHistoryStore.shared.copySelectedText(id: pending) {
+                ClipboardHistoryStore.shared.clearTextSelection(id: pending)
+                triggerClipboardCopyFeedback()
+            }
+        }
+
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         withAnimation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.close()) {
             state.phase = .rail
@@ -1388,6 +1399,40 @@ private struct HarborNotchDropPreviewView: View {
     }
 }
 
+// MARK: - Apple Dynamic Island 同款 6 柱有机音频波动条
+
+private struct AppleMusicWaveformBars: View {
+    let isPlaying: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let freqs: [Double] = [4.9, 6.3, 5.4, 7.1, 5.8, 4.5]
+    private static let phases: [Double] = [0.2, 1.4, 2.7, 0.9, 3.6, 2.1]
+    private static let weights: [CGFloat] = [0.58, 0.88, 1.0, 0.94, 0.78, 0.54]
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying || reduceMotion)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            HStack(alignment: .center, spacing: 2.2) {
+                ForEach(0..<6, id: \.self) { i in
+                    let h: CGFloat = {
+                        guard isPlaying else { return 3.0 }
+                        if reduceMotion { return 3.5 + Self.weights[i] * 7.5 }
+                        let s1 = 0.5 + 0.5 * sin(t * Self.freqs[i] + Self.phases[i])
+                        let s2 = 0.5 + 0.5 * sin(t * (Self.freqs[i] * 1.47) + Self.phases[i] * 2.1)
+                        let amp = CGFloat(s1 * 0.65 + s2 * 0.35) * Self.weights[i]
+                        return max(3.0, min(14.5, 3.0 + amp * 11.5))
+                    }()
+                    Capsule(style: .continuous)
+                        .fill(Color.primary.opacity(isPlaying ? 0.86 : 0.34))
+                        .frame(width: 2.2, height: h)
+                }
+            }
+            .frame(height: 15, alignment: .center)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 // MARK: - 高对比通透玻璃表面
 
 private struct FloatingDockGlassSurface: View {
@@ -1647,18 +1692,32 @@ private struct HarborFloatingDockView: View {
         }
     }
 
+    private func morphGlyph(for page: NotchPage, isCopied: Bool = false) -> HarborMorphGlyph {
+        switch page {
+        case .music: return .music
+        case .shelf: return .tray
+        case .clipboard: return isCopied ? .check : .clipboard
+        case .agent: return .terminal
+        case .calendar: return .calendar
+        }
+    }
+
     private var pinButton: some View {
         Button(action: onTogglePin) {
-            Image(systemName: state.isPinned ? "pin.fill" : "pin")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(state.isPinned ? Color.primary : Color.secondary)
-                .frame(width: 24, height: 22)
-                .background(
-                    state.isPinned
-                        ? Color.primary.opacity(resolvedScheme == .dark ? 0.16 : 0.10)
-                        : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                )
+            HarborMorphLiveIcon(
+                glyph: state.isPinned ? .pinOff : .pin,
+                tint: state.isPinned ? Color.primary : Color.secondary,
+                lineWidth: 1.35,
+                ambient: false
+            )
+            .frame(width: 12, height: 12)
+            .frame(width: 24, height: 22)
+            .background(
+                state.isPinned
+                    ? Color.primary.opacity(resolvedScheme == .dark ? 0.16 : 0.10)
+                    : Color.clear,
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
         }
         .buttonStyle(.plain)
         .help(state.isPinned ? "取消固定" : "固定保持展开")
@@ -1666,10 +1725,14 @@ private struct HarborFloatingDockView: View {
 
     private var switchNotchButton: some View {
         Button(action: onSwitchToNotch) {
-            Image(systemName: "dock.rectangle")
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(Color.secondary)
-                .frame(width: 24, height: 22)
+            HarborMorphLiveIcon(
+                glyph: .dock,
+                tint: Color.secondary,
+                lineWidth: 1.3,
+                ambient: false
+            )
+            .frame(width: 12.5, height: 12.5)
+            .frame(width: 24, height: 22)
         }
         .buttonStyle(.plain)
         .help("切换为刘海形态（自动关闭原生灵动岛）")
@@ -1679,10 +1742,14 @@ private struct HarborFloatingDockView: View {
         Button {
             SettingsWindowController.shared.showWindow()
         } label: {
-            Image(systemName: "gearshape")
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(Color.secondary)
-                .frame(width: 24, height: 22)
+            HarborMorphLiveIcon(
+                glyph: .settings,
+                tint: Color.secondary,
+                lineWidth: 1.3,
+                ambient: false
+            )
+            .frame(width: 12.5, height: 12.5)
+            .frame(width: 24, height: 22)
         }
         .buttonStyle(.plain)
         .help("打开设置")
@@ -1725,9 +1792,14 @@ private struct HarborFloatingDockView: View {
                             subscriptCount: liveAgents.count
                         )
                     } else {
-                        Image(systemName: page.symbolName)
-                            .font(.system(size: 13.5, weight: isActive ? .semibold : .medium))
-                            .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(isHovered ? 0.94 : 0.72))
+                        let glyph = morphGlyph(for: page, isCopied: page == .clipboard && state.clipboardJustCopied)
+                        HarborMorphLiveIcon(
+                            glyph: glyph,
+                            tint: isActive ? Color.primary : Color.primary.opacity(isHovered ? 0.96 : 0.72),
+                            lineWidth: isActive ? 1.55 : 1.35,
+                            ambient: isHovered || isActive
+                        )
+                        .frame(width: 15, height: 15)
                     }
                 }
                 .frame(width: 29, height: 29)
@@ -1789,18 +1861,22 @@ private struct HarborFloatingDockView: View {
         case .top: .top
         case .bottom: .bottom
         }
+        let isRichClipboard = page == .clipboard && !state.clipboardJustCopied && !clipboardStore.items.isEmpty
+        let pillSize = isRichClipboard ? CGSize(width: 276, height: 78) : CGSize(width: 240, height: 36)
+        let corner: CGFloat = isRichClipboard ? 16 : 18
 
         Button(action: onClickPreview) {
             hoverPreviewContent(for: page)
                 .padding(.horizontal, 10)
-                .frame(width: 240, height: 36, alignment: .leading)
+                .padding(.vertical, isRichClipboard ? 7 : 0)
+                .frame(width: pillSize.width, height: pillSize.height, alignment: .leading)
                 .clipped()
-                .background(FloatingDockGlassSurface(cornerRadius: 18, scheme: resolvedScheme))
-                .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .background(FloatingDockGlassSurface(cornerRadius: corner, scheme: resolvedScheme))
+                .contentShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
                 .shadow(color: Color.black.opacity(resolvedScheme == .dark ? 0.34 : 0.14), radius: 14, x: 0, y: 4)
         }
         .buttonStyle(.plain)
-        .frame(width: 240, height: 36)
+        .frame(width: pillSize.width, height: pillSize.height)
         .id(page)
         .transition(
             reduceMotion
@@ -1865,9 +1941,9 @@ private struct HarborFloatingDockView: View {
 
         case .music:
             HStack(spacing: 8) {
-                Image(systemName: musicManager.isPlaying ? "play.fill" : "music.note")
+                Image(systemName: musicManager.isPlaying ? "music.note" : "music.note")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(.primary.opacity(musicManager.isPlaying ? 0.92 : 0.60))
                 if !musicManager.songTitle.isEmpty {
                     Text(musicManager.songTitle)
                         .font(.system(size: 12, weight: .semibold))
@@ -1884,6 +1960,8 @@ private struct HarborFloatingDockView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
+                Spacer(minLength: 4)
+                AppleMusicWaveformBars(isPlaying: musicManager.isPlaying)
             }
             .frame(maxWidth: 250, alignment: .leading)
 
@@ -1909,29 +1987,91 @@ private struct HarborFloatingDockView: View {
             .frame(maxWidth: 240, alignment: .leading)
 
         case .clipboard:
-            HStack(spacing: 8) {
-                Image(systemName: state.clipboardJustCopied ? "checkmark" : page.symbolName)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                if state.clipboardJustCopied {
-                    Text("已复制")
+            if state.clipboardJustCopied {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Text("已复制选中内容")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.primary)
-                } else if let latest = clipboardStore.items.first {
-                    Text("剪贴板 \(clipboardStore.items.count)")
-                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                }
+                .frame(maxWidth: 220, alignment: .leading)
+            } else if let latest = clipboardStore.items.first {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Image(systemName: page.symbolName)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Text("最近复制 · \(latest.kindLabel)")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 4)
+                        Text("\(clipboardStore.items.count) 条")
+                            .font(.system(size: 10, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                    }
+                    switch latest.kind {
+                    case .image(let img):
+                        HStack(spacing: 8) {
+                            if let thumb = img.thumbnailData, let nsImage = NSImage(data: thumb) {
+                                Image(nsImage: nsImage)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 64, height: 38)
+                                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.6)
+                                    )
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                if let ocr = img.recognizedText?.trimmingCharacters(in: .whitespacesAndNewlines), !ocr.isEmpty {
+                                    Text(ocr.replacingOccurrences(of: "\n", with: " "))
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(2)
+                                } else {
+                                    Text("图片 \(img.pixelWidth) × \(img.pixelHeight)")
+                                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                }
+                                Text("点击展开或复制")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    case .text(let txt):
+                        Text(txt.text.trimmingCharacters(in: .whitespacesAndNewlines))
+                            .font(.system(size: 11.5, weight: .regular))
+                            .foregroundStyle(.primary.opacity(0.92))
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    case .files:
+                        HStack(spacing: 6) {
+                            Image(systemName: "doc.on.doc")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            Text(latest.fileDisplayNames.joined(separator: "、"))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: page.symbolName)
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.primary)
-                    Text("· \(clipboardSummary(latest))")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                } else {
                     Text("剪贴板暂无记录")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
+                .frame(maxWidth: 220, alignment: .leading)
             }
-            .frame(maxWidth: 250, alignment: .leading)
 
         case .calendar:
             let now = Date()

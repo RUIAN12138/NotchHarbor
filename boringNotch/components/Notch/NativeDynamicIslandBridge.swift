@@ -361,6 +361,18 @@ final class NativeDynamicIslandController: ObservableObject {
                 self.syncDemand(allowStart: true, force: true)
             }
             .store(in: &cancellables)
+
+        notificationObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: .glanceUnlockPhaseDidChange,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.syncDemand(allowStart: true, force: true)
+                }
+            }
+        )
     }
 
     // MARK: - 按需同步需求（上岛 / 更新 / 通知 / 下岛）
@@ -647,8 +659,8 @@ final class NativeDynamicIslandController: ObservableObject {
     private func refreshAnimationTimer(for state: NotchHarborIslandContentState) {
         let shouldAnimate = isActivityActive
             && !isSystemSuspended
-            && state.kind == .agent
-            && (state.urgency.isBusy || state.urgency.requiresIntervention)
+            && ((state.kind == .agent && (state.urgency.isBusy || state.urgency.requiresIntervention))
+                || (state.kind == .faceUnlock && state.urgency.isBusy))
 
         if shouldAnimate {
             if animationTimer == nil {
@@ -695,6 +707,17 @@ final class NativeDynamicIslandController: ObservableObject {
         let unified = UnifiedActivities.shared
 
         trackAgentCompletions(from: unified, now: now)
+
+        // 0. 面容解锁实时状态（扫描中 / 已解锁 / 失败）优先上原生灵动岛
+        let facePhase = GlanceOverlayController.shared.phase
+        if facePhase == .scanning || facePhase == .success || facePhase == .failure {
+            idleStandbyUntil = nil
+            return DesiredDecision(
+                state: buildFaceUnlockState(phase: facePhase, now: now),
+                shouldBeActive: true,
+                nextExpiry: facePhase == .scanning ? nil : now.addingTimeInterval(3.2)
+            )
+        }
 
         // 1. 最高优：实时 Agent 审批 / Agent 待输入（灵动岛核心始终优先服务 Agent）
         let nonMusicAlerts = unified.proactiveAlerts.filter { $0.kind != "music" }
@@ -797,10 +820,14 @@ final class NativeDynamicIslandController: ObservableObject {
             return DesiredDecision(state: buildActivityState(for: calendarAlert, pinned: .auto), shouldBeActive: true, nextExpiry: nil)
         }
 
-        // 8. 耳机连接 / 开盖 / 电池瞬态 / 文件架新增 / 剪贴板新增
+        // 8. 耳机连接 / 开盖弹窗（直接同步原有 DeviceAlert，完整还原双耳与充电盒电量）
         if let hpAlert = nonMusicAlerts.first(where: { $0.kind == "headphones" || $0.kind == "headphone-lid" }) {
             let exp = hpAlert.expires > now.timeIntervalSince1970 ? Date(timeIntervalSince1970: hpAlert.expires) : now.addingTimeInterval(6)
             return DesiredDecision(state: buildActivityState(for: hpAlert, pinned: .auto), shouldBeActive: true, nextExpiry: exp)
+        }
+        if let hp = unified.headphoneAlert, hp.isBanner {
+            idleStandbyUntil = nil
+            return DesiredDecision(state: buildHeadphoneState(hp, now: now), shouldBeActive: true, nextExpiry: now.addingTimeInterval(6))
         }
         if let batExp = batteryTransientUntil {
             if batExp > now {
@@ -1137,6 +1164,131 @@ final class NativeDynamicIslandController: ObservableObject {
             secondaryChips: chips,
             agentBrandGroups: brandGroups,
             agentSwitchers: switchers,
+            headphonePayload: kind == .headphones ? unified.headphoneAlert.map(makeHeadphonePayload) : nil,
+            animPhase: animPhase
+        )
+    }
+
+    private func makeHeadphonePayload(_ hp: DeviceAlert) -> NativeIslandHeadphonePayload {
+        NativeIslandHeadphonePayload(
+            symbol: hp.symbol,
+            status: hp.status,
+            battery: hp.battery,
+            leftBattery: hp.leftBattery,
+            rightBattery: hp.rightBattery,
+            caseBattery: hp.caseBattery,
+            leftCharging: hp.leftCharging == true,
+            rightCharging: hp.rightCharging == true,
+            caseCharging: hp.caseCharging == true,
+            isAirPods: hp.isAirPods,
+            isWearing: hp.isWearing,
+            isPreview: hp.isPreview
+        )
+    }
+
+    private func buildHeadphoneState(_ hp: DeviceAlert, now: Date) -> NotchHarborIslandContentState {
+        let badge = hp.battery.map { "\($0)%" } ?? (hp.leftBattery.map { "\($0)%" } ?? "已连接")
+        return NotchHarborIslandContentState(
+            activityID: "harbor:headphones:\(hp.id.uuidString)",
+            targetTab: "music",
+            kind: .headphones,
+            brand: .generic,
+            urgency: .done,
+            title: hp.name.islandClipped(24),
+            subtitle: headphoneSubtitle(hp),
+            currentToolName: "",
+            statusSummaryLabel: hp.status,
+            quotaBadgeText: "",
+            thoughtSnippet: "",
+            hasThought: false,
+            thoughtNote: "",
+            symbolName: hp.symbol,
+            startDate: now,
+            activeCount: 1,
+            attentionCount: 0,
+            stepCount: 0,
+            orbDesign: .listening,
+            quotaPrimaryRemaining: nil,
+            quotaSecondaryRemaining: nil,
+            badgeValueText: badge,
+            progressFraction: hp.battery.map { Double($0) / 100.0 },
+            approvalRequestID: nil,
+            approvalSessionID: nil,
+            actionURL: nil,
+            actionLabel: nil,
+            pinnedModule: .auto,
+            secondaryChips: [],
+            agentBrandGroups: [],
+            agentSwitchers: [],
+            headphonePayload: makeHeadphonePayload(hp),
+            animPhase: animPhase
+        )
+    }
+
+    private func buildFaceUnlockState(phase: GlanceOverlayController.Phase, now: Date) -> NotchHarborIslandContentState {
+        let title: String
+        let subtitle: String
+        let statusLabel: String
+        let urgency: NativeIslandUrgency
+        let orb: ThinkingOrbDesign
+        switch phase {
+        case .scanning:
+            title = "面容识别中"
+            subtitle = "请正视屏幕摄像头"
+            statusLabel = "识别中"
+            urgency = .thinking
+            orb = .listening
+        case .success:
+            title = "面容已解锁"
+            subtitle = "验证通过"
+            statusLabel = "已解锁"
+            urgency = .done
+            orb = .composing
+        case .failure:
+            title = "未识别到面容"
+            subtitle = "请正对镜头或输入密码"
+            statusLabel = "重试"
+            urgency = .attention
+            orb = .breathing
+        default:
+            title = "面容解锁"
+            subtitle = "已就绪"
+            statusLabel = "待命"
+            urgency = .idle
+            orb = .breathing
+        }
+        return NotchHarborIslandContentState(
+            activityID: "harbor:faceunlock",
+            targetTab: "agent",
+            kind: .faceUnlock,
+            brand: .generic,
+            urgency: urgency,
+            title: title,
+            subtitle: subtitle,
+            currentToolName: "",
+            statusSummaryLabel: statusLabel,
+            quotaBadgeText: "",
+            thoughtSnippet: "",
+            hasThought: false,
+            thoughtNote: "",
+            symbolName: "faceid",
+            startDate: now,
+            activeCount: 1,
+            attentionCount: urgency == .attention ? 1 : 0,
+            stepCount: 0,
+            orbDesign: orb,
+            quotaPrimaryRemaining: nil,
+            quotaSecondaryRemaining: nil,
+            badgeValueText: statusLabel,
+            progressFraction: nil,
+            approvalRequestID: nil,
+            approvalSessionID: nil,
+            actionURL: nil,
+            actionLabel: nil,
+            pinnedModule: .auto,
+            secondaryChips: [],
+            agentBrandGroups: [],
+            agentSwitchers: [],
             animPhase: animPhase
         )
     }
@@ -1939,7 +2091,7 @@ final class NativeDynamicIslandController: ObservableObject {
 
     private func targetTab(for kind: NativeIslandKind) -> String {
         switch kind {
-        case .agent, .battery, .hud, .idle: return "agent"
+        case .agent, .battery, .hud, .faceUnlock, .idle: return "agent"
         case .shelf: return "shelf"
         case .headphones: return "music"
         case .calendar, .weather: return "calendar"
@@ -1956,6 +2108,7 @@ final class NativeDynamicIslandController: ObservableObject {
         case .calendar: return "日历"
         case .battery: return "电池"
         case .headphones: return "耳机"
+        case .faceUnlock: return "面容"
         case .weather: return "气象"
         case .hud: return "HUD"
         case .music, .idle: return "待命"
@@ -1978,10 +2131,11 @@ final class NativeDynamicIslandController: ObservableObject {
     private func fingerprint(_ s: NotchHarborIslandContentState, includePhase: Bool) -> String {
         let groups = s.agentBrandGroups.map { "\($0.brand.rawValue):\($0.sessionCount):\($0.isFocused ? 1 : 0):\($0.quotaPrimaryRemaining.map { Int(($0 * 100).rounded()) } ?? -1)" }.joined(separator: ",")
         let switchers = s.agentSwitchers.map { "\($0.id):\($0.sessionIndex):\($0.isFocused ? 1 : 0):\($0.urgency.rawValue)" }.joined(separator: ",")
+        let hpSig = s.headphonePayload.map { "\($0.battery ?? -1):\($0.leftBattery ?? -1):\($0.rightBattery ?? -1):\($0.caseBattery ?? -1):\($0.status)" } ?? ""
         let q1 = s.quotaPrimaryRemaining.map { Int(($0 * 100).rounded()) } ?? -1
         let q2 = s.quotaSecondaryRemaining.map { Int(($0 * 100).rounded()) } ?? -1
         let prog = s.progressFraction.map { Int(($0 * 100).rounded()) } ?? -1
-        let base = "\(s.activityID)|\(s.kind.rawValue)|\(s.brand.rawValue)|\(s.urgency.rawValue)|\(s.title)|\(s.subtitle)|\(s.currentToolName)|\(s.statusSummaryLabel)|\(s.quotaBadgeText)|\(s.activeCount)|\(s.attentionCount)|\(s.stepCount)|\(s.orbDesign.rawValue)|\(q1)|\(q2)|\(s.badgeValueText)|\(prog)|\(s.pinnedModule.rawValue)|\(groups)|\(switchers)"
+        let base = "\(s.activityID)|\(s.kind.rawValue)|\(s.brand.rawValue)|\(s.urgency.rawValue)|\(s.title)|\(s.subtitle)|\(s.currentToolName)|\(s.statusSummaryLabel)|\(s.quotaBadgeText)|\(s.activeCount)|\(s.attentionCount)|\(s.stepCount)|\(s.orbDesign.rawValue)|\(q1)|\(q2)|\(s.badgeValueText)|\(prog)|\(s.pinnedModule.rawValue)|\(groups)|\(switchers)|\(hpSig)"
         return includePhase ? "\(base)|\(s.animPhase)" : base
     }
 }

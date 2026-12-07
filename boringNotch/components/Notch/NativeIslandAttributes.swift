@@ -25,10 +25,26 @@ enum NativeIslandKind: String, Codable, Hashable, Sendable {
     case calendar
     case battery
     case headphones
+    case faceUnlock
     case weather
     case hud
     case music
     case idle
+}
+
+struct NativeIslandHeadphonePayload: Codable, Hashable, Sendable {
+    var symbol: String
+    var status: String
+    var battery: Int?
+    var leftBattery: Int?
+    var rightBattery: Int?
+    var caseBattery: Int?
+    var leftCharging: Bool
+    var rightCharging: Bool
+    var caseCharging: Bool
+    var isAirPods: Bool
+    var isWearing: Bool
+    var isPreview: Bool
 }
 
 enum NativeIslandPinnedModule: String, Codable, Hashable, Sendable, CaseIterable {
@@ -319,6 +335,7 @@ struct NotchHarborIslandContentState: Codable, Hashable, Sendable {
     var secondaryChips: [NativeIslandSecondaryChip]
     var agentBrandGroups: [NativeIslandBrandGroup]
     var agentSwitchers: [NativeIslandAgentSwitcherItem]
+    var headphonePayload: NativeIslandHeadphonePayload? = nil
     var animPhase: Int
 
     static var idleDefault: Self {

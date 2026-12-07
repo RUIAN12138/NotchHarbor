@@ -13,6 +13,10 @@ import AppKit
 import SwiftUI
 import Observation
 
+extension Notification.Name {
+    static let glanceUnlockPhaseDidChange = Notification.Name("com.notchharbor.glanceUnlockPhaseDidChange")
+}
+
 @Observable
 @MainActor
 final class GlanceOverlayController {
@@ -50,7 +54,13 @@ final class GlanceOverlayController {
         }
     }
 
-    private(set) var phase: Phase = .closed
+    private(set) var phase: Phase = .closed {
+        didSet {
+            if oldValue != phase {
+                NotificationCenter.default.post(name: .glanceUnlockPhaseDidChange, object: self)
+            }
+        }
+    }
     private(set) var content: Content = .scan(.idle)
     /// Read-only convenience for the scan-mode view/callers — `.idle` while
     /// onboarding owns the panel.

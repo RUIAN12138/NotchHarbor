@@ -126,17 +126,13 @@ private struct AgentHUDQuotaAvatar: View {
             }
         } else {
             Circle()
-                .stroke(
-                    (urgency.requiresIntervention ? urgency.tintColor : brand.brandColor).opacity(0.85),
-                    lineWidth: ringLineWidth * 0.85
-                )
+                .stroke(Color.white.opacity(0.45), lineWidth: ringLineWidth * 0.85)
         }
     }
 
     private func ringColor(for remaining: Double, isSecondary: Bool = false) -> Color {
-        if remaining <= 0.16 { return Color(red: 0.96, green: 0.28, blue: 0.28) }
-        if remaining <= 0.38 { return Color(red: 0.98, green: 0.68, blue: 0.16) }
-        return isSecondary ? Color(red: 0.22, green: 0.78, blue: 0.98) : Color(red: 0.16, green: 0.84, blue: 0.46)
+        if remaining <= 0.15 { return Color.white.opacity(0.45) }
+        return isSecondary ? Color.white.opacity(0.55) : Color.white.opacity(0.88)
     }
 }
 
@@ -193,6 +189,7 @@ private struct AgentHUDIconBadge: View {
         case .calendar: return "calendar"
         case .battery: return state.symbolName.isEmpty ? "bolt.fill" : state.symbolName
         case .headphones: return state.symbolName.isEmpty ? "airpodspro" : state.symbolName
+        case .faceUnlock: return "faceid"
         case .weather: return WeatherAlertVisual.resolve(title: state.title, detail: state.subtitle).symbol
         case .hud: return state.symbolName.isEmpty ? "speaker.wave.2.fill" : state.symbolName
         case .music: return "music.note"
@@ -264,14 +261,11 @@ private struct HarborOrbIndicator: View {
     var size: CGFloat = 20
 
     var body: some View {
-        let tint: Color = state.kind == .agent
-            ? (state.urgency.requiresIntervention ? state.urgency.tintColor : state.brand.brandColor)
-            : Color.white
         ThinkingOrbStaticView(
             design: state.orbDesign,
             size: size >= 40 ? .regular : .small,
             time: Double(state.animPhase) * 0.55 + 0.6,
-            tint: tint,
+            tint: Color.white,
             darkBackground: true,
             diameter: size
         )
@@ -341,6 +335,10 @@ struct NotchHarborLiveActivityWidget: Widget {
 
                                 middleRightContextPill(s)
                             }
+                        } else if s.kind == .headphones {
+                            headphoneExpandedBody(s)
+                        } else if s.kind == .faceUnlock {
+                            faceUnlockExpandedBody(s)
                         } else if s.kind == .weather {
                             weatherExpandedBody(s)
                         } else {
@@ -439,17 +437,29 @@ struct NotchHarborLiveActivityWidget: Widget {
             if s.urgency == .approval || s.urgency == .attention {
                 Image(systemName: s.urgency == .approval ? "hand.raised.fill" : "exclamationmark.circle.fill")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(s.urgency.tintColor)
+                    .foregroundStyle(.white)
             } else if s.urgency.isBusy {
                 HarborOrbIndicator(state: s, size: 19)
             } else if s.urgency == .done {
                 Image(systemName: "checkmark")
                     .font(.system(size: 13.5, weight: .bold))
-                    .foregroundStyle(Color(red: 0.19, green: 0.84, blue: 0.44))
+                    .foregroundStyle(.white)
             } else {
                 Circle()
                     .fill(Color.white.opacity(0.32))
                     .frame(width: 7, height: 7)
+            }
+        case .faceUnlock:
+            if s.urgency.isBusy {
+                HarborOrbIndicator(state: s, size: 18)
+            } else if s.urgency == .done {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.white)
+            } else {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.85))
             }
         case .clipboard:
             Image(systemName: "checkmark")
@@ -504,10 +514,10 @@ struct NotchHarborLiveActivityWidget: Widget {
                                 }
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 4)
-                                .background(item.brand.pillBackgroundTint, in: Capsule(style: .continuous))
+                                .background(Color.white.opacity(0.10), in: Capsule(style: .continuous))
                                 .overlay(
                                     Capsule(style: .continuous)
-                                        .stroke(item.brand.pillBorderTint, lineWidth: 0.8)
+                                        .stroke(Color.white.opacity(0.22), lineWidth: 0.75)
                                 )
                             } else {
                                 AgentHUDQuotaAvatar(
@@ -518,7 +528,7 @@ struct NotchHarborLiveActivityWidget: Widget {
                                     size: 19,
                                     subscriptNumber: item.sessionIndex
                                 )
-                                .opacity(0.86)
+                                .opacity(0.82)
                             }
                         }
                     }
@@ -533,17 +543,10 @@ struct NotchHarborLiveActivityWidget: Widget {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4.5)
-                .background {
-                    Capsule(style: .continuous)
-                        .fill(Color.white.opacity(0.08))
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .fill(s.brand.pillBackgroundTint)
-                        )
-                }
+                .background(Color.white.opacity(0.09), in: Capsule(style: .continuous))
                 .overlay(
                     Capsule(style: .continuous)
-                        .stroke(s.brand.pillBorderTint, lineWidth: 0.75)
+                        .stroke(Color.white.opacity(0.18), lineWidth: 0.75)
                 )
             }
         } else if s.kind == .weather {
@@ -586,26 +589,9 @@ struct NotchHarborLiveActivityWidget: Widget {
 
     @ViewBuilder
     private func trailingStatusPill(_ s: NotchHarborIslandContentState) -> some View {
-        let doneGreen = Color(red: 0.19, green: 0.84, blue: 0.44)
         let weatherVisual = s.kind == .weather ? WeatherAlertVisual.resolve(title: s.title, detail: s.subtitle) : nil
-        let bgColor: Color = {
-            if let weatherVisual { return weatherVisual.accent.opacity(0.22) }
-            if s.kind == .agent {
-                if s.urgency == .done { return Color(red: 0.14, green: 0.56, blue: 0.28).opacity(0.32) }
-                if s.urgency.requiresIntervention { return s.urgency.tintColor.opacity(0.28) }
-                if s.urgency.isBusy { return s.brand.brandColor.opacity(0.22) }
-            }
-            return Color.white.opacity(0.12)
-        }()
-        let borderColor: Color = {
-            if let weatherVisual { return weatherVisual.accent.opacity(0.48) }
-            if s.kind == .agent {
-                if s.urgency == .done { return doneGreen.opacity(0.38) }
-                if s.urgency.requiresIntervention { return s.urgency.tintColor.opacity(0.45) }
-                return s.brand.brandColor.opacity(0.38)
-            }
-            return Color.white.opacity(0.20)
-        }()
+        let bgColor: Color = weatherVisual?.accent.opacity(0.22) ?? Color.white.opacity(0.09)
+        let borderColor: Color = weatherVisual?.accent.opacity(0.45) ?? Color.white.opacity(0.18)
 
         HStack(spacing: 6) {
             if let weatherVisual {
@@ -616,11 +602,15 @@ struct NotchHarborLiveActivityWidget: Widget {
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(.white.opacity(0.96))
                     .lineLimit(1)
-            } else if s.kind == .agent {
+            } else if s.kind == .agent || s.kind == .faceUnlock {
                 if s.urgency == .done {
                     Image(systemName: "checkmark")
                         .font(.system(size: 11.5, weight: .bold))
-                        .foregroundStyle(doneGreen)
+                        .foregroundStyle(.white)
+                } else if s.urgency == .attention && s.kind == .faceUnlock {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.85))
                 } else {
                     HarborOrbIndicator(state: s, size: 15)
                 }
@@ -692,26 +682,10 @@ struct NotchHarborLiveActivityWidget: Widget {
         }
     }
 
-    // MARK: - Minis 风格实时动态行（一眼看清 Agent 正在做什么 / 最新回复 + 步数/耗时）
+    // MARK: - GPT Mini 风格黑白实时动态行（思考动画 + 正在做什么/用什么工具 + 步数/额度）
 
     @ViewBuilder
     private func agentLiveActionRow(_ s: NotchHarborIslandContentState) -> some View {
-        let doneGreen = Color(red: 0.19, green: 0.84, blue: 0.44)
-        let symbol: String = {
-            switch s.urgency {
-            case .done: return "checkmark.circle.fill"
-            case .approval: return "hand.raised.fill"
-            case .attention: return "exclamationmark.circle.fill"
-            case .runningTool: return "terminal.fill"
-            case .thinking, .playing: return "sparkles"
-            case .idle: return "circle.dotted"
-            }
-        }()
-        let symbolColor: Color = {
-            if s.urgency == .done { return doneGreen }
-            if s.urgency.requiresIntervention { return s.urgency.tintColor }
-            return s.brand.brandColor
-        }()
         let lineText: String = {
             if !s.subtitle.isEmpty && s.subtitle != s.title {
                 return s.subtitle
@@ -722,37 +696,44 @@ struct NotchHarborLiveActivityWidget: Widget {
             return s.statusSummaryLabel.isEmpty ? s.urgency.fullLabel : s.statusSummaryLabel
         }()
         let rightMeta: String = {
-            if s.stepCount > 0 { return "第 \(s.stepCount) 步" }
-            if s.activeCount > 1 { return "\(s.activeCount) 个任务" }
-            if !s.quotaBadgeText.isEmpty { return s.quotaBadgeText }
-            return ""
+            var parts: [String] = []
+            if s.stepCount > 0 { parts.append("第 \(s.stepCount) 步") }
+            if s.activeCount > 1 { parts.append("\(s.activeCount) 会话") }
+            if !s.quotaBadgeText.isEmpty && parts.count < 2 { parts.append(s.quotaBadgeText) }
+            return parts.joined(separator: " · ")
         }()
 
-        HStack(alignment: .center, spacing: 7) {
-            Image(systemName: symbol)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(symbolColor)
+        HStack(alignment: .top, spacing: 8) {
+            if s.urgency.isBusy {
+                HarborOrbIndicator(state: s, size: 15)
+                    .padding(.top, 1.5)
+            } else {
+                Image(systemName: s.urgency == .done ? "checkmark.circle.fill" : "circle.dotted")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .padding(.top, 1.5)
+            }
             Text(lineText)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(.white.opacity(0.86))
-                .lineLimit(1)
+                .font(.system(size: 12.5, weight: .regular))
+                .foregroundStyle(.white.opacity(0.80))
+                .lineLimit(2)
                 .truncationMode(.tail)
                 .layoutPriority(1)
             Spacer(minLength: 6)
             if !rightMeta.isEmpty {
                 Text(rightMeta)
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.48))
+                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.44))
                     .lineLimit(1)
+                    .padding(.top, 1.5)
             }
         }
     }
 
-    // MARK: - Agent 3 阶段一眼可读进度条（思考 → 执行 → 完成）
+    // MARK: - Agent 极简黑白 3 阶段进度条（思考 → 执行 → 完成）
 
     @ViewBuilder
     private func agentProgressStepper(_ s: NotchHarborIslandContentState) -> some View {
-        let doneGreen = Color(red: 0.19, green: 0.84, blue: 0.44)
         let activeStage: Int = {
             switch s.urgency {
             case .idle: return 0
@@ -760,11 +741,6 @@ struct NotchHarborLiveActivityWidget: Widget {
             case .runningTool, .playing, .approval, .attention: return 2
             case .done: return 3
             }
-        }()
-        let activeTint: Color = {
-            if s.urgency == .done { return doneGreen }
-            if s.urgency.requiresIntervention { return s.urgency.tintColor }
-            return s.brand.brandColor
         }()
         let labels: [String] = [
             "思考",
@@ -777,8 +753,8 @@ struct NotchHarborLiveActivityWidget: Widget {
                 ForEach(1...3, id: \.self) { step in
                     let isLit = step <= activeStage
                     Capsule()
-                        .fill(isLit ? activeTint.opacity(step == activeStage ? 0.96 : 0.62) : Color.white.opacity(0.14))
-                        .frame(height: 3.5)
+                        .fill(isLit ? Color.white.opacity(step == activeStage ? 0.90 : 0.45) : Color.white.opacity(0.12))
+                        .frame(height: 3)
                 }
             }
             HStack {
@@ -858,20 +834,20 @@ struct NotchHarborLiveActivityWidget: Widget {
                 Link(destination: allowURL) {
                     Label("允许执行", systemImage: "checkmark")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.black)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 5)
-                        .background(Color(red: 0.16, green: 0.68, blue: 0.36).opacity(0.85), in: Capsule())
+                        .background(Color.white.opacity(0.92), in: Capsule())
                 }
             }
             if let denyURL = URL(string: "notchharbor://approve?req=\(reqID)&session=\(sesID)&choice=deny") {
                 Link(destination: denyURL) {
                     Label("拒绝", systemImage: "xmark")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.white.opacity(0.88))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 5)
-                        .background(Color(red: 0.82, green: 0.25, blue: 0.25).opacity(0.82), in: Capsule())
+                        .background(Color.white.opacity(0.14), in: Capsule())
                 }
             }
             Spacer(minLength: 0)
@@ -960,13 +936,131 @@ struct NotchHarborLiveActivityWidget: Widget {
         }
     }
 
+    // MARK: - 原生灵动岛原版耳机弹窗（双耳/充电盒环形电量 + 充电标识）
+
+    @ViewBuilder
+    private func headphoneExpandedBody(_ s: NotchHarborIslandContentState) -> some View {
+        let hp = s.headphonePayload
+        let hasSeparateBuds = hp?.leftBattery != nil && hp?.rightBattery != nil
+        let hasCase = hp?.caseBattery != nil || hp?.isAirPods == true
+
+        HStack(alignment: .center, spacing: 14) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 7) {
+                    Image(systemName: hp?.symbol ?? (s.symbolName.isEmpty ? "airpodspro" : s.symbolName))
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(.white)
+                    Text(s.title)
+                        .font(.system(size: 15.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
+                Text(hp?.status ?? s.statusSummaryLabel)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.62))
+                    .lineLimit(1)
+            }
+            .layoutPriority(1)
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 12) {
+                if hasSeparateBuds, let hp {
+                    islandBatteryRing(level: hp.leftBattery, label: "L", charging: hp.leftCharging)
+                    islandBatteryRing(level: hp.rightBattery, label: "R", charging: hp.rightCharging)
+                } else {
+                    islandBatteryRing(
+                        level: hp?.battery,
+                        label: "耳机",
+                        charging: (hp?.leftCharging == true) || (hp?.rightCharging == true)
+                    )
+                }
+                if hasCase {
+                    islandBatteryRing(level: hp?.caseBattery, label: "充电盒", charging: hp?.caseCharging == true)
+                }
+            }
+        }
+    }
+
+    private func islandBatteryRing(level: Int?, label: String, charging: Bool) -> some View {
+        let pct = level.map { min(100, max(0, $0)) }
+        return VStack(spacing: 3) {
+            ZStack {
+                Circle()
+                    .stroke(Color.white.opacity(0.16), lineWidth: 2.5)
+                if let pct {
+                    Circle()
+                        .trim(from: 0, to: CGFloat(pct) / 100.0)
+                        .stroke(Color.white.opacity(pct <= 15 ? 0.55 : 0.92), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
+                if charging {
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white)
+                } else {
+                    Text(pct.map { "\($0)" } ?? "—")
+                        .font(.system(size: 9, weight: .bold).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.92))
+                }
+            }
+            .frame(width: 28, height: 28)
+            Text(label)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.60))
+        }
+    }
+
+    // MARK: - 原生灵动岛面容解锁视图（黑白极简 Face ID）
+
+    @ViewBuilder
+    private func faceUnlockExpandedBody(_ s: NotchHarborIslandContentState) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(Color.white.opacity(0.10))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .stroke(Color.white.opacity(0.22), lineWidth: 0.75)
+                    )
+                Image(systemName: "faceid")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: 36, height: 36)
+
+            VStack(alignment: .leading, spacing: 2.5) {
+                Text(s.title)
+                    .font(.system(size: 15.5, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(s.subtitle)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            if s.urgency.isBusy {
+                HarborOrbIndicator(state: s, size: 22)
+            } else if s.urgency == .done {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(.white)
+            } else {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.72))
+            }
+        }
+    }
+
     private func keylineAccent(for s: NotchHarborIslandContentState) -> Color {
         if s.kind == .weather {
             return WeatherAlertVisual.resolve(title: s.title, detail: s.subtitle).accent
         }
-        guard s.kind == .agent else { return Color.white.opacity(0.55) }
-        if s.urgency.requiresIntervention { return s.urgency.tintColor }
-        return s.brand.brandColor
+        return Color.white.opacity(0.32)
     }
 
     private func kindHeader(_ kind: NativeIslandKind) -> String {
@@ -975,7 +1069,8 @@ struct NotchHarborLiveActivityWidget: Widget {
         case .clipboard: return "剪贴板"
         case .calendar: return "日历"
         case .battery: return "电池"
-        case .headphones: return "音频设备"
+        case .headphones: return "耳机"
+        case .faceUnlock: return "面容解锁"
         case .weather: return "气象预警"
         case .hud: return "系统控制"
         default: return "Notch Harbor"
