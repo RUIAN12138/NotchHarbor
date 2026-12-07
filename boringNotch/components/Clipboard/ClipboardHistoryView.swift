@@ -352,7 +352,7 @@ struct ClipboardHistoryView: View {
     private func card(for entry: ClipboardHistoryEntry) -> some View {
         let cardH = resolvedCardHeight
         let previewH = max(31, cardH - 25)
-        Button {
+        return Button {
             copyCard(entry, whole: NSEvent.modifierFlags.contains(.option))
         } label: {
             VStack(alignment: .leading, spacing: 5) {

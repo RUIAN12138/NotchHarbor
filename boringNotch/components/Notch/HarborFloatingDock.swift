@@ -1539,18 +1539,16 @@ private struct HarborAnimatedIcon: View {
     }
 
     var body: some View {
-        Image(systemName: kind.symbolName)
-            .font(.system(size: size, weight: .semibold))
-            .foregroundStyle(tint)
-            .keyframeAnimator(initialValue: KineticValues(), trigger: trigger) { content, value in
-                content
-                    .scaleEffect(value.scale)
-                    .rotationEffect(.degrees(value.rotation))
-                    .rotation3DEffect(.degrees(value.pitch3D), axis: (x: 1, y: 0, z: 0))
-                    .offset(y: value.offsetY)
-            } keyframes: { _ in
-                switch kind {
-                case .settings:
+        animatedIcon
+    }
+
+    @ViewBuilder private var animatedIcon: some View {
+        switch kind {
+        case .settings:
+            symbol
+                .keyframeAnimator(initialValue: KineticValues(), trigger: trigger) { content, value in
+                    transformed(content, value)
+                } keyframes: { _ in
                     KeyframeTrack(\.rotation) {
                         SpringKeyframe(200, duration: 0.28, spring: .snappy)
                         SpringKeyframe(180, duration: 0.22, spring: .bouncy)
@@ -1559,7 +1557,12 @@ private struct HarborAnimatedIcon: View {
                         SpringKeyframe(1.18, duration: 0.16, spring: .snappy)
                         SpringKeyframe(1.0, duration: 0.28, spring: .bouncy)
                     }
-                case .pin, .pinOff:
+                }
+        case .pin, .pinOff:
+            symbol
+                .keyframeAnimator(initialValue: KineticValues(), trigger: trigger) { content, value in
+                    transformed(content, value)
+                } keyframes: { _ in
                     KeyframeTrack(\.rotation) {
                         SpringKeyframe(-20, duration: 0.12, spring: .snappy)
                         SpringKeyframe(8, duration: 0.14, spring: .snappy)
@@ -1570,7 +1573,12 @@ private struct HarborAnimatedIcon: View {
                         SpringKeyframe(-1.0, duration: 0.14, spring: .bouncy)
                         SpringKeyframe(0, duration: 0.17, spring: .bouncy)
                     }
-                case .dock:
+                }
+        case .dock:
+            symbol
+                .keyframeAnimator(initialValue: KineticValues(), trigger: trigger) { content, value in
+                    transformed(content, value)
+                } keyframes: { _ in
                     KeyframeTrack(\.offsetY) {
                         SpringKeyframe(-3.5, duration: 0.15, spring: .snappy)
                         SpringKeyframe(0.8, duration: 0.14, spring: .bouncy)
@@ -1580,7 +1588,12 @@ private struct HarborAnimatedIcon: View {
                         SpringKeyframe(1.15, duration: 0.15, spring: .snappy)
                         SpringKeyframe(1.0, duration: 0.24, spring: .bouncy)
                     }
-                case .music:
+                }
+        case .music:
+            symbol
+                .keyframeAnimator(initialValue: KineticValues(), trigger: trigger) { content, value in
+                    transformed(content, value)
+                } keyframes: { _ in
                     KeyframeTrack(\.offsetY) {
                         SpringKeyframe(-3.0, duration: 0.13, spring: .snappy)
                         SpringKeyframe(0, duration: 0.24, spring: .bouncy)
@@ -1590,7 +1603,12 @@ private struct HarborAnimatedIcon: View {
                         SpringKeyframe(12, duration: 0.13, spring: .snappy)
                         SpringKeyframe(0, duration: 0.18, spring: .bouncy)
                     }
-                case .tray:
+                }
+        case .tray:
+            symbol
+                .keyframeAnimator(initialValue: KineticValues(), trigger: trigger) { content, value in
+                    transformed(content, value)
+                } keyframes: { _ in
                     KeyframeTrack(\.offsetY) {
                         SpringKeyframe(2.4, duration: 0.12, spring: .snappy)
                         SpringKeyframe(-1.4, duration: 0.15, spring: .bouncy)
@@ -1601,7 +1619,12 @@ private struct HarborAnimatedIcon: View {
                         SpringKeyframe(1.12, duration: 0.16, spring: .bouncy)
                         SpringKeyframe(1.0, duration: 0.18, spring: .bouncy)
                     }
-                case .calendar:
+                }
+        case .calendar:
+            symbol
+                .keyframeAnimator(initialValue: KineticValues(), trigger: trigger) { content, value in
+                    transformed(content, value)
+                } keyframes: { _ in
                     KeyframeTrack(\.pitch3D) {
                         SpringKeyframe(-28, duration: 0.14, spring: .snappy)
                         SpringKeyframe(12, duration: 0.15, spring: .bouncy)
@@ -1611,14 +1634,33 @@ private struct HarborAnimatedIcon: View {
                         SpringKeyframe(1.14, duration: 0.14, spring: .snappy)
                         SpringKeyframe(1.0, duration: 0.24, spring: .bouncy)
                     }
-                case .clipboard, .check, .terminal:
+                }
+        case .clipboard, .check, .terminal:
+            symbol
+                .keyframeAnimator(initialValue: KineticValues(), trigger: trigger) { content, value in
+                    transformed(content, value)
+                } keyframes: { _ in
                     KeyframeTrack(\.scale) {
                         SpringKeyframe(1.22, duration: 0.13, spring: .snappy)
                         SpringKeyframe(0.94, duration: 0.12, spring: .snappy)
                         SpringKeyframe(1.0, duration: 0.18, spring: .bouncy)
                     }
                 }
-            }
+        }
+    }
+
+    private var symbol: some View {
+        Image(systemName: kind.symbolName)
+            .font(.system(size: size, weight: .semibold))
+            .foregroundStyle(tint)
+    }
+
+    private func transformed<C: View>(_ content: C, _ value: KineticValues) -> some View {
+        content
+            .scaleEffect(value.scale)
+            .rotationEffect(.degrees(value.rotation))
+            .rotation3DEffect(.degrees(value.pitch3D), axis: (x: 1, y: 0, z: 0))
+            .offset(y: value.offsetY)
     }
 }
 
