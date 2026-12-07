@@ -164,9 +164,9 @@ struct NotchGlassBackground: View, Animatable {
     var textContrastChanged: ((Bool?) -> Void)?
     private var agentConversationContrast: CGFloat
 
-    /// Opaque expanded shell colour (~#080808), alpha 1.0. Kept a hair off pure
-    /// black so the card still separates from the cutout and from its shadow.
-    static let expandedInk = Color(white: 0.03)
+    /// Exactly the cutout's black — no near-black grey. A 3% lift is visible as
+    /// a seam where the card meets the physical notch.
+    static let expandedInk = Color.black
 
     /// Driven by `isExpanded`, but interpolated between states instead of
     /// switching. The stored value is what the animation engine mutates.
@@ -366,9 +366,9 @@ struct NotchGlassBackground: View, Animatable {
 
     /// Exact menu-bar-matched Liquid Glass specular rim & hairline outer contour.
     private var liquidGlassRimOverlay: some View {
-        // Open panel keeps only a hairline: a 0.10-white contour, no specular
-        // sheet. Glass rim light over a solid black body reads as fog.
-        let gain: Double = isExpanded ? 0.28 : 1
+        // Open panel draws no specular at all: even a 0.10 hairline shows as a
+        // grey outline around a black body and breaks the one-piece look.
+        let gain: Double = isExpanded ? 0 : 1
         let rim = min(1, max(0, edgeHighlightStrength)) * Double(clampedReveal) * gain
         return ZStack {
             // Razor-thin top curved specular highlight (identical to HarborPopoverLiquidGlassBackground)
