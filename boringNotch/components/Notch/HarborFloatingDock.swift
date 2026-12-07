@@ -532,7 +532,7 @@ final class HarborFloatingDockController: NSObject {
     fileprivate func previewPillSize(for page: NotchPage) -> CGSize {
         switch page {
         case .agent:
-            return CGSize(width: 292, height: 82)
+            return CGSize(width: 304, height: 92)
         case .music:
             return CGSize(width: 288, height: 74)
         case .shelf:
@@ -1504,6 +1504,124 @@ private struct FloatingDockGlassSurface: View {
     }
 }
 
+// MARK: - 点击触发微动效交互图标（AnimatedIcon / Micro-interaction）
+
+private enum HarborAnimatedIconKind {
+    case music, tray, clipboard, check, terminal, calendar, pin, pinOff, dock, settings
+
+    var symbolName: String {
+        switch self {
+        case .music: return "music.note"
+        case .tray: return "tray"
+        case .clipboard: return "doc.on.clipboard"
+        case .check: return "checkmark"
+        case .terminal: return "terminal"
+        case .calendar: return "calendar"
+        case .pin: return "pin"
+        case .pinOff: return "pin.slash"
+        case .dock: return "dock.rectangle"
+        case .settings: return "gearshape"
+        }
+    }
+}
+
+private struct HarborAnimatedIcon: View {
+    let kind: HarborAnimatedIconKind
+    let tint: Color
+    var size: CGFloat = 13.5
+    var trigger: Int = 0
+
+    private struct KineticValues {
+        var scale: CGFloat = 1.0
+        var rotation: Double = 0.0
+        var pitch3D: Double = 0.0
+        var offsetY: CGFloat = 0.0
+    }
+
+    var body: some View {
+        Image(systemName: kind.symbolName)
+            .font(.system(size: size, weight: .semibold))
+            .foregroundStyle(tint)
+            .keyframeAnimator(initialValue: KineticValues(), trigger: trigger) { content, value in
+                content
+                    .scaleEffect(value.scale)
+                    .rotationEffect(.degrees(value.rotation))
+                    .rotation3DEffect(.degrees(value.pitch3D), axis: (x: 1, y: 0, z: 0))
+                    .offset(y: value.offsetY)
+            } keyframes: { _ in
+                switch kind {
+                case .settings:
+                    KeyframeTrack(\.rotation) {
+                        SpringKeyframe(200, duration: 0.28, spring: .snappy)
+                        SpringKeyframe(180, duration: 0.22, spring: .bouncy)
+                    }
+                    KeyframeTrack(\.scale) {
+                        SpringKeyframe(1.18, duration: 0.16, spring: .snappy)
+                        SpringKeyframe(1.0, duration: 0.28, spring: .bouncy)
+                    }
+                case .pin, .pinOff:
+                    KeyframeTrack(\.rotation) {
+                        SpringKeyframe(-20, duration: 0.12, spring: .snappy)
+                        SpringKeyframe(8, duration: 0.14, spring: .snappy)
+                        SpringKeyframe(0, duration: 0.18, spring: .bouncy)
+                    }
+                    KeyframeTrack(\.offsetY) {
+                        SpringKeyframe(2.8, duration: 0.13, spring: .snappy)
+                        SpringKeyframe(-1.0, duration: 0.14, spring: .bouncy)
+                        SpringKeyframe(0, duration: 0.17, spring: .bouncy)
+                    }
+                case .dock:
+                    KeyframeTrack(\.offsetY) {
+                        SpringKeyframe(-3.5, duration: 0.15, spring: .snappy)
+                        SpringKeyframe(0.8, duration: 0.14, spring: .bouncy)
+                        SpringKeyframe(0, duration: 0.16, spring: .bouncy)
+                    }
+                    KeyframeTrack(\.scale) {
+                        SpringKeyframe(1.15, duration: 0.15, spring: .snappy)
+                        SpringKeyframe(1.0, duration: 0.24, spring: .bouncy)
+                    }
+                case .music:
+                    KeyframeTrack(\.offsetY) {
+                        SpringKeyframe(-3.0, duration: 0.13, spring: .snappy)
+                        SpringKeyframe(0, duration: 0.24, spring: .bouncy)
+                    }
+                    KeyframeTrack(\.rotation) {
+                        SpringKeyframe(-14, duration: 0.10, spring: .snappy)
+                        SpringKeyframe(12, duration: 0.13, spring: .snappy)
+                        SpringKeyframe(0, duration: 0.18, spring: .bouncy)
+                    }
+                case .tray:
+                    KeyframeTrack(\.offsetY) {
+                        SpringKeyframe(2.4, duration: 0.12, spring: .snappy)
+                        SpringKeyframe(-1.4, duration: 0.15, spring: .bouncy)
+                        SpringKeyframe(0, duration: 0.18, spring: .bouncy)
+                    }
+                    KeyframeTrack(\.scale) {
+                        SpringKeyframe(0.90, duration: 0.10, spring: .snappy)
+                        SpringKeyframe(1.12, duration: 0.16, spring: .bouncy)
+                        SpringKeyframe(1.0, duration: 0.18, spring: .bouncy)
+                    }
+                case .calendar:
+                    KeyframeTrack(\.pitch3D) {
+                        SpringKeyframe(-28, duration: 0.14, spring: .snappy)
+                        SpringKeyframe(12, duration: 0.15, spring: .bouncy)
+                        SpringKeyframe(0, duration: 0.18, spring: .bouncy)
+                    }
+                    KeyframeTrack(\.scale) {
+                        SpringKeyframe(1.14, duration: 0.14, spring: .snappy)
+                        SpringKeyframe(1.0, duration: 0.24, spring: .bouncy)
+                    }
+                case .clipboard, .check, .terminal:
+                    KeyframeTrack(\.scale) {
+                        SpringKeyframe(1.22, duration: 0.13, spring: .snappy)
+                        SpringKeyframe(0.94, duration: 0.12, spring: .snappy)
+                        SpringKeyframe(1.0, duration: 0.18, spring: .bouncy)
+                    }
+                }
+            }
+    }
+}
+
 // MARK: - 边缘吸附浮窗 SwiftUI 主视图
 
 private struct HarborFloatingDockView: View {
@@ -1743,21 +1861,20 @@ private struct HarborFloatingDockView: View {
             utilClickPulses["pin", default: 0] += 1
             onTogglePin()
         } label: {
-            HarborMorphLiveIcon(
-                glyph: state.isPinned ? .pinOff : .pin,
+            HarborAnimatedIcon(
+                kind: state.isPinned ? .pinOff : .pin,
                 tint: state.isPinned ? Color.primary : Color.secondary,
-                lineWidth: 1.35,
-                ambient: false,
-                pulse: utilClickPulses["pin", default: 0]
+                size: 12,
+                trigger: utilClickPulses["pin", default: 0]
             )
-            .frame(width: 12, height: 12)
-            .frame(width: 24, height: 22)
+            .frame(width: 26, height: 22)
             .background(
                 state.isPinned
-                    ? Color.primary.opacity(resolvedScheme == .dark ? 0.16 : 0.10)
-                    : Color.clear,
+                    ? Color.primary.opacity(resolvedScheme == .dark ? 0.18 : 0.12)
+                    : Color.primary.opacity(0.001),
                 in: RoundedRectangle(cornerRadius: 7, style: .continuous)
             )
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
         .help(state.isPinned ? "取消固定" : "固定保持展开")
@@ -1768,15 +1885,15 @@ private struct HarborFloatingDockView: View {
             utilClickPulses["dock", default: 0] += 1
             onSwitchToNotch()
         } label: {
-            HarborMorphLiveIcon(
-                glyph: .dock,
+            HarborAnimatedIcon(
+                kind: .dock,
                 tint: Color.secondary,
-                lineWidth: 1.3,
-                ambient: false,
-                pulse: utilClickPulses["dock", default: 0]
+                size: 12,
+                trigger: utilClickPulses["dock", default: 0]
             )
-            .frame(width: 12.5, height: 12.5)
-            .frame(width: 24, height: 22)
+            .frame(width: 26, height: 22)
+            .background(Color.primary.opacity(0.001), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
         .help("切换为刘海形态（自动关闭原生灵动岛）")
@@ -1787,15 +1904,15 @@ private struct HarborFloatingDockView: View {
             utilClickPulses["settings", default: 0] += 1
             SettingsWindowController.shared.showWindow()
         } label: {
-            HarborMorphLiveIcon(
-                glyph: .settings,
+            HarborAnimatedIcon(
+                kind: .settings,
                 tint: Color.secondary,
-                lineWidth: 1.3,
-                ambient: false,
-                pulse: utilClickPulses["settings", default: 0]
+                size: 12.5,
+                trigger: utilClickPulses["settings", default: 0]
             )
-            .frame(width: 12.5, height: 12.5)
-            .frame(width: 24, height: 22)
+            .frame(width: 26, height: 22)
+            .background(Color.primary.opacity(0.001), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
         .help("打开设置")
@@ -1819,6 +1936,16 @@ private struct HarborFloatingDockView: View {
         .help("按住可拖动到屏幕四边自动吸附")
     }
 
+    private func animatedKind(for page: NotchPage, isCopied: Bool) -> HarborAnimatedIconKind {
+        switch page {
+        case .music: return .music
+        case .shelf: return .tray
+        case .clipboard: return isCopied ? .check : .clipboard
+        case .agent: return .terminal
+        case .calendar: return .calendar
+        }
+    }
+
     @ViewBuilder
     private func railIconButton(_ page: NotchPage) -> some View {
         let isActive = state.isExpanded && state.activePage == page
@@ -1835,19 +1962,16 @@ private struct HarborFloatingDockView: View {
                         AgentHUDDynamicQuotaAvatar(
                             brand: NativeIslandAgentBrand(source: leadAgent.source),
                             size: 20,
-                            showRing: true,
+                            showRing: false,
                             subscriptCount: liveAgents.count
                         )
                     } else {
-                        let glyph = morphGlyph(for: page, isCopied: page == .clipboard && state.clipboardJustCopied)
-                        HarborMorphLiveIcon(
-                            glyph: glyph,
+                        HarborAnimatedIcon(
+                            kind: animatedKind(for: page, isCopied: page == .clipboard && state.clipboardJustCopied),
                             tint: isActive ? Color.primary : Color.primary.opacity(isHovered ? 0.96 : 0.72),
-                            lineWidth: isActive ? 1.55 : 1.35,
-                            ambient: false,
-                            pulse: railClickPulses[page, default: 0]
+                            size: 14,
+                            trigger: railClickPulses[page, default: 0]
                         )
-                        .frame(width: 15, height: 15)
                     }
                 }
                 .frame(width: 29, height: 29)
@@ -1953,42 +2077,59 @@ private struct HarborFloatingDockView: View {
                 return (p, rem)
             }
             let liveAgents = activities.activities.filter { $0.kind == "agent" && $0.progress?.islandPhase?.isTerminal == false }
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 7) {
                 if let lead = liveAgents.first {
                     let brand = NativeIslandAgentBrand(source: lead.source)
                     HStack(spacing: 6) {
-                        AgentHUDDynamicQuotaAvatar(brand: brand, size: 17, subscriptCount: liveAgents.count)
+                        AgentHUDDynamicQuotaAvatar(brand: brand, size: 18, showRing: false, subscriptCount: liveAgents.count)
                         Text(brand.shortBrandTitle)
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 12.5, weight: .bold))
                             .foregroundStyle(.primary)
                         Text(lead.agentCurrentAction)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.primary.opacity(0.84))
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 2)
+                            .background(Color.primary.opacity(0.10), in: Capsule(style: .continuous))
                             .lineLimit(1)
                         Spacer(minLength: 4)
                         if liveAgents.count > 1 {
-                            Text("\(liveAgents.count) 运行中")
+                            Text("\(liveAgents.count) 运行")
                                 .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(.primary.opacity(0.86))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.primary.opacity(0.10), in: Capsule())
+                                .foregroundStyle(.secondary)
                         } else {
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 9.5, weight: .semibold))
                                 .foregroundStyle(.tertiary)
                         }
                     }
-                    Text(lead.sessionTitle?.isEmpty == false ? lead.sessionTitle! : lead.detail)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.primary.opacity(0.88))
-                        .lineLimit(1)
+
+                    HStack(spacing: 6) {
+                        Image(systemName: lead.progress?.islandPhase == .runningTool ? "terminal" : "sparkles")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Text(lead.sessionTitle?.isEmpty == false ? lead.sessionTitle! : lead.detail)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.primary.opacity(0.92))
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if let tool = lead.progress?.lastTool, !tool.isEmpty {
+                            Text(tool)
+                                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5.5)
+                    .background(Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
                     if liveAgents.count > 1 {
                         HStack(spacing: 6) {
                             ForEach(Array(liveAgents.dropFirst().prefix(2)), id: \.id) { other in
                                 let ob = NativeIslandAgentBrand(source: other.source)
                                 HStack(spacing: 4) {
-                                    AgentHUDDynamicQuotaAvatar(brand: ob, size: 13)
+                                    AgentHUDDynamicQuotaAvatar(brand: ob, size: 13, showRing: false)
                                     Text("\(ob.shortBrandTitle) · \(other.agentCurrentAction)")
                                         .font(.system(size: 10, weight: .medium))
                                         .foregroundStyle(.secondary)
@@ -1999,47 +2140,50 @@ private struct HarborFloatingDockView: View {
                                 .background(Color.primary.opacity(0.07), in: Capsule())
                             }
                         }
-                    } else if !quotaEntries.isEmpty {
-                        HStack(spacing: 10) {
-                            ForEach(Array(quotaEntries.prefix(3)), id: \.provider.id) { item in
-                                HStack(spacing: 4) {
-                                    AgentHUDDynamicQuotaAvatar(brand: NativeIslandAgentBrand(source: item.provider.id), size: 13)
-                                    Text("\(Int(item.remaining.rounded()))%")
-                                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
                     }
                 } else {
                     HStack(spacing: 6) {
-                        Image(systemName: page.symbolName)
+                        Image(systemName: "terminal")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.secondary)
                         Text("Agent 待命")
-                            .font(.system(size: 11.5, weight: .semibold))
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.primary)
                         Spacer(minLength: 4)
-                        Text(activities.agentSessions.isEmpty ? "暂无近期会话" : "最近 \(activities.agentSessions.count) 条会话")
+                        Text(activities.agentSessions.isEmpty ? "暂无近期会话" : "最近 \(activities.agentSessions.count) 条")
                             .font(.system(size: 10, weight: .medium).monospacedDigit())
                             .foregroundStyle(.tertiary)
                     }
                     if !quotaEntries.isEmpty {
-                        HStack(spacing: 10) {
+                        HStack(spacing: 7) {
                             ForEach(Array(quotaEntries.prefix(3)), id: \.provider.id) { item in
                                 let brand = NativeIslandAgentBrand(source: item.provider.id)
-                                HStack(spacing: 4.5) {
-                                    AgentHUDDynamicQuotaAvatar(brand: brand, size: 16)
-                                    VStack(alignment: .leading, spacing: 0.5) {
+                                let frac = min(1.0, max(0.0, item.remaining / 100.0))
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 4) {
+                                        AgentHUDDynamicQuotaAvatar(brand: brand, size: 14, showRing: false)
                                         Text(brand.shortBrandTitle)
-                                            .font(.system(size: 9.5, weight: .medium))
+                                            .font(.system(size: 9.5, weight: .semibold))
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
+                                        Spacer(minLength: 2)
                                         Text("\(Int(item.remaining.rounded()))%")
-                                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                            .font(.system(size: 10.5, weight: .bold).monospacedDigit())
                                             .foregroundStyle(.primary)
                                     }
+                                    GeometryReader { geo in
+                                        ZStack(alignment: .leading) {
+                                            Capsule().fill(Color.primary.opacity(0.14))
+                                            Capsule().fill(Color.primary.opacity(0.82))
+                                                .frame(width: max(4, geo.size.width * frac))
+                                        }
+                                    }
+                                    .frame(height: 3)
                                 }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 6)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             }
                         }
                     } else {

@@ -290,7 +290,7 @@ struct ClipboardHistoryView: View {
                 }
                 .scrollIndicators(.never)
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                .frame(height: 56)
+                .frame(height: resolvedCardHeight)
                 .reservesHorizontalNotchScrolling()
                 .onChange(of: copiedEntryID) { _, id in
                     guard let id, previewID != id else { return }
@@ -318,6 +318,10 @@ struct ClipboardHistoryView: View {
         .animation(reduceMotion ? nil : HarborMotion.settle, value: items.isEmpty)
     }
 
+    private var resolvedCardHeight: CGFloat {
+        guard let vh = viewportHeight else { return 56 }
+        return max(56, min(94, vh - 30))
+    }
     private var cardStride: CGFloat { cardWidth + cardSpacing }
 
     private func savedOffset(for items: [ClipboardHistoryEntry], category: String) -> CGFloat {
@@ -346,12 +350,14 @@ struct ClipboardHistoryView: View {
     }
 
     private func card(for entry: ClipboardHistoryEntry) -> some View {
+        let cardH = resolvedCardHeight
+        let previewH = max(31, cardH - 25)
         Button {
             copyCard(entry, whole: NSEvent.modifierFlags.contains(.option))
         } label: {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 5) {
                 preview(for: entry)
-                    .frame(width: 152, height: 31, alignment: .topLeading)
+                    .frame(width: 154, height: previewH, alignment: .topLeading)
                     .clipped()
 
                 HStack(spacing: 4) {
@@ -385,8 +391,8 @@ struct ClipboardHistoryView: View {
                 }
             }
             .padding(.horizontal, 7)
-            .padding(.vertical, 4)
-            .frame(width: cardWidth, height: 56, alignment: .topLeading)
+            .padding(.vertical, 5)
+            .frame(width: cardWidth, height: cardH, alignment: .topLeading)
             .background {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(Color.primary.opacity(previewID == entry.id ? 0.11 : 0.052))

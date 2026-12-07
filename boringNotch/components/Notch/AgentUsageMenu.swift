@@ -203,28 +203,27 @@ enum AgentQuotaRings {
 
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
             let center = NSPoint(x: rect.midX, y: rect.midY)
-            // Outer concentric ring: 214° major arc (Gemini) + 104° minor arc (Claude/GPT)
+            // Symmetric dual-pool rings: right 156° = Gemini, left 156° = Claude/GPT (outer = 5h, inner = weekly)
             drawSplitConcentricRing(
                 center: center,
-                radius: 7.05,
-                lineWidth: 1.4,
-                majorStart: 79,
-                majorSpan: 214,
+                radius: 7.0,
+                lineWidth: 1.5,
+                majorStart: 78,
+                majorSpan: 156,
                 majorRemaining: levels.outerMajorGemini,
-                minorStart: -157,
-                minorSpan: 104,
+                minorStart: -102,
+                minorSpan: 156,
                 minorRemaining: levels.outerMinorClaudeGPT
             )
-            // Inner concentric ring: 202° major arc (Gemini) + 98° minor arc (Claude/GPT)
             drawSplitConcentricRing(
                 center: center,
                 radius: 3.85,
-                lineWidth: 1.32,
-                majorStart: 75,
-                majorSpan: 202,
+                lineWidth: 1.35,
+                majorStart: 76,
+                majorSpan: 152,
                 majorRemaining: levels.innerMajorGemini,
-                minorStart: -157,
-                minorSpan: 98,
+                minorStart: -104,
+                minorSpan: 152,
                 minorRemaining: levels.innerMinorClaudeGPT
             )
             return true
@@ -633,7 +632,7 @@ struct AgentUsagePopover: View {
         AgentUsageSelection.resolve(
             hub.agentUsage,
             preferred: effectivePreferred,
-            active: hub.activeQuotaAgentSource,
+            active: hub.effectiveAutoQuotaSource,
             apiEnabled: apiEnabled,
             today: apiUsage.today
         )
@@ -1290,7 +1289,7 @@ struct AgentUsagePopover: View {
                                 size: 11,
                                 strokeWidth: 1.75
                             )
-                            Text(isPinned ? "已固定菜单栏" : "显示在菜单栏")
+                            Text(isPinned ? "已固定菜单栏" : "自动跟随变动")
                                 .harborFont(9.5, weight: isPinned ? .semibold : .medium)
                         }
                         .foregroundStyle(isPinned ? palette.primary : palette.secondary)
@@ -1300,6 +1299,7 @@ struct AgentUsagePopover: View {
                         .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.7))
                     }
                     .buttonStyle(HarborJellyButtonStyle())
+                    .help(isPinned ? "点击取消固定，恢复每 5 分钟自动切换最近变动的 Agent" : "每 5 分钟自动切换到最近额度变动的 Agent；点击可固定此项")
                 }
             }
 

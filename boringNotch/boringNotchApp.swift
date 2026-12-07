@@ -269,7 +269,7 @@ private final class HarborStatusPopover: NSObject {
         let activity = UnifiedActivities.shared
         let selection = AgentUsageSelection.resolve(
             activity.agentUsage, preferred: preferences.string(forKey: AgentUsageSelection.key) ?? "",
-            active: activity.activeQuotaAgentSource, apiEnabled: preferences.bool(forKey: AgentSuggestionAPI.enabledKey),
+            active: activity.effectiveAutoQuotaSource, apiEnabled: preferences.bool(forKey: AgentSuggestionAPI.enabledKey),
             today: AgentAPIUsageLedger.shared.today
         )
         if case .provider(let provider) = selection, provider.id == "deepseek" {

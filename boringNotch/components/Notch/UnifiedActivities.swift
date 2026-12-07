@@ -1109,6 +1109,11 @@ final class UnifiedActivities: ObservableObject {
             }
     }
 
+    @Published private(set) var autoQuotaProviderID: String?
+    private var lastQuotaFingerprints: [String: String] = [:]
+    private var lastQuotaChangedAt: [String: Double] = [:]
+    private var lastAutoQuotaEvaluatedAt: Double = 0
+
     var activeQuotaAgentSource: String? {
         let now = Date().timeIntervalSince1970
         return activities.filter { activity in
@@ -1116,6 +1121,44 @@ final class UnifiedActivities: ObservableObject {
                 && ["processing", "running_tool", "compacting"].contains(activity.progress?.phase ?? "")
                 && !(activity.source ?? "").isEmpty
         }.max { ($0.progress?.observedAt ?? 0) < ($1.progress?.observedAt ?? 0) }?.source
+    }
+
+    /// 每 5 分钟自动切换到最近额度发生变动的 Agent；若尚无变动则回退到当前活跃 Agent
+    var effectiveAutoQuotaSource: String? {
+        autoQuotaProviderID ?? activeQuotaAgentSource
+    }
+
+    private func recordQuotaChangesAndRotate(_ providers: [AgentProviderUsage], now: Double) {
+        var anyChanged = false
+        for p in providers {
+            let winSig = p.windows.map { w in
+                "\(w.windowMinutes ?? -1):\(w.label ?? ""):\(Int((w.usedPercent * 10).rounded()))"
+            }.joined(separator: "|")
+            let billSig = p.billing.map { b in
+                "\(b.currencyCode):\(Int(((b.balance ?? b.used ?? 0) * 100).rounded()))"
+            } ?? ""
+            let sig = "\(winSig)#\(billSig)"
+            if let old = lastQuotaFingerprints[p.id] {
+                if old != sig {
+                    lastQuotaFingerprints[p.id] = sig
+                    lastQuotaChangedAt[p.id] = now
+                    anyChanged = true
+                }
+            } else {
+                lastQuotaFingerprints[p.id] = sig
+            }
+        }
+        let validIDs = Set(providers.map(\.id))
+        let elapsed = now - lastAutoQuotaEvaluatedAt
+        guard elapsed >= 300 || (autoQuotaProviderID == nil && anyChanged) else { return }
+        lastAutoQuotaEvaluatedAt = now
+        if let freshest = lastQuotaChangedAt
+            .filter({ validIDs.contains($0.key) })
+            .max(by: { $0.value < $1.value })?.key {
+            if autoQuotaProviderID != freshest {
+                autoQuotaProviderID = freshest
+            }
+        }
     }
 
     static let retainedAgentSessions = 2
@@ -1366,8 +1409,10 @@ final class UnifiedActivities: ObservableObject {
         var safe = incoming.prefix(32).filter { $0.isValid && $0.id != "deepseek" && seen.insert($0.id).inserted }
         if observeDevices, let native = DeepSeekBalanceStore.shared.snapshot, native.isValid { safe.append(native) }
         safe.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let nowTs = Date().timeIntervalSince1970
+        recordQuotaChangesAndRotate(safe, now: nowTs)
         guard agentUsage != safe else { return }
-        let resets = Self.quotaResetAlerts(previous: agentUsage, current: safe, now: Date().timeIntervalSince1970)
+        let resets = Self.quotaResetAlerts(previous: agentUsage, current: safe, now: nowTs)
         agentUsage = safe
         if !resets.isEmpty {
             let existing = Set(activities.map(\.id))

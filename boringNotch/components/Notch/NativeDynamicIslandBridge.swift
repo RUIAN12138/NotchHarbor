@@ -528,7 +528,7 @@ final class NativeDynamicIslandController: ObservableObject {
             lastSentFingerprint = fingerprint(state, includePhase: true)
             lastSemanticKey = fingerprint(state, includePhase: false)
             lastPushAt = Date()
-            statusDescription = "运行中 · \(statusModuleTag(state)) · ID \(activity.id.prefix(6))"
+            statusDescription = "运行中 · \(statusModuleTag(state))"
             NSLog("✅ [NativeIsland] 已上岛 id=%@ kind=%@", activity.id, state.kind.rawValue)
             refreshAnimationTimer(for: state)
             observeActivityLifecycle(activity)
@@ -590,7 +590,7 @@ final class NativeDynamicIslandController: ObservableObject {
         lastSemanticKey = sem
         lastSentFingerprint = full
         lastPushAt = Date()
-        statusDescription = "运行中 · \(statusModuleTag(state)) · ID \(activity.id.prefix(6))"
+        statusDescription = "运行中 · \(statusModuleTag(state))"
 
         Task {
             await activity.update(
@@ -1111,6 +1111,19 @@ final class NativeDynamicIslandController: ObservableObject {
         let toolText = kind == .agent ? formattedToolSummary(for: item) : ""
         let quotaText: String = {
             guard kind == .agent else { return "" }
+            let nowTs = Date().timeIntervalSince1970
+            if let provider = UnifiedActivities.shared.agentUsage.first(where: {
+                AgentProviderUsage.matchesProviderID($0.id, query: brand.rawValue)
+            }), provider.isGeminiDualPool {
+                let dual = provider.geminiDualArcLevels(at: nowTs)
+                let g = dual.innerMajorGemini ?? dual.outerMajorGemini
+                let c = dual.innerMinorClaudeGPT ?? dual.outerMinorClaudeGPT
+                if let g, let c {
+                    return "G \(Int(g.rounded()))% · C \(Int(c.rounded()))%"
+                } else if let g {
+                    return "周 \(Int(g.rounded()))%"
+                }
+            }
             if let q = quota.0 {
                 return "额度 \(Int((q * 100).rounded()))%"
             }

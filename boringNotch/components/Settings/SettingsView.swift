@@ -2046,34 +2046,15 @@ struct Appearance: View {
                         }
                 }
 
-                Slider(value: $notchOpenSpeed, in: 0.18...0.75, step: 0.02) {
-                    HStack {
-                        Text("展开动画速度")
-                        Spacer()
-                        Text("\(notchOpenSpeed, specifier: "%.2f")s（越大越柔和）")
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                Slider(value: $notchCloseSpeed, in: 0.16...0.75, step: 0.02) {
-                    HStack {
-                        Text("收起动画速度")
-                        Spacer()
-                        Text("\(notchCloseSpeed, specifier: "%.2f")s（越大越柔和）")
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
-                }
             }
 
-            Section("macOS 27.3 原生灵动岛扩展（双态联动）") {
+            Section("原生灵动岛") {
                 if presentationMode == .notch {
                     HStack(spacing: 8) {
                         Circle()
                             .fill(Color.secondary.opacity(0.45))
                             .frame(width: 8, height: 8)
-                        Text("当前为刘海形态，原生灵动岛已自动关闭。")
+                        Text("刘海形态下已自动关闭")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -2083,8 +2064,8 @@ struct Appearance: View {
                         .controlSize(.small)
                     }
                 } else {
-                    Toggle("开启原生灵动岛 Agent 通知提醒（审批 / 完成 / 等待输入）", isOn: $nativeDynamicIslandAgentAlerts)
-                    Toggle("闲时保持原生岛待命（关闭则仅在任务活跃及完成后 5 分钟内上岛）", isOn: $nativeDynamicIslandKeepAliveIdle)
+                    Toggle("Agent 审批与完成通知", isOn: $nativeDynamicIslandAgentAlerts)
+                    Toggle("闲时保持待命", isOn: $nativeDynamicIslandKeepAliveIdle)
 
                     HStack(spacing: 8) {
                         Circle()
@@ -2110,39 +2091,28 @@ struct Appearance: View {
                             .controlSize(.small)
                         }
                     }
-
-                    Text("浮窗模式下已自动开启原生灵动岛：Agent 状态、工具调用、审批请求与完成通知将在系统原生灵动岛呈递，任务完成后若 5 分钟内无新状态则自动收起。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("刘海屏开启前提（DynamicEnabler）")
-                        .font(.caption.weight(.semibold))
-                    Text("macOS 27.3 在非苹果内部构建的刘海屏 MacBook 上默认未开启系统灵动岛，或未按物理刘海宽度适配。请让你的 Agent 参考 DynamicEnabler 项目（需在恢复模式执行 csrutil enable --without debug 解除调试限制）开启刘海屏系统灵动岛，再使用浮窗双岛联动模式。")
+                DisclosureGroup("刘海屏系统开启说明（DynamicEnabler）") {
+                    Text("macOS 27.3 在非内部构建的刘海屏 MacBook 上默认未开启系统灵动岛，可参考 DynamicEnabler 项目开启后再使用浮窗双岛联动。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    HStack {
-                        Button {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(NativeDynamicIslandController.dynamicEnablerAgentPrompt, forType: .string)
-                            copiedDynamicEnablerPrompt = true
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                                copiedDynamicEnablerPrompt = false
-                            }
-                        } label: {
-                            Label(
-                                copiedDynamicEnablerPrompt ? "已复制给 Agent 的指令" : "复制给 Agent 的 DynamicEnabler 参考指令",
-                                systemImage: copiedDynamicEnablerPrompt ? "checkmark.circle.fill" : "doc.on.doc"
-                            )
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(NativeDynamicIslandController.dynamicEnablerAgentPrompt, forType: .string)
+                        copiedDynamicEnablerPrompt = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                            copiedDynamicEnablerPrompt = false
                         }
-                        .controlSize(.small)
-                        Spacer()
+                    } label: {
+                        Label(
+                            copiedDynamicEnablerPrompt ? "已复制参考指令" : "复制 DynamicEnabler 参考指令",
+                            systemImage: copiedDynamicEnablerPrompt ? "checkmark.circle.fill" : "doc.on.doc"
+                        )
                     }
+                    .controlSize(.small)
                 }
-                .padding(.vertical, 4)
             }
 
 
@@ -2178,137 +2148,104 @@ struct Appearance: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    Text("拉至 90%–100%（或选择上方「晶透微光」预设）可获得与系统菜单栏一致的纯透液态玻璃。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                    Slider(value: $topDarkness, in: 0.0...1.0, step: 0.02) {
-                        HStack {
-                            Text("顶部暗度（上黑下透）")
-                            Spacer()
-                            Text(topDarkness, format: .percent.precision(.fractionLength(0)))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
+                    DisclosureGroup("精细材质与动效调节", isExpanded: $showAdvancedOptics) {
+                        Slider(value: $topDarkness, in: 0.0...1.0, step: 0.02) {
+                            HStack {
+                                Text("顶部暗度")
+                                Spacer()
+                                Text(topDarkness, format: .percent.precision(.fractionLength(0)))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
                         }
-                    }
-
-                    Slider(value: $blackCoverage, in: 0.0...0.90, step: 0.02) {
-                        HStack {
-                            Text("黑色覆盖范围")
-                            Spacer()
-                            Text(blackCoverage, format: .percent.precision(.fractionLength(0)))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
+                        Slider(value: $blackCoverage, in: 0.0...0.90, step: 0.02) {
+                            HStack {
+                                Text("黑色覆盖范围")
+                                Spacer()
+                                Text(blackCoverage, format: .percent.precision(.fractionLength(0)))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
                         }
-                    }
-
-                    Slider(value: $edgeHighlight, in: 0...1.0, step: 0.02) {
-                        HStack {
-                            Text("边缘高光与描边")
-                            Spacer()
-                            Text(edgeHighlight, format: .percent.precision(.fractionLength(0)))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
+                        Slider(value: $edgeHighlight, in: 0...1.0, step: 0.02) {
+                            HStack {
+                                Text("边缘高光")
+                                Spacer()
+                                Text(edgeHighlight, format: .percent.precision(.fractionLength(0)))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
                         }
-                    }
-
-                    Slider(value: $bottomCaustics, in: 0...1.0, step: 0.02) {
-                        HStack {
-                            Text("底部焦散微光")
-                            Spacer()
-                            Text(bottomCaustics, format: .percent.precision(.fractionLength(0)))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
+                        Slider(value: $bottomCaustics, in: 0...1.0, step: 0.02) {
+                            HStack {
+                                Text("底部微光")
+                                Spacer()
+                                Text(bottomCaustics, format: .percent.precision(.fractionLength(0)))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
                         }
-                    }
-
-                    Slider(value: $liquidCornerRadius, in: 16...32, step: 1) {
-                        HStack {
-                            Text("展开圆角")
-                            Spacer()
-                            Text("\(Int(liquidCornerRadius)) pt")
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
+                        Slider(value: $liquidCornerRadius, in: 16...32, step: 1) {
+                            HStack {
+                                Text("展开圆角")
+                                Spacer()
+                                Text("\(Int(liquidCornerRadius)) pt")
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
                         }
-                    }
-
-                    Slider(value: $siriGlassIntensity, in: 0...1, step: 0.05) {
-                        HStack {
-                            Text("光效强度")
-                            Spacer()
-                            Text(siriGlassIntensity, format: .percent.precision(.fractionLength(0)))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
+                        Slider(value: $siriGlassIntensity, in: 0...1, step: 0.05) {
+                            HStack {
+                                Text("光效强度")
+                                Spacer()
+                                Text(siriGlassIntensity, format: .percent.precision(.fractionLength(0)))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
                         }
-                    }
-                    .disabled(!glassUsesLightIntensity)
-
-                    if #available(macOS 14.0, *) {
-                        Toggle("实时背景折射与色散", isOn: Binding(
-                            get: { desktopRefractionEnabled || requestingRefractionAccess },
-                            set: { enabled in
-                                refractionNeedsPermission = false
-                                guard enabled else {
-                                    desktopRefractionEnabled = false
-                                    return
+                        .disabled(!glassUsesLightIntensity)
+                        Slider(value: $notchOpenSpeed, in: 0.18...0.75, step: 0.02) {
+                            HStack {
+                                Text("展开速度")
+                                Spacer()
+                                Text("\(notchOpenSpeed, specifier: "%.2f")s")
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Slider(value: $notchCloseSpeed, in: 0.16...0.75, step: 0.02) {
+                            HStack {
+                                Text("收起速度")
+                                Spacer()
+                                Text("\(notchCloseSpeed, specifier: "%.2f")s")
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        if #available(macOS 14.0, *) {
+                            Toggle("实时背景折射与色散", isOn: Binding(
+                                get: { desktopRefractionEnabled || requestingRefractionAccess },
+                                set: { enabled in
+                                    refractionNeedsPermission = false
+                                    guard enabled else {
+                                        desktopRefractionEnabled = false
+                                        return
+                                    }
+                                    requestingRefractionAccess = true
+                                    Task { @MainActor in
+                                        let allowed = await Task.detached(priority: .userInitiated) {
+                                            CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
+                                        }.value
+                                        desktopRefractionEnabled = allowed
+                                        refractionNeedsPermission = !allowed
+                                        requestingRefractionAccess = false
+                                    }
                                 }
-                                requestingRefractionAccess = true
-                                // Settings is the sole permission request entry point.
-                                Task { @MainActor in
-                                    let allowed = await Task.detached(priority: .userInitiated) {
-                                        CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
-                                    }.value
-                                    desktopRefractionEnabled = allowed
-                                    refractionNeedsPermission = !allowed
-                                    requestingRefractionAccess = false
-                                }
-                            }
-                        ))
-                        .disabled(requestingRefractionAccess)
-                        if refractionNeedsPermission {
-                            Text("可在系统设置的「屏幕与系统音频录制」中允许本应用，再重新打开并启用。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    DisclosureGroup("高级光学参数", isExpanded: $showAdvancedOptics) {
-                        Slider(value: $liquidThickness, in: 0.2...1.0, step: 0.02) {
-                            HStack {
-                                Text("厚度")
-                                Spacer()
-                                Text(liquidThickness, format: .percent.precision(.fractionLength(0)))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-
-                        Slider(value: $liquidIOR, in: 1.10...2.00, step: 0.02) {
-                            HStack {
-                                Text("折射率")
-                                Spacer()
-                                Text(liquidIOR.formatted(.number.precision(.fractionLength(2))))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-
-                        Slider(value: $liquidDispersion, in: 0...1.0, step: 0.02) {
-                            HStack {
-                                Text("色散强度")
-                                Spacer()
-                                Text(liquidDispersion, format: .percent.precision(.fractionLength(0)))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-
-                        Slider(value: $liquidLightAngle, in: 0...360, step: 5) {
-                            HStack {
-                                Text("光照方向")
-                                Spacer()
-                                Text("\(Int(liquidLightAngle))°")
-                                    .monospacedDigit()
+                            ))
+                            .disabled(requestingRefractionAccess)
+                            if refractionNeedsPermission {
+                                Text("请在系统「屏幕与系统音频录制」权限中允许本应用。")
+                                    .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                         }
@@ -2873,43 +2810,7 @@ private struct AgentSuggestionSettings: View {
                     .controlSize(.small)
                 }
             }
-            Section("快捷回复建议") {
-                Picker("快捷回复来源", selection: $quickReplySource) {
-                    Text("默认快捷回复").tag(AgentQuickReplySource.standard)
-                    Text("兼容 API").tag(AgentQuickReplySource.api)
-                    Text("自定义快捷回复").tag(AgentQuickReplySource.custom)
-                }
-                .pickerStyle(.menu)
-                .accessibilityIdentifier("settings-agent-quick-reply-source")
-                if quickReplySource == .api {
-                    TextField("API 地址", text: $endpoint, prompt: Text(verbatim: "https://api.openai.com/v1"))
-                    TextField("模型名称", text: $model)
-                    SecureField("API 密钥", text: $newKey, prompt: Text(LocalizedStringKey(hasKey ? "已保存，留空保留" : "输入密钥")))
-                    HStack {
-                        Button("保存", action: save)
-                        if hasKey {
-                            Button("删除密钥", role: .destructive) {
-                                if AgentSuggestionAPI.removeKey() { hasKey = false; status = "密钥已删除" }
-                                else { status = "钥匙串未能删除密钥" }
-                            }
-                        }
-                    }
-                    Toggle("任务完成时自动生成建议", isOn: $autoGenerate)
-                        .disabled(!hasKey || savedEndpoint.isEmpty || savedModel.isEmpty)
-                    Text("生成建议时会把当前会话的最近 6 条可见消息发送给所选 API。密钥存储在钥匙串中。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text("弹窗等待 API 最多 4 秒，随后使用默认快捷回复。关闭自动生成时，可在会话详情手动生成。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if let status {
-                        Text(LocalizedStringKey(status)).font(.caption).foregroundStyle(.secondary)
-                    }
-                } else if quickReplySource == .custom {
-                    customReplyEditor
-                }
-            }
-            Section("DeepSeek 余额") {
+            Section("DeepSeek API 余额") {
                 SecureField("DeepSeek API 密钥", text: $deepSeekKey,
                             prompt: Text(deepSeekBalance.hasKey ? "已保存，输入新密钥可替换" : "输入 API 密钥"))
                 HStack {
@@ -2925,46 +2826,57 @@ private struct AgentSuggestionSettings: View {
                         }
                         Button("立即刷新") { deepSeekBalance.restart() }
                     }
+                    Spacer()
+                    Text(deepSeekSaveStatus ?? deepSeekBalance.status)
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-                Text(deepSeekSaveStatus ?? deepSeekBalance.status)
-                    .font(.caption).foregroundStyle(.secondary)
-                Text("密钥保存在本机钥匙串，应用每五分钟查询 DeepSeek 官方账户余额。")
-                    .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Agent 语音回复") {
-                Picker("语音转文字", selection: $voiceEngine) {
-                    Text("本机听写").tag(AgentVoiceEngine.onDevice)
-                    Text("豆包输入法").tag(AgentVoiceEngine.doubao)
-                }
-                Text(voiceEngine == .onDevice
-                     ? "按快捷键开始听写，再按一次结束。文字留在草稿里。"
-                     : "按快捷键打开草稿，再按豆包设置的语音键。离开草稿时恢复原输入法。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section("AirPods 头动快捷回复") {
-                Toggle("用转头选择、点头确认", isOn: $headReplies)
-                if headReplies {
-                    HStack(spacing: 11) {
-                        HarborIcon(systemName: "airpodspro")
-                            .harborFont(19, weight: .medium)
-                            .frame(width: 35, height: 35)
-                            .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("头动测试").font(.subheadline.weight(.semibold))
-                            if headRepliesTested {
-                                HarborLabel("已通过", systemImage: "checkmark.circle.fill")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            } else {
-                                Text("查看实时角度并完成三项动作")
-                                    .font(.caption).foregroundStyle(.secondary)
+            Section("更多回复方式") {
+                DisclosureGroup("快捷回复、语音与 AirPods 头动") {
+                    Picker("快捷回复来源", selection: $quickReplySource) {
+                        Text("默认快捷回复").tag(AgentQuickReplySource.standard)
+                        Text("兼容 API").tag(AgentQuickReplySource.api)
+                        Text("自定义快捷回复").tag(AgentQuickReplySource.custom)
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("settings-agent-quick-reply-source")
+                    if quickReplySource == .api {
+                        TextField("API 地址", text: $endpoint, prompt: Text(verbatim: "https://api.openai.com/v1"))
+                        TextField("模型名称", text: $model)
+                        SecureField("API 密钥", text: $newKey, prompt: Text(LocalizedStringKey(hasKey ? "已保存，留空保留" : "输入密钥")))
+                        HStack {
+                            Button("保存", action: save)
+                            if hasKey {
+                                Button("删除密钥", role: .destructive) {
+                                    if AgentSuggestionAPI.removeKey() { hasKey = false; status = "密钥已删除" }
+                                    else { status = "钥匙串未能删除密钥" }
+                                }
                             }
                         }
-                        Spacer(minLength: 5)
-                        Button(LocalizedStringKey(headRepliesTested ? "重新测试" : "开始测试")) {
-                            UnifiedActivities.shared.previewAgentReplyMotion()
+                        Toggle("任务完成时自动生成建议", isOn: $autoGenerate)
+                            .disabled(!hasKey || savedEndpoint.isEmpty || savedModel.isEmpty)
+                        if let status {
+                            Text(LocalizedStringKey(status)).font(.caption).foregroundStyle(.secondary)
                         }
-                        .buttonStyle(HarborSystemButtonStyle(.bordered))
+                    } else if quickReplySource == .custom {
+                        customReplyEditor
+                    }
+                    Divider()
+                    Picker("语音转文字", selection: $voiceEngine) {
+                        Text("本机听写").tag(AgentVoiceEngine.onDevice)
+                        Text("豆包输入法").tag(AgentVoiceEngine.doubao)
+                    }
+                    Toggle("AirPods 转头选择、点头确认", isOn: $headReplies)
+                    if headReplies {
+                        HStack {
+                            Text(headRepliesTested ? "头动测试已通过" : "需完成三项头动动作测试")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Button(LocalizedStringKey(headRepliesTested ? "重新测试" : "开始测试")) {
+                                UnifiedActivities.shared.previewAgentReplyMotion()
+                            }
+                            .controlSize(.small)
+                        }
                     }
                 }
             }
