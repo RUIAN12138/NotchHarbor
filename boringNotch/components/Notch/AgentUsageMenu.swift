@@ -1455,11 +1455,49 @@ struct AgentUsagePopover: View {
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
-                        Text(provider.isAwaitingSync ? "等待同步" : "暂无实时额度")
+                        Text(provider.id == "deepseek"
+                             ? (deepSeek.hasKey ? "API 余额待查询" : "未配置 API 密钥")
+                             : (provider.isAwaitingSync ? "等待同步" : "暂无实时额度"))
                             .harborFont(12, weight: .semibold)
                             .foregroundStyle(palette.primary)
                         Spacer(minLength: 4)
-                        if provider.id == "antigravity" || provider.id == "gemini" {
+                        if provider.id == "deepseek" {
+                            HStack(spacing: 5) {
+                                if deepSeek.hasKey {
+                                    Button("查询余额") { deepSeek.restart() }
+                                        .buttonStyle(HarborJellyButtonStyle())
+                                        .harborFont(9.5, weight: .semibold)
+                                        .foregroundStyle(palette.primary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(palette.activeFill, in: Capsule())
+                                        .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.7))
+                                    Button("设置", action: openSettings)
+                                        .buttonStyle(HarborJellyButtonStyle())
+                                        .harborFont(9.5, weight: .medium)
+                                        .foregroundStyle(palette.secondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(palette.subtleFill, in: Capsule())
+                                        .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.7))
+                                } else {
+                                    Button(action: openSettings) {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "key.fill")
+                                                .font(.system(size: 9, weight: .semibold))
+                                            Text("配置密钥")
+                                                .harborFont(9.5, weight: .semibold)
+                                        }
+                                        .foregroundStyle(palette.primary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(palette.activeFill, in: Capsule())
+                                        .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.7))
+                                    }
+                                    .buttonStyle(HarborJellyButtonStyle())
+                                }
+                            }
+                        } else if provider.id == "antigravity" || provider.id == "gemini" {
                             Button {
                                 if provider.id == "antigravity" {
                                     AgentGoogleAuthHelper.authorizeAntigravity()
@@ -2241,7 +2279,7 @@ struct AgentUsagePopover: View {
 
     private var unavailableQuotaProvider: String? {
         let target = effectivePreferred
-        guard ["doubao", "deepseek"].contains(target),
+        guard target == "doubao",
               !hub.agentUsage.contains(where: { AgentProviderUsage.matchesProviderID($0.id, query: target) }) else { return nil }
         return target
     }

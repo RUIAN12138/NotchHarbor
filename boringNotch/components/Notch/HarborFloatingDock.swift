@@ -567,9 +567,14 @@ final class HarborFloatingDockController: NSObject {
             if floatingVM.agentDetailExpanded {
                 preferredH = 324
             } else {
-                let sessionCount = max(1, min(4, UnifiedActivities.shared.agentSessions.count))
-                let compactListH = CGFloat(92 + sessionCount * 38)
-                preferredH = min(248, max(compactListH, 134 + max(0, state.dynamicAgentHeight)))
+                let count = UnifiedActivities.shared.agentSessions.count
+                if count == 0 {
+                    preferredH = 114
+                } else {
+                    let visibleCount = min(4, count)
+                    let compactListH = CGFloat(68 + visibleCount * 38)
+                    preferredH = min(268, compactListH + max(0, state.dynamicAgentHeight))
+                }
             }
         }
 
