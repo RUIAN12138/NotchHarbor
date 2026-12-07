@@ -143,7 +143,6 @@ if (( native_island_ready )); then
     "$agenthud_assets/antigravity-*.png" \
     "/Applications/Antigravity.app/Contents/Resources/icon.icns"
   extract_widget_icon "gemini" \
-    "$agenthud_assets/antigravity-*.png" \
     "/Applications/Gemini.app/Contents/Resources/AppIcon.icns"
   extract_widget_icon "cursor" \
     "$agenthud_assets/cursor-*.png"

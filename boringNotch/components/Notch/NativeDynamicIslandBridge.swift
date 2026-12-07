@@ -58,8 +58,10 @@ final class NativeDynamicIslandController: ObservableObject {
     private var dismissedCompletionIDs: Set<String> = []
     private var focusedAgentID: String?
     private var alertedEventKeys: [String: Date] = [:]
+    private var idleStandbyUntil: Date?
 
-    private let agentCompletionRetentionSeconds: TimeInterval = 300
+    private let agentCompletionRetentionSeconds: TimeInterval = 60
+    private let idleStandbyDuration: TimeInterval = 120
 
     private var isModePermitted: Bool {
         Defaults[.harborPresentationMode] == .floatingDock
@@ -692,6 +694,7 @@ final class NativeDynamicIslandController: ObservableObject {
         if let urgent = nonMusicAlerts.first(where: {
             $0.hasPendingAgentApproval || $0.kind == "weather-warning" || $0.progress?.islandPhase == .waitingForInput
         }) {
+            idleStandbyUntil = nil
             return DesiredDecision(state: buildActivityState(for: urgent, pinned: .auto), shouldBeActive: true, nextExpiry: nil)
         }
 
@@ -732,6 +735,7 @@ final class NativeDynamicIslandController: ObservableObject {
         }
 
         if let agentFocus = wingAgent ?? primaryAgent ?? busyAgent {
+            idleStandbyUntil = nil
             return DesiredDecision(state: buildActivityState(for: agentFocus, pinned: .auto, visibleAgents: visiblePool), shouldBeActive: true, nextExpiry: nil)
         }
 
@@ -793,9 +797,12 @@ final class NativeDynamicIslandController: ObservableObject {
             }
         }
 
-        // 9. 无活跃动态时：根据设置决定「闲时常驻」还是「自动收起下岛」
-        if Defaults[.nativeDynamicIslandKeepAliveIdle] {
-            return DesiredDecision(state: buildIdleSummaryState(), shouldBeActive: true, nextExpiry: nil)
+        // 9. 无活跃动态时：进入 2 分钟极简待机小岛，到期后自动收起下岛
+        if idleStandbyUntil == nil {
+            idleStandbyUntil = now.addingTimeInterval(idleStandbyDuration)
+        }
+        if let standbyEnd = idleStandbyUntil, standbyEnd > now {
+            return DesiredDecision(state: buildIdleSummaryState(), shouldBeActive: true, nextExpiry: standbyEnd)
         }
         return DesiredDecision(state: buildIdleSummaryState(), shouldBeActive: false, nextExpiry: nil)
     }
@@ -1226,28 +1233,19 @@ final class NativeDynamicIslandController: ObservableObject {
         let cleanDetail = detail
             .replacingOccurrences(of: "本轮回复结束", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        let redundant = Set([statusLabel, toolText, "思考中", "正在处理", "执行命令", "正在运行命令", "豆包桌面版", "本地会话"])
 
         if urgency == .approval || urgency == .attention {
-            if !cleanDetail.isEmpty { return cleanDetail }
-            return toolText.isEmpty ? "需要你的确认后继续执行" : "请求使用工具：\(toolText)"
+            if !cleanDetail.isEmpty && !redundant.contains(cleanDetail) { return cleanDetail }
+            return toolText.isEmpty ? "等待你的确认" : "请求执行 \(toolText)"
         }
         if urgency == .done {
-            return cleanDetail.isEmpty ? "本轮任务已完成，无异常" : cleanDetail
+            return (!cleanDetail.isEmpty && !redundant.contains(cleanDetail)) ? cleanDetail : ""
         }
-        if !cleanDetail.isEmpty && cleanDetail != statusLabel && cleanDetail != "思考中" && cleanDetail != "正在处理" {
+        if !cleanDetail.isEmpty && !redundant.contains(cleanDetail) {
             return cleanDetail
         }
-        let action = item.agentCurrentAction.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !action.isEmpty && action != statusLabel && action != "思考中" && action != "正在处理" {
-            return toolText.isEmpty ? action : "\(action)（\(toolText)）"
-        }
-        if !toolText.isEmpty {
-            return "正在使用 \(toolText) 处理当前步骤"
-        }
-        if urgency == .thinking {
-            return "正在理解上下文与规划下一步"
-        }
-        return "正在运行当前任务"
+        return ""
     }
 
     private func buildPinnedModuleState(_ module: NativeIslandPinnedModule, now: Date) -> NotchHarborIslandContentState {
@@ -1777,8 +1775,10 @@ final class NativeDynamicIslandController: ObservableObject {
         let clipCount = ClipboardHistoryStore.shared.items.count
         let bat = Int(BatteryStatusViewModel.shared.levelBattery.rounded())
         var state = NotchHarborIslandContentState.idleDefault
-        state.title = "Notch Harbor"
+        state.title = "暂无运行中任务"
         state.subtitle = "文件架 \(shelfCount) · 剪贴板 \(clipCount) · 电池 \(bat)%"
+        state.badgeValueText = "待机"
+        state.statusSummaryLabel = "待机"
         state.pinnedModule = .auto
         state.animPhase = animPhase
         return state

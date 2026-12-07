@@ -547,8 +547,9 @@ final class HarborFloatingDockController: NSObject {
             let extra = min(64, max(0, UserDefaults.standard.double(forKey: "musicPageExtraHeight")))
             preferredH = 166 + extra
         case .shelf:
-            preferredW = 516
-            preferredH = 160
+            let itemCount = ShelfStateViewModel.shared.items.count
+            preferredW = itemCount <= 2 ? 412 : (itemCount == 3 ? 464 : 516)
+            preferredH = 156
         case .clipboard:
             preferredW = 516
             // Header(21) + spacing(4) + CardStrip(56)/Empty(74) + vertical padding(24) = 105 / 123
@@ -565,7 +566,7 @@ final class HarborFloatingDockController: NSObject {
                 if totalSessions == 0 {
                     preferredH = 114
                 } else {
-                    preferredH = min(252, max(104, state.dynamicAgentHeight + 26))
+                    preferredH = min(268, max(126, 126 + max(0, state.dynamicAgentHeight)))
                 }
             }
         }
@@ -1414,18 +1415,36 @@ private struct FloatingDockGlassSurface: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let isDark = scheme == .dark
         ZStack {
-            shape.fill(scheme == .dark ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.regularMaterial))
+            if #available(macOS 26.0, *) {
+                Color.clear
+                    .glassEffect(.clear.tint(isDark ? .black.opacity(0.22) : .white.opacity(0.16)), in: shape)
+            } else {
+                shape.fill(isDark ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.regularMaterial))
+            }
             shape.fill(
-                scheme == .dark
-                    ? Color(red: 0.09, green: 0.10, blue: 0.13).opacity(0.42)
-                    : Color.white.opacity(0.64)
+                LinearGradient(
+                    stops: isDark
+                        ? [
+                            .init(color: Color.black.opacity(0.36), location: 0.0),
+                            .init(color: Color(red: 0.06, green: 0.07, blue: 0.10).opacity(0.24), location: 0.52),
+                            .init(color: Color.white.opacity(0.04), location: 1.0),
+                        ]
+                        : [
+                            .init(color: Color.white.opacity(0.56), location: 0.0),
+                            .init(color: Color.white.opacity(0.36), location: 0.55),
+                            .init(color: Color.white.opacity(0.22), location: 1.0),
+                        ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
             )
             shape.strokeBorder(
                 LinearGradient(
-                    colors: scheme == .dark
-                        ? [Color.white.opacity(0.22), Color.white.opacity(0.06)]
-                        : [Color.white.opacity(0.88), Color.black.opacity(0.08)],
+                    colors: isDark
+                        ? [Color.white.opacity(0.34), Color.white.opacity(0.10), Color.white.opacity(0.18)]
+                        : [Color.white.opacity(0.92), Color.white.opacity(0.38), Color.black.opacity(0.08)],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 ),
@@ -1821,7 +1840,18 @@ private struct HarborFloatingDockView: View {
         switch page {
         case .agent:
             let now = Date().timeIntervalSince1970
-            let providers = activities.agentUsage.filter { $0.showsQuotaRings }.prefix(4)
+            let hasAgy = activities.agentUsage.contains { $0.id == "antigravity" && $0.showsQuotaRings }
+            let quotaEntries: [(provider: AgentProviderUsage, remaining: Double)] = activities.agentUsage.compactMap { p in
+                guard p.showsQuotaRings else { return nil }
+                if p.id == "gemini" && hasAgy { return nil }
+                let current = p.windows.filter { p.isCurrent($0, at: now) }
+                let hero = current.first(where: { $0.windowMinutes == 10_080 && !AgentProviderUsage.isClaudeGPTWindow($0) })
+                    ?? current.first(where: { $0.windowMinutes == 10_080 })
+                    ?? current.first(where: { $0.windowMinutes == 300 })
+                    ?? current.first
+                guard let rem = hero?.remaining else { return nil }
+                return (p, rem)
+            }
             let liveAgents = activities.activities.filter { $0.kind == "agent" && $0.progress?.islandPhase?.isTerminal == false }
             HStack(spacing: 10) {
                 if let lead = liveAgents.first {
@@ -1834,16 +1864,13 @@ private struct HarborFloatingDockView: View {
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                } else if !providers.isEmpty {
-                    ForEach(Array(providers)) { p in
-                        let remain = p.windows.filter { p.isCurrent($0, at: now) }.first?.remaining
-                        HStack(spacing: 4) {
-                            AgentHUDDynamicQuotaAvatar(brand: NativeIslandAgentBrand(source: p.id), size: 16)
-                            if let remain {
-                                Text("\(Int(remain.rounded()))%")
-                                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                                    .foregroundStyle(.primary)
-                            }
+                } else if !quotaEntries.isEmpty {
+                    ForEach(Array(quotaEntries.prefix(3)), id: \.provider.id) { item in
+                        HStack(spacing: 4.5) {
+                            AgentHUDDynamicQuotaAvatar(brand: NativeIslandAgentBrand(source: item.provider.id), size: 16)
+                            Text("\(Int(item.remaining.rounded()))%")
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.primary)
                         }
                     }
                 } else {

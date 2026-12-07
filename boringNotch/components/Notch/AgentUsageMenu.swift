@@ -1613,16 +1613,10 @@ struct AgentUsagePopover: View {
             guard let monthlyTokens else { return "—" }
             return compactTokens(monthlyTokens) + " Tokens"
         }()
-        let updatedText: String = {
-            guard !provider.isAwaitingSync else { return "同步中" }
-            let d = Date(timeIntervalSince1970: provider.updatedAt)
-            return "更新于 " + d.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
-        }()
-
         return HoloExpandedAccountCard(brandID: provider.id, dailyActivity: provider.dailyActivity ?? []) { parallax in
             VStack(alignment: .leading, spacing: 14) {
-                // 1. Minimal Header: Brand Badge + Name + Status + Close
-                HStack(spacing: 9) {
+                // 1. Minimal Header: Brand Badge + Name + Status + Metallic Chip (no close button)
+                HStack(alignment: .center, spacing: 9) {
                     QuotaBrandSquareBadge(id: provider.id, size: 28)
                         .offset(x: parallax.width * 0.40, y: parallax.height * 0.40)
 
@@ -1643,72 +1637,40 @@ struct AgentUsagePopover: View {
 
                     Spacer(minLength: 4)
 
-                    Button {
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.84)) {
-                            expandedAccountProvider = nil
-                        }
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(palette.secondary)
-                            .frame(width: 24, height: 24)
-                            .background(
-                                Circle()
-                                    .fill(palette.subtleFill)
-                                    .overlay(Circle().strokeBorder(palette.hairline, lineWidth: 0.7))
-                            )
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(HarborJellyButtonStyle())
-                    .accessibilityLabel("收起卡片")
-                }
-
-                // 2. Hero Plan & Brushed Metallic Chip
-                HStack(alignment: .center, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("账户方案")
-                            .harborFont(9.5, weight: .medium)
-                            .foregroundStyle(palette.tertiary)
-                        Text(tier)
-                            .harborFont(30, weight: .bold, design: .rounded)
-                            .foregroundStyle(palette.primary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                    }
-                    .offset(x: parallax.width * 0.55, y: parallax.height * 0.45)
-
-                    Spacer(minLength: 4)
-
                     HoloCardMetallicChip(isDark: resolvedScheme == .dark)
                         .offset(x: parallax.width * 0.35, y: parallax.height * 0.35)
                 }
 
-                Spacer(minLength: 10)
-
-                // 3. Minimal Bottom Readout: 本月用量 + 更新时间
-                HStack(alignment: .lastTextBaseline, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(monthlyLabel)
-                            .harborFont(9.5, weight: .medium)
-                            .foregroundStyle(palette.tertiary)
-                        Text(monthlyValue)
-                            .harborFont(18, weight: .bold, design: .rounded)
-                            .foregroundStyle(palette.primary)
-                            .monospacedDigit()
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                    }
-                    .offset(x: parallax.width * 0.30, y: parallax.height * 0.25)
-
-                    Spacer(minLength: 6)
-
-                    Text(updatedText)
+                // 2. Hero Plan Tier
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("账户方案")
                         .harborFont(9.5, weight: .medium)
                         .foregroundStyle(palette.tertiary)
-                        .monospacedDigit()
+                    Text(tier)
+                        .harborFont(30, weight: .bold, design: .rounded)
+                        .foregroundStyle(palette.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 }
+                .offset(x: parallax.width * 0.55, y: parallax.height * 0.45)
+
+                Spacer(minLength: 10)
+
+                // 3. Minimal Bottom Readout: 本月用量 only (no timestamp)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(monthlyLabel)
+                        .harborFont(9.5, weight: .medium)
+                        .foregroundStyle(palette.tertiary)
+                    Text(monthlyValue)
+                        .harborFont(18, weight: .bold, design: .rounded)
+                        .foregroundStyle(palette.primary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                .offset(x: parallax.width * 0.30, y: parallax.height * 0.25)
             }
-            .frame(height: 174, alignment: .topLeading)
+            .frame(height: 170, alignment: .topLeading)
         }
     }
 
@@ -2242,6 +2204,13 @@ private struct QuotaBrandGlyph: View {
         if id == AgentUsageSelection.replyAPIID {
             LucideIcon(glyph: .network, size: size, strokeWidth: 1.75)
                 .foregroundStyle(tint)
+        } else if id.lowercased() == "gemini", let image = AgentProviderBrand.image(for: "gemini") {
+            Image(nsImage: image)
+                .renderingMode(.template)
+                .resizable()
+                .scaledToFit()
+                .foregroundStyle(tint)
+                .frame(width: size, height: size)
         } else if let hudImage = Self.agentHUDImage(for: id) {
             Image(nsImage: hudImage)
                 .resizable()
@@ -2861,16 +2830,16 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         .padding(.horizontal, 14)
                         .offset(x: parallax.width * -0.35, y: 12 + parallax.height * -0.35)
                         .allowsHitTesting(false)
-                    // 大号 Agent 品牌背景图标（深色模式下自动反色单色图标保证清晰质感）
+                    // 大号 Agent 品牌背景图标（错开右上角芯片，深色模式下自动反色单色图标）
                     let isMonoDarkGlyph = isDark && ["codex", "openai", "gpt"].contains(brandID.lowercased())
                     QuotaBrandGlyph(
                         id: brandID,
-                        size: 132,
+                        size: 126,
                         tint: isDark ? Color.white : Color.black
                     )
                     .modifier(ConditionalColorInvert(enabled: isMonoDarkGlyph))
-                    .opacity(isDark ? 0.26 : 0.22)
-                    .offset(x: 76 + parallax.width * -0.8, y: 6 + parallax.height * -0.8)
+                    .opacity(isDark ? 0.22 : 0.18)
+                    .offset(x: 76 + parallax.width * -0.8, y: 22 + parallax.height * -0.8)
                     .allowsHitTesting(false)
                 }
             }
@@ -2881,21 +2850,16 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                     .clipShape(shape)
                     .allowsHitTesting(false)
             }
-            // 2. Micro-etched diagonal refraction lines
-            .overlay {
-                HoloExpandedScanlines(unit: unit, hovered: hovered, isDark: isDark)
-                    .clipShape(shape)
-                    .allowsHitTesting(false)
-            }
-            // 3. Soft cursor-following specular sheen (no blown-out glare)
+            // 2. Soft cursor-following specular sheen
             .overlay {
                 HoloExpandedGlare(unit: unit, hovered: hovered, isDark: isDark)
                     .clipShape(shape)
                     .allowsHitTesting(false)
             }
-            // 4. Multi-depth floating star-dust & 4-point cross sparkles
+            // 3. Ultra-fine ambient stardust (no oversized distracting cross sparkles)
             .overlay {
-                HoloExpandedParticles(unit: unit, hovered: hovered)
+                HoloCardStarDust(unit: unit, hovered: hovered)
+                    .opacity(0.36)
                     .clipShape(shape)
                     .allowsHitTesting(false)
             }

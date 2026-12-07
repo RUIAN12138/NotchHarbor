@@ -183,7 +183,7 @@ private struct AgentHUDIconBadge: View {
         case .weather: return "exclamationmark.triangle.fill"
         case .hud: return state.symbolName.isEmpty ? "speaker.wave.2.fill" : state.symbolName
         case .music: return "music.note"
-        case .idle: return "sparkles"
+        case .idle: return "dock.rectangle"
         case .agent: return state.brand.taskSymbolName
         }
     }
@@ -236,55 +236,79 @@ struct NotchHarborLiveActivityWidget: Widget {
                         .padding(.top, 6)
                 }
 
-                // 下半区：无时间、无冗余、高可读性信息排布
+                // 下半区：极简可视化进度 + 高可读单行信息（彻底去重）
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 7) {
-                        // 主行：任务名称 + 当前工具/额度，不重复品牌与状态。
-                        HStack(alignment: .center, spacing: 10) {
-                            Text(s.title)
-                                .font(.system(size: 17, weight: .bold))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .layoutPriority(1)
-
-                            Spacer(minLength: 8)
-
-                            middleRightContextPill(s)
-                        }
-
-                        if (s.kind == .battery || s.kind == .hud), let frac = s.progressFraction {
-                            progressBarRow(fraction: frac)
-                        }
-
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(s.subtitle)
-                                .font(.system(size: 13, weight: .regular))
-                                .foregroundStyle(.white.opacity(0.76))
-                                .lineLimit(2)
-                                .truncationMode(.tail)
-
-                            Spacer(minLength: 8)
-
-                            if s.kind != .agent && !s.badgeValueText.isEmpty && s.kind != .clipboard {
-                                Text(s.badgeValueText)
-                                    .font(.system(size: 12, weight: .medium).monospacedDigit())
-                                    .foregroundStyle(.white.opacity(0.48))
+                    VStack(alignment: .leading, spacing: 8) {
+                        if s.kind == .agent {
+                            HStack(alignment: .center, spacing: 10) {
+                                Text(s.title)
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundStyle(.white)
                                     .lineLimit(1)
-                            }
-                        }
+                                    .truncationMode(.tail)
+                                    .layoutPriority(1)
 
-                        // 审批操作替换元信息行，避免展开岛继续增高。
-                        if s.kind == .agent && s.urgency == .approval,
-                           let reqID = s.approvalRequestID, let sesID = s.approvalSessionID {
-                            approvalActionRow(reqID: reqID, sesID: sesID, state: s)
+                                Spacer(minLength: 6)
+
+                                middleRightContextPill(s)
+                            }
+
+                            agentProgressStepper(s)
+
+                            if s.urgency == .approval,
+                               let reqID = s.approvalRequestID, let sesID = s.approvalSessionID {
+                                approvalActionRow(reqID: reqID, sesID: sesID, state: s)
+                            } else if !s.subtitle.isEmpty && s.subtitle != s.title && s.subtitle != s.currentToolName {
+                                Text(s.subtitle)
+                                    .font(.system(size: 12.5, weight: .regular))
+                                    .foregroundStyle(.white.opacity(0.68))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            } else {
+                                agentMetadataRow(s)
+                            }
+                        } else if s.kind == .idle {
+                            HStack(alignment: .center, spacing: 10) {
+                                Text(s.subtitle)
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.76))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+
+                                Spacer(minLength: 8)
+
+                                middleRightContextPill(s)
+                            }
                         } else {
-                            agentMetadataRow(s)
+                            HStack(alignment: .center, spacing: 10) {
+                                Text(s.title)
+                                    .font(.system(size: 16.5, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .layoutPriority(1)
+
+                                Spacer(minLength: 8)
+
+                                middleRightContextPill(s)
+                            }
+
+                            if (s.kind == .battery || s.kind == .hud), let frac = s.progressFraction {
+                                progressBarRow(fraction: frac)
+                            }
+
+                            if !s.subtitle.isEmpty {
+                                Text(s.subtitle)
+                                    .font(.system(size: 13, weight: .regular))
+                                    .foregroundStyle(.white.opacity(0.74))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
                         }
                     }
                     .frame(minWidth: 360, maxWidth: .infinity, alignment: .topLeading)
                     .padding(.horizontal, 14)
-                    .padding(.top, 7)
+                    .padding(.top, 6)
                     .padding(.bottom, 10)
                 }
             } compactLeading: {
@@ -348,14 +372,20 @@ struct NotchHarborLiveActivityWidget: Widget {
     private func compactTrailingView(_ s: NotchHarborIslandContentState) -> some View {
         switch s.kind {
         case .agent:
-            if s.urgency.isBusy || s.urgency.requiresIntervention {
-                HarborOrbIndicator(state: s, size: 20)
+            if s.urgency == .approval || s.urgency == .attention {
+                Image(systemName: s.urgency == .approval ? "hand.raised.fill" : "exclamationmark.circle.fill")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(s.urgency.tintColor)
+            } else if s.urgency.isBusy {
+                HarborOrbIndicator(state: s, size: 19)
             } else if s.urgency == .done {
                 Image(systemName: "checkmark")
                     .font(.system(size: 13.5, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color(red: 0.19, green: 0.84, blue: 0.44))
             } else {
-                HarborOrbIndicator(state: s, size: 18)
+                Circle()
+                    .fill(Color.white.opacity(0.32))
+                    .frame(width: 7, height: 7)
             }
         case .clipboard:
             Image(systemName: "checkmark")
@@ -369,8 +399,14 @@ struct NotchHarborLiveActivityWidget: Widget {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)
+        case .idle:
+            Text("待机")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.55))
         default:
-            HarborOrbIndicator(state: s, size: 18)
+            Circle()
+                .fill(Color.white.opacity(0.35))
+                .frame(width: 7, height: 7)
         }
     }
 
@@ -559,6 +595,54 @@ struct NotchHarborLiveActivityWidget: Widget {
             .padding(.horizontal, 9.5)
             .padding(.vertical, 4)
             .background(Color.white.opacity(0.13), in: Capsule(style: .continuous))
+        }
+    }
+
+    // MARK: - Agent 3 阶段一眼可读进度条（思考 → 执行 → 完成）
+
+    @ViewBuilder
+    private func agentProgressStepper(_ s: NotchHarborIslandContentState) -> some View {
+        let doneGreen = Color(red: 0.19, green: 0.84, blue: 0.44)
+        let activeStage: Int = {
+            switch s.urgency {
+            case .idle: return 0
+            case .thinking: return 1
+            case .runningTool, .playing, .approval, .attention: return 2
+            case .done: return 3
+            }
+        }()
+        let activeTint: Color = {
+            if s.urgency == .done { return doneGreen }
+            if s.urgency.requiresIntervention { return s.urgency.tintColor }
+            return s.brand.brandColor
+        }()
+        let labels: [String] = [
+            "思考",
+            s.urgency == .approval ? "待审批" : (s.urgency == .attention ? "待确认" : "执行"),
+            "完成",
+        ]
+
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                ForEach(1...3, id: \.self) { step in
+                    let isLit = step <= activeStage
+                    Capsule()
+                        .fill(isLit ? activeTint.opacity(step == activeStage ? 0.96 : 0.62) : Color.white.opacity(0.14))
+                        .frame(height: 4.5)
+                }
+            }
+            HStack {
+                ForEach(Array(labels.enumerated()), id: \.offset) { idx, label in
+                    let step = idx + 1
+                    let isCurrent = step == activeStage
+                    Text(label)
+                        .font(.system(size: 10.5, weight: isCurrent ? .semibold : .medium))
+                        .foregroundStyle(isCurrent ? .white.opacity(0.92) : .white.opacity(step < activeStage ? 0.56 : 0.34))
+                    if idx < labels.count - 1 {
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
         }
     }
 

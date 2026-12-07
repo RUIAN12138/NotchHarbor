@@ -4,6 +4,7 @@ import AppKit
 import Combine
 import CoreAudio
 import CryptoKit
+import Defaults
 
 // Adapted from Agent Notch's SessionRowPresentation / UsageLimitMonitor.
 // Apache-2.0 attribution is retained in ThirdParty/AgentNotch.
@@ -2091,8 +2092,8 @@ private struct AgentSessionsPage: View {
                 // halves the arrow's travel. A unit point is honoured exactly
                 // and reprojects while the popover is open (verified off-tree).
                 .popover(isPresented: previewPopover,
-                         attachmentAnchor: .point(UnitPoint(x: 1, y: anchorFraction)),
-                         arrowEdge: .trailing) {
+                         attachmentAnchor: .point(UnitPoint(x: previewOnLeadingEdge ? 0 : 1, y: anchorFraction)),
+                         arrowEdge: previewOnLeadingEdge ? .leading : .trailing) {
                     Group {
                         if let item = previewSession {
                             AgentPreviewSwap(item: item, reduceMotion: reduceMotion)
@@ -2215,6 +2216,10 @@ private struct AgentSessionsPage: View {
         }
         guard !disk.isEmpty else { return }
         AgentPreviewCache.shared.warmList(disk)
+    }
+
+    private var previewOnLeadingEdge: Bool {
+        Defaults[.harborPresentationMode] == .floatingDock && Defaults[.floatingDockEdge] == .right
     }
 
     private var previewSession: IslandActivity? {
