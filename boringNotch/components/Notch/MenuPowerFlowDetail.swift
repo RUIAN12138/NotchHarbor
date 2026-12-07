@@ -143,27 +143,27 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
         let cpuUse = history.latest?.cpu
         let gpuUse = history.latest?.gpu
         let system = sample?.system ?? 0
-        let data: (title: String, text: String, unit: String, fraction: Double, caption: String, glyph: LucideGlyph) = {
+        let data: (title: String, text: String, unit: String, fraction: Double, captionLabel: String?, captionValue: String, glyph: LucideGlyph) = {
             switch metric {
             case .cpu:
                 let value = min(1, max(0, cpuUse ?? 0))
                 let caption = split.map { "\(watts($0.cpu)) W" } ?? "—"
-                return ("CPU", "\(Int((value * 100).rounded()))", "%", value, caption, .cpu)
+                return ("CPU", "\(Int((value * 100).rounded()))", "%", value, nil, caption, .cpu)
             case .gpu:
                 let value = min(1, max(0, gpuUse ?? 0))
                 let caption = split.map { "\(watts($0.gpu)) W" } ?? "—"
-                return ("GPU", "\(Int((value * 100).rounded()))", "%", value, caption, .layers)
+                return ("GPU", "\(Int((value * 100).rounded()))", "%", value, nil, caption, .layers)
             default:
                 let adapter = sample?.adapter ?? 0
-                let caption: String = if let sample, sample.pluggedIn, adapter > 0.2 {
-                    "输入 \(watts(adapter))W"
+                let (label, valueText): (String?, String) = if let sample, sample.pluggedIn, adapter > 0.2 {
+                    ("输入", "\(watts(adapter))W")
                 } else if let level = sample?.batteryDetails?.level {
-                    "电量 \(Int((level * 100).rounded()))%"
+                    ("电量", "\(Int((level * 100).rounded()))%")
                 } else {
-                    "实时整机"
+                    ("实时", "整机")
                 }
                 let fraction = min(1, max(0.06, system / max(45, system)))
-                return ("整机", watts(sample?.system), "W", fraction, caption, .laptop)
+                return ("整机", watts(sample?.system), "W", fraction, label, valueText, .laptop)
             }
         }()
 
@@ -187,40 +187,69 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
                     ZStack {
                         Circle()
                             .inset(by: 2)
-                            .stroke(palette.trackFill, lineWidth: 3.5)
+                            .stroke(palette.trackFill, lineWidth: 3.2)
                         if data.fraction > 0.006 {
                             Circle()
                                 .inset(by: 2)
                                 .trim(from: 0, to: min(1, data.fraction))
                                 .stroke(
                                     palette.primary.opacity(active ? 0.96 : 0.72),
-                                    style: StrokeStyle(lineWidth: 3.5, lineCap: .round)
+                                    style: StrokeStyle(lineWidth: 3.2, lineCap: .round)
                                 )
                                 .rotationEffect(.degrees(-90))
                                 .animation(reduceMotion ? nil : .spring(duration: 0.50, bounce: 0.10),
                                            value: data.fraction)
                         }
-                        HStack(alignment: .firstTextBaseline, spacing: 0) {
-                            Text(data.text)
-                                .harborFont(10.5, weight: .bold, design: .rounded)
-                                .foregroundStyle(palette.primary)
-                                .monospacedDigit()
-                            Text(data.unit)
-                                .harborFont(6.5, weight: .semibold)
-                                .foregroundStyle(palette.tertiary)
+                        if metric == .system {
+                            VStack(spacing: -1) {
+                                Text(data.text)
+                                    .harborFont(9, weight: .bold, design: .rounded)
+                                    .foregroundStyle(palette.primary)
+                                    .monospacedDigit()
+                                Text(data.unit)
+                                    .harborFont(6, weight: .semibold)
+                                    .foregroundStyle(palette.tertiary)
+                            }
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .padding(.horizontal, 4)
+                        } else {
+                            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                                Text(data.text)
+                                    .harborFont(10.5, weight: .bold, design: .rounded)
+                                    .foregroundStyle(palette.primary)
+                                    .monospacedDigit()
+                                Text(data.unit)
+                                    .harborFont(6.5, weight: .semibold)
+                                    .foregroundStyle(palette.tertiary)
+                            }
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.72)
+                            .padding(.horizontal, 3)
                         }
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.68)
-                        .padding(.horizontal, 2)
                     }
                     .frame(width: 34, height: 34)
 
-                    Text(data.caption)
-                        .harborFont(9.5, weight: .semibold, design: .rounded)
-                        .foregroundStyle(palette.secondary)
-                        .monospacedDigit()
+                    if let captionLabel = data.captionLabel {
+                        VStack(alignment: .leading, spacing: 0.5) {
+                            Text(captionLabel)
+                                .harborFont(8, weight: .medium)
+                                .foregroundStyle(palette.tertiary)
+                            Text(data.captionValue)
+                                .harborFont(9.5, weight: .semibold, design: .rounded)
+                                .foregroundStyle(palette.secondary)
+                                .monospacedDigit()
+                        }
                         .lineLimit(1)
-                        .minimumScaleFactor(0.75)
+                        .minimumScaleFactor(0.8)
+                    } else {
+                        Text(data.captionValue)
+                            .harborFont(9.5, weight: .semibold, design: .rounded)
+                            .foregroundStyle(palette.secondary)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
                     Spacer(minLength: 0)
                 }
             }

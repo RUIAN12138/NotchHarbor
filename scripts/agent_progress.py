@@ -311,3 +311,174 @@ def enrich_progress(items, root, cache):
         temporary.replace(cache)
     except OSError:
         temporary.unlink(missing_ok=True)
+
+
+def _extract_markdown_title_and_step(path):
+    """Extract first heading and active `[/]` step from a bounded Markdown file."""
+    title = None
+    active_step = None
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 131072:
+            return None, None
+        text = path.read_text(encoding='utf-8', errors='ignore')
+    except OSError:
+        return None, None
+    for raw in text.splitlines()[:120]:
+        line = raw.strip()
+        if not line:
+            continue
+        if title is None and line.startswith('#'):
+            candidate = line.lstrip('#').strip()
+            if candidate and candidate.lower() not in ('task', 'tasks', 'checklist', 'plan'):
+                title = candidate[:80]
+        if active_step is None:
+            m = re.match(r'^[-*]\s*\[/\]\s*(.+)$', line)
+            if m:
+                active_step = ' '.join(m.group(1).split())[:64]
+        if title and active_step:
+            break
+    return title, active_step
+
+
+def _extract_antigravity_brain_info(brain_dir):
+    """Read bounded title and latest step/tool metadata from an Antigravity brain folder."""
+    title = None
+    step = None
+    for meta_name in ('metadata.json', 'session.json', 'conversation.json'):
+        meta_path = brain_dir / meta_name
+        try:
+            if meta_path.is_file() and not meta_path.is_symlink() and meta_path.stat().st_size <= 65536:
+                data = json.loads(meta_path.read_text(encoding='utf-8', errors='ignore'))
+                if isinstance(data, dict):
+                    for key in ('title', 'sessionTitle', 'session_title', 'taskName', 'name', 'summary'):
+                        val = data.get(key)
+                        if isinstance(val, str) and val.strip():
+                            title = ' '.join(val.split())[:80]
+                            break
+                    for key in ('currentStep', 'current_step', 'lastTool', 'last_tool', 'statusMessage'):
+                        val = data.get(key)
+                        if isinstance(val, str) and val.strip():
+                            step = ' '.join(val.split())[:64]
+                            break
+        except (OSError, ValueError, TypeError):
+            continue
+        if title and step:
+            break
+
+    for md_name in ('task.md', 'implementation_plan.md', 'walkthrough.md'):
+        md_path = brain_dir / md_name
+        if md_path.is_file() and not md_path.is_symlink():
+            md_title, md_step = _extract_markdown_title_and_step(md_path)
+            if not title and md_title:
+                title = md_title
+            if not step and md_step:
+                step = md_step
+            if title and step:
+                break
+
+    if not step:
+        log_candidates = []
+        for sub in (brain_dir / '.system_generated' / 'logs', brain_dir / 'logs', brain_dir):
+            if sub.is_dir() and not sub.is_symlink():
+                for p in sub.glob('*.jsonl'):
+                    try:
+                        st = p.lstat()
+                        if stat.S_ISREG(st.st_mode):
+                            log_candidates.append((st.st_mtime, p))
+                    except OSError:
+                        continue
+        log_candidates.sort(key=lambda row: row[0], reverse=True)
+        for _, log_path in log_candidates[:2]:
+            try:
+                with log_path.open('rb') as stream:
+                    size = log_path.stat().st_size
+                    stream.seek(max(0, size - 32768))
+                    lines = stream.read(32768).splitlines()
+                for raw in reversed(lines):
+                    if not raw.strip():
+                        continue
+                    try:
+                        row = json.loads(raw)
+                    except (ValueError, UnicodeError):
+                        continue
+                    if not isinstance(row, dict):
+                        continue
+                    if not title:
+                        for tk in ('title', 'taskName', 'sessionTitle', 'conversationTitle'):
+                            tv = row.get(tk)
+                            if isinstance(tv, str) and tv.strip():
+                                title = ' '.join(tv.split())[:80]
+                                break
+                    for sk in ('tool_name', 'toolName', 'tool', 'name', 'action', 'step', 'statusText', 'summary'):
+                        sv = row.get(sk)
+                        if isinstance(sv, str) and sv.strip() and len(sv.strip()) <= 96:
+                            cleaned = ' '.join(sv.split())
+                            if cleaned.lower() not in ('assistant', 'user', 'system', 'model', 'text'):
+                                step = cleaned[:64]
+                                break
+                    if step:
+                        break
+            except OSError:
+                continue
+            if step:
+                break
+    return title, step
+
+
+def enrich_antigravity_sessions(items, home):
+    """Fill missing Antigravity sessionTitle and current step from ~/.gemini/antigravity/brain."""
+    agy_items = [item for item in items if item.get('source') == 'antigravity']
+    if not agy_items:
+        return
+    brain_root = Path(home) / '.gemini' / 'antigravity' / 'brain'
+    if brain_root.is_symlink() or not brain_root.is_dir():
+        return
+    now = time.time()
+    recent_dirs = []
+    try:
+        for child in brain_root.iterdir():
+            try:
+                st = child.lstat()
+                if stat.S_ISDIR(st.st_mode) and not child.is_symlink():
+                    latest_mtime = st.st_mtime
+                    for probe in (child / 'task.md', child / '.system_generated' / 'logs'):
+                        try:
+                            if probe.exists():
+                                latest_mtime = max(latest_mtime, probe.stat().st_mtime)
+                        except OSError:
+                            continue
+                    if now - latest_mtime <= 1800:
+                        recent_dirs.append((latest_mtime, child))
+            except OSError:
+                continue
+    except OSError:
+        return
+    recent_dirs.sort(key=lambda row: row[0], reverse=True)
+    used_dirs = set()
+
+    for item in agy_items:
+        conv_id = item.get('conversationID')
+        target_dir = None
+        if isinstance(conv_id, str) and conv_id:
+            exact = brain_root / conv_id
+            if exact.is_dir() and not exact.is_symlink():
+                target_dir = exact
+        if target_dir is None:
+            for _, candidate in recent_dirs:
+                if candidate not in used_dirs:
+                    target_dir = candidate
+                    break
+        if target_dir is None:
+            continue
+        used_dirs.add(target_dir)
+        title, step = _extract_antigravity_brain_info(target_dir)
+        if title and not item.get('sessionTitle'):
+            item['sessionTitle'] = title
+        if step and isinstance(item.get('progress'), dict):
+            if not item['progress'].get('lastTool'):
+                item['progress']['lastTool'] = step
+            generic_details = {'project', '本地会话', '最近会话', ''}
+            if str(item.get('detail') or '').strip().lower() in generic_details:
+                item['detail'] = step
+

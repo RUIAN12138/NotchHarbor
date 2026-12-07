@@ -2122,6 +2122,38 @@ private struct HarborFloatingDockView: View {
             VStack(alignment: .leading, spacing: 7) {
                 if let lead = liveAgents.first {
                     let brand = NativeIslandAgentBrand(source: lead.source)
+                    let resolvedTitle: String = {
+                        if let st = lead.sessionTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !st.isEmpty {
+                            return st
+                        }
+                        if let convID = lead.conversationID, !convID.isEmpty,
+                           let matched = activities.agentSessions.first(where: {
+                               $0.conversationID == convID && ($0.sessionTitle?.isEmpty == false)
+                           })?.sessionTitle {
+                            return matched
+                        }
+                        let det = lead.detail.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let generic = Set(["project", "本地会话", "最近会话"])
+                        if !det.isEmpty && !generic.contains(det.lowercased()) {
+                            return det
+                        }
+                        if let tool = lead.progress?.lastTool, !tool.isEmpty {
+                            return tool
+                        }
+                        return "\(brand.shortBrandTitle) · \(lead.agentCurrentAction)"
+                    }()
+                    let toolLabel: String? = {
+                        if let tool = lead.progress?.lastTool?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !tool.isEmpty, tool != resolvedTitle {
+                            return tool
+                        }
+                        let det = lead.detail.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let generic = Set(["project", "本地会话", "最近会话"])
+                        if !det.isEmpty && !generic.contains(det.lowercased()) && det != resolvedTitle {
+                            return det
+                        }
+                        return nil
+                    }()
                     HStack(spacing: 6) {
                         AgentHUDDynamicQuotaAvatar(brand: brand, size: 18, showRing: false, subscriptCount: liveAgents.count)
                         Text(brand.shortBrandTitle)
@@ -2150,13 +2182,13 @@ private struct HarborFloatingDockView: View {
                         Image(systemName: lead.progress?.islandPhase == .runningTool ? "terminal" : "sparkles")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(.secondary)
-                        Text(lead.sessionTitle?.isEmpty == false ? lead.sessionTitle! : lead.detail)
+                        Text(resolvedTitle)
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.primary.opacity(0.92))
                             .lineLimit(1)
                         Spacer(minLength: 4)
-                        if let tool = lead.progress?.lastTool, !tool.isEmpty {
-                            Text(tool)
+                        if let toolLabel {
+                            Text(toolLabel)
                                 .font(.system(size: 10, weight: .medium, design: .monospaced))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)

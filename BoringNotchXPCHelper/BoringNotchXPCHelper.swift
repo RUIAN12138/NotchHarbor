@@ -89,7 +89,7 @@ class BoringNotchXPCHelper: NSObject, BoringNotchXPCHelperProtocol {
                 guard status == 0, usage.ri_phys_footprint > 0 else { continue }
                 totals[String(path[..<path.index(before: bundleEnd)]), default: 0] += usage.ri_phys_footprint
             }
-            let rows = totals.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }.prefix(4)
+            let rows = totals.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }.prefix(8)
                 .map { Usage(path: $0.key, bytes: $0.value) }
             reply((try? JSONEncoder().encode(rows)) ?? Data())
         }

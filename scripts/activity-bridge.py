@@ -20,6 +20,7 @@ from agent_usage import collect_provider_usage, collect_usage
 from agent_progress import (
     CODEX_RUNNING_LIFETIME,
     RECENT_SESSION_LIFETIME,
+    enrich_antigravity_sessions,
     enrich_progress,
     enrich_session_titles,
     recent_codex_sessions,
@@ -119,6 +120,11 @@ def normalize(state, now):
                 children.append(dict(id=hashlib.sha256(str(identity).encode()).hexdigest()[:12], active=True))
     phase = 'failed' if event == 'StopFailure' else 'finished' if event == 'Stop' else status
     progress = dict(phase=phase, observedAt=stamp, children=children)
+    for tool_key in ('last_tool', 'tool_name', 'current_tool', 'current_step'):
+        tool_val = state.get(tool_key)
+        if isinstance(tool_val, str) and tool_val.strip():
+            progress['lastTool'] = ' '.join(tool_val.split())[:60]
+            break
     if status in ('waiting_for_approval', 'waiting_for_input'):
         request = state.get('approval_request_id')
         action = state.get('attention_action')
@@ -140,9 +146,10 @@ def number_valid(value):
 def doubao_tool_tasks(directory, now, source):
     """Read conversation-bound tool invocations only. Background polling shares this log."""
     operations = {
-        'shell:run_task': '执行命令', 'file_tool:read': '读取文件',
-        'file_tool:edit': '编辑文件', 'file_tool:write': '写入文件',
-        'file_tool:get_info': '检查文件', 'file:read_to_temp_url': '读取文件',
+        'shell:run_task': '执行命令', 'shell:exec': '执行命令', 'bash:run': '执行命令',
+        'file_tool:read': '读取文件', 'file_tool:edit': '编辑文件', 'file_tool:write': '写入文件',
+        'file_tool:get_info': '检查文件', 'file_tool:list': '浏览目录', 'file_tool:search': '检索代码',
+        'file:read_to_temp_url': '读取文件', 'browser:open': '浏览网页', 'web:search': '联网搜索',
     }
     latest = {}
     for path in sorted(directory.glob('agent_infra_*.log'), reverse=True)[:2]:
@@ -159,7 +166,10 @@ def doubao_tool_tasks(directory, now, source):
             if not match:
                 continue
             try:
-                action = operations.get(match[2].decode('ascii'))
+                method = match[2].decode('ascii')
+                action = operations.get(method)
+                if not action and ':' in method:
+                    action = method.split(':', 1)[-1].replace('_', ' ')[:32]
                 session = json.loads(match[3]).get('conversation_id')
                 stamp = datetime.fromisoformat(match[1].decode('ascii')).timestamp()
             except (ValueError, UnicodeError, AttributeError):
@@ -211,8 +221,10 @@ def doubao_cli_events(directory, now):
                 stamp = datetime.strptime(path.stem[-8:-4] + clock[1].decode(), '%Y%m%d/%H%M%S.%f').timestamp()
                 finished = event == 'im_task_finished'
                 kind = ('StopFailure' if meta.get('has_error') else 'Stop') if finished else 'UserPromptSubmit'
+                raw_title = meta.get('conversation_title') or meta.get('title') or meta.get('query')
+                session_title = ' '.join(raw_title.split())[:80] if isinstance(raw_title, str) and raw_title.strip() else None
                 item = normalize(dict(source='doubao', session_id=session, observed_at=stamp,
-                                      event=kind, status='processing'), now)
+                                      event=kind, status='processing', session_title=session_title), now)
                 if item and item['conversationID']:
                     if finished and meta.get('aborted'):
                         item['title'] = '豆包 CLI · 已停止'
@@ -317,6 +329,7 @@ if __name__ == '__main__':
                     Path.home()/'Library/Application Support/doubao_cli/logs')
     enrich_session_titles(items, Path.home()/'.codex/session_index.jsonl')
     enrich_progress(items, Path.home()/'.codex/sessions', Path.home()/'.cache/boringnotch-agent-log-index.json')
+    enrich_antigravity_sessions(items, Path.home())
     subprocess.run([str(helper)], input=json.dumps(items, ensure_ascii=False).encode(), check=True, timeout=5)
 
     now = time.time()

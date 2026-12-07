@@ -346,6 +346,8 @@ struct NotchHarborLiveActivityWidget: Widget {
                             faceUnlockExpandedBody(s)
                         } else if s.kind == .weather {
                             weatherExpandedBody(s)
+                        } else if s.kind == .calendar {
+                            calendarExpandedBody(s)
                         } else {
                             HStack(alignment: .center, spacing: 10) {
                                 Text(s.title)
@@ -575,21 +577,21 @@ struct NotchHarborLiveActivityWidget: Widget {
             }
         } else if s.kind == .weather {
             let visual = WeatherAlertVisual.resolve(title: s.title, detail: s.subtitle)
-            HStack(spacing: 6) {
+            HStack(spacing: 5.5) {
                 Image(systemName: visual.symbol)
-                    .font(.system(size: 12, weight: .bold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(visual.accent)
-                Text("\(visual.shortType)预警")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.96))
+                Text("气象预警")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.92))
                     .lineLimit(1)
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 9.5)
             .padding(.vertical, 4.5)
-            .background(visual.accent.opacity(0.20), in: Capsule(style: .continuous))
+            .background(Color.white.opacity(0.08), in: Capsule(style: .continuous))
             .overlay(
                 Capsule(style: .continuous)
-                    .stroke(visual.accent.opacity(0.42), lineWidth: 0.75)
+                    .stroke(Color.white.opacity(0.16), lineWidth: 0.7)
             )
         } else if s.kind == .headphones {
             HStack(spacing: 5.5) {
@@ -631,17 +633,17 @@ struct NotchHarborLiveActivityWidget: Widget {
     @ViewBuilder
     private func trailingStatusPill(_ s: NotchHarborIslandContentState) -> some View {
         let weatherVisual = s.kind == .weather ? WeatherAlertVisual.resolve(title: s.title, detail: s.subtitle) : nil
-        let bgColor: Color = weatherVisual?.accent.opacity(0.22) ?? Color.white.opacity(0.09)
-        let borderColor: Color = weatherVisual?.accent.opacity(0.45) ?? Color.white.opacity(0.18)
+        let bgColor: Color = Color.white.opacity(0.09)
+        let borderColor: Color = weatherVisual?.accent.opacity(0.35) ?? Color.white.opacity(0.18)
 
-        HStack(spacing: 6) {
+        HStack(spacing: 5.5) {
             if let weatherVisual {
                 Circle()
                     .fill(weatherVisual.accent)
-                    .frame(width: 6.5, height: 6.5)
+                    .frame(width: 6, height: 6)
                 Text(weatherVisual.levelLabel)
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.96))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.94))
                     .lineLimit(1)
             } else if s.kind == .agent || s.kind == .faceUnlock {
                 if s.urgency == .done {
@@ -981,65 +983,146 @@ struct NotchHarborLiveActivityWidget: Widget {
         let cleanTitle = WeatherAlertVisual.cleanTitle(s.title)
         let issuer = WeatherAlertVisual.cleanIssuer(title: s.title, detail: s.subtitle)
 
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .center, spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(visual.accent.opacity(0.20))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(visual.accent.opacity(0.45), lineWidth: 0.8)
-                        )
-                    Image(systemName: visual.symbol)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(visual.accent)
-                }
-                .frame(width: 34, height: 34)
+                Capsule(style: .continuous)
+                    .fill(visual.accent)
+                    .frame(width: 3.5, height: 34)
 
                 VStack(alignment: .leading, spacing: 2.5) {
                     Text(cleanTitle)
-                        .font(.system(size: 15.5, weight: .bold))
+                        .font(.system(size: 16, weight: .bold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Text(issuer)
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.68))
+                        .foregroundStyle(.white.opacity(0.64))
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
-                .layoutPriority(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
 
+            HStack(spacing: 7) {
+                Text("注意防范 · 预警生效中")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.46))
+                    .lineLimit(1)
                 Spacer(minLength: 6)
-
-                HStack(spacing: 6) {
-                    if let dismissURL = URL(string: "notchharbor://island?action=dismiss") {
-                        Link(destination: dismissURL) {
-                            Text("知道了")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.88))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Color.white.opacity(0.14), in: Capsule(style: .continuous))
-                        }
-                    }
-                    if let actionURLString = s.actionURL, let url = URL(string: actionURLString) {
-                        Link(destination: url) {
-                            HStack(spacing: 3) {
-                                Text("详情")
-                                Image(systemName: "arrow.up.right")
-                                    .font(.system(size: 9.5, weight: .bold))
-                            }
+                if let dismissURL = URL(string: "notchharbor://island?action=dismiss") {
+                    Link(destination: dismissURL) {
+                        Text("知道了")
                             .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
+                            .foregroundStyle(.white.opacity(0.88))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 11)
                             .padding(.vertical, 5)
-                            .background(visual.accent.opacity(0.32), in: Capsule(style: .continuous))
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .stroke(visual.accent.opacity(0.55), lineWidth: 0.75)
-                            )
+                            .background(Color.white.opacity(0.12), in: Capsule(style: .continuous))
+                    }
+                }
+                if let actionURLString = s.actionURL, let url = URL(string: actionURLString) {
+                    Link(destination: url) {
+                        HStack(spacing: 3.5) {
+                            Text("查看详情")
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 9.5, weight: .bold))
                         }
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(Color.white.opacity(0.16), in: Capsule(style: .continuous))
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .stroke(visual.accent.opacity(0.55), lineWidth: 0.75)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func calendarExpandedBody(_ s: NotchHarborIslandContentState) -> some View {
+        let cal = Calendar.current
+        let month = cal.component(.month, from: s.startDate)
+        let day = cal.component(.day, from: s.startDate)
+
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .center, spacing: 11) {
+                VStack(spacing: 0) {
+                    Text("\(month)月")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.62))
+                    Text("\(day)")
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .monospacedDigit()
+                }
+                .frame(width: 34, height: 34)
+                .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke(Color.white.opacity(0.18), lineWidth: 0.7)
+                )
+
+                VStack(alignment: .leading, spacing: 2.5) {
+                    Text(s.title)
+                        .font(.system(size: 15.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if !s.subtitle.isEmpty {
+                        Text(s.subtitle)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.64))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            HStack(spacing: 7) {
+                Text(s.statusSummaryLabel.isEmpty ? "日程提醒" : s.statusSummaryLabel)
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.48))
+                    .lineLimit(1)
+                Spacer(minLength: 6)
+                if let dismissURL = URL(string: "notchharbor://island?action=dismiss") {
+                    Link(destination: dismissURL) {
+                        Text("知道了")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.88))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                            .background(Color.white.opacity(0.12), in: Capsule(style: .continuous))
+                    }
+                }
+                if let actionURLString = s.actionURL, let url = URL(string: actionURLString), let label = s.actionLabel {
+                    Link(destination: url) {
+                        HStack(spacing: 3.5) {
+                            Text(label)
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 9.5, weight: .bold))
+                        }
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(Color.white.opacity(0.18), in: Capsule(style: .continuous))
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .stroke(Color.white.opacity(0.28), lineWidth: 0.7)
+                        )
                     }
                 }
             }

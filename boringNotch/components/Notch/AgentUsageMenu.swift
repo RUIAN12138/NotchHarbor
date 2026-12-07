@@ -1136,8 +1136,8 @@ struct AgentUsagePopover: View {
         var items: [ProviderPillItem] = []
         var seen = Set<String>()
 
-        // Canonical order: Codex -> Antigravity (AGY) -> Gemini -> Claude -> DeepSeek -> others
-        let orderedCandidates = ["codex", "antigravity", "gemini", "claude", "deepseek"]
+        // Canonical order: Codex -> Antigravity (AGY) -> Claude -> DeepSeek -> others (Claude 替代独立 Gemini 页)
+        let orderedCandidates = ["codex", "antigravity", "claude", "deepseek"]
         for cid in orderedCandidates {
             if let live = hub.agentUsage.first(where: { AgentProviderUsage.matchesProviderID($0.id, query: cid) }) {
                 if seen.insert(live.id).inserted {
@@ -1147,15 +1147,15 @@ struct AgentUsagePopover: View {
             } else if cid == "antigravity" {
                 seen.insert("antigravity")
                 items.append(.init(id: "antigravity", title: "Antigravity", shortTitle: "AGY"))
-            } else if cid == "gemini" {
-                seen.insert("gemini")
-                items.append(.init(id: "gemini", title: "Gemini", shortTitle: "Gemini"))
+            } else if cid == "claude" {
+                seen.insert("claude")
+                items.append(.init(id: "claude", title: "Claude", shortTitle: "Claude"))
             } else if cid == "deepseek" {
                 seen.insert("deepseek")
                 items.append(.init(id: "deepseek", title: "DeepSeek", shortTitle: "DS"))
             }
         }
-        for usage in hub.agentUsage where seen.insert(usage.id).inserted {
+        for usage in hub.agentUsage where usage.id != "gemini" && seen.insert(usage.id).inserted {
             let title = quotaDisplayName(for: usage)
             items.append(.init(id: usage.id, title: title, shortTitle: shortQuotaTitle(for: usage.id, fallback: title)))
         }
@@ -1474,10 +1474,14 @@ struct AgentUsagePopover: View {
             }
 
             // 3-Column Token Readout
+            let hasTokenData = (provider.tokensAllTime ?? 0) > 0
+                || (provider.localTokens30Days ?? 0) > 0
+                || (provider.tokens1Day ?? 0) > 0
+                || !(provider.dailyActivity ?? []).isEmpty
             HStack(alignment: .top, spacing: 8) {
-                tokenMetricColumn(title: "近 1 天 Tokens", value: compactTokens(provider.tokens1Day))
-                tokenMetricColumn(title: "30 天 Tokens", value: compactTokens(provider.localTokens30Days))
-                tokenMetricColumn(title: "累计 Tokens", value: compactTokens(provider.tokensAllTime ?? provider.localTokens30Days))
+                tokenMetricColumn(title: "近 1 天 Tokens", value: hasTokenData ? compactTokens(provider.tokens1Day) : "暂无数据")
+                tokenMetricColumn(title: "30 天 Tokens", value: hasTokenData ? compactTokens(provider.localTokens30Days) : "暂无数据")
+                tokenMetricColumn(title: "累计 Tokens", value: hasTokenData ? compactTokens(provider.tokensAllTime ?? provider.localTokens30Days) : "暂无数据")
             }
             .padding(.top, 3)
         }
@@ -1752,6 +1756,7 @@ struct AgentUsagePopover: View {
     }
 
     private func costEstimationSection(for provider: AgentProviderUsage, now: Double) -> some View {
+        let hasCostData = provider.cost30DaysUSD != nil || provider.cost1DayUSD != nil || provider.billing?.used != nil
         let cost30Text: String = {
             if let c30 = provider.cost30DaysUSD {
                 return formatUSD(c30, compact: c30 >= 100)
@@ -1759,14 +1764,14 @@ struct AgentUsagePopover: View {
             if let used = provider.billing?.used, let code = provider.billing?.currencyCode {
                 return AgentUsageSelection.amount(used, code)
             }
-            return "—"
+            return "暂无数据"
         }()
 
         let cost1Text: String = {
             if let c1 = provider.cost1DayUSD {
                 return formatUSD(c1, compact: false)
             }
-            return "$0.00"
+            return hasCostData ? "$0.00" : "—"
         }()
 
         return VStack(alignment: .leading, spacing: 6) {
@@ -1839,7 +1844,7 @@ struct AgentUsagePopover: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 9) {
                 QuotaBrandSquareBadge(id: id, size: 24)
-                Text(id == "deepseek" ? "DeepSeek" : id == "doubao" ? "豆包" : "Agent 用量")
+                Text(id == "deepseek" ? "DeepSeek" : id == "claude" ? "Claude" : id == "doubao" ? "豆包" : "Agent 用量")
                     .harborFont(15, weight: .bold)
                     .foregroundStyle(palette.primary)
             }
@@ -2024,7 +2029,12 @@ struct AgentUsagePopover: View {
 
     private func overviewTitle(for selection: AgentUsageSelection) -> String {
         if let unavailableQuotaProvider {
-            return unavailableQuotaProvider == "deepseek" ? "DeepSeek" : "豆包"
+            switch unavailableQuotaProvider {
+            case "deepseek": return "DeepSeek"
+            case "claude": return "Claude"
+            case "antigravity": return "Antigravity"
+            default: return "豆包"
+            }
         }
         return switch selection {
         case .provider(let provider): quotaDisplayName(for: provider)
@@ -2218,7 +2228,7 @@ struct AgentUsagePopover: View {
 
     private var unavailableQuotaProvider: String? {
         let target = effectivePreferred
-        guard ["doubao", "deepseek"].contains(target),
+        guard ["doubao", "deepseek", "claude"].contains(target),
               !hub.agentUsage.contains(where: { AgentProviderUsage.matchesProviderID($0.id, query: target) }) else { return nil }
         return target
     }
@@ -3949,54 +3959,59 @@ private struct MenuMemoryTrend: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .center, spacing: 8) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 5) {
-                        LucideIcon(glyph: .hardDrive, size: 12, strokeWidth: 1.75)
-                            .foregroundStyle(Color.primary)
-                        Text("物理内存")
-                            .harborFont(11.5, weight: .semibold)
-                            .foregroundStyle(.primary)
-                        if let current = points.last {
-                            let badgeTint = Color.primary.opacity(current.pressure == .normal ? 0.48 : 0.85)
-                            HStack(spacing: 3.5) {
-                                Circle().fill(badgeTint).frame(width: 5, height: 5)
-                                Text(current.pressure.label)
-                                    .harborFont(9, weight: .medium)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(palette.subtleFill, in: Capsule())
-                        }
-                    }
-
-                    if let current = points.last {
-                        let pct = current.total > 0 ? Int((current.used / current.total * 100).rounded()) : 0
-                        HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text("\(format(current.used)) GB")
-                                .harborFont(18, weight: .bold, design: .rounded)
-                                .foregroundStyle(.primary)
-                                .monospacedDigit()
-                            Text("/ \(format(current.total))G · \(pct)%")
-                                .harborFont(9.5, weight: .medium)
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                                .lineLimit(1)
-                        }
-                    } else {
-                        Text("正在采样内存…")
-                            .harborFont(10.5, weight: .medium)
+            HStack(alignment: .center, spacing: 6) {
+                LucideIcon(glyph: .hardDrive, size: 12.5, strokeWidth: 1.75)
+                    .foregroundStyle(Color.primary)
+                Text("物理内存")
+                    .harborFont(12, weight: .semibold)
+                    .foregroundStyle(.primary)
+                if let current = points.last {
+                    let badgeTint = Color.primary.opacity(current.pressure == .normal ? 0.48 : 0.85)
+                    HStack(spacing: 3.5) {
+                        Circle().fill(badgeTint).frame(width: 5, height: 5)
+                        Text(current.pressure.label)
+                            .harborFont(9, weight: .medium)
                             .foregroundStyle(.secondary)
                     }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(palette.subtleFill, in: Capsule())
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
+                Spacer(minLength: 4)
                 if let current = points.last {
+                    let pct = current.total > 0 ? Int((current.used / current.total * 100).rounded()) : 0
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Text("\(format(current.used)) GB")
+                            .harborFont(15, weight: .bold, design: .rounded)
+                            .foregroundStyle(.primary)
+                            .monospacedDigit()
+                        Text("/ \(format(current.total))G · \(pct)%")
+                            .harborFont(9.5, weight: .medium)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                    }
+                } else {
+                    Text("正在采样…")
+                        .harborFont(10, weight: .medium)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if let current = points.last {
+                VStack(alignment: .leading, spacing: 3) {
                     chart(current)
-                        .frame(width: 106, height: 34)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 76)
                         .onHover { chartHovered = $0 }
                         .accessibilityLabel("最近 60 秒内存趋势")
+                    HStack {
+                        Text("60 秒前")
+                        Spacer()
+                        Text("现在")
+                    }
+                    .harborFont(8.5, weight: .medium)
+                    .foregroundStyle(palette.tertiary)
                 }
             }
 
@@ -4018,17 +4033,22 @@ private struct MenuMemoryTrend: View {
                 Text(measuredApps ? "暂无应用读数" : "正在读取进程排行…")
                     .harborFont(10, weight: .medium)
                     .foregroundStyle(.secondary)
-            }
-            VStack(spacing: 4.5) {
-                ForEach(Array(entries.prefix(3))) { entry in
-                    appRow(entry)
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 6) {
+                        ForEach(Array(entries.prefix(8))) { entry in
+                            appRow(entry)
+                        }
+                    }
+                    .padding(.vertical, 1)
                 }
+                .frame(maxHeight: .infinity)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .harborLiquidGlassCard(radius: 18)
+        .harborLiquidGlassCard(radius: 15)
         .accessibilityIdentifier("menu-memory-trend")
         .onAppear { monitor.start() }
         .onDisappear { monitor.stop() }

@@ -62,6 +62,7 @@ final class NativeDynamicIslandController: ObservableObject {
     private var alertedEventKeys: [String: Date] = [:]
     private var idleStandbyUntil: Date?
     private var weatherWarningShownAt: [String: Date] = [:]
+    private var dismissedCalendarEventIDs: Set<String> = []
 
     private let agentCompletionRetentionSeconds: TimeInterval = 60
     private let idleStandbyDuration: TimeInterval = 120
@@ -148,6 +149,12 @@ final class NativeDynamicIslandController: ObservableObject {
                 _ = UnifiedActivities.shared.consumeWeatherPopup(alert.id)
                 weatherWarningShownAt.removeValue(forKey: alert.id)
             }
+        }
+        if let currentCal = upcomingCalendarEvent(now: Date()) {
+            dismissedCalendarEventIDs.insert(currentCal.agendaOccurrenceID)
+        }
+        if dismissedCalendarEventIDs.count > 32 {
+            dismissedCalendarEventIDs = Set(dismissedCalendarEventIDs.prefix(24))
         }
         if dismissedCompletionIDs.count > 32 {
             dismissedCompletionIDs = Set(dismissedCompletionIDs.prefix(24))
@@ -820,12 +827,13 @@ final class NativeDynamicIslandController: ObservableObject {
             }
         }
 
-        // 8. 进行中或 15 分钟内临近日程
+        // 8. 临近日程（开始前 15 分钟～开始后 5 分钟主动提醒，不长期霸岛）
         if let upcomingEvent = upcomingCalendarEvent(now: now) {
+            let reminderEnd = min(upcomingEvent.end, upcomingEvent.start.addingTimeInterval(300))
             return DesiredDecision(
                 state: buildCalendarState(event: upcomingEvent, now: now, pinned: .auto),
                 shouldBeActive: true,
-                nextExpiry: min(upcomingEvent.end, now.addingTimeInterval(300))
+                nextExpiry: max(now.addingTimeInterval(15), reminderEnd)
             )
         }
         if let calendarAlert = nonMusicAlerts.first(where: { $0.kind == "calendar" }) {
@@ -1380,7 +1388,14 @@ final class NativeDynamicIslandController: ObservableObject {
     }
 
     private func cleanAgentTitle(for item: IslandActivity, brand: NativeIslandAgentBrand) -> String {
-        let candidates = [item.sessionTitle ?? "", item.title]
+        var candidates = [item.sessionTitle ?? ""]
+        if let convID = item.conversationID, !convID.isEmpty,
+           let matched = UnifiedActivities.shared.agentSessions.first(where: {
+               $0.conversationID == convID && ($0.sessionTitle?.isEmpty == false)
+           })?.sessionTitle {
+            candidates.append(matched)
+        }
+        candidates.append(item.title)
         let redundantPhrases = [
             "\(brand.shortBrandTitle) · ", "\(brand.displayName) · ",
             "\(brand.shortBrandTitle) ", "\(brand.displayName) ",
@@ -1763,9 +1778,15 @@ final class NativeDynamicIslandController: ObservableObject {
         let horizon: TimeInterval = wideWindow ? 86_400 : 900
         return CalendarManager.shared.events
             .filter { event in
-                !event.isAllDay
-                    && event.end > now
-                    && event.start <= now.addingTimeInterval(horizon)
+                guard !event.isAllDay && event.end > now && event.start <= now.addingTimeInterval(horizon) else {
+                    return false
+                }
+                if !wideWindow {
+                    if dismissedCalendarEventIDs.contains(event.agendaOccurrenceID) { return false }
+                    // 仅在开始前 15 分钟～开始后 5 分钟主动上岛提醒，避免长时段日程持续霸岛
+                    if now.timeIntervalSince(event.start) > 300 { return false }
+                }
+                return true
             }
             .sorted { $0.start < $1.start }
             .first
@@ -1779,10 +1800,15 @@ final class NativeDynamicIslandController: ObservableObject {
         let statusTag: String
         let urgency: NativeIslandUrgency
         if event.start <= now {
-            statusTag = "进行中"
+            let remainMins = max(1, Int(ceil(event.end.timeIntervalSince(now) / 60)))
+            if remainMins >= 60 {
+                statusTag = "剩 \(remainMins / 60)h"
+            } else {
+                statusTag = "剩 \(remainMins)m"
+            }
             urgency = .attention
         } else if mins <= 15 {
-            statusTag = "\(max(1, mins))m"
+            statusTag = "\(max(1, mins))m 后"
             urgency = .attention
         } else {
             statusTag = formatter.string(from: event.start)
