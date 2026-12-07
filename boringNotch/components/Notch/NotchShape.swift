@@ -164,9 +164,6 @@ struct NotchGlassBackground: View, Animatable {
     var textContrastChanged: ((Bool?) -> Void)?
     private var agentConversationContrast: CGFloat
 
-    /// Opaque expanded shell colour (~#090909). Kept a hair off pure black so
-    /// the panel still separates from a black cutout and from the shadow.
-    static let expandedInk = Color(white: 0.035)
 
     /// Driven by `isExpanded`, but interpolated between states instead of
     /// switching. The stored value is what the animation engine mutates.
@@ -276,8 +273,11 @@ struct NotchGlassBackground: View, Animatable {
 
             // 2. Clipped optical overlays: only mounted while expanding/open.
             ZStack {
-                if isGlassVisible && effectiveGlassEnabled && !isExpanded && opticalSurfaceActive && desktopRefractionEnabled && clampedReveal > 0.08 {
-                    NotchDesktopRefraction(shape: shape, intensity: effectiveLightIntensity,
+                if isGlassVisible && effectiveGlassEnabled && opticalSurfaceActive && desktopRefractionEnabled && clampedReveal > 0.08 {
+                    // Open keeps the glass refraction, softened so a bright
+                    // desktop reads as a highlight rather than a grey wash.
+                    NotchDesktopRefraction(shape: shape,
+                                           intensity: effectiveLightIntensity * (isExpanded ? 0.45 : 1),
                                            previewCaptureSize: previewCaptureSize, textContrastChanged: textContrastChanged)
                         .opacity(Double(notchPhase(clampedReveal, from: 0.08, to: 0.70)))
                         .allowsHitTesting(false)
@@ -302,7 +302,7 @@ struct NotchGlassBackground: View, Animatable {
                     .opacity(Double(clampedReveal))
                 }
 
-                if isGlassVisible && usesSharedGlassShell && effectiveGlassEnabled && !reduceTransparency && !isExpanded {
+                if isGlassVisible && usesSharedGlassShell && effectiveGlassEnabled && !reduceTransparency {
                     if usesSystemGlass {
                         // On macOS 26+, never paint the legacy full-surface Metal
                         // black-shoulder/white-fog shader over native Liquid Glass.
@@ -601,12 +601,17 @@ struct NotchGlassBackground: View, Animatable {
         } else if reduceTransparency {
             shape.fill(Color(nsColor: .windowBackgroundColor))
         } else if isExpanded {
-            // The opened panel is an opaque near-black card, exactly like the
-            // iPhone island. Zero-tinted Liquid Glass samples the desktop and a
-            // light wallpaper or white window reads through the lower half as
-            // grey fog; a solid base removes that transmission entirely while
-            // the black backing above still supplies the depth gradient.
-            shape.fill(Self.expandedInk)
+            // Expanded keeps real Liquid Glass — Apple's own diffusion, edge
+            // refraction and specular — but under a dark tint so a pale
+            // wallpaper cannot wash the lower half into grey fog. The tint is
+            // strong enough for white ink, light enough to stay glass.
+            if #available(macOS 26.0, *) {
+                Color.clear
+                    .glassEffect(.clear.tint(.black.opacity(0.34)), in: shape)
+            } else {
+                shape.fill(.ultraThinMaterial)
+                    .overlay { shape.fill(.black.opacity(0.34)) }
+            }
         } else if #available(macOS 26.0, *) {
             // 高通透区间直接使用零着色的纯净 .glassEffect(.clear)，与系统菜单栏完全一致
             if transmission >= 0.85 {
