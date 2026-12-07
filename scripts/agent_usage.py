@@ -602,6 +602,296 @@ def _poll_codexbar_gemini(home, now):
             and current - p['updatedAt'] <= 1800]
 
 
+def _probe_antigravity_local_server(home, now):
+    """Probe the running local Antigravity language server (Connect-RPC GetUserStatus).
+
+    Reference approach used by CodexBar / GeminiQuotaBar: reads only localhost
+    Connect-RPC status from the user's already-signed-in Antigravity IDE process
+    (zero extra login or browser launch), returning live model pool remaining
+    quotas, reset times, and exact membership tier (e.g. AI Pro / AI Ultra).
+    """
+    if os.environ.get('NOTCH_HARBOR_DISABLE_CLI_POLL') == '1':
+        return []
+    try:
+        if home.resolve() != Path.home().resolve():
+            return []
+    except OSError:
+        return []
+
+    import ssl
+    import urllib.request
+
+    try:
+        ps_out = subprocess.check_output(
+            ['/bin/ps', '-ax', '-o', 'pid=,command='],
+            stderr=subprocess.DEVNULL, text=True, timeout=2.0
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+    candidates = []
+    for line in ps_out.splitlines():
+        if 'language_server' not in line or '--csrf_token' not in line:
+            continue
+        lower = line.lower()
+        if 'antigravity' not in lower and 'jetski' not in lower and 'codeium' not in lower:
+            continue
+        m_pid = re.match(r'^\s*(\d+)\s+(.*)$', line)
+        if not m_pid:
+            continue
+        pid = m_pid.group(1)
+        cmd = m_pid.group(2)
+        m_csrf = re.search(r'--csrf_token(?:=|\s+)([^\s]+)', cmd)
+        if not m_csrf:
+            continue
+        csrf = m_csrf.group(1).strip('"\'')
+        ext_port = None
+        m_ext = re.search(r'--extension_server_port(?:=|\s+)(\d+)', cmd)
+        if m_ext:
+            ext_port = int(m_ext.group(1))
+        candidates.append((pid, csrf, ext_port))
+
+    if not candidates:
+        return []
+
+    payload_bytes = json.dumps({
+        'metadata': {
+            'ideName': 'antigravity',
+            'extensionName': 'antigravity',
+            'locale': 'en',
+        }
+    }).encode('utf-8')
+    ctx = ssl._create_unverified_context()
+
+    for pid, csrf, ext_port in candidates[:3]:
+        ports = []
+        try:
+            lsof_out = subprocess.check_output(
+                ['/usr/sbin/lsof', '-nP', '-iTCP', '-sTCP:LISTEN', '-a', '-p', pid],
+                stderr=subprocess.DEVNULL, text=True, timeout=1.5
+            )
+            for m_port in re.finditer(r'(?:127\.0\.0\.1|localhost|\[::1\]|\*):(\d+)\s+\(LISTEN\)', lsof_out):
+                p = int(m_port.group(1))
+                if p not in ports:
+                    ports.append(p)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        if ext_port and ext_port not in ports:
+            ports.append(ext_port)
+
+        for port in ports[:6]:
+            for scheme in ('https', 'http'):
+                url = f'{scheme}://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/GetUserStatus'
+                req = urllib.request.Request(
+                    url,
+                    data=payload_bytes,
+                    method='POST',
+                    headers={
+                        'Content-Type': 'application/json',
+                        'Connect-Protocol-Version': '1',
+                        'X-Codeium-Csrf-Token': csrf,
+                    },
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=1.5, context=ctx if scheme == 'https' else None) as resp:
+                        if resp.status != 200:
+                            continue
+                        raw = resp.read(524_288)
+                        body = json.loads(raw)
+                except Exception:
+                    continue
+
+                user_status = body.get('userStatus') if isinstance(body, dict) else None
+                if not isinstance(user_status, dict):
+                    continue
+
+                # Extract membership tier
+                plan_status = user_status.get('planStatus') if isinstance(user_status.get('planStatus'), dict) else {}
+                plan_info = plan_status.get('planInfo') if isinstance(plan_status.get('planInfo'), dict) else {}
+                user_tier = user_status.get('userTier') if isinstance(user_status.get('userTier'), dict) else {}
+                plan_name = next(
+                    (p for raw_plan in (
+                        plan_info.get('planName'),
+                        plan_info.get('teamsTier'),
+                        user_tier.get('name'),
+                        user_tier.get('id'),
+                        user_status.get('planName'),
+                    ) if (p := _normalize_plan_name(raw_plan)) is not None),
+                    None
+                )
+
+                # Extract model quotas (Gemini vs Claude/GPT pools)
+                cascade = user_status.get('cascadeModelConfigData') if isinstance(user_status.get('cascadeModelConfigData'), dict) else {}
+                configs = cascade.get('clientModelConfigs') if isinstance(cascade.get('clientModelConfigs'), list) else []
+                gemini_best = None
+                claude_best = None
+                for cfg in configs[:32]:
+                    if not isinstance(cfg, dict):
+                        continue
+                    label = str(cfg.get('label') or cfg.get('modelOrAlias', {}).get('model') or '').strip()
+                    qinfo = cfg.get('quotaInfo') if isinstance(cfg.get('quotaInfo'), dict) else None
+                    if not qinfo:
+                        continue
+                    rem_frac = number(qinfo.get('remainingFraction'))
+                    if rem_frac is None:
+                        continue
+                    rem_pct = max(0.0, min(100.0, rem_frac * 100.0))
+                    reset_str = qinfo.get('resetTime')
+                    reset_ts = snapshot_time(reset_str) if isinstance(reset_str, str) else None
+                    lower_lbl = label.lower()
+                    if any(tok in lower_lbl for tok in ('claude', 'gpt', 'sonnet', 'opus', '3p')):
+                        if claude_best is None or rem_pct < claude_best[0]:
+                            claude_best = (rem_pct, reset_ts, label)
+                    elif 'gemini' in lower_lbl or label:
+                        if gemini_best is None or rem_pct < gemini_best[0]:
+                            gemini_best = (rem_pct, reset_ts, label)
+
+                windows = []
+                if gemini_best is not None:
+                    windows.append(dict(
+                        usedPercent=round(100.0 - gemini_best[0], 2),
+                        windowMinutes=10080,
+                        resetsAt=gemini_best[1],
+                        label='Gemini',
+                    ))
+                if claude_best is not None:
+                    windows.append(dict(
+                        usedPercent=round(100.0 - claude_best[0], 2),
+                        windowMinutes=10080,
+                        resetsAt=claude_best[1],
+                        label='Claude / GPT',
+                    ))
+
+                if windows or plan_name:
+                    result = dict(id='antigravity', updatedAt=now, windows=windows)
+                    if plan_name:
+                        result['planName'] = plan_name
+                    return [result]
+    return []
+
+
+def _poll_gemini_oauth_quota(home, now):
+    """Query Google Code Assist using the user's authorized ~/.gemini/oauth_creds.json.
+
+    Follows CodexBar's Gemini provider flow:
+    1) POST v1internal:loadCodeAssist -> membership tier + quota project ID
+    2) POST v1internal:retrieveUserQuota -> per-model remainingFraction + resetTime
+    """
+    if os.environ.get('NOTCH_HARBOR_DISABLE_CLI_POLL') == '1':
+        return None
+    creds_path = home / '.gemini/oauth_creds.json'
+    if creds_path.is_symlink() or not creds_path.is_file():
+        return None
+
+    cache_path = home / '.multiagent-notch/gemini-oauth-usage-cache.json'
+    try:
+        if not cache_path.is_symlink() and cache_path.is_file() and cache_path.stat().st_size < 65536:
+            cached = json.loads(cache_path.read_text())
+            checked = number(cached.get('checkedAt')) or 0
+            retry_after = number(cached.get('retryAfter')) or 0
+            if 0 <= now - checked and (now < retry_after or now - checked < 90):
+                entry = cached.get('entry')
+                if isinstance(entry, dict) and entry.get('id') == 'gemini':
+                    return entry
+                return None
+    except (OSError, ValueError, TypeError):
+        pass
+
+    try:
+        st = creds_path.lstat()
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_size > 65536:
+            return None
+        creds = json.loads(creds_path.read_text())
+        token = creds.get('access_token') if isinstance(creds, dict) else None
+        if not isinstance(token, str) or len(token) < 20:
+            return None
+    except (OSError, ValueError, TypeError):
+        return None
+
+    import urllib.request
+
+    headers = {
+        'Authorization': f'Bearer {token}',
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+    }
+    plan_name = None
+    project_id = None
+    windows = []
+
+    try:
+        req1 = urllib.request.Request(
+            'https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist',
+            data=json.dumps({'metadata': {'ideType': 'GEMINI_CLI'}}).encode('utf-8'),
+            method='POST',
+            headers=headers,
+        )
+        with urllib.request.urlopen(req1, timeout=4.0) as resp1:
+            if resp1.status == 200:
+                body1 = json.loads(resp1.read(262_144))
+                if isinstance(body1, dict):
+                    project_id = body1.get('cloudaicompanionProject')
+                    tier = body1.get('currentTier') if isinstance(body1.get('currentTier'), dict) else {}
+                    plan_name = _normalize_plan_name(tier.get('name')) or _normalize_plan_name(tier.get('id'))
+                    if plan_name is None and isinstance(body1.get('paidTier'), dict):
+                        plan_name = _normalize_plan_name(body1['paidTier'].get('name')) or _normalize_plan_name(body1['paidTier'].get('id'))
+    except Exception:
+        pass
+
+    try:
+        q_payload = {'project': project_id} if isinstance(project_id, str) and project_id else {}
+        req2 = urllib.request.Request(
+            'https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota',
+            data=json.dumps(q_payload).encode('utf-8'),
+            method='POST',
+            headers=headers,
+        )
+        with urllib.request.urlopen(req2, timeout=4.0) as resp2:
+            if resp2.status == 200:
+                body2 = json.loads(resp2.read(262_144))
+                buckets = body2.get('buckets') if isinstance(body2, dict) and isinstance(body2.get('buckets'), list) else []
+                pro_min = None
+                flash_min = None
+                for b in buckets[:24]:
+                    if not isinstance(b, dict):
+                        continue
+                    rem_frac = number(b.get('remainingFraction'))
+                    if rem_frac is None:
+                        continue
+                    rem_pct = max(0.0, min(100.0, rem_frac * 100.0))
+                    reset_ts = snapshot_time(b.get('resetTime'))
+                    mid = str(b.get('modelId') or '').lower()
+                    if 'flash' in mid:
+                        if flash_min is None or rem_pct < flash_min[0]:
+                            flash_min = (rem_pct, reset_ts)
+                    else:
+                        if pro_min is None or rem_pct < pro_min[0]:
+                            pro_min = (rem_pct, reset_ts)
+                if pro_min is not None:
+                    windows.append(dict(usedPercent=round(100.0 - pro_min[0], 2), windowMinutes=1440, resetsAt=pro_min[1], label='Gemini Pro'))
+                if flash_min is not None:
+                    windows.append(dict(usedPercent=round(100.0 - flash_min[0], 2), windowMinutes=1440, resetsAt=flash_min[1], label='Gemini Flash'))
+    except Exception:
+        pass
+
+    entry = None
+    if windows or plan_name:
+        entry = dict(id='gemini', updatedAt=now, windows=windows)
+        if plan_name:
+            entry['planName'] = plan_name
+
+    try:
+        cache_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp = cache_path.with_name(cache_path.name + '.' + uuid.uuid4().hex + '.tmp')
+        fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, 'w') as stream:
+            json.dump({'checkedAt': now, 'retryAfter': now + (90 if entry else 300), 'entry': entry}, stream)
+        tmp.replace(cache_path)
+    except OSError:
+        pass
+    return entry
+
+
 def collect_provider_usage(home, now, codex_snapshot):
     # Reuse the public widget snapshot published by installed CodexBar. The bridge reads
     # the same-user file and forwards only quota, amounts and aggregate token counts.
@@ -627,11 +917,39 @@ def collect_provider_usage(home, now, codex_snapshot):
         if pid not in entries or parsed['updatedAt'] >= entries[pid]['updatedAt']:
             entries[pid] = parsed
 
+    # Probe running Antigravity IDE language server directly (exact quota + membership tier)
+    if 'antigravity' not in entries or not entries['antigravity'].get('planName') or not entries['antigravity'].get('windows'):
+        for parsed in _probe_antigravity_local_server(home, now):
+            pid = parsed['id']
+            existing = entries.get(pid)
+            if existing is None:
+                entries[pid] = parsed
+            else:
+                if parsed.get('windows') and not existing.get('windows'):
+                    existing['windows'] = parsed['windows']
+                    existing['updatedAt'] = max(existing.get('updatedAt', 0), parsed['updatedAt'])
+                if parsed.get('planName') and not existing.get('planName'):
+                    existing['planName'] = parsed['planName']
+
     if 'antigravity' not in entries:
         for parsed in _poll_codexbar_gemini(home, now):
             pid = parsed['id']
             if pid not in entries or parsed['updatedAt'] >= entries[pid]['updatedAt']:
                 entries[pid] = parsed
+
+    # Probe user-authorized Gemini CLI OAuth credentials (~/.gemini/oauth_creds.json)
+    if 'gemini' not in entries or not entries['gemini'].get('windows') or not entries['gemini'].get('planName'):
+        gem_oauth = _poll_gemini_oauth_quota(home, now)
+        if gem_oauth is not None:
+            existing = entries.get('gemini')
+            if existing is None:
+                entries['gemini'] = gem_oauth
+            else:
+                if gem_oauth.get('windows') and not existing.get('windows'):
+                    existing['windows'] = gem_oauth['windows']
+                    existing['updatedAt'] = max(existing.get('updatedAt', 0), gem_oauth['updatedAt'])
+                if gem_oauth.get('planName') and not existing.get('planName'):
+                    existing['planName'] = gem_oauth['planName']
 
     if codex_snapshot is not None:
         existing = entries.get('codex', {})

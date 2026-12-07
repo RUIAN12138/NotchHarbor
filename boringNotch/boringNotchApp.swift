@@ -928,6 +928,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
                 let tab = query("tab") ?? "agent"
                 let activityID = query("id")
+                if let activityID, activityID.hasPrefix("weather-warning:") {
+                    _ = activities.consumeWeatherPopup(activityID)
+                }
                 let page: NotchPage = switch tab {
                 case "calendar": .calendar
                 case "clipboard": .clipboard

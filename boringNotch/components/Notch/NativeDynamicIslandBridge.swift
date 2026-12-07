@@ -59,9 +59,11 @@ final class NativeDynamicIslandController: ObservableObject {
     private var focusedAgentID: String?
     private var alertedEventKeys: [String: Date] = [:]
     private var idleStandbyUntil: Date?
+    private var weatherWarningShownAt: [String: Date] = [:]
 
     private let agentCompletionRetentionSeconds: TimeInterval = 60
     private let idleStandbyDuration: TimeInterval = 120
+    private let weatherWarningDisplayDuration: TimeInterval = 35
 
     private var isModePermitted: Bool {
         Defaults[.harborPresentationMode] == .floatingDock
@@ -135,8 +137,13 @@ final class NativeDynamicIslandController: ObservableObject {
         for key in localAgentCompletionNotices.keys {
             dismissedCompletionIDs.insert(key)
         }
-        for alert in UnifiedActivities.shared.proactiveAlerts where alert.kind == "agent-completion" || alert.kind == "agent-quota-reset" {
-            dismissedCompletionIDs.insert(alert.id)
+        for alert in UnifiedActivities.shared.proactiveAlerts {
+            if alert.kind == "agent-completion" || alert.kind == "agent-quota-reset" {
+                dismissedCompletionIDs.insert(alert.id)
+            } else if alert.kind == "weather-warning" {
+                _ = UnifiedActivities.shared.consumeWeatherPopup(alert.id)
+                weatherWarningShownAt.removeValue(forKey: alert.id)
+            }
         }
         if dismissedCompletionIDs.count > 32 {
             dismissedCompletionIDs = Set(dismissedCompletionIDs.prefix(24))
@@ -689,10 +696,10 @@ final class NativeDynamicIslandController: ObservableObject {
 
         trackAgentCompletions(from: unified, now: now)
 
-        // 1. 最高优：实时 Agent 审批 / 气象预警 / Agent 待输入
+        // 1. 最高优：实时 Agent 审批 / Agent 待输入（灵动岛核心始终优先服务 Agent）
         let nonMusicAlerts = unified.proactiveAlerts.filter { $0.kind != "music" }
         if let urgent = nonMusicAlerts.first(where: {
-            $0.hasPendingAgentApproval || $0.kind == "weather-warning" || $0.progress?.islandPhase == .waitingForInput
+            $0.hasPendingAgentApproval || $0.progress?.islandPhase == .waitingForInput
         }) {
             idleStandbyUntil = nil
             return DesiredDecision(state: buildActivityState(for: urgent, pinned: .auto), shouldBeActive: true, nextExpiry: nil)
@@ -758,7 +765,27 @@ final class NativeDynamicIslandController: ObservableObject {
             )
         }
 
-        // 7. 进行中或 15 分钟内临近日程
+        // 7. 气象预警：仅在无活跃 Agent 时一次性提醒，查看/确认或展示一次后自动标记已读不再霸占灵动岛
+        if let weatherAlert = nonMusicAlerts.first(where: { $0.kind == "weather-warning" }) {
+            let firstShown = weatherWarningShownAt[weatherAlert.id] ?? now
+            if weatherWarningShownAt[weatherAlert.id] == nil {
+                weatherWarningShownAt[weatherAlert.id] = firstShown
+            }
+            let expiry = firstShown.addingTimeInterval(weatherWarningDisplayDuration)
+            if expiry > now {
+                idleStandbyUntil = nil
+                return DesiredDecision(
+                    state: buildActivityState(for: weatherAlert, pinned: .auto),
+                    shouldBeActive: true,
+                    nextExpiry: expiry
+                )
+            } else {
+                _ = unified.consumeWeatherPopup(weatherAlert.id)
+                weatherWarningShownAt.removeValue(forKey: weatherAlert.id)
+            }
+        }
+
+        // 8. 进行中或 15 分钟内临近日程
         if let upcomingEvent = upcomingCalendarEvent(now: now) {
             return DesiredDecision(
                 state: buildCalendarState(event: upcomingEvent, now: now, pinned: .auto),

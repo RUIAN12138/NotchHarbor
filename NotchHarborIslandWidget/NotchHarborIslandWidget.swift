@@ -156,6 +156,19 @@ private struct AgentHUDIconBadge: View {
                     urgency: state.urgency,
                     size: size
                 )
+            } else if state.kind == .weather {
+                let visual = WeatherAlertVisual.resolve(title: state.title, detail: state.subtitle)
+                Circle()
+                    .fill(visual.accent.opacity(0.24))
+                    .frame(width: size, height: size)
+                    .overlay(
+                        Circle().stroke(visual.accent.opacity(0.55), lineWidth: 0.85)
+                    )
+                    .overlay(
+                        Image(systemName: visual.symbol)
+                            .font(.system(size: size * 0.52, weight: .semibold))
+                            .foregroundStyle(visual.accent)
+                    )
             } else {
                 Circle()
                     .fill(Color.white.opacity(0.14))
@@ -180,12 +193,67 @@ private struct AgentHUDIconBadge: View {
         case .calendar: return "calendar"
         case .battery: return state.symbolName.isEmpty ? "bolt.fill" : state.symbolName
         case .headphones: return state.symbolName.isEmpty ? "airpodspro" : state.symbolName
-        case .weather: return "exclamationmark.triangle.fill"
+        case .weather: return WeatherAlertVisual.resolve(title: state.title, detail: state.subtitle).symbol
         case .hud: return state.symbolName.isEmpty ? "speaker.wave.2.fill" : state.symbolName
         case .music: return "music.note"
         case .idle: return "dock.rectangle"
         case .agent: return state.brand.taskSymbolName
         }
+    }
+}
+
+private struct WeatherAlertVisual {
+    let symbol: String
+    let shortType: String
+    let levelLabel: String
+    let accent: Color
+
+    static func resolve(title: String, detail: String) -> WeatherAlertVisual {
+        let text = title + " " + detail
+        let (symbol, shortType): (String, String) = {
+            if text.contains("寒潮") { return ("snowflake", "寒潮") }
+            if text.contains("暴雪") || text.contains("大雪") { return ("cloud.snow.fill", "暴雪") }
+            if text.contains("道路结冰") || text.contains("冰冻") { return ("snowflake.circle.fill", "结冰") }
+            if text.contains("霜冻") || text.contains("低温") { return ("thermometer.snowflake", "低温") }
+            if text.contains("台风") { return ("hurricane", "台风") }
+            if text.contains("暴雨") || text.contains("大暴雨") || text.contains("雨") { return ("cloud.heavyrain.fill", "暴雨") }
+            if text.contains("雷电") || text.contains("雷雨") || text.contains("强对流") { return ("cloud.bolt.rain.fill", "雷电") }
+            if text.contains("冰雹") { return ("cloud.hail.fill", "冰雹") }
+            if text.contains("大风") || text.contains("阵风") { return ("wind", "大风") }
+            if text.contains("高温") { return ("thermometer.sun.fill", "高温") }
+            if text.contains("大雾") || text.contains("浓雾") { return ("cloud.fog.fill", "大雾") }
+            if text.contains("沙尘") { return ("sun.dust.fill", "沙尘") }
+            if text.contains("霾") { return ("aqi.medium", "霾") }
+            if text.contains("火险") || text.contains("火灾") { return ("flame.fill", "火险") }
+            if text.contains("干旱") { return ("drop.triangle.fill", "干旱") }
+            if text.contains("地质") || text.contains("山洪") { return ("mountain.2.fill", "地质") }
+            return ("exclamationmark.triangle.fill", "预警")
+        }()
+        let (levelLabel, accent): (String, Color) = {
+            if text.contains("红色") { return ("红色预警", Color(red: 0.96, green: 0.28, blue: 0.28)) }
+            if text.contains("橙色") { return ("橙色预警", Color(red: 0.98, green: 0.56, blue: 0.14)) }
+            if text.contains("黄色") { return ("黄色预警", Color(red: 0.98, green: 0.80, blue: 0.16)) }
+            if text.contains("蓝色") { return ("蓝色预警", Color(red: 0.28, green: 0.68, blue: 1.0)) }
+            return ("气象预警", Color(red: 0.98, green: 0.66, blue: 0.18))
+        }()
+        return WeatherAlertVisual(symbol: symbol, shortType: shortType, levelLabel: levelLabel, accent: accent)
+    }
+
+    static func cleanTitle(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "预警信号", with: "预警")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func cleanIssuer(title: String, detail: String) -> String {
+        var cleaned = detail
+            .replacingOccurrences(of: title, with: "")
+            .replacingOccurrences(of: cleanTitle(title), with: "")
+            .replacingOccurrences(of: "预警信号", with: "")
+            .trimmingCharacters(in: CharacterSet(charactersIn: " ·，。:：\n\t"))
+        if cleaned.hasSuffix("发布") {
+            cleaned = String(cleaned.dropLast(2)) + " · 已发布"
+        }
+        return cleaned.isEmpty ? detail : cleaned
     }
 }
 
@@ -273,6 +341,8 @@ struct NotchHarborLiveActivityWidget: Widget {
 
                                 middleRightContextPill(s)
                             }
+                        } else if s.kind == .weather {
+                            weatherExpandedBody(s)
                         } else {
                             HStack(alignment: .center, spacing: 10) {
                                 Text(s.title)
@@ -390,9 +460,10 @@ struct NotchHarborLiveActivityWidget: Widget {
                 .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.92))
         case .weather:
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white)
+            let visual = WeatherAlertVisual.resolve(title: s.title, detail: s.subtitle)
+            Text(visual.shortType)
+                .font(.system(size: 11.5, weight: .bold))
+                .foregroundStyle(visual.accent)
         case .idle:
             Text("待机")
                 .font(.system(size: 10.5, weight: .medium))
@@ -475,6 +546,24 @@ struct NotchHarborLiveActivityWidget: Widget {
                         .stroke(s.brand.pillBorderTint, lineWidth: 0.75)
                 )
             }
+        } else if s.kind == .weather {
+            let visual = WeatherAlertVisual.resolve(title: s.title, detail: s.subtitle)
+            HStack(spacing: 6) {
+                Image(systemName: visual.symbol)
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(visual.accent)
+                Text("\(visual.shortType)预警")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.96))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4.5)
+            .background(visual.accent.opacity(0.20), in: Capsule(style: .continuous))
+            .overlay(
+                Capsule(style: .continuous)
+                    .stroke(visual.accent.opacity(0.42), lineWidth: 0.75)
+            )
         } else {
             HStack(spacing: 6) {
                 AgentHUDIconBadge(state: s, size: 17)
@@ -498,7 +587,9 @@ struct NotchHarborLiveActivityWidget: Widget {
     @ViewBuilder
     private func trailingStatusPill(_ s: NotchHarborIslandContentState) -> some View {
         let doneGreen = Color(red: 0.19, green: 0.84, blue: 0.44)
+        let weatherVisual = s.kind == .weather ? WeatherAlertVisual.resolve(title: s.title, detail: s.subtitle) : nil
         let bgColor: Color = {
+            if let weatherVisual { return weatherVisual.accent.opacity(0.22) }
             if s.kind == .agent {
                 if s.urgency == .done { return Color(red: 0.14, green: 0.56, blue: 0.28).opacity(0.32) }
                 if s.urgency.requiresIntervention { return s.urgency.tintColor.opacity(0.28) }
@@ -507,6 +598,7 @@ struct NotchHarborLiveActivityWidget: Widget {
             return Color.white.opacity(0.12)
         }()
         let borderColor: Color = {
+            if let weatherVisual { return weatherVisual.accent.opacity(0.48) }
             if s.kind == .agent {
                 if s.urgency == .done { return doneGreen.opacity(0.38) }
                 if s.urgency.requiresIntervention { return s.urgency.tintColor.opacity(0.45) }
@@ -516,7 +608,15 @@ struct NotchHarborLiveActivityWidget: Widget {
         }()
 
         HStack(spacing: 6) {
-            if s.kind == .agent {
+            if let weatherVisual {
+                Circle()
+                    .fill(weatherVisual.accent)
+                    .frame(width: 6.5, height: 6.5)
+                Text(weatherVisual.levelLabel)
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.96))
+                    .lineLimit(1)
+            } else if s.kind == .agent {
                 if s.urgency == .done {
                     Image(systemName: "checkmark")
                         .font(.system(size: 11.5, weight: .bold))
@@ -789,7 +889,81 @@ struct NotchHarborLiveActivityWidget: Widget {
         .padding(.top, 2)
     }
 
+    @ViewBuilder
+    private func weatherExpandedBody(_ s: NotchHarborIslandContentState) -> some View {
+        let visual = WeatherAlertVisual.resolve(title: s.title, detail: s.subtitle)
+        let cleanTitle = WeatherAlertVisual.cleanTitle(s.title)
+        let issuer = WeatherAlertVisual.cleanIssuer(title: s.title, detail: s.subtitle)
+
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .center, spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(visual.accent.opacity(0.20))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(visual.accent.opacity(0.45), lineWidth: 0.8)
+                        )
+                    Image(systemName: visual.symbol)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(visual.accent)
+                }
+                .frame(width: 34, height: 34)
+
+                VStack(alignment: .leading, spacing: 2.5) {
+                    Text(cleanTitle)
+                        .font(.system(size: 15.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Text(issuer)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.68))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .layoutPriority(1)
+
+                Spacer(minLength: 6)
+
+                HStack(spacing: 6) {
+                    if let dismissURL = URL(string: "notchharbor://island?action=dismiss") {
+                        Link(destination: dismissURL) {
+                            Text("知道了")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.88))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color.white.opacity(0.14), in: Capsule(style: .continuous))
+                        }
+                    }
+                    if let actionURLString = s.actionURL, let url = URL(string: actionURLString) {
+                        Link(destination: url) {
+                            HStack(spacing: 3) {
+                                Text("详情")
+                                Image(systemName: "arrow.up.right")
+                                    .font(.system(size: 9.5, weight: .bold))
+                            }
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(visual.accent.opacity(0.32), in: Capsule(style: .continuous))
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .stroke(visual.accent.opacity(0.55), lineWidth: 0.75)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private func keylineAccent(for s: NotchHarborIslandContentState) -> Color {
+        if s.kind == .weather {
+            return WeatherAlertVisual.resolve(title: s.title, detail: s.subtitle).accent
+        }
         guard s.kind == .agent else { return Color.white.opacity(0.55) }
         if s.urgency.requiresIntervention { return s.urgency.tintColor }
         return s.brand.brandColor

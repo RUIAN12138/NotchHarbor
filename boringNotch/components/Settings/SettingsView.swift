@@ -16,36 +16,37 @@ import SwiftUI
 import SwiftUIIntrospect
 
 private enum HarborSettingsPage: String, CaseIterable {
-    case general, appearance, media, agent, calendar, hud, battery, shelf, shortcuts, advanced, about
+    case appearance, general, agent, modules, advanced, about
 
     var title: LocalizedStringKey {
         switch self {
-        case .general: "General"
-        case .appearance: "Appearance"
-        case .media: "Media"
-        case .agent: "Agent"
-        case .calendar: "Calendar"
-        case .hud: "Device alerts"
-        case .battery: "Battery"
-        case .shelf: "Shelf"
-        case .shortcuts: "Shortcuts"
-        case .advanced: "Advanced"
-        case .about: "About"
+        case .appearance: "外观与形态"
+        case .general: "通用与交互"
+        case .agent: "智能助手"
+        case .modules: "功能模块"
+        case .advanced: "高级与快捷键"
+        case .about: "关于"
+        }
+    }
+
+    var subtitle: LocalizedStringKey {
+        switch self {
+        case .appearance: "实时调整刘海、边缘浮窗与液态玻璃材质"
+        case .general: "菜单栏、显示器、手势与天气设置"
+        case .agent: "账号授权、额度同步、审批与快捷回复"
+        case .modules: "媒体播放、文件架、日历与设备提醒"
+        case .advanced: "快捷键、强调色与系统窗口行为"
+        case .about: "版本信息、自动更新与权限引导"
         }
     }
 
     var symbol: String {
         switch self {
-        case .general: "slider.horizontal.3"
         case .appearance: "circle.lefthalf.filled"
-        case .media: "music.note"
+        case .general: "slider.horizontal.3"
         case .agent: "terminal"
-        case .calendar: "calendar"
-        case .hud: "dial.medium"
-        case .battery: "battery.100.bolt"
-        case .shelf: "tray"
-        case .shortcuts: "command"
-        case .advanced: "gearshape.2"
+        case .modules: "square.grid.2x2"
+        case .advanced: "command"
         case .about: "info.circle"
         }
     }
@@ -53,9 +54,9 @@ private enum HarborSettingsPage: String, CaseIterable {
 
 struct SettingsView: View {
     @Default(.settingsLanguage) private var settingsLanguage
+    @Default(.harborPresentationMode) private var presentationMode
     @ObservedObject var previewSession = SettingsPreviewSession()
-    @State private var page: HarborSettingsPage = .general
-    /// +1 / -1：设置页也按方向推进，选项在列表里往下走，新页就从上往下进。
+    @State private var page: HarborSettingsPage = .appearance
     @State private var pageStep: Int = 1
     @State private var hoveredPage: HarborSettingsPage?
     @Namespace private var sidebarSelection
@@ -65,25 +66,23 @@ struct SettingsView: View {
     var updaterController: SPUStandardUpdaterController? = nil
     var onLanguageChanged: (String) -> Void = { _ in }
 
-    private var panelPaper: Color { Color(white: colorScheme == .dark ? 0.095 : 0.985) }
-    private var sidebarPaper: Color { Color(white: colorScheme == .dark ? 0.13 : 0.937) }
+    private var panelPaper: Color { Color(white: colorScheme == .dark ? 0.085 : 0.985) }
+    private var sidebarPaper: Color { Color(white: colorScheme == .dark ? 0.12 : 0.942) }
     private var monochromeInk: Color { colorScheme == .dark ? .white : .black }
     private var reverseInk: Color { colorScheme == .dark ? .black : .white }
 
     var body: some View {
         HStack(spacing: 0) {
             sidebar
-                .frame(width: 176)
+                .frame(width: 184)
                 .background(sidebarPaper)
 
             VStack(alignment: .leading, spacing: 0) {
                 heading
-                if page == .general {
-                    languagePreference
-                } else if page == .appearance, let model = previewSession.liveModel {
-                    HarborNotchPreview(liveModel: model)
-                        .padding(.horizontal, 27)
-                        .padding(.bottom, 8)
+                if page == .appearance {
+                    HarborAppearancePreviewStage(liveModel: previewSession.liveModel)
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 10)
                 }
                 ZStack {
                     pageContent
@@ -92,16 +91,16 @@ struct SettingsView: View {
                 }
                 .scrollContentBackground(.hidden)
                 .formStyle(.grouped)
-                .environment(\.defaultMinListRowHeight, 38)
-                // 第一行原本紧贴标题下沿，滚动到顶时上半截会被圆角裁掉。
-                .contentMargins(.top, 8, for: .scrollContent)
+                .environment(\.defaultMinListRowHeight, 36)
+                .contentMargins(.top, 6, for: .scrollContent)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .animation(reduceMotion ? nil : HarborMotion.snappy, value: page)
             }
-            .padding(.top, 26)
+            .padding(.top, 22)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(panelPaper)
         }
-        .frame(minWidth: 770, minHeight: 510)
+        .frame(minWidth: 780, idealWidth: 920, maxWidth: .infinity, minHeight: 540, idealHeight: 700, maxHeight: .infinity)
         .background(panelPaper)
         .buttonStyle(HarborSystemButtonStyle(.automatic))
         .environment(\.locale, Locale(identifier: settingsLanguage))
@@ -109,8 +108,6 @@ struct SettingsView: View {
         .onChange(of: settingsLanguage, initial: true) { _, language in onLanguageChanged(language) }
     }
 
-    /// iOS 换页是"推进"：新页从侧边滑进来，旧页原地淡出一点。macOS 的
-    /// 设置窗口上一向是硬切，这也是设置页最不像手机的地方之一。
     private var pagePushTransition: AnyTransition {
         guard !reduceMotion else { return .opacity }
         let step = CGFloat(pageStep)
@@ -124,45 +121,75 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 9) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .fill(
                             LinearGradient(
-                                colors: [.primary.opacity(0.14), .primary.opacity(0.05)],
+                                colors: [.primary.opacity(0.16), .primary.opacity(0.05)],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(.primary.opacity(0.14), lineWidth: 0.7)
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(.primary.opacity(0.16), lineWidth: 0.7)
                         )
                     HarborIcon(systemName: "rectangle.topthird.inset.filled")
                         .harborFont(14, weight: .semibold)
                 }
-                .frame(width: 28, height: 28)
+                .frame(width: 30, height: 30)
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Notch Harbor")
                         .harborFont(14.5, weight: .bold)
                         .lineLimit(1)
-                    Text("Liquid Glass")
+                    Text(presentationMode == .floatingDock ? "边缘浮窗 · 原生岛" : "刘海形态 · 液态玻璃")
                         .harborFont(9.5, weight: .medium)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 36)
+            .padding(.horizontal, 16)
+            .padding(.top, 34)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 13) {
-                    pageGroup("应用", [.general, .appearance])
-                    pageGroup("功能", [.media, .agent, .calendar, .shelf, .hud, .battery])
-                    pageGroup("更多", [.shortcuts, .advanced, .about])
+                VStack(alignment: .leading, spacing: 14) {
+                    pageGroup("核心", [.appearance, .general, .agent])
+                    pageGroup("扩展与系统", [.modules, .advanced, .about])
                 }
                 .padding(.horizontal, 12)
-                .padding(.bottom, 15)
+                .padding(.bottom, 16)
             }
             .scrollIndicators(.never)
+
+            Spacer(minLength: 4)
+
+            VStack(spacing: 6) {
+                Picker("语言", selection: $settingsLanguage) {
+                    Text(verbatim: "中文").tag("zh-Hans")
+                    Text(verbatim: "EN").tag("en")
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+
+                Button {
+                    NSApp.terminate(nil)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "power")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text("退出应用")
+                            .harborFont(11.5, weight: .medium)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5)
+                    .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 14)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Settings")
@@ -221,52 +248,40 @@ struct SettingsView: View {
     }
 
     private var heading: some View {
-        HStack(spacing: 13) {
-            Text(page.title)
-                .harborFont(36, weight: .bold)
-                .accessibilityAddTraits(.isHeader)
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(page.title)
+                    .harborFont(28, weight: .bold)
+                    .accessibilityAddTraits(.isHeader)
+                Text(page.subtitle)
+                    .harborFont(12, weight: .medium)
+                    .foregroundStyle(.secondary)
+            }
             Spacer()
-            if page == .general {
-                Button("Quit app") { NSApp.terminate(nil) }
-                    .controlSize(.small)
+            if page == .appearance {
+                Picker("主界面形态", selection: $presentationMode) {
+                    ForEach(HarborPresentationMode.allCases, id: \.rawValue) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 176)
             }
         }
-        .padding(.horizontal, 27)
-        .padding(.top, 12)
-        .padding(.bottom, 17)
-    }
-
-    private var languagePreference: some View {
-        HStack(spacing: 12) {
-            HarborLabel("Settings language", systemImage: "globe")
-                .font(.subheadline.weight(.medium))
-            Spacer(minLength: 8)
-            Picker("Settings language", selection: $settingsLanguage) {
-                Text(verbatim: "简体中文").tag("zh-Hans")
-                Text(verbatim: "English").tag("en")
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .frame(width: 155)
-        }
-        .padding(12)
-        .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 13))
-        .padding(.horizontal, 23)
+        .padding(.horizontal, 24)
+        .padding(.top, 10)
+        .padding(.bottom, 12)
     }
 
     @ViewBuilder
     private var pageContent: some View {
         switch page {
-        case .general: GeneralSettings()
         case .appearance: Appearance()
-        case .media: Media()
+        case .general: GeneralSettings()
         case .agent: AgentSuggestionSettings()
-        case .calendar: CalendarSettings()
-        case .hud: HUD()
-        case .battery: Charge()
-        case .shelf: Shelf()
-        case .shortcuts: Shortcuts()
-        case .advanced: Advanced()
+        case .modules: ModulesSettingsView()
+        case .advanced: AdvancedAndShortcutsView()
         case .about: About(updaterController: updaterController)
         }
     }
@@ -1592,6 +1607,313 @@ private struct HarborNotchPreview: View {
     }
 }
 
+private struct HarborAppearancePreviewStage: View {
+    let liveModel: BoringViewModel?
+    @Default(.harborPresentationMode) private var presentationMode
+    @Default(.floatingDockEdge) private var floatingDockEdge
+    @Default(.floatingDockAutoHide) private var floatingDockAutoHide
+    @Default(.appAppearance) private var appAppearance
+    @Default(.notchGlassPreset) private var glassPreset
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var dockPreviewExpanded = true
+    @State private var dockPreviewPage: NotchPage = .agent
+
+    private var resolvedScheme: ColorScheme { appAppearance.colorScheme ?? colorScheme }
+
+    var body: some View {
+        if presentationMode == .notch, let liveModel {
+            HarborNotchPreview(liveModel: liveModel)
+        } else {
+            floatingDockPreviewCard
+        }
+    }
+
+    private var floatingDockPreviewCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                HarborLabel("边缘浮窗实时预览", systemImage: "sidebar.left")
+                    .harborFont(13, weight: .semibold)
+                Text("· 吸附\(floatingDockEdge.displayName)\(floatingDockAutoHide ? " · 闲置贴边隐藏" : "")")
+                    .harborFont(11, weight: .medium)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    withAnimation(HarborMotion.snappy) { dockPreviewExpanded.toggle() }
+                } label: {
+                    HarborLabel(dockPreviewExpanded ? "收起面板" : "展开面板",
+                                systemImage: dockPreviewExpanded ? "chevron.up" : "chevron.down")
+                        .harborFont(11.5, weight: .medium)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4.5)
+                        .background(.primary.opacity(0.075), in: Capsule())
+                }
+                .buttonStyle(HarborSettingsPressStyle())
+            }
+
+            ZStack {
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.14, green: 0.17, blue: 0.26),
+                        Color(red: 0.25, green: 0.28, blue: 0.39),
+                        Color(red: 0.50, green: 0.56, blue: 0.68),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                RadialGradient(
+                    colors: [Color(red: 0.34, green: 0.68, blue: 1.0).opacity(0.42), .clear],
+                    center: UnitPoint(x: 0.22, y: 0.80),
+                    startRadius: 10,
+                    endRadius: 210
+                )
+
+                dockMockLayout
+                    .padding(14)
+                    .environment(\.colorScheme, resolvedScheme)
+            }
+            .frame(height: 168)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(.primary.opacity(0.11), lineWidth: 1)
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var dockMockLayout: some View {
+        let isVertical = floatingDockEdge == .left || floatingDockEdge == .right
+        let rail = mockRail(vertical: isVertical)
+        let card = mockExpandedCard
+
+        switch floatingDockEdge {
+        case .left:
+            HStack(spacing: 10) {
+                rail
+                if dockPreviewExpanded { card }
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        case .right:
+            HStack(spacing: 10) {
+                Spacer(minLength: 0)
+                if dockPreviewExpanded { card }
+                rail
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+        case .top:
+            VStack(spacing: 8) {
+                rail
+                if dockPreviewExpanded { card }
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        case .bottom:
+            VStack(spacing: 8) {
+                Spacer(minLength: 0)
+                if dockPreviewExpanded { card }
+                rail
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        }
+    }
+
+    private func mockRail(vertical: Bool) -> some View {
+        let pages: [NotchPage] = [.music, .shelf, .clipboard, .agent, .calendar]
+        let content = Group {
+            if vertical {
+                VStack(spacing: 4) {
+                    ForEach(pages) { p in mockRailButton(p) }
+                }
+            } else {
+                HStack(spacing: 4) {
+                    ForEach(pages) { p in mockRailButton(p) }
+                }
+            }
+        }
+        return content
+            .padding(5)
+            .background(mockGlassFill(cornerRadius: 15))
+    }
+
+    private func mockRailButton(_ p: NotchPage) -> some View {
+        let active = dockPreviewExpanded && dockPreviewPage == p
+        return Button {
+            withAnimation(HarborMotion.quick) {
+                dockPreviewPage = p
+                dockPreviewExpanded = true
+            }
+        } label: {
+            Image(systemName: p.symbolName)
+                .font(.system(size: 11, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? Color.primary : Color.primary.opacity(0.68))
+                .frame(width: 24, height: 22)
+                .background(
+                    active ? Color.primary.opacity(resolvedScheme == .dark ? 0.22 : 0.12) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var mockExpandedCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: dockPreviewPage.symbolName)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Text(dockPreviewPage.title)
+                    .harborFont(11.5, weight: .semibold)
+                Spacer()
+                HStack(spacing: 6) {
+                    Image(systemName: "pin")
+                    Image(systemName: "dock.rectangle")
+                    Image(systemName: "gearshape")
+                }
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(.primary.opacity(0.08))
+                    .overlay(alignment: .leading) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(dockPreviewPage == .agent ? "Codex · 正在运行" : "实时内容自适应窗口")
+                                .harborFont(11, weight: .semibold)
+                            Text("点击左侧图标可实时切换预览分页 · 当前风格：\(glassPreset.title)")
+                                .harborFont(9.5, weight: .medium)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                        .padding(9)
+                    }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .padding(11)
+        .frame(maxWidth: 320, maxHeight: 110)
+        .background(mockGlassFill(cornerRadius: 16))
+        .transition(.opacity.combined(with: .scale(scale: 0.95)))
+    }
+
+    private func mockGlassFill(cornerRadius: CGFloat) -> some View {
+        let isDark = resolvedScheme == .dark
+        return RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(isDark ? Color.black.opacity(0.58) : Color.white.opacity(0.76))
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(Color.white.opacity(isDark ? 0.24 : 0.72), lineWidth: 0.8)
+            )
+    }
+}
+
+private struct ModulesSettingsView: View {
+    private enum ModuleTab: String, CaseIterable {
+        case media = "媒体播放"
+        case shelf = "文件架"
+        case calendar = "日历与提醒"
+        case device = "电池与设备"
+    }
+    @State private var selected: ModuleTab = .media
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("功能模块", selection: $selected) {
+                ForEach(ModuleTab.allCases, id: \.self) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 24)
+            .padding(.top, 4)
+            .padding(.bottom, 8)
+
+            Group {
+                switch selected {
+                case .media: Media()
+                case .shelf: Shelf()
+                case .calendar: CalendarSettings()
+                case .device:
+                    Form {
+                        Section("电池指示") {
+                            Defaults.Toggle(key: .showBatteryIndicator) { Text("Show battery indicator") }
+                            Defaults.Toggle(key: .showBatteryPercentage) { Text("Show battery percentage") }
+                                .disabled(!Defaults[.showBatteryIndicator])
+                            Defaults.Toggle(key: .showPowerStatusIcons) { Text("Show power status icons") }
+                                .disabled(!Defaults[.showBatteryIndicator])
+                        }
+                        Section("AirPods 开盖提示") {
+                            AirPodsLidToggleRow()
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+private struct AirPodsLidToggleRow: View {
+    @ObservedObject private var activities = UnifiedActivities.shared
+    var body: some View {
+        Toggle("AirPods 开盖提示", isOn: $activities.lidDetectionEnabled)
+        Text(LocalizedStringKey(activities.lidDetectionStatus))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+    }
+}
+
+private struct AdvancedAndShortcutsView: View {
+    var body: some View {
+        Form {
+            Section("全局快捷键") {
+                KeyboardShortcuts.Recorder("展开 / 收起 Notch Harbor", name: .toggleNotchOpen)
+                KeyboardShortcuts.Recorder("Agent 语音回复", name: .agentVoiceReply)
+                KeyboardShortcuts.Recorder("显示 / 隐藏桌面歌词", name: .openFoliaLyrics)
+            }
+            Section("窗口行为") {
+                Defaults.Toggle(key: .enableShadow) { Text("Enable window shadow") }
+                Defaults.Toggle(key: .cornerRadiusScaling) { Text("Corner radius scaling") }
+                Defaults.Toggle(key: .showOnLockScreen) { Text("Show notch on lock screen") }
+                Defaults.Toggle(key: .hideFromScreenRecording) { Text("Hide from screen recording") }
+            }
+            Section("系统强调色") {
+                AdvancedAccentColorPickerRow()
+            }
+        }
+    }
+}
+
+private struct AdvancedAccentColorPickerRow: View {
+    @Default(.useCustomAccentColor) private var useCustomAccentColor
+    @Default(.customAccentColorData) private var customAccentColorData
+    @State private var customColor: Color = .accentColor
+
+    var body: some View {
+        Picker("强调色来源", selection: $useCustomAccentColor) {
+            Text("跟随系统").tag(false)
+            Text("自定义").tag(true)
+        }
+        .pickerStyle(.segmented)
+        if useCustomAccentColor {
+            HStack(spacing: 10) {
+                ForEach(Advanced.PresetAccentColor.allCases) { preset in
+                    AccentCircleButton(isSelected: false, color: preset.color) {
+                        customColor = preset.color
+                        if let data = try? NSKeyedArchiver.archivedData(withRootObject: NSColor(preset.color), requiringSecureCoding: false) {
+                            customAccentColorData = data
+                            NotificationCenter.default.post(name: Notification.Name("AccentColorChanged"), object: nil)
+                        }
+                    }
+                }
+                Spacer()
+            }
+            .padding(.vertical, 4)
+        }
+    }
+}
+
 struct Appearance: View {
     @Default(.collapsedShellStyle) private var collapsedStyle
     @Default(.restingExtension) private var restingExtension
@@ -2440,8 +2762,64 @@ private struct AgentSuggestionSettings: View {
     @State private var customReplySaveState: String?
     @FocusState private var focusedReplyBody: UUID?
 
+    @ObservedObject private var activities = UnifiedActivities.shared
+    @State private var authRefreshNotice: String?
+
+    private func providerSummary(_ id: String) -> String {
+        guard let p = activities.agentUsage.first(where: { $0.id == id }) else {
+            if id == "gemini" && AgentGoogleAuthHelper.hasGeminiOAuthCredentials {
+                return "已检测到 OAuth 凭据，等待刷新"
+            }
+            return "未授权或暂无实时额度"
+        }
+        let plan = p.planName ?? "方案待识别"
+        if let win = p.windows.first {
+            return "\(plan) · 剩余 \(Int(win.remaining.rounded()))%"
+        }
+        return "\(plan) · 仅本地记录"
+    }
+
     var body: some View {
         Form {
+            Section {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Antigravity (AGY)").font(.body.weight(.semibold))
+                        Text(providerSummary("antigravity")).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("登录授权") {
+                        AgentGoogleAuthHelper.authorizeAntigravity()
+                        authRefreshNotice = "已启动 Antigravity 授权流程，登录完成后自动同步额度与会员方案"
+                    }
+                    .buttonStyle(HarborSystemButtonStyle(.bordered))
+                }
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Gemini CLI / Google AI").font(.body.weight(.semibold))
+                        Text(providerSummary("gemini")).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("登录授权") {
+                        AgentGoogleAuthHelper.authorizeGemini()
+                        authRefreshNotice = "已启动 Gemini 登录授权，完成后将自动读取 OAuth 额度与会员方案"
+                    }
+                    .buttonStyle(HarborSystemButtonStyle(.bordered))
+                }
+                HStack {
+                    Text(authRefreshNotice ?? "参考 CodexBar：AGY 会直接读取本地运行中的 Antigravity 服务；Gemini 通过本机 OAuth 凭据读取额度与会员方案。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("立即刷新额度") {
+                        AgentGoogleAuthHelper.clearQuotaCachesAndRefresh()
+                        authRefreshNotice = "已清除冷却缓存并触发重新采集"
+                    }
+                    .controlSize(.small)
+                }
+            } header: {
+                HarborSectionHeader("账号授权与额度同步")
+            }
             Section("Codex 桌面审批") {
                 LabeledContent("原生审批卡片") {
                     HStack(spacing: 8) {

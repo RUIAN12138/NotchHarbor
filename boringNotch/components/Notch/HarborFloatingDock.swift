@@ -533,22 +533,22 @@ final class HarborFloatingDockController: NSObject {
         CGSize(width: previewPillLength, height: previewPillThickness)
     }
 
-    /// 统一展开面板宽度与基础高度，避免切页跳动，仅在 Agent 详情或展开预览时适度增高
+    /// 统一展开面板宽度与紧凑高度，使各页内容与窗口严丝合缝，仅在 Agent 详情或内联预览时按需增高
     func activeCardSize(in visible: CGRect) -> CGSize {
         let horizontalMax = max(340, visible.width - (isVerticalEdge(state.edge) ? railSize.width + railGap + 36 : 36))
         let verticalMax = max(140, visible.height - (isVerticalEdge(state.edge) ? 36 : railSize.height + railGap + 36))
 
-        let unifiedW: CGFloat = 472
-        let unifiedH: CGFloat = 186
+        let unifiedW: CGFloat = 468
+        let unifiedH: CGFloat = 170
         let preferredH: CGFloat
         switch state.activePage {
         case .music, .shelf, .clipboard, .calendar:
             preferredH = unifiedH
         case .agent:
             if floatingVM.agentDetailExpanded {
-                preferredH = 328
+                preferredH = 324
             } else {
-                preferredH = min(264, max(unifiedH, 160 + max(0, state.dynamicAgentHeight)))
+                preferredH = min(258, max(unifiedH, 146 + max(0, state.dynamicAgentHeight)))
             }
         }
 
@@ -1991,15 +1991,20 @@ private struct HarborFloatingDockView: View {
         case .bottom: CGSize(width: 0, height: 12)
         }
 
-        return VStack(spacing: 6) {
+        let contentViewportH = max(84, cardSize.height - 46)
+        let showsHeaderTitle = state.activePage != .clipboard && state.activePage != .agent
+
+        return VStack(spacing: 5) {
             HStack(spacing: 6) {
-                HStack(spacing: 5) {
-                    Image(systemName: state.activePage.symbolName)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    Text(state.activePage.title)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.primary.opacity(0.88))
+                if showsHeaderTitle {
+                    HStack(spacing: 5) {
+                        Image(systemName: state.activePage.symbolName)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Text(state.activePage.title)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.primary.opacity(0.86))
+                    }
                 }
                 Spacer(minLength: 4)
                 HStack(spacing: 3) {
@@ -2008,13 +2013,13 @@ private struct HarborFloatingDockView: View {
                     settingsButton
                 }
             }
-            .frame(height: 22)
+            .frame(height: 20)
             .padding(.horizontal, 2)
 
             NotchPageContent(
                 page: state.activePage,
                 albumArtNamespace: albumArtNamespace,
-                viewportHeight: max(72, cardSize.height - 52),
+                viewportHeight: contentViewportH,
                 previewColorScheme: resolvedScheme,
                 selectedID: Binding(
                     get: { vm.selectedAgentID },
@@ -2032,12 +2037,14 @@ private struct HarborFloatingDockView: View {
                 onClipboardCopy: onClipboardCopy,
                 hasUnidentifiedAudio: false
             )
+            .frame(maxWidth: .infinity, minHeight: contentViewportH, maxHeight: contentViewportH, alignment: .center)
+            .clipped()
             .id(state.activePage)
             .transition(.opacity.combined(with: .scale(scale: 0.985)))
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 9)
-        .padding(.bottom, 12)
+        .padding(.horizontal, 13)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
         .frame(width: cardSize.width, height: cardSize.height, alignment: .top)
         .background(FloatingDockGlassSurface(cornerRadius: 22, scheme: resolvedScheme))
         .shadow(color: Color.black.opacity(resolvedScheme == .dark ? 0.38 : 0.16), radius: 18, x: 0, y: 8)

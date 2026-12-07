@@ -585,7 +585,6 @@ struct AgentUsagePopover: View {
     @State private var heatmapMode: QuotaHeatmapMode = .daily
     @State private var isRefreshingUsage = false
     @State private var expandedAccountProvider: AgentProviderUsage? = nil
-    @State private var expandedCardIndex: Int = 0
     @AppStorage(PageMemory.pageKey) private var recentPage = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var measured = false
@@ -1441,9 +1440,34 @@ struct AgentUsagePopover: View {
                 emeraldQuotaBar(remaining: balance > 0 ? 100 : 0, height: 7)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(provider.isAwaitingSync ? "等待同步" : "暂无实时额度")
-                        .harborFont(12, weight: .semibold)
-                        .foregroundStyle(palette.primary)
+                    HStack(spacing: 6) {
+                        Text(provider.isAwaitingSync ? "等待同步" : "暂无实时额度")
+                            .harborFont(12, weight: .semibold)
+                            .foregroundStyle(palette.primary)
+                        Spacer(minLength: 4)
+                        if provider.id == "antigravity" || provider.id == "gemini" {
+                            Button {
+                                if provider.id == "antigravity" {
+                                    AgentGoogleAuthHelper.authorizeAntigravity()
+                                } else {
+                                    AgentGoogleAuthHelper.authorizeGemini()
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "person.badge.key.fill")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                    Text("登录授权读取")
+                                        .harborFont(9.5, weight: .semibold)
+                                }
+                                .foregroundStyle(palette.primary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(palette.activeFill, in: Capsule())
+                                .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.7))
+                            }
+                            .buttonStyle(HarborJellyButtonStyle())
+                        }
+                    }
                     emeraldQuotaBar(remaining: 0, height: 6.5)
                 }
             }
@@ -1490,7 +1514,6 @@ struct AgentUsagePopover: View {
         let resetsText = provider.resetCount.map { "\($0)次" }
 
         return Button {
-            expandedCardIndex = 0
             withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.82)) {
                 expandedAccountProvider = provider
             }
@@ -1602,40 +1625,10 @@ struct AgentUsagePopover: View {
         return hasCurrentMonthActivity ? sum : nil
     }
 
-    private func resetExpirySummary(for provider: AgentProviderUsage, now: Double) -> String {
-        let windows = heroOrderedWindows(provider)
-        guard let primary = windows.first else {
-            return provider.billing?.balance != nil ? "按量计费" : "—"
-        }
-        guard let resetsAt = primary.resetsAt else {
-            return primary.usedPercent == 0 ? "满额待命" : "周期滚动"
-        }
-        let remaining = Int(resetsAt - now)
-        if remaining <= 0 { return "即将重置" }
-        let countdown = relativeResetLabel(primary, now: now)
-            .replacingOccurrences(of: "重置", with: "")
-            .replacingOccurrences(of: "后", with: "")
-        let dateText = Date(timeIntervalSince1970: resetsAt)
-            .formatted(.dateTime.month(.defaultDigits).day(.defaultDigits).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
-        return "\(countdown) · \(dateText)"
-    }
-
-    private func stepExpandedCard(by delta: Int, total: Int) {
-        guard total > 1 else { return }
-        withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82)) {
-            expandedCardIndex = (expandedCardIndex + delta + total) % total
-        }
-    }
-
     private func expandedAccountCardView(for provider: AgentProviderUsage, now: Double) -> some View {
         let tier = accountTierTitle(for: provider) ?? "—"
         let isPinned = !preferred.isEmpty && AgentProviderUsage.matchesProviderID(provider.id, query: preferred)
         let isBalanceOnly = provider.billing?.balance != nil && provider.windows.isEmpty
-        let resetCount = max(0, provider.resetCount ?? 0)
-        let totalCards = max(1, resetCount + 1)
-        let currentIdx = min(max(0, expandedCardIndex), totalCards - 1)
-        let isCurrentCycle = currentIdx == 0
-        let cycleNumber = max(1, resetCount - currentIdx + 1)
         let monthlyTokens = currentMonthTokens(for: provider, now: now)
         let monthlyLabel = (isBalanceOnly && monthlyTokens == nil) ? "可用余额" : "本月用量"
         let monthlyValue: String = {
@@ -1645,151 +1638,80 @@ struct AgentUsagePopover: View {
             guard let monthlyTokens else { return "—" }
             return compactTokens(monthlyTokens) + " Tokens"
         }()
-        let expiryLabel = isCurrentCycle ? "下次重置到期" : "周期状态"
-        let expiryValue = isCurrentCycle ? resetExpirySummary(for: provider, now: now) : "历史重置周期 #\(cycleNumber)"
-        let resetBadgeValue = isCurrentCycle ? "已重置 \(resetCount) 次" : "第 \(cycleNumber) / \(resetCount) 次重置"
-        let peekingDepth = min(2, max(0, totalCards - 1))
+        let resetsText = provider.resetCount.map { "\($0) 次" }
+        return HoloExpandedAccountCard(brandID: provider.id, dailyActivity: provider.dailyActivity ?? []) { parallax in
+            VStack(alignment: .leading, spacing: 14) {
+                // 1. Minimal Header: Brand Badge + Name + Status + Metallic Chip (no close button)
+                HStack(alignment: .center, spacing: 9) {
+                    QuotaBrandSquareBadge(id: provider.id, size: 28)
+                        .offset(x: parallax.width * 0.40, y: parallax.height * 0.40)
 
-        return VStack(spacing: 12) {
-            ZStack {
-                if peekingDepth >= 2 {
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(resolvedScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.05))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                .strokeBorder(Color.white.opacity(resolvedScheme == .dark ? 0.14 : 0.36), lineWidth: 0.8)
-                        )
-                        .frame(height: 212)
-                        .scaleEffect(0.91)
-                        .offset(y: 16)
-                }
-                if peekingDepth >= 1 {
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(resolvedScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.08))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                .strokeBorder(Color.white.opacity(resolvedScheme == .dark ? 0.22 : 0.48), lineWidth: 0.9)
-                        )
-                        .frame(height: 212)
-                        .scaleEffect(0.955)
-                        .offset(y: 8)
-                }
-
-                HoloExpandedAccountCard(brandID: provider.id, dailyActivity: provider.dailyActivity ?? []) { parallax in
-                    VStack(alignment: .leading, spacing: 12) {
-                        // 1. Minimal Header: Brand Badge + Name + Status + Metallic Chip (no close button)
-                        HStack(alignment: .center, spacing: 9) {
-                            QuotaBrandSquareBadge(id: provider.id, size: 28)
-                                .offset(x: parallax.width * 0.40, y: parallax.height * 0.40)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 5) {
-                                    Text(quotaDisplayName(for: provider))
-                                        .harborFont(15, weight: .bold)
-                                        .foregroundStyle(palette.primary)
-                                        .lineLimit(1)
-                                    if totalCards > 1 {
-                                        Text("\(currentIdx + 1)/\(totalCards)")
-                                            .harborFont(9, weight: .semibold, design: .rounded)
-                                            .monospacedDigit()
-                                            .foregroundStyle(palette.secondary)
-                                            .padding(.horizontal, 5.5)
-                                            .padding(.vertical, 1.5)
-                                            .background(palette.subtleFill, in: Capsule())
-                                    }
-                                }
-                                HStack(spacing: 4) {
-                                    Circle()
-                                        .fill(isCurrentCycle ? (provider.isAwaitingSync ? palette.amber : palette.emerald) : palette.tertiary)
-                                        .frame(width: 5, height: 5)
-                                    Text(isCurrentCycle ? (isPinned ? "当前周期 · 已固定" : "当前周期") : "历史周期归档")
-                                        .harborFont(9, weight: .medium)
-                                        .foregroundStyle(palette.secondary)
-                                }
-                            }
-
-                            Spacer(minLength: 4)
-
-                            HoloCardMetallicChip(isDark: resolvedScheme == .dark)
-                                .offset(x: parallax.width * 0.35, y: parallax.height * 0.35)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(quotaDisplayName(for: provider))
+                            .harborFont(15, weight: .bold)
+                            .foregroundStyle(palette.primary)
+                            .lineLimit(1)
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(provider.isAwaitingSync ? palette.amber : palette.emerald)
+                                .frame(width: 5, height: 5)
+                            Text(isPinned ? "已固定菜单栏" : (provider.isAwaitingSync ? "同步中" : "实时同步"))
+                                .harborFont(9, weight: .medium)
+                                .foregroundStyle(palette.secondary)
                         }
+                    }
 
-                        // 2. Hero Plan Tier
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("账户方案")
+                    Spacer(minLength: 4)
+
+                    HoloCardMetallicChip(isDark: resolvedScheme == .dark)
+                        .offset(x: parallax.width * 0.35, y: parallax.height * 0.35)
+                }
+
+                // 2. Hero Plan Tier
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("账户方案")
+                        .harborFont(9.5, weight: .medium)
+                        .foregroundStyle(palette.tertiary)
+                    Text(tier)
+                        .harborFont(30, weight: .bold, design: .rounded)
+                        .foregroundStyle(palette.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
+                .offset(x: parallax.width * 0.55, y: parallax.height * 0.45)
+
+                Spacer(minLength: 10)
+
+                // 3. Minimal Bottom Readout: 本月用量 + 重置次数 (no timestamp)
+                HStack(alignment: .bottom, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(monthlyLabel)
+                            .harborFont(9.5, weight: .medium)
+                            .foregroundStyle(palette.tertiary)
+                        Text(monthlyValue)
+                            .harborFont(18, weight: .bold, design: .rounded)
+                            .foregroundStyle(palette.primary)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    Spacer(minLength: 6)
+                    if let resetsText {
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text("已重置")
                                 .harborFont(9.5, weight: .medium)
                                 .foregroundStyle(palette.tertiary)
-                            Text(tier)
-                                .harborFont(28, weight: .bold, design: .rounded)
+                            Text(resetsText)
+                                .harborFont(16, weight: .bold, design: .rounded)
                                 .foregroundStyle(palette.primary)
+                                .monospacedDigit()
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.75)
                         }
-                        .offset(x: parallax.width * 0.55, y: parallax.height * 0.45)
-
-                        Spacer(minLength: 4)
-
-                        // 3. Bottom Readouts: 本月用量 + 重置次数 + 重置到期时间
-                        HStack(alignment: .bottom, spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(monthlyLabel)
-                                    .harborFont(9, weight: .medium)
-                                    .foregroundStyle(palette.tertiary)
-                                Text(monthlyValue)
-                                    .harborFont(16, weight: .bold, design: .rounded)
-                                    .foregroundStyle(palette.primary)
-                                    .monospacedDigit()
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.75)
-                            }
-                            Spacer(minLength: 4)
-                            VStack(alignment: .trailing, spacing: 2) {
-                                Text(resetBadgeValue)
-                                    .harborFont(9.5, weight: .semibold, design: .rounded)
-                                    .foregroundStyle(palette.primary.opacity(0.92))
-                                    .monospacedDigit()
-                                    .lineLimit(1)
-                                Text("\(expiryLabel)：\(expiryValue)")
-                                    .harborFont(8.5, weight: .medium)
-                                    .foregroundStyle(palette.secondary)
-                                    .monospacedDigit()
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.75)
-                            }
-                        }
-                        .offset(x: parallax.width * 0.30, y: parallax.height * 0.25)
-                    }
-                    .frame(height: 180, alignment: .topLeading)
-                }
-                .id("\(provider.id)-card-\(currentIdx)")
-                .transition(
-                    reduceMotion
-                    ? .opacity
-                    : .asymmetric(
-                        insertion: .opacity.combined(with: .scale(scale: 0.94)).combined(with: .offset(y: 10)),
-                        removal: .opacity.combined(with: .scale(scale: 0.96)).combined(with: .offset(y: -10))
-                    )
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .onTapGesture {
-                    stepExpandedCard(by: 1, total: totalCards)
-                }
-                .overlay {
-                    HoloCardDeckScrollMonitor(enabled: totalCards > 1) { direction in
-                        stepExpandedCard(by: direction, total: totalCards)
                     }
                 }
+                .offset(x: parallax.width * 0.30, y: parallax.height * 0.25)
             }
-
-            if totalCards > 1 {
-                Text("点击或滚轮切换重置卡片 · \(currentIdx + 1) / \(totalCards)")
-                    .harborFont(9.5, weight: .medium)
-                    .foregroundStyle(Color.white.opacity(resolvedScheme == .dark ? 0.62 : 0.86))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 3.5)
-                    .background(Color.black.opacity(resolvedScheme == .dark ? 0.36 : 0.42), in: Capsule())
-                    .allowsHitTesting(false)
-            }
+            .frame(height: 170, alignment: .topLeading)
         }
     }
 
@@ -2704,52 +2626,84 @@ private struct QuotaMetallicMiniCard: View {
 /// Full-size interactive 3D holographic floating card shown when tapping the compact account strip.
 /// Combines multi-axis 3D tilt, floating levitation, sweeping rainbow foil, cursor specular spotlight,
 /// laser-etched micro-refraction lines, rotating prismatic rim, and multi-depth star-dust + sparkle particles.
-private struct HoloCardDeckScrollMonitor: NSViewRepresentable {
-    let enabled: Bool
-    let onStep: (Int) -> Void
-
-    func makeNSView(context: Context) -> MonitorView { MonitorView() }
-
-    func updateNSView(_ view: MonitorView, context: Context) {
-        view.enabled = enabled
-        view.onStep = onStep
+@MainActor
+enum AgentGoogleAuthHelper {
+    static var isAntigravityInstalled: Bool {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.antigravity") != nil
+            || resolvedExecutable("agy") != nil
     }
 
-    static func dismantleNSView(_ view: MonitorView, coordinator: ()) { view.stop() }
+    static var isGeminiCLIInstalled: Bool {
+        resolvedExecutable("gemini") != nil
+    }
 
-    final class MonitorView: NSView {
-        var enabled = false
-        var onStep: ((Int) -> Void)?
-        private var monitor: Any?
-        private var lastStepAt = Date.distantPast
+    static var hasGeminiOAuthCredentials: Bool {
+        let path = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".gemini/oauth_creds.json").path
+        return FileManager.default.fileExists(atPath: path)
+    }
 
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    static func resolvedExecutable(_ name: String) -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let candidates = [
+            "\(home)/.local/bin/\(name)",
+            "\(home)/.gemini/antigravity/bin/\(name)",
+            "/opt/homebrew/bin/\(name)",
+            "/usr/local/bin/\(name)",
+            "/usr/bin/\(name)"
+        ]
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
 
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            stop()
-            guard window != nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-                guard let self, self.enabled,
-                      event.momentumPhase.isEmpty,
-                      let eventWindow = event.window, eventWindow === self.window else { return event }
-                let local = self.convert(event.locationInWindow, from: nil)
-                guard self.bounds.contains(local) else { return event }
-                let delta = abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX)
-                    ? event.scrollingDeltaY
-                    : event.scrollingDeltaX
-                guard abs(delta) >= 2.0 else { return event }
-                let now = Date()
-                guard now.timeIntervalSince(self.lastStepAt) >= 0.22 else { return nil }
-                self.lastStepAt = now
-                self.onStep?(delta < 0 ? 1 : -1)
-                return nil
-            }
+    static func clearQuotaCachesAndRefresh() {
+        let root = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".multiagent-notch", isDirectory: true)
+        for file in ["antigravity-usage-cache.json", "gemini-oauth-usage-cache.json", "token-history-cache.json"] {
+            try? FileManager.default.removeItem(at: root.appendingPathComponent(file))
         }
+        UnifiedActivities.shared.reloadAgentUsage()
+    }
 
-        func stop() {
-            if let monitor { NSEvent.removeMonitor(monitor) }
-            monitor = nil
+    static func authorizeAntigravity() {
+        clearQuotaCachesAndRefresh()
+        if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.antigravity") {
+            NSWorkspace.shared.openApplication(at: appURL, configuration: .init())
+            return
+        }
+        if let agy = resolvedExecutable("agy") {
+            runInTerminal("\"\(agy)\" /usage")
+            return
+        }
+        if let url = URL(string: "https://antigravity.google") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    static func authorizeGemini() {
+        clearQuotaCachesAndRefresh()
+        if let gemini = resolvedExecutable("gemini") {
+            runInTerminal("\"\(gemini)\"")
+            return
+        }
+        if let agy = resolvedExecutable("agy") {
+            runInTerminal("\"\(agy)\" /usage")
+            return
+        }
+        if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.antigravity") {
+            NSWorkspace.shared.openApplication(at: appURL, configuration: .init())
+            return
+        }
+        runInTerminal("npx -y @google/gemini-cli")
+    }
+
+    private static func runInTerminal(_ command: String) {
+        let escaped = command
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        let script = "tell application \"Terminal\"\nactivate\ndo script \"\(escaped)\"\nend tell"
+        if let appleScript = NSAppleScript(source: script) {
+            var error: NSDictionary?
+            appleScript.executeAndReturnError(&error)
         }
     }
 }
