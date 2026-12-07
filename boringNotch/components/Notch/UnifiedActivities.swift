@@ -1249,7 +1249,7 @@ final class UnifiedActivities: ObservableObject {
             $0.priority == $1.priority ? $0.id < $1.id : $0.priority > $1.priority
         }
         let incomingIDs = Set(visible.filter { $0.kind == "agent" }.map(\.id))
-        var ended = recentlyEndedSessions
+        var ended = recentlyEndedSessions.filter { !incomingIDs.contains($0.id) }
         for item in activities where item.kind == "agent" && !incomingIDs.contains(item.id)
             && item.progress?.islandPhase?.isTerminal == false {
             var recent = item
@@ -1406,9 +1406,9 @@ final class UnifiedActivities: ObservableObject {
             return result
         }
         let now = Date()
-        // A delayed hook cannot restore a request from an already-closed turn.
-        let history = Dictionary(uniqueKeysWithValues: Self.recentAgentHistory(
-            completedAgentSessions + recentlyEndedSessions, now: now.timeIntervalSince1970
+        // Only actually completed turns block delayed hook replays; transiently absent sessions must resume cleanly.
+        let completedHistory = Dictionary(uniqueKeysWithValues: Self.recentAgentHistory(
+            completedAgentSessions, now: now.timeIntervalSince1970
         ).map { ($0.id, $0) })
         let live = Dictionary(activities.filter { $0.kind == "agent" && $0.expires > now.timeIntervalSince1970 }
             .map { ($0.id, $0) }, uniquingKeysWith: { Self.newerSession($0, $1) ? $0 : $1 })
@@ -1417,7 +1417,7 @@ final class UnifiedActivities: ObservableObject {
         let accepted = newest.values.compactMap { item -> IslandActivity? in
             let stamp = item.progress?.observedAt ?? 0
             if let current = live[item.id], (current.progress?.observedAt ?? 0) > stamp { return current }
-            if let prior = history[item.id], let priorStamp = prior.progress?.observedAt {
+            if let prior = completedHistory[item.id], let priorStamp = prior.progress?.observedAt {
                 if stamp < priorStamp || (stamp == priorStamp && !item.isCompletedAgentSession) { return nil }
             }
             return item

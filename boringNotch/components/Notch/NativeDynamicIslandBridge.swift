@@ -57,6 +57,8 @@ final class NativeDynamicIslandController: ObservableObject {
     private var localAgentCompletionNotices: [String: (item: IslandActivity, expiresAt: Date)] = [:]
     private var dismissedCompletionIDs: Set<String> = []
     private var focusedAgentID: String?
+    private var focusedAgentSetAt: Date = .distantPast
+    private var stableAgentOrder: [String] = []
     private var alertedEventKeys: [String: Date] = [:]
     private var idleStandbyUntil: Date?
     private var weatherWarningShownAt: [String: Date] = [:]
@@ -115,6 +117,8 @@ final class NativeDynamicIslandController: ObservableObject {
     func focusAgent(id: String) {
         guard !id.isEmpty else { return }
         focusedAgentID = id
+        focusedAgentSetAt = Date()
+        idleStandbyUntil = nil
         syncDemand(allowStart: true, force: true)
     }
 
@@ -720,13 +724,26 @@ final class NativeDynamicIslandController: ObservableObject {
             )
         }
 
-        // 1. 最高优：实时 Agent 审批 / Agent 待输入（灵动岛核心始终优先服务 Agent）
+        // 1. 收集当前所有可见 Agent（保持稳定顺序，避免多 Agent 切换时图标跳动）
         let nonMusicAlerts = unified.proactiveAlerts.filter { $0.kind != "music" }
+        let visiblePool = collectVisibleAgents(unified: unified, nonMusicAlerts: nonMusicAlerts, now: now)
+        if let focusedID = focusedAgentID, !visiblePool.contains(where: { $0.id == focusedID }) {
+            focusedAgentID = nil
+        }
+        let focusedCandidate = focusedAgentID.flatMap { id in visiblePool.first(where: { $0.id == id }) }
+
+        // 1.1 实时 Agent 审批 / 待输入（仅当用户未手动切到其他 Agent，或该审批是用户切换之后新到达的，才自动抢占焦点）
         if let urgent = nonMusicAlerts.first(where: {
             $0.hasPendingAgentApproval || $0.progress?.islandPhase == .waitingForInput
         }) {
-            idleStandbyUntil = nil
-            return DesiredDecision(state: buildActivityState(for: urgent, pinned: .auto), shouldBeActive: true, nextExpiry: nil)
+            let urgentObserved = urgent.progress?.observedAt ?? 0
+            let userSwitchedAfterUrgent = focusedCandidate != nil
+                && focusedCandidate?.id != urgent.id
+                && focusedAgentSetAt.timeIntervalSince1970 > urgentObserved + 0.5
+            if !userSwitchedAfterUrgent {
+                idleStandbyUntil = nil
+                return DesiredDecision(state: buildActivityState(for: urgent, pinned: .auto, visibleAgents: visiblePool), shouldBeActive: true, nextExpiry: nil)
+            }
         }
 
         // 2. 测试通知（设置页一键验收）
@@ -747,21 +764,15 @@ final class NativeDynamicIslandController: ObservableObject {
             }
         }
 
-        // 4. 正在活跃运行的 Agent 会话 & 焦点切换（5 分钟内完成的会话也在候选池内可切换）
-        let visiblePool = collectVisibleAgents(unified: unified, nonMusicAlerts: nonMusicAlerts, now: now)
-        if let focusedID = focusedAgentID, !visiblePool.contains(where: { $0.id == focusedID }) {
-            focusedAgentID = nil
-        }
+        // 4. 正在活跃运行的 Agent 会话 & 用户手动焦点切换（完全尊重用户点击的焦点，不再切回去）
         let wingAgent = unified.wingActivity.flatMap { isNonMusicAgent($0) ? $0 : nil }
         let primaryAgent = unified.primary.flatMap { isNonMusicAgent($0) ? $0 : nil }
         let busyAgent = visiblePool.first { $0.progress?.islandPhase?.isTerminal == false }
-        let focusedCandidate = focusedAgentID.flatMap { id in visiblePool.first(where: { $0.id == id }) }
 
-        if let focused = focusedCandidate,
-           focused.progress?.islandPhase?.isTerminal == false || busyAgent == nil {
-            let exp: Date? = (focused.progress?.islandPhase?.isTerminal == false && focused.kind != "agent-completion")
-                ? nil
-                : completionExpiryDate(for: focused, now: now)
+        if let focused = focusedCandidate {
+            idleStandbyUntil = nil
+            let isLive = focused.progress?.islandPhase?.isTerminal == false && focused.kind != "agent-completion"
+            let exp: Date? = isLive ? nil : completionExpiryDate(for: focused, now: now)
             return DesiredDecision(state: buildActivityState(for: focused, pinned: .auto, visibleAgents: visiblePool), shouldBeActive: true, nextExpiry: exp)
         }
 
@@ -886,6 +897,15 @@ final class NativeDynamicIslandController: ObservableObject {
             }
             seen.insert(item.id)
             result.append(item)
+        }
+        let activeIDs = Set(result.map(\.id))
+        stableAgentOrder.removeAll { !activeIDs.contains($0) }
+        for item in result where !stableAgentOrder.contains(item.id) {
+            stableAgentOrder.append(item.id)
+        }
+        let orderIndex = Dictionary(uniqueKeysWithValues: stableAgentOrder.enumerated().map { ($1, $0) })
+        result.sort { lhs, rhs in
+            (orderIndex[lhs.id] ?? Int.max) < (orderIndex[rhs.id] ?? Int.max)
         }
         return result
     }
@@ -1037,17 +1057,18 @@ final class NativeDynamicIslandController: ObservableObject {
 
         var chipPool: [IslandActivity] = []
         var seenChipIDs: Set<String> = [item.id]
-        for candidate in (nonMusicAlerts.filter { $0.kind == "agent" } + allLiveAgents + unified.satelliteActivities(head: item)) {
+        let chipSources = agentPool + nonMusicAlerts.filter { $0.kind == "agent" } + allLiveAgents + unified.satelliteActivities(head: item)
+        for candidate in chipSources {
             guard candidate.kind != "music", !seenChipIDs.contains(candidate.id) else { continue }
-            if candidate.kind == "agent" || candidate.hasPendingAgentApproval || candidate.progress?.islandPhase == .waitingForInput {
+            if candidate.kind == "agent" || candidate.kind == "agent-completion" || candidate.hasPendingAgentApproval || candidate.progress?.islandPhase == .waitingForInput {
                 seenChipIDs.insert(candidate.id)
                 chipPool.append(candidate)
             }
             if chipPool.count >= 3 { break }
         }
         let sortedChipPool = chipPool.sorted { a, b in
-            let aScore = (a.hasPendingAgentApproval ? 2 : (a.progress?.islandPhase == .waitingForInput ? 1 : 0))
-            let bScore = (b.hasPendingAgentApproval ? 2 : (b.progress?.islandPhase == .waitingForInput ? 1 : 0))
+            let aScore = (a.hasPendingAgentApproval ? 3 : (a.progress?.islandPhase == .waitingForInput ? 2 : (a.progress?.islandPhase?.isTerminal == false ? 1 : 0)))
+            let bScore = (b.hasPendingAgentApproval ? 3 : (b.progress?.islandPhase == .waitingForInput ? 2 : (b.progress?.islandPhase?.isTerminal == false ? 1 : 0)))
             return aScore > bScore
         }
 
@@ -1303,11 +1324,6 @@ final class NativeDynamicIslandController: ObservableObject {
             grouped[b, default: []].append(item)
         }
         let focusedBrand = NativeIslandAgentBrand(source: focusedItem.source)
-        orderedBrands.sort { a, b in
-            if a == focusedBrand { return true }
-            if b == focusedBrand { return false }
-            return false
-        }
         return orderedBrands.prefix(3).compactMap { b in
             guard let items = grouped[b], !items.isEmpty else { return nil }
             let rep = items.first(where: { $0.id == focusedItem.id })

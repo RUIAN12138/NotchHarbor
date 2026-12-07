@@ -530,16 +530,25 @@ final class HarborFloatingDockController: NSObject {
     }
 
     fileprivate func previewPillSize(for page: NotchPage) -> CGSize {
-        if page == .clipboard, !state.clipboardJustCopied, !ClipboardHistoryStore.shared.items.isEmpty {
-            return CGSize(width: 276, height: 78)
-        }
-        if page == .agent {
-            let hasLive = UnifiedActivities.shared.activities.contains { $0.kind == "agent" && $0.progress?.islandPhase?.isTerminal == false }
-            if !hasLive {
-                return CGSize(width: 176, height: previewPillThickness)
+        switch page {
+        case .agent:
+            return CGSize(width: 292, height: 82)
+        case .music:
+            return CGSize(width: 288, height: 74)
+        case .shelf:
+            return ShelfStateViewModel.shared.items.isEmpty
+                ? CGSize(width: 248, height: 58)
+                : CGSize(width: 286, height: 76)
+        case .clipboard:
+            if state.clipboardJustCopied {
+                return CGSize(width: 224, height: 42)
             }
+            return ClipboardHistoryStore.shared.items.isEmpty
+                ? CGSize(width: 244, height: 56)
+                : CGSize(width: 288, height: 84)
+        case .calendar:
+            return CGSize(width: 288, height: 78)
         }
-        return CGSize(width: previewPillLength, height: previewPillThickness)
     }
 
     /// 统一展开面板宽度与紧凑高度，使各页内容与窗口严丝合缝，仅在 Agent 详情或内联预览时按需增高
@@ -1900,15 +1909,13 @@ private struct HarborFloatingDockView: View {
         case .top: .top
         case .bottom: .bottom
         }
-        let isRichClipboard = page == .clipboard && !state.clipboardJustCopied && !clipboardStore.items.isEmpty
-        let isCompactAgent = page == .agent && !activities.activities.contains { $0.kind == "agent" && $0.progress?.islandPhase?.isTerminal == false }
-        let pillSize: CGSize = isRichClipboard ? CGSize(width: 276, height: 78) : (isCompactAgent ? CGSize(width: 176, height: 36) : CGSize(width: 240, height: 36))
-        let corner: CGFloat = isRichClipboard ? 16 : 18
+        let pillSize = HarborFloatingDockController.shared.previewPillSize(for: page)
+        let corner: CGFloat = pillSize.height > 48 ? 16 : 18
 
         Button(action: onClickPreview) {
             hoverPreviewContent(for: page)
-                .padding(.horizontal, 10)
-                .padding(.vertical, isRichClipboard ? 7 : 0)
+                .padding(.horizontal, 12)
+                .padding(.vertical, pillSize.height > 48 ? 9 : 0)
                 .frame(width: pillSize.width, height: pillSize.height, alignment: .leading)
                 .clipped()
                 .background(FloatingDockGlassSurface(cornerRadius: corner, scheme: resolvedScheme))
@@ -1946,85 +1953,179 @@ private struct HarborFloatingDockView: View {
                 return (p, rem)
             }
             let liveAgents = activities.activities.filter { $0.kind == "agent" && $0.progress?.islandPhase?.isTerminal == false }
-            HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 6) {
                 if let lead = liveAgents.first {
                     let brand = NativeIslandAgentBrand(source: lead.source)
-                    AgentHUDDynamicQuotaAvatar(brand: brand, size: 18, subscriptCount: liveAgents.count)
-                    Text(brand.shortBrandTitle)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    Text(lead.agentCurrentAction)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        AgentHUDDynamicQuotaAvatar(brand: brand, size: 17, subscriptCount: liveAgents.count)
+                        Text(brand.shortBrandTitle)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.primary)
+                        Text(lead.agentCurrentAction)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if liveAgents.count > 1 {
+                            Text("\(liveAgents.count) 运行中")
+                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.primary.opacity(0.86))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.primary.opacity(0.10), in: Capsule())
+                        } else {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    Text(lead.sessionTitle?.isEmpty == false ? lead.sessionTitle! : lead.detail)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.primary.opacity(0.88))
                         .lineLimit(1)
-                } else if !quotaEntries.isEmpty {
-                    ForEach(Array(quotaEntries.prefix(3)), id: \.provider.id) { item in
-                        HStack(spacing: 4.5) {
-                            AgentHUDDynamicQuotaAvatar(brand: NativeIslandAgentBrand(source: item.provider.id), size: 16)
-                            Text("\(Int(item.remaining.rounded()))%")
-                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(.primary)
+                    if liveAgents.count > 1 {
+                        HStack(spacing: 6) {
+                            ForEach(Array(liveAgents.dropFirst().prefix(2)), id: \.id) { other in
+                                let ob = NativeIslandAgentBrand(source: other.source)
+                                HStack(spacing: 4) {
+                                    AgentHUDDynamicQuotaAvatar(brand: ob, size: 13)
+                                    Text("\(ob.shortBrandTitle) · \(other.agentCurrentAction)")
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.primary.opacity(0.07), in: Capsule())
+                            }
+                        }
+                    } else if !quotaEntries.isEmpty {
+                        HStack(spacing: 10) {
+                            ForEach(Array(quotaEntries.prefix(3)), id: \.provider.id) { item in
+                                HStack(spacing: 4) {
+                                    AgentHUDDynamicQuotaAvatar(brand: NativeIslandAgentBrand(source: item.provider.id), size: 13)
+                                    Text("\(Int(item.remaining.rounded()))%")
+                                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
                         }
                     }
                 } else {
-                    Image(systemName: page.symbolName)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.primary)
-                    Text("Agent 会话待命")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Image(systemName: page.symbolName)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Text("Agent 待命")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 4)
+                        Text(activities.agentSessions.isEmpty ? "暂无近期会话" : "最近 \(activities.agentSessions.count) 条会话")
+                            .font(.system(size: 10, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                    }
+                    if !quotaEntries.isEmpty {
+                        HStack(spacing: 10) {
+                            ForEach(Array(quotaEntries.prefix(3)), id: \.provider.id) { item in
+                                let brand = NativeIslandAgentBrand(source: item.provider.id)
+                                HStack(spacing: 4.5) {
+                                    AgentHUDDynamicQuotaAvatar(brand: brand, size: 16)
+                                    VStack(alignment: .leading, spacing: 0.5) {
+                                        Text(brand.shortBrandTitle)
+                                            .font(.system(size: 9.5, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                        Text("\(Int(item.remaining.rounded()))%")
+                                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                            .foregroundStyle(.primary)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Text("在终端或桌面端发起会话后将自动追踪进度")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
                 }
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(.tertiary)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
         case .music:
-            HStack(spacing: 8) {
-                Image(systemName: musicManager.isPlaying ? "music.note" : "music.note")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.primary.opacity(musicManager.isPlaying ? 0.92 : 0.60))
-                if !musicManager.songTitle.isEmpty {
-                    Text(musicManager.songTitle)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    if !musicManager.artistName.isEmpty {
-                        Text("· \(musicManager.artistName)")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Image(nsImage: musicManager.albumArt)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: 48, height: 48)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.6)
+                    )
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(musicManager.songTitle.isEmpty ? "未在播放" : musicManager.songTitle)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(musicManager.songTitle.isEmpty ? .secondary : .primary)
                             .lineLimit(1)
+                        Spacer(minLength: 4)
+                        AppleMusicWaveformBars(isPlaying: musicManager.isPlaying, signal: dockMusicSignal)
                     }
-                } else {
-                    Text("未在播放")
-                        .font(.system(size: 12))
+                    Text(musicManager.artistName.isEmpty ? (musicManager.isPlaying ? "正在播放" : "点击展开媒体控制") : musicManager.artistName)
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if musicManager.songDuration > 1 {
+                        let progress = min(1, max(0, musicManager.elapsedTime / musicManager.songDuration))
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.primary.opacity(0.14))
+                                Capsule().fill(Color.primary.opacity(0.75))
+                                    .frame(width: max(4, geo.size.width * progress))
+                            }
+                        }
+                        .frame(height: 3)
+                        .padding(.top, 2)
+                    }
                 }
-                Spacer(minLength: 4)
-                AppleMusicWaveformBars(isPlaying: musicManager.isPlaying, signal: dockMusicSignal)
             }
-            .frame(maxWidth: 250, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
         case .shelf:
-            HStack(spacing: 8) {
-                Image(systemName: page.symbolName)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                if let latest = shelfStore.sortedItems.first {
-                    Text("文件架 \(shelfStore.items.count)")
-                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Image(systemName: page.symbolName)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Text("文件架")
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.primary)
-                    Text("· \(latest.displayName)")
+                    Spacer(minLength: 4)
+                    Text("\(shelfStore.items.count) 项")
+                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+                if shelfStore.sortedItems.isEmpty {
+                    Text("文件架为空 · 拖入文件或点击暂存")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 } else {
-                    Text("文件架为空 · 点击或拖入暂存")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                    ForEach(Array(shelfStore.sortedItems.prefix(2)), id: \.id) { item in
+                        HStack(spacing: 5) {
+                            Image(systemName: { switch item.kind { case .file: return "doc.fill"; case .text: return "doc.text"; case .link: return "link" } }())
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            Text(item.displayName)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.primary.opacity(0.90))
+                                .lineLimit(1)
+                        }
+                    }
                 }
             }
-            .frame(maxWidth: 240, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
         case .clipboard:
             if state.clipboardJustCopied {
@@ -2115,38 +2216,63 @@ private struct HarborFloatingDockView: View {
 
         case .calendar:
             let now = Date()
-            let nextEvent = calendarManager.events
+            let upcoming = calendarManager.events
                 .filter { !$0.isAllDay && $0.end > now }
                 .sorted { $0.start < $1.start }
-                .first
-            HStack(spacing: 8) {
-                Image(systemName: page.symbolName)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                if let event = nextEvent {
-                    Text(event.title)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Spacer(minLength: 6)
-                    Text(calendarEventTimeTag(event, now: now))
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+            let todayCount = calendarManager.events.filter { Calendar.current.isDateInToday($0.start) }.count
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Image(systemName: page.symbolName)
+                        .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                } else if let w = activities.currentWeather {
-                    Text(w.detail.isEmpty ? w.title : "\(w.title) · \(w.detail)")
-                        .font(.system(size: 12, weight: .medium))
+                    Text(todayCount > 0 ? "今日 \(todayCount) 项日程" : "日程与天气")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                    if let w = activities.currentWeather {
+                        Text(w.detail.isEmpty ? w.title : "\(w.title) · \(w.detail)")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
+                }
+                if let event = upcoming.first {
+                    HStack(spacing: 6) {
+                        Text(event.title)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Spacer(minLength: 6)
+                        Text(calendarEventTimeTag(event, now: now))
+                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.primary.opacity(0.84))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    let range = calendarEventRangeText(event)
+                    let loc = (event.location ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    Text(loc.isEmpty ? range : "\(range) · \(loc)")
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 } else {
                     Text("今日暂无待办日程")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.primary.opacity(0.85))
+                    Text("点击查看完整日程与气象详情")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
                 }
             }
-            .frame(maxWidth: 246, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private func calendarEventRangeText(_ event: EventModel) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return "\(formatter.string(from: event.start))–\(formatter.string(from: event.end))"
     }
 
     private func calendarEventTimeTag(_ event: EventModel, now: Date) -> String {

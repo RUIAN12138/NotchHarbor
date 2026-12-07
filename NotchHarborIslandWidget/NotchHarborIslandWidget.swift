@@ -497,6 +497,7 @@ struct NotchHarborLiveActivityWidget: Widget {
         if s.kind == .agent {
             let switchers = s.agentSwitchers
             if switchers.count > 1 {
+                let focusedIndex = (switchers.firstIndex(where: { $0.isFocused }) ?? 0) + 1
                 HStack(spacing: 6) {
                     ForEach(switchers) { item in
                         let encID = item.id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
@@ -516,13 +517,16 @@ struct NotchHarborLiveActivityWidget: Widget {
                                         .font(.system(size: 12.5, weight: .semibold))
                                         .foregroundStyle(.white.opacity(0.96))
                                         .lineLimit(1)
+                                    Text("\(focusedIndex)/\(switchers.count)")
+                                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                                        .foregroundStyle(.white.opacity(0.50))
                                 }
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 4)
-                                .background(Color.white.opacity(0.10), in: Capsule(style: .continuous))
+                                .background(Color.white.opacity(0.12), in: Capsule(style: .continuous))
                                 .overlay(
                                     Capsule(style: .continuous)
-                                        .stroke(Color.white.opacity(0.22), lineWidth: 0.75)
+                                        .stroke(Color.white.opacity(0.28), lineWidth: 0.75)
                                 )
                             } else {
                                 AgentHUDQuotaAvatar(
@@ -533,7 +537,22 @@ struct NotchHarborLiveActivityWidget: Widget {
                                     size: 19,
                                     subscriptNumber: item.sessionIndex
                                 )
-                                .opacity(0.82)
+                                .opacity(item.urgency.requiresIntervention ? 1.0 : 0.76)
+                                .overlay(alignment: .topTrailing) {
+                                    if item.urgency.requiresIntervention {
+                                        Circle()
+                                            .fill(Color.white)
+                                            .frame(width: 6.5, height: 6.5)
+                                            .overlay(Circle().stroke(Color.black, lineWidth: 1.2))
+                                            .offset(x: 2, y: -2)
+                                    } else if item.urgency.isBusy {
+                                        Circle()
+                                            .fill(Color.white.opacity(0.80))
+                                            .frame(width: 5, height: 5)
+                                            .overlay(Circle().stroke(Color.black, lineWidth: 1))
+                                            .offset(x: 1.5, y: -1.5)
+                                    }
+                                }
                             }
                         }
                     }
@@ -798,10 +817,11 @@ struct NotchHarborLiveActivityWidget: Widget {
                                     .font(.system(size: 9, weight: .bold))
                                     .foregroundStyle(.white.opacity(0.75))
                             }
-                            Text(chip.shortBadge)
+                            Text(s.secondaryChips.count <= 2 && !chip.subtitle.isEmpty ? chip.subtitle : chip.shortBadge)
                                 .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(.white.opacity(chip.isAlert ? 0.95 : 0.56))
+                                .foregroundStyle(.white.opacity(chip.isAlert ? 0.95 : 0.62))
                                 .lineLimit(1)
+                                .truncationMode(.tail)
                         }
                         .padding(.horizontal, 7.5)
                         .padding(.vertical, 4)

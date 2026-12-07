@@ -156,7 +156,7 @@ def latest_codex_lifecycle(stream, size):
 
 
 RECENT_SESSION_LIFETIME = 15 * 60
-CODEX_RUNNING_LIFETIME = 6 * 60
+CODEX_RUNNING_LIFETIME = 12 * 60
 
 
 def indexed_codex_paths(root, now):

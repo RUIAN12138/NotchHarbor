@@ -82,8 +82,8 @@ def normalize(state, now):
         priority, lifetime = 90, 1200
     elif status in ('processing', 'running_tool', 'compacting'):
         title = {'running_tool': '正在调用工具', 'compacting': '正在整理上下文'}.get(status, '正在处理')
-        # Missing stop hooks must not leave a stale running badge indefinitely.
-        priority, lifetime = 20, 300 if has_pid else 120
+        # When pid is verified alive via os.kill(pid, 0), allow long thinking/build turns.
+        priority, lifetime = 20, 900 if has_pid else 360
     else:
         return None
     is_terminal_turn = event in ('Stop', 'StopFailure')
