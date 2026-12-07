@@ -106,7 +106,7 @@ def normalize(state, now):
                 session_id = history_id
         except (ValueError, AttributeError):
             pass
-    if source.lower() == 'doubao' and len(session) <= 20 and session.isascii() and session.isdecimal():
+    if source.lower() in ('doubao', 'doubao-desktop') and len(session) <= 20 and session.isascii() and session.isdecimal():
         number = int(session)
         if 0 < number <= 2**64 - 1:
             history_id = str(uuid.UUID(int=(0xd0ba << 64) | number))
@@ -127,7 +127,7 @@ def normalize(state, now):
         if isinstance(action, str) and action.strip():
             progress['lastTool'] = ' '.join(action.split())[:60]
     return dict(progress=progress, sessionID=session_id, conversationID=history_id,
-                id=history_id if source.lower() == 'doubao' and history_id else hashlib.sha256((source+'|'+session).encode()).hexdigest(),
+                id=history_id if source.lower() in ('doubao', 'doubao-desktop') and history_id else hashlib.sha256((source+'|'+session).encode()).hexdigest(),
                 sessionTitle=state['session_title'][:80] if isinstance(state.get('session_title'), str) else None, kind='agent',
                 title=agent+' · '+title, detail=detail, symbol='terminal',
                 priority=priority, expires=stamp+lifetime, source=source.lower())
@@ -169,7 +169,7 @@ def doubao_tool_tasks(directory, now, source):
             if -5 <= now - stamp < 120 and stamp > latest.get(session, (0,))[0]:
                 latest[session] = (stamp, action)
     for session, (stamp, action) in latest.items():
-        if source == 'doubao' and not 0 < int(session) < 2**64:
+        if source in ('doubao', 'doubao-desktop') and not 0 < int(session) < 2**64:
             continue
         item = normalize(dict(source=source, agent_name='豆包桌面版', session_id=session,
                               observed_at=stamp, status='running_tool'), now)

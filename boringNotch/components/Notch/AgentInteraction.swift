@@ -267,7 +267,7 @@ final class AgentInteraction: ObservableObject {
               let stamp = item.progress?.observedAt,
               (-5...90).contains(Date().timeIntervalSince1970 - stamp) else { return }
         guard item.progress?.phase == "finished",
-              let source = item.source.flatMap(AgentConversationSource.init(rawValue:)),
+              let source = AgentConversationSource.resolved(from: item.source),
               let id = (item.conversationID ?? item.sessionID).flatMap(UUID.init(uuidString:)) else {
             notify(false)
             return
@@ -474,7 +474,7 @@ final class AgentInteraction: ObservableObject {
                     $0.status = String(localized: "已插入 Codex 当前回合")
                     $0.replyOptions = []; $0.context = ""
                 } else {
-                    let provider = source == "doubao" ? "豆包 CLI" : AgentConversationSource(rawValue: source)?.appName ?? "Agent"
+                    let provider = AgentConversationSource.resolved(from: source)?.appName ?? "Agent"
                     $0.status = result.error ?? (result.delivered == true && (result.text == nil || source == "doubao")
                         ? "已发送至 \(provider)" : "Agent 已回复")
                     if result.error == nil || result.delivered == true {

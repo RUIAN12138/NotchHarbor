@@ -1399,7 +1399,7 @@ final class UnifiedActivities: ObservableObject {
             if item.source != "codex" || item.sessionID.flatMap(UUID.init(uuidString:)) == nil {
                 result.sessionID = nil
             }
-            if item.source.flatMap(AgentConversationSource.init(rawValue:)) == nil
+            if AgentConversationSource.resolved(from: item.source) == nil
                 || item.conversationID.flatMap(UUID.init(uuidString:)) == nil {
                 result.conversationID = nil
             }
@@ -2009,13 +2009,9 @@ private struct AgentSessionsPage: View {
     @State private var listExpanded = false
     @State private var previewHovered = false
     @State private var revealedApproval: String?
-    @State private var rowFrames: [String: CGRect] = [:]
-    @State private var anchorFraction: CGFloat = 0.5
-    @State private var anchorTask: Task<Void, Never>?
-    static let listSpace = "agentPreviewRowSpace"
     private var sessions: [IslandActivity] { hub.agentSessions }
     private var newestDoubaoSession: UUID? {
-        sessions.first { $0.source == "doubao" && $0.conversationID != nil }?
+        sessions.first { AgentConversationSource.resolved(from: $0.source) == .doubao && $0.conversationID != nil }?
             .conversationID.flatMap(UUID.init(uuidString:))
     }
 
@@ -2078,41 +2074,8 @@ private struct AgentSessionsPage: View {
                     .frame(height: headingHeight)
                     rowsScroll
                 }
-                // Measured in the list container's space, not the scroll content,
-                // so the anchor keeps its pixel position while rows scroll.
-                .coordinateSpace(name: Self.listSpace)
-                .onPreferenceChange(AgentRowFrameKey.self) { frames in
-                    if frames != rowFrames { rowFrames = frames }
-                }
                 .contentShape(Rectangle())
                 .frame(height: min(viewportHeight, listHeight), alignment: .top)
-                // A single popover anchored to a unit point of the whole list.
-                // Moving a clear anchor view never worked: `.offset` is
-                // layout-neutral, padding shifts the anchored *bounds* and
-                // halves the arrow's travel. A unit point is honoured exactly
-                // and reprojects while the popover is open (verified off-tree).
-                .popover(isPresented: previewPopover,
-                         attachmentAnchor: .point(UnitPoint(x: previewOnLeadingEdge ? 0 : 1, y: anchorFraction)),
-                         arrowEdge: previewOnLeadingEdge ? .leading : .trailing) {
-                    Group {
-                        if let item = previewSession {
-                            AgentPreviewSwap(item: item, reduceMotion: reduceMotion)
-                                .onHover { previewHovered = $0 }
-                                .environmentObject(vm)
-                        } else {
-                            Color.clear.frame(width: 1, height: 1)
-                        }
-                    }
-                }
-                .onChange(of: vm.agentConversationPreviewID) { _, _ in
-                    syncAnchor(animated: previewPopover.wrappedValue)
-                }
-                .onChange(of: rowFrames) { _, _ in
-                    syncAnchor(animated: false)
-                }
-                .onChange(of: previewSession?.id) { _, _ in
-                    syncAnchor(animated: previewPopover.wrappedValue)
-                }
                 .transition(listReturnTransition)
             }
         }
@@ -2188,7 +2151,6 @@ private struct AgentSessionsPage: View {
         ) { open(item.id) }
         .id(item.id)
         .transition(.harborListRow(index: index))
-        .background(AgentRowFrameProbe(id: item.id, space: Self.listSpace))
     }
 
     /// Preloads what a hover would need: disk transcripts for the Claude/Codex
@@ -2200,12 +2162,12 @@ private struct AgentSessionsPage: View {
         var disk: [(AgentConversationSource, UUID)] = []
         var warmedDoubao = false
         for item in sessions.prefix(rows) {
-            guard let source = item.source.flatMap(AgentConversationSource.init(rawValue:)),
+            guard let source = AgentConversationSource.resolved(from: item.source),
                   let id = (item.conversationID ?? item.sessionID).flatMap(UUID.init(uuidString:)) else { continue }
             if source == .doubao {
                 // Doubao goes through the helper, so one warm call covers the
                 // row a hover is most likely to land on first.
-                guard !warmedDoubao, item.id == sessions.first(where: { $0.source == "doubao" })?.id else { continue }
+                guard !warmedDoubao, item.id == sessions.first(where: { AgentConversationSource.resolved(from: $0.source) == .doubao })?.id else { continue }
                 warmedDoubao = true
                 if AgentInteraction.shared.cachedDoubaoHistory(id) == nil {
                     _ = try? await AgentInteraction.shared.doubaoHistory(id)
@@ -2216,58 +2178,6 @@ private struct AgentSessionsPage: View {
         }
         guard !disk.isEmpty else { return }
         AgentPreviewCache.shared.warmList(disk)
-    }
-
-    private var previewOnLeadingEdge: Bool {
-        Defaults[.harborPresentationMode] == .floatingDock && Defaults[.floatingDockEdge] == .right
-    }
-
-    private var previewSession: IslandActivity? {
-        guard selectedID == nil, revealedApproval == nil,
-              let id = vm.agentConversationPreviewID else { return nil }
-        return sessions.first { $0.id == id }
-    }
-
-    /// Fraction of the list container's height where the hovered row sits;
-    /// the popover's unit anchor rides this so the arrow stays on that row.
-    private func anchorUnit(for id: String) -> CGFloat? {
-        guard let frame = rowFrames[id] else { return nil }
-        let height = max(1, min(viewportHeight, listHeight))
-        return min(max(frame.midY / height, 0.04), 0.96)
-    }
-
-    private func syncAnchor(animated: Bool) {
-        guard let id = vm.agentConversationPreviewID,
-              let unit = anchorUnit(for: id) else { return }
-        anchorTask?.cancel()
-        let from = anchorFraction
-        guard abs(unit - from) > 0.001 else { return }
-        // Rearranging an open popover is honoured, but `withAnimation` only
-        // moves it in one jump — the window teleports while the card fades,
-        // which is what read as a hard cut. Stepping the unit point per frame
-        // makes the popover actually travel.
-        guard animated, !reduceMotion else {
-            anchorFraction = unit
-            return
-        }
-        let delta = unit - from
-        let steps = 18
-        anchorTask = Task { @MainActor in
-            for step in 1...steps {
-                if Task.isCancelled { return }
-                let progress = Double(step) / Double(steps)
-                let eased = 1 - pow(1 - progress, 3)
-                anchorFraction = from + delta * CGFloat(eased)
-                try? await Task.sleep(for: .milliseconds(17))
-            }
-            if !Task.isCancelled { anchorFraction = unit }
-        }
-    }
-
-    private var previewPopover: Binding<Bool> {
-        Binding(get: { previewSession != nil }, set: { open in
-            if !open, revealedApproval == nil { vm.agentConversationPreviewID = nil }
-        })
     }
 
     private var previewIndex: Int? {
@@ -2282,7 +2192,7 @@ private struct AgentSessionsPage: View {
         let reserved = vm.expandedHeaderSize.height + BoringViewModel.expandedPageTopInset
             + BoringViewModel.expandedBottomInset + AgentSessionListMetrics.headingHeight
             + AgentSessionListMetrics.listInset * 2 + (largerPanel ? 32 : 0)
-            + (revealedApproval == nil ? 0 : 120)
+            + (revealedApproval == nil ? (previewIndex == nil ? 0 : AgentSessionListMetrics.inlinePreviewHeight) : 120)
         let capacity = max(AgentSessionListMetrics.compactCount,
                            Int(max(0, shellLimit - reserved) / rowHeight))
         return min(sessions.count, capacity)
@@ -2290,8 +2200,9 @@ private struct AgentSessionsPage: View {
 
     private var listHeight: CGFloat {
         let reviewing = previewIndex.map { sessions[$0].agentAttentionKey == revealedApproval && revealedApproval != nil } ?? false
+        let showingInlinePreview = previewIndex != nil && !reviewing
         return AgentSessionListMetrics.height(for: max(AgentSessionListMetrics.compactCount, visibleRows))
-            + (previewIndex != nil && reviewing ? 120 : 0)
+            + (reviewing ? 120 : (showingInlinePreview ? AgentSessionListMetrics.inlinePreviewHeight : 0))
     }
 
     private var extraListHeight: CGFloat {
@@ -2323,7 +2234,7 @@ private struct AgentSessionsPage: View {
 
     private func detailsPage(_ item: IslandActivity) -> some View {
         Group {
-            if let source = item.source.flatMap(AgentConversationSource.init(rawValue:)),
+            if let source = AgentConversationSource.resolved(from: item.source),
                let id = (item.conversationID ?? item.sessionID).flatMap(UUID.init(uuidString:)) {
                 AgentConversationSection(source: source, sessionID: id, updatedAt: item.progress?.observedAt,
                                          viewportHeight: viewportHeight, waitingForApproval: item.hasPendingAgentApproval) {
@@ -2750,76 +2661,90 @@ final class AgentPreviewCache {
     }
 }
 
-/// Cross-fades between two conversation previews. Popover content is hosted
-/// outside the presenting hierarchy, so a swapped child reads as a hard cut.
-/// The outgoing card stays alive for one spring while both opacities and a
-/// small vertical drift run together.
-private struct AgentPreviewSwap: View {
+/// Inline non-scrollable conversation snippet expanded directly inside a task row.
+/// Clicking it (or the row) navigates into the full scrollable transcript.
+private struct AgentInlineConversationPreview: View {
     let item: IslandActivity
-    let reduceMotion: Bool
-    @State private var current: IslandActivity
-    @State private var outgoing: IslandActivity?
-    @State private var phase: CGFloat = 1
-
-    init(item: IslandActivity, reduceMotion: Bool) {
-        self.item = item
-        self.reduceMotion = reduceMotion
-        _current = State(initialValue: item)
-    }
-
-    var body: some View {
-        ZStack {
-            if let outgoing {
-                AgentConversationHoverPreview(item: outgoing)
-                    .opacity(Double(1 - phase))
-            }
-            AgentConversationHoverPreview(item: current)
-                .opacity(Double(phase))
-                .offset(y: (1 - phase) * 9)
-        }
-        .onChange(of: item.id) { _, _ in swap() }
-        .onAppear { if item.id != current.id { swap() } }
-    }
-
-    private func swap() {
-        guard item.id != current.id else { return }
-        let leaving = current
-        current = item
-        guard !reduceMotion else {
-            outgoing = nil
-            phase = 1
-            return
-        }
-        outgoing = leaving
-        phase = 0
-        Task { @MainActor in
-            // One frame at zero so the incoming card paints before it fades.
-            try? await Task.sleep(for: .milliseconds(8))
-            harborAnimate(HarborMotion.reversible) {
-                phase = 1
-            }
-            try? await Task.sleep(for: .milliseconds(420))
-            if outgoing?.id == leaving.id { outgoing = nil }
-        }
-    }
-}
-
-private struct AgentConversationHoverPreview: View {
-    let item: IslandActivity
+    let name: String
+    let openDetails: () -> Void
     @State private var previewBusy = false
     @State private var recentMessages: [AgentConversationMessage] = []
     @State private var historyFile: URL?
-    private var name: String { item.title.components(separatedBy: " · ").first ?? "Agent" }
 
     private var previewTarget: (AgentConversationSource, UUID)? {
-        guard let source = item.source.flatMap(AgentConversationSource.init(rawValue:)),
+        guard let source = AgentConversationSource.resolved(from: item.source),
               let id = (item.conversationID ?? item.sessionID).flatMap(UUID.init(uuidString:)) else { return nil }
         return (source, id)
     }
 
+    private var displayedMessages: [AgentConversationMessage] {
+        Array(recentMessages.suffix(2))
+    }
 
     var body: some View {
-        transcriptPreview
+        Button(action: openDetails) {
+            VStack(alignment: .leading, spacing: 4) {
+                if displayedMessages.isEmpty {
+                    HStack(spacing: 6) {
+                        if previewBusy {
+                            ProgressView().controlSize(.mini)
+                            Text("正在读取对话摘要…")
+                                .harborFont(11)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("暂无可读取的对话")
+                                .harborFont(11)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 4)
+                    }
+                } else {
+                    ForEach(displayedMessages) { message in
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            Text(message.role == "user" ? "你" : name)
+                                .harborFont(10, weight: .semibold)
+                                .foregroundStyle(.secondary)
+                                .fixedSize()
+                            Text(compactSnippet(message.text))
+                                .notchReadableText()
+                                .harborFont(11)
+                                .foregroundStyle(.primary.opacity(0.88))
+                                .lineLimit(displayedMessages.count == 1 ? 2 : 1)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+
+                Spacer(minLength: 0)
+
+                HStack(spacing: 4) {
+                    Spacer(minLength: 0)
+                    Text("点击查看完整对话")
+                        .harborFont(9.5, weight: .medium)
+                        .foregroundStyle(.tertiary)
+                    HarborIcon(systemName: "chevron.right")
+                        .harborFont(8, weight: .semibold)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, minHeight: AgentSessionListMetrics.inlinePreviewHeight - 8, maxHeight: AgentSessionListMetrics.inlinePreviewHeight - 8, alignment: .topLeading)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(.primary.opacity(0.06))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(.primary.opacity(0.10), lineWidth: 0.6)
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .padding(.bottom, 6)
+        .accessibilityIdentifier("agent-conversation-inline-preview")
         .task(id: item.id) {
             guard let (source, id) = previewTarget else { return }
             let key = AgentPreviewCache.shared.key(source, id)
@@ -2828,7 +2753,6 @@ private struct AgentConversationHoverPreview: View {
                 recentMessages = snapshot.messages
                 historyFile = snapshot.file
                 painted = true
-                // Fresh enough: reopen from memory instead of touching the log.
                 if Date().timeIntervalSince(snapshot.at) < 30 {
                     previewBusy = false
                     return
@@ -2867,69 +2791,12 @@ private struct AgentConversationHoverPreview: View {
         }
     }
 
-    private var transcriptPreview: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 7) {
-                ActivityAvatar(activity: item, size: 16).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(item.sessionTitle.flatMap { $0.isEmpty ? nil : $0 } ?? item.detail.components(separatedBy: " · ").first ?? name)
-                        .harborFont(12, weight: .semibold)
-                        .lineLimit(1)
-                    Text(name).harborFont(10).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.top, 3)
-            .padding(.bottom, 6)
-            Divider().opacity(0.3)
-            ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 6) {
-                    if recentMessages.isEmpty {
-                        if previewBusy { ProgressView().controlSize(.small) }
-                        else { Text("暂无可读取的对话").font(.caption).foregroundStyle(.secondary) }
-                    }
-                    ForEach(recentMessages) { message in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(message.role == "user" ? "你" : name)
-                                .harborFont(10, weight: .semibold)
-                                .foregroundStyle(.secondary)
-                            AgentConversationMessageText(entry: message)
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 10)
-                .background(AgentPreviewScrollBoundary())
-            }
-            .defaultScrollAnchor(.bottom)
-            .scrollIndicators(.never)
-            .scrollBounceBehavior(.basedOnSize)
-            .modifier(AgentTranscriptEdgeFade(length: 10))
-        }
-        .frame(width: 270, height: 160, alignment: .topLeading)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .foregroundStyle(.white)
-        .background {
-            RoundedRectangle(cornerRadius: 10)
-                .fill(.ultraThinMaterial.opacity(0.32))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(.linearGradient(colors: [.black.opacity(0.62), .black.opacity(0.23)],
-                                              startPoint: .top, endPoint: .bottom))
-                }
-                .overlay {
-                    RoundedRectangle(cornerRadius: 10)
-                        .strokeBorder(.white.opacity(0.14), lineWidth: 1)
-                }
-        }
-        .environment(\.colorScheme, .dark)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .contentShape(Rectangle())
-        .accessibilityIdentifier("agent-conversation-hover-preview")
+    private func compactSnippet(_ raw: String) -> String {
+        raw.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("```") }
+            .joined(separator: " ")
     }
-
 }
 
 /// InstanceRow and TaskRowButtonStyle from Agent Notch, adapted to IslandActivity.
@@ -3024,15 +2891,56 @@ private struct AgentNotchTaskRow: View {
                 .padding(.horizontal, 12)
                 .frame(maxWidth: .infinity, minHeight: 120)
                 .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+            } else if previewOpen {
+                AgentInlineConversationPreview(item: item, name: name) {
+                    closePreview()
+                    openDetails()
+                }
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             }
         }
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+            shape
+                .fill(
+                    LinearGradient(
+                        colors: previewOpen && !reviewing
+                            ? [.white.opacity(0.11), .white.opacity(0.04)]
+                            : isHovered
+                                ? [.white.opacity(0.09), .white.opacity(0.03)]
+                                : [.clear, .clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .overlay {
+                    if isHovered || (previewOpen && !reviewing) {
+                        shape.strokeBorder(
+                            LinearGradient(
+                                colors: [.white.opacity(0.22), .white.opacity(0.05)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 0.65
+                        )
+                    }
+                }
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(.primary.opacity(0.12)).frame(height: 0.5)
+                .padding(.horizontal, 12).allowsHitTesting(false)
+        }
         .clipped()
+        .onHover { hovering in
+            isHovered = hovering
+            if hovering {
+                hoveredSessionID = item.id
+                warmPreview()
+            } else if hoveredSessionID == item.id { hoveredSessionID = nil }
+        }
         .task(id: isHovered) {
             guard isHovered, !reviewing else { return }
-            // The transcript is already in memory from the list prefetch, so
-            // the old 450ms wait only added lag. Still long enough that merely
-            // crossing a row on the way somewhere else does not open a card.
-            try? await Task.sleep(for: .milliseconds(160))
+            try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled, isHovered, hoveredSessionID == item.id else { return }
             withAnimation(reduceMotion ? nil : HarborMotion.snappy) {
                 revealedApproval = nil
@@ -3044,7 +2952,7 @@ private struct AgentNotchTaskRow: View {
         }
         .task(id: shouldClosePreview) {
             guard shouldClosePreview else { return }
-            try? await Task.sleep(for: .milliseconds(330))
+            try? await Task.sleep(for: .milliseconds(260))
             guard !Task.isCancelled, shouldClosePreview else { return }
             closePreview()
         }
@@ -3097,50 +3005,12 @@ private struct AgentNotchTaskRow: View {
         .accessibilityLabel("\(name)：\(title)")
         .accessibilityValue("\(status)，\(activity)")
         .accessibilityIdentifier("agent-session-summary")
-        .background {
-            let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-            shape
-                .fill(
-                    LinearGradient(
-                        colors: previewOpen && !reviewing
-                            ? [.white.opacity(0.14), .white.opacity(0.05)]
-                            : isHovered
-                                ? [.white.opacity(0.09), .white.opacity(0.03)]
-                                : [.clear, .clear],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                .overlay {
-                    if isHovered || (previewOpen && !reviewing) {
-                        shape.strokeBorder(
-                            LinearGradient(
-                                colors: [.white.opacity(0.24), .white.opacity(0.05)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            lineWidth: 0.65
-                        )
-                    }
-                }
-        }
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(.primary.opacity(0.12)).frame(height: 0.5)
-                .padding(.horizontal, 12).allowsHitTesting(false)
-        }
-        .onHover { hovering in
-            isHovered = hovering
-            if hovering {
-                hoveredSessionID = item.id
-                warmPreview()
-            } else if hoveredSessionID == item.id { hoveredSessionID = nil }
-        }
     }
 
     /// Reads the transcript while the pointer is still deciding to stay, so the
-    /// popover opens with content instead of a spinner.
+    /// inline snippet opens with content instead of a spinner.
     private func warmPreview() {
-        guard let source = item.source.flatMap(AgentConversationSource.init(rawValue:)),
+        guard let source = AgentConversationSource.resolved(from: item.source),
               let id = (item.conversationID ?? item.sessionID).flatMap(UUID.init(uuidString:)),
               source != .doubao else { return }
         AgentPreviewCache.shared.warm(source, id)

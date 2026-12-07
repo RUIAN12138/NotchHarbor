@@ -519,14 +519,13 @@ final class HarborFloatingDockController: NSObject {
 
     fileprivate var railSize: CGSize {
         let count = CGFloat(max(1, availablePages.count))
-        let gripAndDivider: CGFloat = 24
-        let toolsSpace: CGFloat = 78
+        let gripAndDivider: CGFloat = 20
         let padding: CGFloat = 14
         switch state.edge {
         case .left, .right:
-            return CGSize(width: 44, height: count * 33 + gripAndDivider + toolsSpace + padding)
+            return CGSize(width: 44, height: count * 33 + gripAndDivider + padding)
         case .top, .bottom:
-            return CGSize(width: count * 33 + gripAndDivider + toolsSpace + padding, height: 44)
+            return CGSize(width: count * 33 + gripAndDivider + padding, height: 44)
         }
     }
 
@@ -534,45 +533,27 @@ final class HarborFloatingDockController: NSObject {
         CGSize(width: previewPillLength, height: previewPillThickness)
     }
 
-    /// 逐页严丝合缝计算完整展开面板高度，彻底消除剪贴板/Agent 等页面底部大块空白
+    /// 统一展开面板宽度与基础高度，避免切页跳动，仅在 Agent 详情或展开预览时适度增高
     func activeCardSize(in visible: CGRect) -> CGSize {
         let horizontalMax = max(340, visible.width - (isVerticalEdge(state.edge) ? railSize.width + railGap + 36 : 36))
-        let verticalMax = max(108, visible.height - (isVerticalEdge(state.edge) ? 36 : railSize.height + railGap + 36))
+        let verticalMax = max(140, visible.height - (isVerticalEdge(state.edge) ? 36 : railSize.height + railGap + 36))
 
-        let preferredW: CGFloat
+        let unifiedW: CGFloat = 472
+        let unifiedH: CGFloat = 186
         let preferredH: CGFloat
         switch state.activePage {
-        case .music:
-            preferredW = 516
-            let extra = min(64, max(0, UserDefaults.standard.double(forKey: "musicPageExtraHeight")))
-            preferredH = 166 + extra
-        case .shelf:
-            let itemCount = ShelfStateViewModel.shared.items.count
-            preferredW = itemCount <= 2 ? 412 : (itemCount == 3 ? 464 : 516)
-            preferredH = 156
-        case .clipboard:
-            preferredW = 516
-            // Header(21) + spacing(4) + CardStrip(56)/Empty(74) + vertical padding(24) = 105 / 123
-            preferredH = ClipboardHistoryStore.shared.items.isEmpty ? 124 : 108
-        case .calendar:
-            preferredW = 516
-            preferredH = 158
+        case .music, .shelf, .clipboard, .calendar:
+            preferredH = unifiedH
         case .agent:
-            preferredW = 516
             if floatingVM.agentDetailExpanded {
-                preferredH = 320
+                preferredH = 328
             } else {
-                let totalSessions = UnifiedActivities.shared.agentSessions.count
-                if totalSessions == 0 {
-                    preferredH = 114
-                } else {
-                    preferredH = min(268, max(126, 126 + max(0, state.dynamicAgentHeight)))
-                }
+                preferredH = min(264, max(unifiedH, 160 + max(0, state.dynamicAgentHeight)))
             }
         }
 
         return CGSize(
-            width: min(preferredW, horizontalMax),
+            width: min(unifiedW, horizontalMax),
             height: min(preferredH, verticalMax)
         )
     }
@@ -1233,14 +1214,14 @@ final class HarborFloatingDockController: NSObject {
         switch state.edge {
         case .left, .right:
             let iconsTop = rail.maxY - 22
-            let iconsBottom = rail.minY + 78
+            let iconsBottom = rail.minY + 8
             guard screenPoint.y <= iconsTop, screenPoint.y >= iconsBottom else { return nil }
             let progress = min(0.999, max(0, (iconsTop - screenPoint.y) / max(1, iconsTop - iconsBottom)))
             let index = min(pages.count - 1, max(0, Int(progress * CGFloat(pages.count))))
             return pages[index]
         case .top, .bottom:
             let iconsLeft = rail.minX + 22
-            let iconsRight = rail.maxX - 78
+            let iconsRight = rail.maxX - 8
             guard screenPoint.x >= iconsLeft, screenPoint.x <= iconsRight else { return nil }
             let progress = min(0.999, max(0, (screenPoint.x - iconsLeft) / max(1, iconsRight - iconsLeft)))
             let index = min(pages.count - 1, max(0, Int(progress * CGFloat(pages.count))))
@@ -1620,16 +1601,12 @@ private struct HarborFloatingDockView: View {
                     dragGrip
                     Divider().frame(width: 18).opacity(0.26)
                     ForEach(pages) { page in railIconButton(page) }
-                    Divider().frame(width: 18).opacity(0.22)
-                    utilityButtonsVertical
                 }
             } else {
                 HStack(spacing: 4) {
                     dragGrip
                     Divider().frame(height: 18).opacity(0.26)
                     ForEach(pages) { page in railIconButton(page) }
-                    Divider().frame(height: 18).opacity(0.22)
-                    utilityButtonsHorizontal
                 }
             }
         }
@@ -2014,31 +1991,53 @@ private struct HarborFloatingDockView: View {
         case .bottom: CGSize(width: 0, height: 12)
         }
 
-        return NotchPageContent(
-            page: state.activePage,
-            albumArtNamespace: albumArtNamespace,
-            viewportHeight: max(72, cardSize.height - 24),
-            previewColorScheme: resolvedScheme,
-            selectedID: Binding(
-                get: { vm.selectedAgentID },
-                set: { id in
-                    vm.selectedAgentID = id
-                    if let id { activities.lastViewedAgentID = id }
+        return VStack(spacing: 6) {
+            HStack(spacing: 6) {
+                HStack(spacing: 5) {
+                    Image(systemName: state.activePage.symbolName)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Text(state.activePage.title)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.primary.opacity(0.88))
                 }
-            ),
-            agentHeightChanged: { newH in
-                state.dynamicAgentHeight = newH
-            },
-            refreshWeather: {
-                state.weatherRefreshRevision += 1
-            },
-            onClipboardCopy: onClipboardCopy,
-            hasUnidentifiedAudio: false
-        )
-        .id(state.activePage)
-        .transition(.opacity.combined(with: .scale(scale: 0.985)))
+                Spacer(minLength: 4)
+                HStack(spacing: 3) {
+                    pinButton
+                    switchNotchButton
+                    settingsButton
+                }
+            }
+            .frame(height: 22)
+            .padding(.horizontal, 2)
+
+            NotchPageContent(
+                page: state.activePage,
+                albumArtNamespace: albumArtNamespace,
+                viewportHeight: max(72, cardSize.height - 52),
+                previewColorScheme: resolvedScheme,
+                selectedID: Binding(
+                    get: { vm.selectedAgentID },
+                    set: { id in
+                        vm.selectedAgentID = id
+                        if let id { activities.lastViewedAgentID = id }
+                    }
+                ),
+                agentHeightChanged: { newH in
+                    state.dynamicAgentHeight = newH
+                },
+                refreshWeather: {
+                    state.weatherRefreshRevision += 1
+                },
+                onClipboardCopy: onClipboardCopy,
+                hasUnidentifiedAudio: false
+            )
+            .id(state.activePage)
+            .transition(.opacity.combined(with: .scale(scale: 0.985)))
+        }
         .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.top, 9)
+        .padding(.bottom, 12)
         .frame(width: cardSize.width, height: cardSize.height, alignment: .top)
         .background(FloatingDockGlassSurface(cornerRadius: 22, scheme: resolvedScheme))
         .shadow(color: Color.black.opacity(resolvedScheme == .dark ? 0.38 : 0.16), radius: 18, x: 0, y: 8)

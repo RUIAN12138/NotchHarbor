@@ -1233,19 +1233,64 @@ final class NativeDynamicIslandController: ObservableObject {
         let cleanDetail = detail
             .replacingOccurrences(of: "本轮回复结束", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let redundant = Set([statusLabel, toolText, "思考中", "正在处理", "执行命令", "正在运行命令", "豆包桌面版", "本地会话"])
+        let generic = Set([statusLabel, toolText, "思考中", "正在处理", "本地会话"])
 
         if urgency == .approval || urgency == .attention {
-            if !cleanDetail.isEmpty && !redundant.contains(cleanDetail) { return cleanDetail }
+            if !cleanDetail.isEmpty && !generic.contains(cleanDetail) { return cleanDetail }
             return toolText.isEmpty ? "等待你的确认" : "请求执行 \(toolText)"
         }
-        if urgency == .done {
-            return (!cleanDetail.isEmpty && !redundant.contains(cleanDetail)) ? cleanDetail : ""
+
+        if let latestSnippet = latestAgentConversationSnippet(for: item) {
+            return latestSnippet
         }
-        if !cleanDetail.isEmpty && !redundant.contains(cleanDetail) {
+
+        if urgency == .done {
+            let summary = UnifiedActivities.shared.agentCompletionSummary(for: item)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !summary.isEmpty && !generic.contains(summary) {
+                return summary
+            }
+            return (!cleanDetail.isEmpty && !generic.contains(cleanDetail)) ? cleanDetail : "本轮任务已完成"
+        }
+
+        if !cleanDetail.isEmpty && !generic.contains(cleanDetail) {
+            if !toolText.isEmpty && !cleanDetail.contains(toolText) {
+                return "\(cleanDetail) · \(toolText)"
+            }
             return cleanDetail
         }
-        return ""
+        let action = item.agentCurrentAction.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !toolText.isEmpty && !action.contains(toolText) {
+            return "\(action)：\(toolText)"
+        }
+        return action.isEmpty ? "正在处理任务" : action
+    }
+
+    private func latestAgentConversationSnippet(for item: IslandActivity) -> String? {
+        guard let source = AgentConversationSource.resolved(from: item.source),
+              let id = (item.conversationID ?? item.sessionID).flatMap(UUID.init(uuidString:)) else {
+            return nil
+        }
+        let messages: [AgentConversationMessage]? = {
+            if let snap = AgentPreviewCache.shared.snapshot(for: AgentPreviewCache.shared.key(source, id)),
+               !snap.messages.isEmpty {
+                return snap.messages
+            }
+            if source == .doubao, let cached = AgentInteraction.shared.cachedDoubaoHistory(id),
+               !cached.messages.isEmpty {
+                return cached.messages
+            }
+            return nil
+        }()
+        guard let latest = messages?.last(where: { $0.role == "assistant" }) ?? messages?.last else {
+            return nil
+        }
+        let compact = latest.text
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("```") }
+            .joined(separator: " ")
+        return compact.isEmpty ? nil : compact
     }
 
     private func buildPinnedModuleState(_ module: NativeIslandPinnedModule, now: Date) -> NotchHarborIslandContentState {

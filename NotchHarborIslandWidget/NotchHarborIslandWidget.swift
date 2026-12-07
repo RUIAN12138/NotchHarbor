@@ -242,7 +242,7 @@ struct NotchHarborLiveActivityWidget: Widget {
                         if s.kind == .agent {
                             HStack(alignment: .center, spacing: 10) {
                                 Text(s.title)
-                                    .font(.system(size: 16, weight: .bold))
+                                    .font(.system(size: 15.5, weight: .bold))
                                     .foregroundStyle(.white)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
@@ -253,20 +253,14 @@ struct NotchHarborLiveActivityWidget: Widget {
                                 middleRightContextPill(s)
                             }
 
-                            agentProgressStepper(s)
-
                             if s.urgency == .approval,
                                let reqID = s.approvalRequestID, let sesID = s.approvalSessionID {
                                 approvalActionRow(reqID: reqID, sesID: sesID, state: s)
-                            } else if !s.subtitle.isEmpty && s.subtitle != s.title && s.subtitle != s.currentToolName {
-                                Text(s.subtitle)
-                                    .font(.system(size: 12.5, weight: .regular))
-                                    .foregroundStyle(.white.opacity(0.68))
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
                             } else {
-                                agentMetadataRow(s)
+                                agentLiveActionRow(s)
                             }
+
+                            agentProgressStepper(s)
                         } else if s.kind == .idle {
                             HStack(alignment: .center, spacing: 10) {
                                 Text(s.subtitle)
@@ -598,6 +592,62 @@ struct NotchHarborLiveActivityWidget: Widget {
         }
     }
 
+    // MARK: - Minis 风格实时动态行（一眼看清 Agent 正在做什么 / 最新回复 + 步数/耗时）
+
+    @ViewBuilder
+    private func agentLiveActionRow(_ s: NotchHarborIslandContentState) -> some View {
+        let doneGreen = Color(red: 0.19, green: 0.84, blue: 0.44)
+        let symbol: String = {
+            switch s.urgency {
+            case .done: return "checkmark.circle.fill"
+            case .approval: return "hand.raised.fill"
+            case .attention: return "exclamationmark.circle.fill"
+            case .runningTool: return "terminal.fill"
+            case .thinking, .playing: return "sparkles"
+            case .idle: return "circle.dotted"
+            }
+        }()
+        let symbolColor: Color = {
+            if s.urgency == .done { return doneGreen }
+            if s.urgency.requiresIntervention { return s.urgency.tintColor }
+            return s.brand.brandColor
+        }()
+        let lineText: String = {
+            if !s.subtitle.isEmpty && s.subtitle != s.title {
+                return s.subtitle
+            }
+            if !s.currentToolName.isEmpty {
+                return "正在调用 \(s.currentToolName)"
+            }
+            return s.statusSummaryLabel.isEmpty ? s.urgency.fullLabel : s.statusSummaryLabel
+        }()
+        let rightMeta: String = {
+            if s.stepCount > 0 { return "第 \(s.stepCount) 步" }
+            if s.activeCount > 1 { return "\(s.activeCount) 个任务" }
+            if !s.quotaBadgeText.isEmpty { return s.quotaBadgeText }
+            return ""
+        }()
+
+        HStack(alignment: .center, spacing: 7) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(symbolColor)
+            Text(lineText)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.86))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(1)
+            Spacer(minLength: 6)
+            if !rightMeta.isEmpty {
+                Text(rightMeta)
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.48))
+                    .lineLimit(1)
+            }
+        }
+    }
+
     // MARK: - Agent 3 阶段一眼可读进度条（思考 → 执行 → 完成）
 
     @ViewBuilder
@@ -622,13 +672,13 @@ struct NotchHarborLiveActivityWidget: Widget {
             "完成",
         ]
 
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
                 ForEach(1...3, id: \.self) { step in
                     let isLit = step <= activeStage
                     Capsule()
                         .fill(isLit ? activeTint.opacity(step == activeStage ? 0.96 : 0.62) : Color.white.opacity(0.14))
-                        .frame(height: 4.5)
+                        .frame(height: 3.5)
                 }
             }
             HStack {
@@ -636,8 +686,8 @@ struct NotchHarborLiveActivityWidget: Widget {
                     let step = idx + 1
                     let isCurrent = step == activeStage
                     Text(label)
-                        .font(.system(size: 10.5, weight: isCurrent ? .semibold : .medium))
-                        .foregroundStyle(isCurrent ? .white.opacity(0.92) : .white.opacity(step < activeStage ? 0.56 : 0.34))
+                        .font(.system(size: 9.5, weight: isCurrent ? .semibold : .medium))
+                        .foregroundStyle(isCurrent ? .white.opacity(0.88) : .white.opacity(step < activeStage ? 0.52 : 0.30))
                     if idx < labels.count - 1 {
                         Spacer(minLength: 0)
                     }

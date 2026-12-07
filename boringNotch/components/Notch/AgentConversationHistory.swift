@@ -5,6 +5,25 @@ import Darwin
 enum AgentConversationSource: String, Hashable, Sendable {
     case codex, claude, gemini, antigravity, doubao
 
+    static func resolved(from raw: String?) -> AgentConversationSource? {
+        guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !normalized.isEmpty else { return nil }
+        switch normalized {
+        case "doubao", "doubao-desktop":
+            return .doubao
+        case "codex", "openai", "gpt":
+            return .codex
+        case "claude":
+            return .claude
+        case "gemini":
+            return .gemini
+        case "antigravity":
+            return .antigravity
+        default:
+            return AgentConversationSource(rawValue: normalized)
+        }
+    }
+
     var directory: String {
         switch self {
         case .codex: ".codex/sessions"
@@ -20,7 +39,7 @@ enum AgentConversationSource: String, Hashable, Sendable {
         case .claude: "Claude"
         case .gemini: "Gemini CLI"
         case .antigravity: "Antigravity"
-        case .doubao: "豆包 CLI"
+        case .doubao: "豆包"
         }
     }
 
