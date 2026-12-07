@@ -341,6 +341,22 @@ def _extract_markdown_title_and_step(path):
     return title, active_step
 
 
+def _clean_antigravity_user_text(body):
+    if not isinstance(body, str):
+        return ''
+    text = body.strip()
+    if text.startswith('<USER_REQUEST>'):
+        text = text[len('<USER_REQUEST>'):]
+        end = text.find('</USER_REQUEST>')
+        if end != -1:
+            text = text[:end]
+        else:
+            meta = text.find('<ADDITIONAL_METADATA>')
+            if meta != -1:
+                text = text[:meta]
+    return ' '.join(text.split()).strip()
+
+
 def _extract_antigravity_brain_info(brain_dir):
     """Read bounded title and latest step/tool metadata from an Antigravity brain folder."""
     title = None
@@ -377,25 +393,30 @@ def _extract_antigravity_brain_info(brain_dir):
             if title and step:
                 break
 
-    if not step:
-        log_candidates = []
-        for sub in (brain_dir / '.system_generated' / 'logs', brain_dir / 'logs', brain_dir):
-            if sub.is_dir() and not sub.is_symlink():
-                for p in sub.glob('*.jsonl'):
-                    try:
-                        st = p.lstat()
-                        if stat.S_ISREG(st.st_mode):
-                            log_candidates.append((st.st_mtime, p))
-                    except OSError:
+    transcript = brain_dir / '.system_generated' / 'logs' / 'transcript.jsonl'
+    if transcript.is_file() and not transcript.is_symlink():
+        try:
+            size = transcript.stat().st_size
+            if not title:
+                with transcript.open('rb') as stream:
+                    head_lines = stream.read(min(size, 65536)).splitlines()
+                for raw in head_lines[:40]:
+                    if b'USER_INPUT' not in raw:
                         continue
-        log_candidates.sort(key=lambda row: row[0], reverse=True)
-        for _, log_path in log_candidates[:2]:
-            try:
-                with log_path.open('rb') as stream:
-                    size = log_path.stat().st_size
-                    stream.seek(max(0, size - 32768))
-                    lines = stream.read(32768).splitlines()
-                for raw in reversed(lines):
+                    try:
+                        row = json.loads(raw)
+                    except (ValueError, UnicodeError):
+                        continue
+                    if isinstance(row, dict) and row.get('type') == 'USER_INPUT':
+                        cleaned = _clean_antigravity_user_text(row.get('content', ''))
+                        if cleaned:
+                            title = cleaned[:48]
+                            break
+            if not step:
+                with transcript.open('rb') as stream:
+                    stream.seek(max(0, size - 65536))
+                    tail_lines = stream.read(65536).splitlines()
+                for raw in reversed(tail_lines):
                     if not raw.strip():
                         continue
                     try:
@@ -404,13 +425,16 @@ def _extract_antigravity_brain_info(brain_dir):
                         continue
                     if not isinstance(row, dict):
                         continue
-                    if not title:
-                        for tk in ('title', 'taskName', 'sessionTitle', 'conversationTitle'):
-                            tv = row.get(tk)
-                            if isinstance(tv, str) and tv.strip():
-                                title = ' '.join(tv.split())[:80]
+                    tool_calls = row.get('tool_calls')
+                    if isinstance(tool_calls, list) and tool_calls:
+                        last_tc = tool_calls[-1]
+                        if isinstance(last_tc, dict):
+                            fn = last_tc.get('function') if isinstance(last_tc.get('function'), dict) else last_tc
+                            tname = fn.get('name') or last_tc.get('name') or last_tc.get('tool_name')
+                            if isinstance(tname, str) and tname.strip():
+                                step = ' '.join(tname.split())[:60]
                                 break
-                    for sk in ('tool_name', 'toolName', 'tool', 'name', 'action', 'step', 'statusText', 'summary'):
+                    for sk in ('tool_name', 'toolName', 'tool', 'action', 'step', 'statusText'):
                         sv = row.get(sk)
                         if isinstance(sv, str) and sv.strip() and len(sv.strip()) <= 96:
                             cleaned = ' '.join(sv.split())
@@ -419,41 +443,44 @@ def _extract_antigravity_brain_info(brain_dir):
                                 break
                     if step:
                         break
-            except OSError:
-                continue
-            if step:
-                break
+        except OSError:
+            pass
     return title, step
 
 
 def enrich_antigravity_sessions(items, home):
-    """Fill missing Antigravity sessionTitle and current step from ~/.gemini/antigravity/brain."""
+    """Fill missing Antigravity sessionTitle and current step from antigravity & antigravity-cli brain dirs."""
     agy_items = [item for item in items if item.get('source') == 'antigravity']
     if not agy_items:
         return
-    brain_root = Path(home) / '.gemini' / 'antigravity' / 'brain'
-    if brain_root.is_symlink() or not brain_root.is_dir():
+    brain_roots = [
+        Path(home) / '.gemini' / 'antigravity' / 'brain',
+        Path(home) / '.gemini' / 'antigravity-cli' / 'brain',
+    ]
+    valid_roots = [r for r in brain_roots if not r.is_symlink() and r.is_dir()]
+    if not valid_roots:
         return
     now = time.time()
     recent_dirs = []
-    try:
-        for child in brain_root.iterdir():
-            try:
-                st = child.lstat()
-                if stat.S_ISDIR(st.st_mode) and not child.is_symlink():
-                    latest_mtime = st.st_mtime
-                    for probe in (child / 'task.md', child / '.system_generated' / 'logs'):
-                        try:
-                            if probe.exists():
-                                latest_mtime = max(latest_mtime, probe.stat().st_mtime)
-                        except OSError:
-                            continue
-                    if now - latest_mtime <= 1800:
-                        recent_dirs.append((latest_mtime, child))
-            except OSError:
-                continue
-    except OSError:
-        return
+    for brain_root in valid_roots:
+        try:
+            for child in brain_root.iterdir():
+                try:
+                    st = child.lstat()
+                    if stat.S_ISDIR(st.st_mode) and not child.is_symlink():
+                        latest_mtime = st.st_mtime
+                        for probe in (child / 'task.md', child / '.system_generated' / 'logs' / 'transcript.jsonl'):
+                            try:
+                                if probe.exists():
+                                    latest_mtime = max(latest_mtime, probe.stat().st_mtime)
+                            except OSError:
+                                continue
+                        if now - latest_mtime <= 3600:
+                            recent_dirs.append((latest_mtime, child))
+                except OSError:
+                    continue
+        except OSError:
+            continue
     recent_dirs.sort(key=lambda row: row[0], reverse=True)
     used_dirs = set()
 
@@ -461,9 +488,11 @@ def enrich_antigravity_sessions(items, home):
         conv_id = item.get('conversationID')
         target_dir = None
         if isinstance(conv_id, str) and conv_id:
-            exact = brain_root / conv_id
-            if exact.is_dir() and not exact.is_symlink():
-                target_dir = exact
+            for brain_root in valid_roots:
+                exact = brain_root / conv_id.lower()
+                if exact.is_dir() and not exact.is_symlink():
+                    target_dir = exact
+                    break
         if target_dir is None:
             for _, candidate in recent_dirs:
                 if candidate not in used_dirs:

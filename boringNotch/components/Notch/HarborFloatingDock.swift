@@ -71,7 +71,7 @@ final class HarborFloatingDockState: ObservableObject {
     @Published var isDraggingDock: Bool = false
     @Published var activePage: NotchPage = .agent
     @Published var edge: HarborFloatingDockEdge = Defaults[.floatingDockEdge]
-    @Published var dynamicAgentHeight: CGFloat = 92
+    @Published var dynamicAgentHeight: CGFloat = 0
     @Published var hoveredPage: NotchPage? = nil
     @Published var weatherRefreshRevision: Int = 0
     @Published var clipboardJustCopied: Bool = false
@@ -567,7 +567,9 @@ final class HarborFloatingDockController: NSObject {
             if floatingVM.agentDetailExpanded {
                 preferredH = 324
             } else {
-                preferredH = min(258, max(unifiedH, 146 + max(0, state.dynamicAgentHeight)))
+                let sessionCount = max(1, min(4, UnifiedActivities.shared.agentSessions.count))
+                let compactListH = CGFloat(92 + sessionCount * 38)
+                preferredH = min(248, max(compactListH, 134 + max(0, state.dynamicAgentHeight)))
             }
         }
 
@@ -2590,7 +2592,7 @@ private struct HarborFloatingDockView: View {
                 onClipboardCopy: onClipboardCopy,
                 hasUnidentifiedAudio: false
             )
-            .frame(maxWidth: .infinity, minHeight: contentViewportH, maxHeight: contentViewportH, alignment: .center)
+            .frame(maxWidth: .infinity, minHeight: contentViewportH, maxHeight: contentViewportH, alignment: state.activePage == .agent ? .top : .center)
             .clipped()
             .id(state.activePage)
             .transition(.opacity.combined(with: .scale(scale: 0.985)))
