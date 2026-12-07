@@ -1358,6 +1358,9 @@ private struct HarborNotchPreview: View {
 
     private var usesGlass: Bool { glassEnabled && !reduceTransparency }
     private var inkScheme: ColorScheme {
+        // The preview's opened panel is the same opaque near-black card as the
+        // live island, so it always takes light ink regardless of transparency.
+        if expanded { return .dark }
         if glassEnabled && transparency >= 0.72 { return colorScheme }
         return usesGlass || !glassEnabled ? .dark : colorScheme
     }

@@ -276,7 +276,7 @@ struct NotchGlassBackground: View, Animatable {
 
             // 2. Clipped optical overlays: only mounted while expanding/open.
             ZStack {
-                if isGlassVisible && effectiveGlassEnabled && opticalSurfaceActive && desktopRefractionEnabled && clampedReveal > 0.08 {
+                if isGlassVisible && effectiveGlassEnabled && !isExpanded && opticalSurfaceActive && desktopRefractionEnabled && clampedReveal > 0.08 {
                     NotchDesktopRefraction(shape: shape, intensity: effectiveLightIntensity,
                                            previewCaptureSize: previewCaptureSize, textContrastChanged: textContrastChanged)
                         .opacity(Double(notchPhase(clampedReveal, from: 0.08, to: 0.70)))
@@ -302,7 +302,7 @@ struct NotchGlassBackground: View, Animatable {
                     .opacity(Double(clampedReveal))
                 }
 
-                if isGlassVisible && usesSharedGlassShell && effectiveGlassEnabled && !reduceTransparency {
+                if isGlassVisible && usesSharedGlassShell && effectiveGlassEnabled && !reduceTransparency && !isExpanded {
                     if usesSystemGlass {
                         // On macOS 26+, never paint the legacy full-surface Metal
                         // black-shoulder/white-fog shader over native Liquid Glass.
@@ -339,16 +339,6 @@ struct NotchGlassBackground: View, Animatable {
                 // completely gone at reveal == 1.
                 if clampedReveal < 0.999 {
                     blackVeil
-                }
-
-                // Expanded shell: one opaque near-black card. Clear Liquid Glass
-                // (or a light `ultraThinMaterial`) would sample the desktop and
-                // read as a grey-white haze along the lower edge, so the opened
-                // panel must not transmit the backdrop at all. The collapsed
-                // notch keeps the menu-bar glass untouched.
-                if isGlassVisible && isExpanded {
-                    shape.fill(NotchGlassBackground.expandedInk)
-                        .opacity(Double(notchPhase(clampedReveal, from: 0.42, to: 0.985)))
                 }
             }
             .clipShape(shape)
@@ -610,6 +600,13 @@ struct NotchGlassBackground: View, Animatable {
             shape.fill(.black)
         } else if reduceTransparency {
             shape.fill(Color(nsColor: .windowBackgroundColor))
+        } else if isExpanded {
+            // The opened panel is an opaque near-black card, exactly like the
+            // iPhone island. Zero-tinted Liquid Glass samples the desktop and a
+            // light wallpaper or white window reads through the lower half as
+            // grey fog; a solid base removes that transmission entirely while
+            // the black backing above still supplies the depth gradient.
+            shape.fill(Self.expandedInk)
         } else if #available(macOS 26.0, *) {
             // 高通透区间直接使用零着色的纯净 .glassEffect(.clear)，与系统菜单栏完全一致
             if transmission >= 0.85 {
