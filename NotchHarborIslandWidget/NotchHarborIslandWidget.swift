@@ -332,13 +332,35 @@ struct NotchHarborLiveActivityWidget: Widget {
                                     .frame(width: 6, height: 6)
                                 Text("暂无运行中任务")
                                     .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(.white.opacity(0.72))
+                                    .foregroundStyle(.white.opacity(0.76))
                                     .lineLimit(1)
-                                Spacer(minLength: 8)
-                                Text(s.subtitle)
-                                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                                    .foregroundStyle(.white.opacity(0.45))
-                                    .lineLimit(1)
+                                Spacer(minLength: 6)
+                                if !s.subtitle.isEmpty {
+                                    Text(s.subtitle)
+                                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                                        .foregroundStyle(.white.opacity(0.45))
+                                        .lineLimit(1)
+                                }
+                                if let settingsURL = URL(string: "notchharbor://settings") {
+                                    Link(destination: settingsURL) {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "gearshape.fill")
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                            Text("设置")
+                                        }
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(.white.opacity(0.92))
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 4.5)
+                                        .background(Color.white.opacity(0.14), in: Capsule(style: .continuous))
+                                        .overlay(
+                                            Capsule(style: .continuous)
+                                                .stroke(Color.white.opacity(0.22), lineWidth: 0.7)
+                                        )
+                                    }
+                                }
                             }
                         } else if s.kind == .headphones {
                             headphoneExpandedBody(s)

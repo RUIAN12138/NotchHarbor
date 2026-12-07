@@ -480,6 +480,7 @@ final class HarborFloatingDockController: NSObject {
         p.level = .floating
         p.hidesOnDeactivate = false
         p.isMovable = false
+        p.sharingType = Defaults[.hideFromScreenRecording] ? .none : .readOnly
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         p.registerForDraggedTypes(ShelfFileDrag.types)
 
@@ -1340,6 +1341,14 @@ final class HarborFloatingDockController: NSObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.repositionPanel(animated: false)
+            }
+            .store(in: &defaultsCancellables)
+        Defaults.publisher(.hideFromScreenRecording)
+            .map(\.newValue)
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] hidden in
+                self?.panel?.sharingType = hidden ? .none : .readOnly
             }
             .store(in: &defaultsCancellables)
     }

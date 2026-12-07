@@ -881,6 +881,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 let activities = UnifiedActivities.shared
 
                 switch host {
+                case "settings":
+                    SettingsWindowController.shared.showWindow()
+                    return
+
                 case "island":
                     if let focusID = query("focus"), !focusID.isEmpty {
                         NativeDynamicIslandController.shared.focusAgent(id: focusID)

@@ -871,7 +871,11 @@ final class NativeDynamicIslandController: ObservableObject {
             }
         }
 
-        // 9. 无活跃动态时：进入 2 分钟极简待机小岛，到期后自动收起下岛
+        // 9. 无活跃动态时：若开启“闲时保持待命”则常驻待机岛；否则 2 分钟后自动收起下岛
+        if Defaults[.nativeDynamicIslandKeepAliveIdle] {
+            idleStandbyUntil = nil
+            return DesiredDecision(state: buildIdleSummaryState(), shouldBeActive: true, nextExpiry: nil)
+        }
         if idleStandbyUntil == nil {
             idleStandbyUntil = now.addingTimeInterval(idleStandbyDuration)
         }
@@ -1775,7 +1779,13 @@ final class NativeDynamicIslandController: ObservableObject {
     }
 
     private func upcomingCalendarEvent(now: Date, wideWindow: Bool = false) -> EventModel? {
-        let horizon: TimeInterval = wideWindow ? 86_400 : 900
+        if !wideWindow && !Defaults[.notchCalendarAlerts] {
+            return nil
+        }
+        let configuredLeadMinutes = Defaults[.notchCalendarAlertLeadMinutes]
+            .filter { $0 > 0 && $0 <= 60 }
+            .max() ?? 15
+        let horizon: TimeInterval = wideWindow ? 86_400 : TimeInterval(configuredLeadMinutes * 60)
         return CalendarManager.shared.events
             .filter { event in
                 guard !event.isAllDay && event.end > now && event.start <= now.addingTimeInterval(horizon) else {
