@@ -1,6 +1,8 @@
 """Compare production GPU backdrop coverage with the production CoreGraphics path."""
 from pathlib import Path
-import tempfile, subprocess
+import shutil
+import subprocess
+import tempfile
 root=Path(__file__).resolve().parents[1]
 s=(root/'boringNotch/components/Notch/NotchOpticalSurface.swift').read_text()
 s=s[s.index('// === OPTICAL_GEOMETRY_MODEL_BEGIN ==='):s.index('// === OPTICAL_GEOMETRY_MODEL_END ===')]
@@ -11,16 +13,10 @@ import Metal
 import simd
 // Measure geometry itself; the finished backdrop intentionally leaves the
 // centre transparent and has fractional alpha even inside the outline.
-let code = try String(contentsOfFile:CommandLine.arguments[1],encoding:.utf8) + """
-fragment float4 notchCoverageProbe(NotchBackdropVertex in [[stage_in]], constant float4 *u [[buffer(0)]]) {
-    float coverage = notchBackdropCoverage(in.uv * u[0].xy, u[0].xy, u[0].zw);
-    return float4(coverage);
-}
-"""
 guard let device=MTLCreateSystemDefaultDevice(),let queue=device.makeCommandQueue() else {
  print("NOT VERIFIED: GPU unavailable");exit(2)
 }
-let library=try device.makeLibrary(source:code,options:nil)
+let library=try device.makeLibrary(URL: URL(fileURLWithPath: CommandLine.arguments[1]))
 let descriptor=MTLRenderPipelineDescriptor()
 descriptor.vertexFunction=library.makeFunction(name:"notchBackdropVertex")
 descriptor.fragmentFunction=library.makeFunction(name:"notchCoverageProbe")
@@ -59,7 +55,19 @@ for (width,height,top,bottom,convex) in [(185,32,16.0,16.0,true),(500,230,28.0,2
  print("PASS: \(convex ? "island" : "legacy") \(width)x\(height), \(compared) path/GPU points agree")
 }
 '''
+PROBE_METAL = """
+#include "NotchOpticalSurface.metal"
+
+fragment float4 notchCoverageProbe(NotchBackdropVertex in [[stage_in]], constant float4 *u [[buffer(0)]]) {
+    float coverage = notchBackdropCoverage(in.uv * u[0].xy, u[0].xy, u[0].zw);
+    return float4(coverage);
+}
+"""
 with tempfile.TemporaryDirectory(prefix='notch-island-shape-') as folder:
  p=Path(folder);(p/'main.swift').write_text('import Foundation\nimport CoreGraphics\n'+s+'\n'+harness)
+ shutil.copy2(root/'boringNotch/components/Notch/NotchOpticalSurface.metal', p/'NotchOpticalSurface.metal')
+ (p/'probe.metal').write_text(PROBE_METAL)
+ subprocess.run(['xcrun','-sdk','macosx','metal','-mmacosx-version-min=14.0','-I',str(p),'-c',str(p/'probe.metal'),'-o',str(p/'probe.air')],check=True)
+ subprocess.run(['xcrun','-sdk','macosx','metallib',str(p/'probe.air'),'-o',str(p/'probe.metallib')],check=True)
  subprocess.run(['xcrun','swiftc',str(p/'main.swift'),'-o',str(p/'test')],check=True)
- subprocess.run([str(p/'test'),str(root/'boringNotch/components/Notch/NotchOpticalSurface.metal')],check=True)
+ subprocess.run([str(p/'test'),str(p/'probe.metallib')],check=True)

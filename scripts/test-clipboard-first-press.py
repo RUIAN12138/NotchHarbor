@@ -5,7 +5,7 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 source = (root / 'boringNotch/components/Clipboard/ClipboardHistoryView.swift').read_text()
-drag = source[source.index('private struct ClipboardCardDragSource<'):source.index('\nprivate struct ClipboardExpandedPreview:')]
+drag = source[source.index('private struct ClipboardCardDragSource<'):source.index('\nenum NotchPreviewPaper')]
 swift = '''import SwiftUI
 import AppKit
 final class ClipboardFileAccessLease { func release() {} }
@@ -41,7 +41,7 @@ func event(_ type: NSEvent.EventType, x: CGFloat, flags: NSEvent.ModifierFlags =
 }
 precondition(view.hitTest(NSPoint(x: 6, y: 25)) === view)
 precondition(view.acceptsFirstMouse(for: event(.leftMouseDown, x: 6)))
-view.updatePreview(Text("Test clipboard preview"), animates: false)
+view.updatePreview(Text("Test clipboard preview"), size: CGSize(width: 240, height: 120), animates: false)
 let popover = Mirror(reflecting: view).children.first(where: { $0.label == "hoverPopover" })?.value as? NSPopover
 precondition(popover?.behavior == .applicationDefined)
 panel.orderFrontRegardless()
@@ -56,7 +56,7 @@ precondition(prepared == 1 && clicks == 0, "first press should prepare one drag 
 panel.sendEvent(event(.leftMouseDown, x: 6))
 panel.sendEvent(event(.leftMouseUp, x: 6))
 precondition(prepared == 1 && clicks == 1, "click should still copy")
-view.updatePreview(nil, animates: false)
+view.updatePreview(nil, size: nil, animates: false)
 print("PASS first-press drag and click in a non-key AppKit panel, app-managed hover preview, no pointer injection")
 '''
 with tempfile.TemporaryDirectory(prefix='harbor-first-press-') as directory:

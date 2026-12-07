@@ -20,20 +20,22 @@ assert(marker.enclosingScrollView === scroll)
 let clip = scroll.contentView
 let maximum = document.bounds.maxX - clip.bounds.width
 func move(_ delta: CGFloat, precise: Bool) -> CGFloat {
-    let x = ClipboardWheelNavigation.targetX(current: clip.bounds.minX, deltaY: delta,
-        precise: precise, minimum: document.bounds.minX, maximum: maximum)!
+    let step = ClipboardWheelNavigation.delta(x: 0, y: delta, precise: precise)!
+    let x = ClipboardWheelNavigation.clamp(clip.bounds.minX + step,
+        minimum: document.bounds.minX, maximum: maximum)
     clip.scroll(to: NSPoint(x: x, y: clip.bounds.minY))
     scroll.reflectScrolledClipView(clip)
     return clip.bounds.minX
 }
-assert(move(-3, precise: false) == 36)
-assert(move(1, precise: false) == 24)
-assert(move(-0.5, precise: true) == 24.5)
-assert(ClipboardWheelNavigation.targetX(current: 590, deltaY: -10, precise: false, minimum: 0, maximum: 600) == 600)
-assert(ClipboardWheelNavigation.targetX(current: 4, deltaY: 10, precise: false, minimum: 0, maximum: 600) == 0)
-assert(ClipboardWheelNavigation.targetX(current: 0, deltaY: .nan, precise: false, minimum: 0, maximum: 600) == nil)
-assert(ClipboardWheelNavigation.targetX(current: 0, deltaY: -1, precise: false, minimum: 0, maximum: 0) == nil)
-assert(ClipboardWheelNavigation.targetX(current: 0, deltaY: 0, precise: true, minimum: 0, maximum: 600) == nil)
+assert(move(-3, precise: false) == 42)
+assert(move(1, precise: false) == 28)
+assert(abs(move(-0.5, precise: true) - 28.8) < 0.001)
+assert(abs(ClipboardWheelNavigation.delta(x: -4, y: 1, precise: true)! - 6.4) < 0.001)
+assert(ClipboardWheelNavigation.clamp(590 + ClipboardWheelNavigation.delta(x: 0, y: -10, precise: false)!, minimum: 0, maximum: 600) == 600)
+assert(ClipboardWheelNavigation.clamp(4 + ClipboardWheelNavigation.delta(x: 0, y: 10, precise: false)!, minimum: 0, maximum: 600) == 0)
+assert(ClipboardWheelNavigation.delta(x: 0, y: .nan, precise: false) == nil)
+assert(ClipboardWheelNavigation.delta(x: 0, y: 0, precise: true) == nil)
+assert(ClipboardWheelNavigation.clamp(50, minimum: 0, maximum: 0) == 0)
 
 let window = NSWindow(contentRect: scroll.frame, styleMask: [.borderless], backing: .buffered, defer: false)
 window.isReleasedWhenClosed = false

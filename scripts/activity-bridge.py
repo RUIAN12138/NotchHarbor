@@ -31,14 +31,12 @@ def active_children(state, now):
     records = state.get('subagent_agents')
     start = state.get('subagent_turn_started_at')
     stop = state.get('subagent_root_stopped_at')
-    def valid_time(value):
-        return type(value) in (float, int) and math.isfinite(value)
     if (state.get('subagent_turn_had_agents') is not True or not isinstance(records, dict)
-            or not valid_time(start) or (valid_time(stop) and stop >= start)):
+            or not number_valid(start) or (number_valid(stop) and stop >= start)):
         return 0
     return sum(1 for row in records.values()
                if isinstance(row, dict) and row.get('active') is True
-               and valid_time(row.get('observed_at')) and start <= row['observed_at'] <= now + 5)
+               and number_valid(row.get('observed_at')) and start <= row['observed_at'] <= now + 5)
 
 
 def normalize(state, now):
@@ -51,7 +49,7 @@ def normalize(state, now):
     stamp = state.get('observed_at')
     if not isinstance(source, str) or not isinstance(session, str):
         return None
-    if isinstance(stamp, bool) or not isinstance(stamp, (int, float)) or not math.isfinite(stamp):
+    if not number_valid(stamp):
         return None
     age = now - stamp
     if age < -5 or age > 1200:
@@ -84,7 +82,7 @@ def normalize(state, now):
     elif status in ('processing', 'running_tool', 'compacting'):
         title = {'running_tool': '正在调用工具', 'compacting': '正在整理上下文'}.get(status, '正在处理')
         # When pid is verified alive via os.kill(pid, 0), allow long thinking/build turns.
-        priority, lifetime = 20, 900 if has_pid else 360
+        priority, lifetime = 20, 900 if has_pid else 120
     else:
         return None
     is_terminal_turn = event in ('Stop', 'StopFailure')
@@ -140,7 +138,8 @@ def normalize(state, now):
 
 
 def number_valid(value):
-    return type(value) in (float, int) and math.isfinite(value)
+    return ((type(value) is float and math.isfinite(value))
+            or (type(value) is int and value.bit_length() <= 63))
 
 
 def doubao_tool_tasks(directory, now, source):
@@ -229,13 +228,14 @@ def doubao_cli_events(directory, now):
                     if finished and meta.get('aborted'):
                         item['title'] = '豆包 CLI · 已停止'
                     yield stamp, item
-            except (KeyError, ValueError, AttributeError, TypeError, OverflowError):
+            except (KeyError, ValueError, AttributeError, TypeError, OverflowError, RecursionError):
                 continue
 
 
 def collect(directory, now, codex_root=None, doubao_logs=None, doubao_cli_logs=None):
     result = {}
     terminal = {}
+    hook_order = {}
     candidates = []
     for path in (() if directory.is_symlink() else directory.glob('*.json')):
         try:
@@ -258,17 +258,27 @@ def collect(directory, now, codex_root=None, doubao_logs=None, doubao_cli_logs=N
                     continue
                 source, session, stamp = state.get('source'), state.get('session_id'), state.get('observed_at')
                 if (not isinstance(source, str) or not isinstance(session, str)
-                        or type(stamp) not in (int, float) or not math.isfinite(stamp)
+                        or not number_valid(stamp)
                         or stamp > now + 5):
                     continue
                 # An end record must also win over an older duplicate activity.
                 key = (source.lower(), session.lower() if source.lower() == 'codex' else session)
-                if state.get('event') in ('Stop', 'StopFailure', 'SessionEnd', 'SessionExpired') or state.get('status') == 'ended':
+                event = state.get('event')
+                ended = event in ('SessionEnd', 'SessionExpired') or state.get('status') == 'ended'
+                stopped = event in ('Stop', 'StopFailure')
+                if ended or stopped:
                     terminal[key] = max(stamp, terminal.get(key, 0))
-                previous = result.get(key)
-                if previous is None or stamp > previous[0] or (stamp == previous[0] and item is None):
+                elif key[0] == 'codex' and event == 'PermissionRequest' and not state.get('approval_request_id'):
+                    continue
+
+                # When clocks tie, prefer the explicit lifecycle transition;
+                # otherwise keep the richer actionable state.
+                rank = 4 if ended else 3 if stopped else 2 if item and item['priority'] == 90 else 1 if item else 0
+                order = (stamp, rank)
+                if key not in hook_order or order > hook_order[key]:
+                    hook_order[key] = order
                     result[key] = (stamp, item)
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError, RecursionError):
             continue
     if codex_root is not None:
         for identity, kind, event_time, stamp, cwd in recent_codex_sessions(codex_root, now):

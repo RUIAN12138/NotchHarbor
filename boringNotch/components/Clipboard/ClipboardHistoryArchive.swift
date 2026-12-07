@@ -728,18 +728,19 @@ final class ClipboardHistoryArchive: @unchecked Sendable {
               info.size > 0,
               info.size <= Int64(maxBytes)
         else { return nil }
-        return try? Data(contentsOf: url)
+        guard let data = try? Data(contentsOf: url), Self.assetName(for: data) == name else { return nil }
+        return data
     }
 
     private func writeAssetLocked(named name: String, data: Data) -> Bool {
         guard Self.isValidAssetName(name) else { return false }
         let url = assetsDirectoryURL.appendingPathComponent(name, isDirectory: false)
 
-        // Content-addressed dedupe: a regular file of the expected size already
-        // has this content. Symlinks are never followed or trusted.
+        // An interrupted or damaged archive can contain a different payload of the same length.
         if let info = lstatInfo(url),
            (info.mode & S_IFMT) == S_IFREG,
-           info.size == Int64(data.count)
+           info.size == Int64(data.count),
+           (try? Data(contentsOf: url, options: .mappedIfSafe)) == data
         {
             return true
         }

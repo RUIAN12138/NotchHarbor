@@ -23,6 +23,8 @@ assert b.normalize(dict(active, pid=2147483647), 1001) is None
 assert b.normalize(dict(base, event='StopFailure'), 1001)['title'].endswith('异常结束')
 with tempfile.TemporaryDirectory() as d:
  p=Path(d); (p/'valid.json').write_text(json.dumps(base)); (p/'invalid.json').write_text('no')
+ (p/'overflow.json').write_text(json.dumps(dict(base, observed_at=10**500)))
+ (p/'nested.json').write_text('['*1500+'0'+']'*1500)
  (p/'link.json').symlink_to(p/'valid.json')
  assert len(b.collect(p,1001)) == 1
 print('PASS: stop semantics, expiry, invalid timestamps, end state, priority, privacy, malformed input and symlinks')
@@ -210,3 +212,27 @@ with tempfile.TemporaryDirectory() as directory:
     assert late[0]['expires'] < now + 840
     assert b.collect(sessions, now + 901, root) == []
 print('PASS: old Codex threads are rediscovered by update time and report completion without hooks')
+
+# Hook writers can emit the same timestamp, and a legacy observer writes
+# unconfirmed approvals without an ID. Neither file order nor that observer
+# should hide a confirmed request or leave a finished turn running.
+with tempfile.TemporaryDirectory() as directory:
+    folder = Path(directory)
+    waiting = dict(base, event='PermissionRequest', status='waiting_for_approval',
+                   approval_request_id=request_id)
+    unconfirmed = dict(waiting, observed_at=1001)
+    del unconfirmed['approval_request_id']
+    for first, second, expected in [
+        (waiting, unconfirmed, '已请求审批'),
+        (dict(base, event='PreToolUse', status='running_tool'), base, '本轮回复结束'),
+        (waiting, dict(base, event='SessionEnd'), None),
+    ]:
+        for left, right in [(first, second), (second, first)]:
+            for name, state in [('a', left), ('b', right)]:
+                path = folder / (name + '.json')
+                path.write_text(json.dumps(state))
+                os.utime(path, (1000, 1000))
+            items = b.collect(folder, 1002)
+            assert ([i['title'].split(' · ')[-1] for i in items]
+                    == ([expected] if expected else [])), (expected, items)
+print('PASS: confirmed approvals and terminal events survive duplicate hook ordering')

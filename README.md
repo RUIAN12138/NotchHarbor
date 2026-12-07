@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>把每一次切窗，留在屏幕顶端。</strong><br />
-  面向 macOS 14+ 的原生光学刘海工作台 —— 融合 30pt Metal 水滴折射壳体、媒体与 Folia 逐词歌词、跨窗文件架与隔空投送、滚轮局部划选剪贴板、多路 CLI Agent 同屏监管与菜单栏实时功率监控。
+  面向 macOS 14+ 的原生光学刘海与 Liquid Glass 浮窗双态工作台 —— 融合 30pt Metal 水滴折射壳体、媒体与 Folia 逐词歌词、跨窗文件架与隔空投送、滚轮局部划选剪贴板、多路 CLI Agent 实时进度监管、全平台 AI 额度/热力图与菜单栏功率监控。
 </p>
 
 <p align="center">
@@ -25,13 +25,14 @@ https://github.com/user-attachments/assets/b5057165-52ab-4add-b2e7-3ffe893f935d
    - 二次凹肩硬件贴合曲线（展开态 `top: 19pt, bottom: 24pt`），顶部黑色吸光肩平滑过渡至底部 30pt 水滴斜角折射边缘与 16 频段 SiriGlass 音频光波，支持与 macOS 原生系统灵动岛自动避让协同。
 2. **媒体声光舞台与 Folia 逐词同步歌词**
    - 通过内置 `MediaRemoteAdapter` 自动识别 Apple Music、网易云音乐、QQ 音乐、Spotify 及浏览器播放源，支持封面取色氛围光、Folia 逐词扫光歌词、点击行跳转进度，以及 AirPods 开盖 CoreBluetooth 双环电量动效。
-3. **跨窗文件暂存架与一键隔空投送 (`Shelf & AirDrop`)**
+3. **跨窗文件暂存架、一键隔空投送与 Liquid Glass 悬浮 Dock**
    - 从桌面或访达抓起文件移向顶部闭岛，即刻浮现液态玻璃感应光球唤醒文件架；支持多文件暂存、重命名，向左拖入绿色投送区即可直接拉起 `AirDrop` 隔空投送。
+   - 支持 **Liquid Glass 悬浮 Dock** 与刘海工作台之间拖拽平滑形变切换，内置 3 步聚光灯交互引导与图标化精简设置页。
 4. **滚轮横滑剪贴板与悬停局部划选自动复制**
-   - 本机持久化最近 50 条文字、图片与多文件记录，支持置顶与过滤；悬停长文本自动向下展开 `340pt` 全文预览卡，直接鼠标拖选任意子串后**移出刘海区域即自动写入系统剪贴板**，省去额外按键。
-5. **多路 CLI Agent 同屏监管、岛内回复与菜单栏监控**
-   - 同屏聚合 **Codex、Claude Code、Antigravity ACP、豆包 CLI** 等多路本地会话状态，支持待审批红点提醒、悬停上下文快览、快捷建议/语音岛内直回，以及任务完成时的硬件边缘流光环绕（`AgentCompletionHalo`）。
-   - 右上角菜单栏状态弹窗（`276pt`）支持切换查看 AI 配额双环、Apple Silicon 实时充电/整机功耗丝带（`MenuPowerTelemetry`）与 60 秒内存压力曲线。
+   - 本机持久化最近 50 条文字、图片与多文件记录（支持 SHA-256 资产校验、置顶与过滤）；悬停长文本自动展开全文预览卡，鼠标拖选任意子串或 OCR 识别文本并移出区域即自动写入系统剪贴板。
+5. **多路 CLI Agent 实时进度、原生灵动岛与全平台 AI 额度监控**
+   - 同屏聚合 **Codex、Claude Code、Antigravity ACP、Gemini、DeepSeek、豆包 CLI** 等多路本地会话，在单色极简原生灵动岛与展开面板中实时呈现进度、本轮计时器与思维状态动画，支持多会话角标切换及岛内快速回复。
+   - 状态弹窗内置极简全息会员卡，统一监控 Codex / Antigravity / Gemini（网页扩展 + OAuth + CLI）/ Claude / DeepSeek（余额 + 分流用量）的额度窗口、1 天/30 天/累计 Token、活动热力图与 Apple Silicon 实时功耗/60 秒内存曲线。
 6. **气象预警与七日滚轮日程**
    - 左侧展示实时气温与本地降水/气象台预警，右侧通过七日横向滚轮速览日历会议与提醒事项。
 
@@ -105,7 +106,7 @@ Notch Harbor 默认零侵入运行，不会自动修改任何外部 CLI 配置�
 - `BoringNotchXPCHelper/` — 辅助功能与 SMC 功耗读取 XPC 服务。
 - `mediaremote-adapter/` — 系统媒体控制桥与运行时探测组件。
 - `THIRD_PARTY/` — 锁定的第三方组件源码、补丁说明与原始许可文件。
-- `scripts/` — 本地构建脚本、可选 Agent 桥接器、MCP 服务端及 25 项自动化回归测试。
+- `scripts/` — 本地构建脚本、可选 Agent 桥接器、MCP 服务端、Gemini 网页额度扩展及 30 项自动化回归测试。
 
 ---
 

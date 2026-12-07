@@ -202,13 +202,13 @@ with tempfile.TemporaryDirectory() as directory:
     c_entry = rich['codex']
     assert c_entry['planName'] == 'Plus'
     assert c_entry['creditsRemaining'] == 0
-    assert c_entry['tokens1Day'] == 25_000_000
-    assert c_entry['localTokens30Days'] == 1_525_000_000
+    assert 'tokens1Day' not in c_entry
+    assert c_entry['localTokens30Days'] == 1_500_000_000
     assert c_entry['tokensAllTime'] == 9_525_000_000
     assert c_entry['cost30DaysUSD'] >= 360.0
-    assert c_entry['cost1DayUSD'] > 0
-    assert len(c_entry['dailyActivity']) == 3
-    assert c_entry['resetCount'] == 0
+    assert not c_entry.get('cost1DayUSD')
+    assert len(c_entry['dailyActivity']) == 1
+    assert 'resetCount' not in c_entry
 
     # Use a real weekly rollover, not a two-day jitter that the v4 ledger intentionally ignores.
     next_reset = datetime.fromtimestamp(now + 6 * 86400, timezone.utc).isoformat()
@@ -221,7 +221,9 @@ with tempfile.TemporaryDirectory() as directory:
         )
     ])))
     after_reset = {entry['id']: entry for entry in collect_provider_usage(home, now + 86405, None)}
-    assert after_reset['codex']['resetCount'] == 1
+    assert 'resetCount' not in after_reset['codex']
+    assert agent_usage.remaining_resets({'rateLimitResetCredits': {'availableCount': 0}}) == 0
+    assert agent_usage.remaining_resets({'rate_limit_reset_credits': {'available_count': 3}}) == 3
 print('PASS: CodexBar multi-provider widget input, Gemini/Claude-GPT dual-pool normalization, API spend, alternate quota periods, stale billing and identity exclusion')
 
 # A missing login must not launch a browser or repeatedly retry every few seconds.
@@ -272,9 +274,7 @@ with tempfile.TemporaryDirectory(prefix='notch-google-plan-test-') as directory:
     ]))
     res = {entry['id']: entry for entry in collect_provider_usage(home, now, None)}
     assert res['antigravity']['planName'] == 'AI Pro'
-    assert res['gemini']['planName'] == 'AI Pro'
-    assert len(res['gemini']['windows']) == 2
-    assert all('claude' not in (w.get('label') or '').lower() for w in res['gemini']['windows'])
+    assert 'gemini' not in res
 
     # An all-third-party Antigravity pool must never be projected into Gemini.
     override.write_text(json.dumps([
@@ -293,4 +293,181 @@ with tempfile.TemporaryDirectory(prefix='notch-google-plan-test-') as directory:
     assert agent_usage._extract_google_plan_from_text('{"membership":"g1-ultra-tier"}') == 'AI Ultra'
     assert agent_usage._extract_google_plan_from_text('{"tier":"free-tier"}') == 'Free'
     assert agent_usage._extract_google_plan_from_text('{"tier":"unrelated-account"}') is None
-print('PASS: Antigravity & Gemini shared Google AI plan (base64 protobuf), strict pool filtering and Pro/Ultra/Free detection')
+print('PASS: Antigravity account-scoped Google AI plan (base64 protobuf), strict pool filtering and Pro/Ultra/Free detection')
+
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    (root / '.codex').mkdir()
+    (root / '.codex/auth.json').write_text(json.dumps({'tokens': {'access_token': 'fixture'}}))
+    response = dict(plan_type='plus', rate_limit=dict(primary_window=dict(
+        used_percent=0, limit_window_seconds=18000, reset_at=now + 500)),
+        rate_limit_reset_credits=dict(available_count=0))
+    with patch.object(agent_usage, '_quota_json', return_value=response):
+        sample = agent_usage._codex_account_snapshot(root, now)
+        assert sample['resetCount'] == 0 and sample['primary']['windowMinutes'] == 300
+        del response['rate_limit_reset_credits']
+        assert 'resetCount' not in agent_usage._codex_account_snapshot(root, now)
+    (root / '.claude').mkdir()
+    settings = {'env': {'ANTHROPIC_BASE_URL': 'https://api.deepseek.com/anthropic',
+                        'ANTHROPIC_AUTH_TOKEN': 'fixture'}}
+    (root / '.claude/settings.json').write_text(json.dumps(settings))
+    with patch.dict('os.environ', {'ANTHROPIC_BASE_URL': '', 'ANTHROPIC_AUTH_TOKEN': ''}), patch.object(
+        agent_usage, '_quota_json', return_value={'balance_infos': [{'currency': 'CNY', 'total_balance': '0.00'}]}
+    ) as request:
+        entry = agent_usage._claude_subscription(root, now)
+        assert entry is None
+        request.assert_not_called()
+print('PASS: native account windows, missing versus zero resets, no duplicate DeepSeek wallet')
+
+with tempfile.TemporaryDirectory() as directory:
+    home = Path(directory)
+    binary = home / 'Library/Application Support/Notch Harbor/Helpers/CodexBarCLI'
+    binary.parent.mkdir(parents=True)
+    binary.touch()
+    slot = dict(usedPercent=0, windowMinutes=300, resetsAt='1970-01-01T00:00:00Z')
+    source = dict(provider='antigravity', source='cli', usage=dict(updatedAt=stamp,
+                  extraRateWindows=[dict(title='Claude/GPT 5-hour', window=slot)],
+                  identity=dict(accountEmail='private@example.com')))
+    with patch.object(agent_usage.subprocess, 'run') as run, patch.object(
+        agent_usage, '_system_proxy_env', return_value={}
+    ), patch.object(agent_usage.time, 'time', return_value=now):
+        run.return_value.returncode = 0
+        run.return_value.stdout = json.dumps([source]).encode()
+        result = agent_usage._codexbar_antigravity(home, now)
+        assert result['windows'][0]['usedPercent'] == 0
+        assert result['windows'][0]['resetsAt'] is None
+        assert 'private@example.com' not in json.dumps(result)
+        assert run.call_args.args[0][-3:] == ['--source', 'cli', '--json']
+print('PASS: embedded Antigravity collector preserves zero and drops epoch reset and account identity')
+
+
+def _pb_varint(val):
+    out = bytearray()
+    v = int(val)
+    while True:
+        b = v & 0x7F
+        v >>= 7
+        if v:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def _pb_field(num, wire, payload):
+    tag = _pb_varint((num << 3) | wire)
+    if wire == 0:
+        return tag + _pb_varint(payload)
+    if wire == 2:
+        return tag + _pb_varint(len(payload)) + payload
+    raise ValueError(wire)
+
+
+with tempfile.TemporaryDirectory(prefix='notch-agy-db-gem-test-') as directory:
+    import sqlite3
+    home = Path(directory)
+    cur_now = int(time.time())
+
+    # 1) Mock Antigravity SQLite conversation DB with protobuf steps.metadata & gen_metadata
+    conv_dir = home / '.gemini/antigravity/conversations'
+    conv_dir.mkdir(parents=True)
+    db_path = conv_dir / 'session-a.db'
+    con = sqlite3.connect(db_path)
+    con.execute('CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB)')
+    con.execute('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)')
+
+    # gen_metadata.f3 = { f1: 1668, f28: 'gemini-pro-orchestrator-g1-pro' }
+    f3_payload = _pb_field(1, 0, 1668) + _pb_field(28, 2, b'gemini-pro-orchestrator-g1-pro')
+    con.execute('INSERT INTO gen_metadata VALUES (?, ?)', (0, _pb_field(3, 2, f3_payload)))
+
+    ts_msg = _pb_field(1, 0, cur_now)
+    # f9 ModelUsage: enum=1668, in=100_000, out=10_000, cr=200_000, resp_id='resp-1'
+    u1 = (
+        _pb_field(1, 0, 1668)
+        + _pb_field(2, 0, 100_000)
+        + _pb_field(3, 0, 10_000)
+        + _pb_field(5, 0, 200_000)
+        + _pb_field(7, 2, b'resp-1')
+    )
+    meta1 = _pb_field(1, 2, ts_msg) + _pb_field(9, 2, u1) + _pb_field(11, 0, 1668) + _pb_field(20, 2, _pb_field(3, 0, 0))
+    # Duplicate resp-1 in step 1 must be deduplicated
+    con.execute('INSERT INTO steps VALUES (?, ?)', (0, meta1))
+    con.execute('INSERT INTO steps VALUES (?, ?)', (1, meta1))
+    con.commit()
+    con.close()
+
+    # 2) Mock Gemini CLI $set.messages JSONL + gemini-web.json (must merge, not overwrite)
+    chats_dir = home / '.gemini/tmp/proj-a/chats'
+    chats_dir.mkdir(parents=True)
+    ts_iso = datetime.fromtimestamp(cur_now, timezone.utc).isoformat()
+    (chats_dir / 'session-2026-12-07T01-00-abcd1234.jsonl').write_text(
+        json.dumps({'sessionId': 's1', 'startTime': ts_iso}) + '\n'
+        + json.dumps({'$set': {'messages': [{
+            'id': 'm1',
+            'type': 'gemini',
+            'model': 'gemini-2.5-pro',
+            'timestamp': ts_iso,
+            'tokens': {'input': 50_000, 'output': 5_000, 'cached': 20_000, 'thoughts': 2_000, 'total': 77_000},
+        }]}}) + '\n'
+    )
+    # Also add an unfinished user-only session in proj-b
+    empty_chats = home / '.gemini/tmp/proj-b/chats'
+    empty_chats.mkdir(parents=True)
+    (empty_chats / 'session-2026-12-07T02-00-empty1234.jsonl').write_text(
+        json.dumps({'sessionId': 's2', 'startTime': ts_iso}) + '\n'
+        + json.dumps({'$set': {'messages': [{'id': 'u1', 'type': 'user', 'content': 'hi'}]}}) + '\n'
+    )
+
+    web_file = home / '.multiagent-notch/gemini-web.json'
+    web_file.parent.mkdir(parents=True, exist_ok=True)
+    web_file.write_text(json.dumps({
+        'id': 'gemini',
+        'updatedAt': cur_now,
+        'planName': 'Pro',
+        'windows': [{'usedPercent': 22, 'windowMinutes': 10080, 'resetsAt': cur_now + 3600}],
+    }))
+
+    with patch.dict('os.environ', {'NOTCH_HARBOR_DISABLE_CLI_POLL': '1'}):
+        collected = {entry['id']: entry for entry in collect_provider_usage(home, cur_now, None)}
+
+    agy_entry = collected['antigravity']
+    assert agy_entry['tokensAllTime'] == 310_000, agy_entry
+    assert agy_entry['tokens1Day'] == 310_000, agy_entry
+    assert agy_entry['localTokens30Days'] == 310_000, agy_entry
+    assert agy_entry['cost30DaysUSD'] > 0 and agy_entry['cost1DayUSD'] > 0, agy_entry
+    assert 'planName' not in agy_entry, 'A Pro model does not identify the account subscription'
+
+    gem_entry = collected['gemini']
+    assert gem_entry['planName'] == 'Pro'
+    assert gem_entry['tokens1Day'] == 77_000, gem_entry
+    assert gem_entry['tokensAllTime'] == 77_000, gem_entry
+    assert gem_entry['cost30DaysUSD'] > 0, gem_entry
+    assert len(gem_entry['windows']) == 1
+
+print('PASS: Antigravity SQLite protobuf rollup/dedup/cost/plan & Gemini $set.messages merge with gemini-web')
+
+
+with tempfile.TemporaryDirectory() as directory:
+    home = Path(directory)
+    chats = home / '.gemini/tmp/project/chats'
+    chats.mkdir(parents=True)
+    message = dict(id='same-message', timestamp=datetime.now(timezone.utc).isoformat())
+    complete = dict(message, tokens=dict(input=100, cached=80, output=12))
+    rows = [message, {'$set': {'messages': [complete]}}, complete]
+    (chats / 'session-test.jsonl').write_text('\n'.join(json.dumps(r) for r in rows))
+    assert agent_usage._scan_gemini_history(home, time.time())['tokensAllTime'] == 112
+print('PASS: delayed Gemini token metadata, cached input and repeated snapshots')
+
+with tempfile.TemporaryDirectory() as directory:
+    import fcntl
+    home = Path(directory)
+    folder = home / '.multiagent-notch'
+    folder.mkdir()
+    entry = dict(id='claude', updatedAt=now - 150)
+    (folder/'claude-account-usage.json').write_text(json.dumps(dict(entry=entry)))
+    with (folder/'claude-account-usage.lock').open('w') as writer, patch.object(
+        Path, 'home', return_value=home
+    ), patch.dict('os.environ', {'NOTCH_HARBOR_DISABLE_CLI_POLL': '0'}):
+        fcntl.flock(writer, fcntl.LOCK_EX)
+        assert agent_usage._cached_native_snapshot(home, now, 'claude', None) == entry
+        assert agent_usage._cached_native_snapshot(home, now+1800, 'claude', None) is None

@@ -61,3 +61,13 @@ with tempfile.TemporaryDirectory() as directory:
     with log.open('rb') as stream:
         assert latest_codex_lifecycle(stream, log.stat().st_size)[0] == 'task_complete'
 print('PASS: child turn completion cannot mark the root task complete')
+
+with tempfile.TemporaryDirectory() as directory:
+    from agent_progress import enrich_session_titles
+    index = Path(directory) / 'session_index.jsonl'
+    identity = str(uuid.uuid4())
+    index.write_text(json.dumps(dict(id=identity, thread_name='Restored title')) + '\n'
+                     + '[' * 1500 + '0' + ']' * 1500)
+    item = dict(source='codex', sessionID=identity.upper())
+    enrich_session_titles([item], index)
+    assert item['sessionTitle'] == 'Restored title'

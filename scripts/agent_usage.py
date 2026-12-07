@@ -1071,7 +1071,18 @@ def _cached_native_snapshot(home, now, provider, collect):
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         fd = os.open(path.with_suffix('.lock'), os.O_NOFOLLOW | os.O_CREAT | os.O_RDWR, 0o600)
         with os.fdopen(fd, 'r+') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                # Cache replacement is atomic. Other readers can keep showing
+                # the last observation while this provider is refreshing.
+                try:
+                    previous = json.loads(path.read_bytes()).get('entry') or {}
+                    if 0 <= now - previous.get('updatedAt', 0) < 1800:
+                        return previous
+                except (OSError, ValueError, TypeError, AttributeError, OverflowError, RecursionError):
+                    pass
+                return None
             cached = {}
             try:
                 cached = json.loads(path.read_text())
@@ -1216,7 +1227,7 @@ def _load_local_history_cache(home, now):
             if info.st_uid == os.getuid() and info.st_size <= 262_144:
                 cached = json.loads(cache_path.read_text())
                 stamp = number(cached.get('checkedAt'))
-                if isinstance(cached, dict) and cached.get('version') == 5 and stamp is not None and 0 <= now - stamp < HISTORY_CACHE_SECONDS:
+                if isinstance(cached, dict) and cached.get('version') == 6 and stamp is not None and 0 <= now - stamp < HISTORY_CACHE_SECONDS:
                     data = cached.get('data')
                     if isinstance(data, dict):
                         return data
@@ -1343,7 +1354,7 @@ def _load_local_history_cache(home, now):
             tmp = cache_path.with_name(cache_path.name + '.' + uuid.uuid4().hex + '.tmp')
             fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             with os.fdopen(fd, 'w') as stream:
-                json.dump({'version': 5, 'checkedAt': now, 'data': data}, stream)
+                json.dump({'version': 6, 'checkedAt': now, 'data': data}, stream)
             tmp.replace(cache_path)
         except OSError:
             pass
@@ -1524,7 +1535,6 @@ def _scan_antigravity_history(home, now):
     day_tokens = {}
     day_costs = {}
     seen_resp_ids = set()
-    detected_plan = None
 
     def record(day_key, tokens, cost_usd=None):
         if day_key and tokens > 0:
@@ -1583,17 +1593,23 @@ def _scan_antigravity_history(home, now):
     parse_deadline = time.monotonic() + 2.5
     for mtime_ns, fsize, dbp in db_paths[:256]:
         key = str(dbp)
+        try:
+            wal = dbp.with_name(dbp.name + '-wal').stat()
+            wal_signature = [wal.st_ino, wal.st_mtime_ns, wal.st_size]
+        except FileNotFoundError:
+            wal_signature = None
+        except OSError:
+            continue
         cached_item = db_cache_files.get(key)
         if (
             isinstance(cached_item, dict)
             and cached_item.get('mtimeNs') == mtime_ns
             and cached_item.get('size') == fsize
+            and cached_item.get('wal') == wal_signature
             and isinstance(cached_item.get('records'), list)
         ):
             new_db_cache_files[key] = cached_item
             records = cached_item['records']
-            if detected_plan is None:
-                detected_plan = _normalize_plan_name(cached_item.get('detectedPlan'))
         else:
             if time.monotonic() > parse_deadline:
                 if isinstance(cached_item, dict) and isinstance(cached_item.get('records'), list):
@@ -1605,7 +1621,6 @@ def _scan_antigravity_history(home, now):
                 cache_dirty = True
                 records = []
                 local_enum_map = {}
-                local_plan = None
                 try:
                     con = sqlite3.connect(f'file:{dbp}?mode=ro', uri=True, timeout=0.4)
                     try:
@@ -1686,21 +1701,17 @@ def _scan_antigravity_history(home, now):
 
                         for resp_id, dk, me, inp, out, cw, cr in pending_rows:
                             m_name = global_enum_map.get(me) or local_enum_map.get(me) or ''
-                            if local_plan is None and m_name:
-                                local_plan = _normalize_plan_name(m_name)
                             records.append([resp_id or '', dk, m_name, inp, out, cw, cr])
                     finally:
                         con.close()
                 except (OSError, sqlite3.Error, ValueError, TypeError):
                     continue
 
-                if local_plan and detected_plan is None:
-                    detected_plan = local_plan
                 new_db_cache_files[key] = {
                     'mtimeNs': mtime_ns,
+                    'wal': wal_signature,
                     'size': fsize,
                     'enumMap': {str(k): v for k, v in local_enum_map.items()},
-                    'detectedPlan': local_plan,
                     'records': records,
                 }
 
@@ -1811,8 +1822,6 @@ def _scan_antigravity_history(home, now):
         tokens30Days=sum(v for k, v in day_tokens.items() if k >= cutoff_30d),
         daily=daily,
     )
-    if detected_plan:
-        res['planName'] = detected_plan
     return res
 
 
@@ -1841,10 +1850,6 @@ def _scan_gemini_history(home, now):
         if not isinstance(msg, dict):
             return
         mid = msg.get('id')
-        if isinstance(mid, str) and mid:
-            if mid in seen_ids:
-                return
-            seen_ids.add(mid)
         t_obj = msg.get('tokens')
         if not isinstance(t_obj, dict):
             return
@@ -1855,9 +1860,13 @@ def _scan_gemini_history(home, now):
         tool_tok = number(t_obj.get('tool')) or 0
         tot = number(t_obj.get('total'))
         if tot is None or tot <= 0:
-            tot = inp + out + cached + thoughts + tool_tok
+            tot = inp + out + thoughts + tool_tok
         if tot <= 0 or tot > 10**12:
             return
+        if isinstance(mid, str) and mid:
+            if mid in seen_ids:
+                return
+            seen_ids.add(mid)
         msg_ts = snapshot_time(msg.get('timestamp') or msg.get('createdAt'))
         dk = stamp_to_day(msg_ts) or fallback_dk
         model = msg.get('model')

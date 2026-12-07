@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "Notch Harbor · Gemini 网页额度",
+  "version": "1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsH6pfARJ/N2+Fx4RFTYp3Fz2Pf1abGG8mrgaUm02uyLaB1C3DjwlSiFH63Z2W5D/H/zGI/PakitoBmLz/b4d1ySPmw7vh2gqMeJd1vsTST9NND55+sQeTKcKcSoqgxWypdwIHay+CWnjPL6qAIwuSOAXyEZOhW+qukGY+Lz2ajS3HhxsvDMdI3Dqw8xJBRCjm3szTHB7U1tixhFGoz9W7k9yBHoNL2wE5cu+vXLU1h16BkVibSeo+DsW4RAncQB4Bjhai6YJaCred04NfEdoZ23N2XQcxY8uxSKN4/SD2dyywkRz705OXuA14XmDkMGKYkMclWgYbpyPuSzUAdioGQIDAQAB",
+  "description": "点击连接当前 Gemini 用量页，仅传递额度和重置时间。再次点击断开。",
+  "action": {
+    "default_title": "连接当前 Gemini 用量页"
+  },
+  "permissions": [
+    "activeTab",
+    "alarms",
+    "storage",
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "https://gemini.google.com/*"
+  ],
+  "background": {
+    "service_worker": "worker.js"
+  }
+}

@@ -206,8 +206,6 @@ final class HarborFloatingDockController: NSObject {
     private let railGap: CGFloat = 10
     private let tuckedThickness: CGFloat = 10
     private let tuckedLength: CGFloat = 78
-    private let previewPillLength: CGFloat = 240
-    private let previewPillThickness: CGFloat = 36
     private let notchApproachDistance: CGFloat = 96
     private let notchCommitDistance: CGFloat = 40
     private let notchExitHysteresis: CGFloat = 16

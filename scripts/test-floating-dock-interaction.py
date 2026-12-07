@@ -4,10 +4,9 @@ SOURCE = Path(__file__).resolve().parents[1] / 'boringNotch/components/Notch/Har
 text = SOURCE.read_text()
 
 # Keep these source-level checks tied to the production implementation so a
-# future page-specific width or estimated hit area cannot silently return.
-assert 'private let previewPillLength: CGFloat = 240' in text
-assert 'private let previewPillThickness: CGFloat = 36' in text
-assert 'CGSize(width: previewPillLength, height: previewPillThickness)' in text
+# future estimated hit area or fixed size regression cannot silently return.
+assert 'fileprivate func previewPillSize(for page: NotchPage) -> CGSize' in text
+assert 'let pill = previewPillSize(for: page)' in text
 assert 'state.anchors.icons[page].flatMap(screenRect(forViewRect:))' in text
 assert 'icon.midY - state.anchors.rail.midY' in text
 assert 'icon.midX - state.anchors.rail.midX' in text
@@ -82,4 +81,4 @@ for count in (4, 5):
         previous = distances
     assert all(offset == (0, 0) for offset in offsets)
 
-print('PASS: unified 240x36 preview, real icon anchors, icon convergence, screen clamping, Escape/cancel hooks and 20 notch-drag state cycles')
+print('PASS: per-page previewPillSize, real icon anchors, icon convergence, screen clamping, Escape/cancel hooks and 20 notch-drag state cycles')

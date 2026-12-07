@@ -79,6 +79,14 @@ xcodebuild -project "$repo_dir/NotchHarbor.xcodeproj" -scheme NotchHarbor \
 
 app="$build_dir/xcode/Build/Products/Release/Notch Harbor.app"
 resources="$app/Contents/Resources"
+# The upstream universal CLI carries the native Antigravity reader.
+codexbar_cli="${NOTCH_HARBOR_CODEXBAR_CLI:-/Applications/CodexBar.app/Contents/Helpers/CodexBarCLI}"
+if [[ -x "$codexbar_cli" ]]; then
+  mkdir -p "$app/Contents/Helpers"
+  install -m 755 "$codexbar_cli" "$app/Contents/Helpers/CodexBarCLI"
+  cp "$repo_dir/THIRD_PARTY/CodexBar/LICENSE" "$resources/CodexBar-LICENSE"
+  codesign --force --sign "$sign_identity" --timestamp=none "$app/Contents/Helpers/CodexBarCLI"
+fi
 if (( ! metal_toolchain_ready )); then
   cp "$repo_dir/boringNotch/metal/default.metallib" "$resources/default.metallib"
 fi

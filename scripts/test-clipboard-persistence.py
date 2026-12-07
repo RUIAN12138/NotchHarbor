@@ -25,6 +25,11 @@ ARCHIVE_SOURCE = ROOT / "boringNotch/components/Clipboard/ClipboardHistoryArchiv
 SWIFT_TEST = r'''
 import AppKit
 import Dispatch
+
+@MainActor final class UnifiedActivities {
+    static let shared = UnifiedActivities()
+    func announceClipboard(kindLabel: String, detail: String) {}
+}
 import Foundation
 import ImageIO
 
@@ -589,6 +594,19 @@ struct ClipboardPersistenceTests {
             _ = await captureText("valid-survivor", store: store, pasteboard: pasteboard,
                                   name: "persist bad: valid text captured")
             _ = await store.flushPersistence()
+
+            let archive = ClipboardHistoryArchive(directory: directory)
+            _ = await archive.load()
+            if let name = blobNames(in: directory).first {
+                let asset = directory.appendingPathComponent("assets").appendingPathComponent(name)
+                if let original = try? Data(contentsOf: asset) {
+                    try? Data(repeating: 65, count: original.count).write(to: asset)
+                    let damaged = await restoredStore(directory: directory)
+                    check(damaged.items.isEmpty, "persist integrity: reject same-length corruption")
+                    _ = await archive.save(store.items)
+                    check((try? Data(contentsOf: asset)) == original, "persist integrity: restore correct bytes")
+                }
+            }
 
             let sentinel = root.appendingPathComponent("outside-sentinel.blob")
             try? "outside-data".write(to: sentinel, atomically: true, encoding: .utf8)

@@ -24,6 +24,10 @@ ARCHIVE_SOURCE = ROOT / "boringNotch/components/Clipboard/ClipboardHistoryArchiv
 
 SWIFT_TEST = r'''
 import AppKit
+@MainActor final class UnifiedActivities {
+    static let shared = UnifiedActivities()
+    func announceClipboard(kindLabel: String, detail: String) {}
+}
 import CoreImage
 import CoreText
 import Dispatch
