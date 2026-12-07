@@ -1683,7 +1683,7 @@ struct AgentUsagePopover: View {
                         .offset(x: parallax.width * 0.35, y: parallax.height * 0.35)
                 }
 
-                Spacer(minLength: 18)
+                Spacer(minLength: 10)
 
                 // 3. Minimal Bottom Readout: 本月用量 + 更新时间
                 HStack(alignment: .lastTextBaseline, spacing: 8) {
@@ -1708,7 +1708,7 @@ struct AgentUsagePopover: View {
                         .monospacedDigit()
                 }
             }
-            .frame(minHeight: 174, alignment: .topLeading)
+            .frame(height: 174, alignment: .topLeading)
         }
     }
 
@@ -2687,20 +2687,23 @@ private struct HoloCardSubtleHeatmap: View {
             let cellW = (size.width - gap * (cols - 1)) / cols
             let cellH = (size.height - gap * (rCount - 1)) / rCount
             let side = max(2, min(cellW, cellH))
-            let xStep = (size.width - side) / max(1, cols - 1)
-            let yStep = (size.height - side) / max(1, rCount - 1)
+            let totalW = cols * side + (cols - 1) * gap
+            let totalH = rCount * side + (rCount - 1) * gap
+            let originX = (size.width - totalW) * 0.5
+            let originY = (size.height - totalH) * 0.5
+            let step = side + gap
 
             for col in 0..<Self.weeks {
                 for row in 0..<Self.rows {
                     let lv = levels[col][row]
                     if lv < 0 { continue }
-                    let rect = CGRect(x: CGFloat(col) * xStep, y: CGFloat(row) * yStep, width: side, height: side)
+                    let rect = CGRect(x: originX + CGFloat(col) * step, y: originY + CGFloat(row) * step, width: side, height: side)
                     let alpha: Double = switch lv {
-                    case 0: isDark ? 0.055 : 0.05
-                    case 1: isDark ? 0.16 : 0.14
-                    case 2: isDark ? 0.28 : 0.24
-                    case 3: isDark ? 0.44 : 0.36
-                    default: isDark ? 0.64 : 0.52
+                    case 0: isDark ? 0.065 : 0.055
+                    case 1: isDark ? 0.20 : 0.16
+                    case 2: isDark ? 0.34 : 0.28
+                    case 3: isDark ? 0.50 : 0.42
+                    default: isDark ? 0.72 : 0.58
                     }
                     context.fill(
                         Path(roundedRect: rect, cornerRadius: 2.0),
@@ -2775,6 +2778,18 @@ private struct HoloCardSubtleHeatmap: View {
     }
 }
 
+private struct ConditionalColorInvert: ViewModifier {
+    let enabled: Bool
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.colorInvert()
+        } else {
+            content
+        }
+    }
+}
+
 private struct HoloExpandedAccountCard<Content: View>: View {
     let brandID: String
     let dailyActivity: [AgentDailyUsagePoint]
@@ -2840,21 +2855,22 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
-                    // 半隐 Token 活动热力图背景
+                    // 半隐 Token 活动热力图背景（固定紧凑网格，不随卡片拉伸变形）
                     HoloCardSubtleHeatmap(points: dailyActivity, isDark: isDark)
+                        .frame(height: 82)
                         .padding(.horizontal, 14)
-                        .padding(.top, 52)
-                        .padding(.bottom, 16)
-                        .offset(x: parallax.width * -0.35, y: parallax.height * -0.35)
+                        .offset(x: parallax.width * -0.35, y: 12 + parallax.height * -0.35)
                         .allowsHitTesting(false)
-                    // 大号 Agent 品牌背景图标
+                    // 大号 Agent 品牌背景图标（深色模式下自动反色单色图标保证清晰质感）
+                    let isMonoDarkGlyph = isDark && ["codex", "openai", "gpt"].contains(brandID.lowercased())
                     QuotaBrandGlyph(
                         id: brandID,
                         size: 132,
                         tint: isDark ? Color.white : Color.black
                     )
-                    .opacity(isDark ? 0.24 : 0.22)
-                    .offset(x: 74 + parallax.width * -0.8, y: 2 + parallax.height * -0.8)
+                    .modifier(ConditionalColorInvert(enabled: isMonoDarkGlyph))
+                    .opacity(isDark ? 0.26 : 0.22)
+                    .offset(x: 76 + parallax.width * -0.8, y: 6 + parallax.height * -0.8)
                     .allowsHitTesting(false)
                 }
             }
