@@ -107,7 +107,11 @@ final class AgentMessagingService {
             paths = codexPaths
             name = "Codex"
         case "doubao":
-            paths = ["/opt/homebrew/bin/doubao", "/usr/local/bin/doubao", home.path + "/.local/bin/doubao"]
+            // The Homebrew executable is a node wrapper that re-checks an installed runtime.
+            // Prefer that runtime directly so a missing shebang PATH or a half-updated
+            // wrapper cannot make the CLI look uninstalled inside the helper.
+            paths = [home.path + "/Library/Application Support/doubao_cli/app/current/doubao",
+                     "/opt/homebrew/bin/doubao", "/usr/local/bin/doubao", home.path + "/.local/bin/doubao"]
             name = "豆包 CLI"
         case "gemini":
             paths = ["/opt/homebrew/bin/gemini", "/usr/local/bin/gemini", home.path + "/.local/bin/gemini"]
@@ -661,8 +665,8 @@ final class AgentMessagingService {
     private func executeDoubao(_ request: AgentInteractionRequest) throws -> AgentInteractionResult {
         let binary = try executable("doubao")
         if request.operation == "list" {
-            let output = try run(binary, args: ["--list", "--limit", "8", "--json"],
-                                 input: nil, cwd: home, timeout: 12, codex: false)
+            let output = try runDoubao(binary, args: ["--list", "--limit", "8", "--json"],
+                                       cwd: home, timeout: 20)
             return .init(text: output)
         }
         let uuid = request.sessionID.uuidString.lowercased()
@@ -672,8 +676,8 @@ final class AgentMessagingService {
         }
         let sessionID = String(numericID)
         if request.operation == "history" {
-            let output = try run(binary, args: ["--export", sessionID],
-                                 input: nil, cwd: home, timeout: 18, codex: false)
+            let output = try runDoubao(binary, args: ["--export", sessionID],
+                                       cwd: home, timeout: 45)
             return .init(text: output)
         }
         guard !request.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -682,7 +686,7 @@ final class AgentMessagingService {
         // Resuming must inherit the original permission policy. Doubao rejects overrides on existing sessions.
         let output = try run(binary, args: ["--resume", sessionID, "-p", "-",
                              "--output-format", "json"],
-                             input: request.text, cwd: URL(fileURLWithPath: NSTemporaryDirectory()),
+                             input: request.text, cwd: home,
                              timeout: 180, codex: false)
         guard let row = (try? JSONSerialization.jsonObject(with: Data(output.utf8))) as? [String: Any],
               row["type"] as? String == "result", row["is_error"] as? Bool == false,
@@ -691,6 +695,19 @@ final class AgentMessagingService {
         }
         let result = row["result"] as? [String: Any]
         return .init(text: (result?["content"] as? String).map { String($0.suffix(8000)) }, delivered: true)
+    }
+
+    /// Read-only CLI calls can fail while the runtime is being replaced or while another
+    /// client briefly holds the session. One bounded retry keeps the transcript reloadable
+    /// without ever duplicating a user reply.
+    private func runDoubao(_ binary: URL, args: [String], cwd: URL, timeout: TimeInterval) throws -> String {
+        do {
+            return try run(binary, args: args, input: nil, cwd: cwd, timeout: timeout, codex: false)
+        } catch {
+            guard (error as? Failure)?.message.contains("豆包 CLI") == true else { throw error }
+            Thread.sleep(forTimeInterval: 1.2)
+            return try run(binary, args: args, input: nil, cwd: cwd, timeout: timeout, codex: false)
+        }
     }
 
     private var agentEnvironment: [String: String] {
@@ -765,11 +782,13 @@ final class AgentMessagingService {
             events.threadID = Self.codexEvents(in: String(decoding: prefix, as: UTF8.self)).threadID
         }
         guard inputWritten, process.terminationStatus == 0, events.failure == nil else {
-            if binary.lastPathComponent == "doubao",
-               let row = try? JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any],
-               row["is_error"] as? Bool == true {
-                let reason = (row["errors"] as? [String])?.first ?? "请检查登录状态和原会话"
-                throw Failure(message: "豆包 CLI：" + String(reason.prefix(180)))
+            if binary.lastPathComponent == "doubao" {
+                if let row = try? JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any],
+                   row["is_error"] as? Bool == true {
+                    let reason = (row["errors"] as? [String])?.first ?? "请检查登录状态和原会话"
+                    throw Failure(message: "豆包 CLI：" + String(reason.prefix(180)))
+                }
+                throw Failure(message: Self.doubaoFailure(errors, exit: process.terminationStatus))
             }
             throw Failure(message: Self.failureMessage(events.failure.flatMap { $0.isEmpty ? nil : $0 } ?? errors))
         }
@@ -836,5 +855,26 @@ final class AgentMessagingService {
             return "Agent 无法启动，请在原应用中检查权限"
         }
         return "快捷回复未确认送达，请先检查原会话"
+    }
+
+    /// Doubao prints its own start-up failures before the native layer runs, so the first
+    /// meaningful stderr line explains a failed read far better than a generic hint.
+    static func doubaoFailure(_ diagnostic: String, exit: Int32) -> String {
+        let lines = diagnostic.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("[cli-chat]") && !$0.hasPrefix("{") && !$0.hasPrefix("at ") }
+        guard let line = lines.first else {
+            return "豆包 CLI 未返回结果（退出码 \(exit)），请稍后重试"
+        }
+        let text = line.count > 140 ? String(line.prefix(140)) + "…" : line
+        if text.contains("运行时缺失") || text.contains("正在执行更新") {
+            return "豆包 CLI 正在更新运行时，请稍后重试"
+        }
+        if text.contains("操作已取消") || text.lowercased().contains("cancelled") {
+            return "豆包 CLI 取消了本次读取，请稍后重试"
+        }
+        if text.contains("未登录") || text.lowercased().contains("login") {
+            return "请先在豆包 CLI 完成登录"
+        }
+        return "豆包 CLI：" + text
     }
 }

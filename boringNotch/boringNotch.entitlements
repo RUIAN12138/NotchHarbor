@@ -28,6 +28,16 @@
 		<string>/.gemini/antigravity/brain/</string>
 		<string>/.gemini/antigravity-cli/brain/</string>
 	</array>
+	<key>com.apple.security.temporary-exception.files.home-relative-path.read-write</key>
+	<array>
+		<string>/Library/Application Support/doubao_cli/</string>
+		<string>/Library/Caches/doubao_cli/</string>
+	</array>
+	<key>com.apple.security.temporary-exception.files.absolute-path.read-only</key>
+	<array>
+		<string>/opt/homebrew/</string>
+		<string>/usr/local/</string>
+	</array>
 	<key>com.apple.security.network.client</key>
 	<true/>
 	<key>com.apple.security.network.server</key>
