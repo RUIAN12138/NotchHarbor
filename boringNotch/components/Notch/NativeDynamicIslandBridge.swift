@@ -1995,12 +1995,10 @@ final class NativeDynamicIslandController: ObservableObject {
     }
 
     private func buildIdleSummaryState() -> NotchHarborIslandContentState {
-        let shelfCount = ShelfStateViewModel.shared.items.count
-        let clipCount = ClipboardHistoryStore.shared.items.count
         let bat = Int(BatteryStatusViewModel.shared.levelBattery.rounded())
         var state = NotchHarborIslandContentState.idleDefault
         state.title = "暂无运行中任务"
-        state.subtitle = "文件架 \(shelfCount) · 剪贴板 \(clipCount) · 电池 \(bat)%"
+        state.subtitle = "电池 \(bat)%"
         state.badgeValueText = "待机"
         state.statusSummaryLabel = "待机"
         state.pinnedModule = .auto

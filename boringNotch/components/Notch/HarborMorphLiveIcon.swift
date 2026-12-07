@@ -20,6 +20,8 @@ struct HarborMorphLiveIcon: NSViewRepresentable {
     /// Breathes toward a neighbouring outline every few seconds. The trip stops
     /// at 42% of the way, so the icon never reads as a different tool.
     var ambient: Bool = true
+    /// Increment on click to play a crisp morphicons spring pulse animation.
+    var pulse: Int = 0
 
     func makeNSView(context: Context) -> HarborMorphLayerView {
         let view = HarborMorphLayerView()
@@ -27,6 +29,7 @@ struct HarborMorphLiveIcon: NSViewRepresentable {
         view.strokeColor = NSColor(tint)
         view.ambient = ambient
         view.setGlyph(glyph, animated: false)
+        view.syncPulseToken(pulse)
         return view
     }
 
@@ -35,6 +38,7 @@ struct HarborMorphLiveIcon: NSViewRepresentable {
         view.strokeColor = NSColor(tint)
         view.ambient = ambient
         view.setGlyph(glyph, animated: true)
+        view.triggerClickPulse(pulse)
     }
 }
 
@@ -42,6 +46,11 @@ final class HarborMorphLayerView: NSView {
     private let glyphLayer = CAShapeLayer()
     private var pair: (from: HarborMorphGlyph, to: HarborMorphGlyph) = (.terminal, .terminal)
     private var progress: CGFloat = 1
+    private var lastPulseToken: Int = 0
+
+    /// Lucide / morphicons 24×24 paths use a top-left origin; flip AppKit's
+    /// Y-up coordinate space so every glyph renders right-side up.
+    override var isFlipped: Bool { true }
 
     private var link: CADisplayLink?
     private var animStart: CFTimeInterval = 0
@@ -143,6 +152,30 @@ final class HarborMorphLayerView: NSView {
             progress = 1
             redraw()
             scheduleAmbient()
+        }
+    }
+
+    func syncPulseToken(_ token: Int) {
+        lastPulseToken = token
+    }
+
+    func triggerClickPulse(_ token: Int) {
+        guard token != lastPulseToken else { return }
+        lastPulseToken = token
+        let base = pair.to
+        guard let neighbour = HarborMorphGlyph.neighbour(of: base) else { return }
+        stopAnimation()
+        pair = (base, neighbour)
+        progress = 0
+        redraw()
+        animate(from: 0, to: 0.56, duration: 0.16, curve: Self.easeOut) { [weak self] in
+            guard let self else { return }
+            self.animate(from: 0.56, to: 0, duration: 0.28, curve: Self.spring) { [weak self] in
+                guard let self else { return }
+                self.pair = (base, base)
+                self.progress = 1
+                self.redraw()
+            }
         }
     }
 

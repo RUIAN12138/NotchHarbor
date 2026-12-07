@@ -117,31 +117,39 @@ final class HarborWaveHistory: ObservableObject {
     private var task: Task<Void, Never>?
     private var idleTimer: Task<Void, Never>?
     private var consumers = 0
+    private var lowPowerBackground = false
 
     private init() {}
 
     func activate() {
         consumers += 1
+        lowPowerBackground = false
         idleTimer?.cancel()
         idleTimer = nil
         guard task == nil else { return }
         task = Task { [weak self] in
             while !Task.isCancelled {
+                guard let self else { return }
+                let isBg = self.lowPowerBackground
                 let tickStart = ContinuousClock.now
-                async let readingTask = HarborHardwareTelemetry.shared.sample()
-                async let powerTask = MenuPowerTelemetry.shared.read()
-                let (reading, power) = await (readingTask, powerTask)
-                guard !Task.isCancelled, let self else { return }
-                self.append(reading, power: power)
-                let elapsed = tickStart.duration(to: ContinuousClock.now)
-                let remaining = Duration.milliseconds(1000) - elapsed
-                if remaining > .milliseconds(80) {
-                    do { try await Task.sleep(for: remaining) }
-                    catch { return }
+                if isBg {
+                    // 后台极低功耗模式：仅读取轻量 SMC/电池功率，每 3 秒一次，曲线连续不断层且几乎零 CPU 占用
+                    let power = await MenuPowerTelemetry.shared.read()
+                    guard !Task.isCancelled else { return }
+                    self.append(nil, power: power)
                 } else {
-                    do { try await Task.sleep(for: .milliseconds(80)) }
-                    catch { return }
+                    async let readingTask = HarborHardwareTelemetry.shared.sample()
+                    async let powerTask = MenuPowerTelemetry.shared.read()
+                    let (reading, power) = await (readingTask, powerTask)
+                    guard !Task.isCancelled else { return }
+                    self.append(reading, power: power)
                 }
+                let cadenceMs = isBg ? 3000 : 1500
+                let elapsed = tickStart.duration(to: ContinuousClock.now)
+                let remaining = Duration.milliseconds(cadenceMs) - elapsed
+                let sleepFor = remaining > .milliseconds(120) ? remaining : .milliseconds(120)
+                do { try await Task.sleep(for: sleepFor, tolerance: .milliseconds(isBg ? 400 : 150)) }
+                catch { return }
             }
         }
     }
@@ -151,10 +159,9 @@ final class HarborWaveHistory: ObservableObject {
         guard consumers == 0 else { return }
         idleTimer?.cancel()
         idleTimer = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(8))
-            guard !Task.isCancelled else { return }
-            self?.task?.cancel()
-            self?.task = nil
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled, let self, self.consumers == 0 else { return }
+            self.lowPowerBackground = true
         }
     }
 
@@ -478,10 +485,9 @@ struct HarborWaveChart: View {
         tweenFrom = previous
         tweenWindow = HarborWaveGeometry.window(of: previous)
         progress = 0
-        // Twelve frames over a third of a second reads as a smooth scroll; the
-        // step count itself is cheap, the panel redraw per frame is what costs.
-        let steps = 12
-        let frameMs = 320 / steps
+        // 6 frames over 300ms keeps the scroll silky while cutting Canvas redraws in half.
+        let steps = 6
+        let frameMs = 300 / steps
         ticker = Task { @MainActor in
             for step in 1...steps {
                 try? await Task.sleep(for: .milliseconds(frameMs))

@@ -1727,9 +1727,6 @@ struct AgentUsagePopover: View {
                                         .lineLimit(1)
                                 }
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(palette.subtleFill.opacity(showResetExpiryDetail ? 0.95 : 0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)

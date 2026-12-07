@@ -321,19 +321,20 @@ struct NotchHarborLiveActivityWidget: Widget {
                             } else {
                                 agentLiveActionRow(s)
                             }
-
-                            agentProgressStepper(s)
                         } else if s.kind == .idle {
-                            HStack(alignment: .center, spacing: 10) {
-                                Text(s.subtitle)
+                            HStack(alignment: .center, spacing: 8) {
+                                Circle()
+                                    .fill(Color.white.opacity(0.32))
+                                    .frame(width: 6, height: 6)
+                                Text("暂无运行中任务")
                                     .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(.white.opacity(0.76))
+                                    .foregroundStyle(.white.opacity(0.72))
                                     .lineLimit(1)
-                                    .truncationMode(.tail)
-
                                 Spacer(minLength: 8)
-
-                                middleRightContextPill(s)
+                                Text(s.subtitle)
+                                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(.white.opacity(0.45))
+                                    .lineLimit(1)
                             }
                         } else if s.kind == .headphones {
                             headphoneExpandedBody(s)

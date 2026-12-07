@@ -226,7 +226,7 @@ actor MenuPowerTelemetry {
 
     func read() -> MenuPowerSample? {
         let now = ContinuousClock.now
-        if let sampledAt, sampledAt.duration(to: now) < .milliseconds(850) { return cached }
+        if let sampledAt, sampledAt.duration(to: now) < .milliseconds(1300) { return cached }
         sampledAt = now
         cached = readBattery()
         return cached

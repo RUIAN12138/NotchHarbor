@@ -533,6 +533,12 @@ final class HarborFloatingDockController: NSObject {
         if page == .clipboard, !state.clipboardJustCopied, !ClipboardHistoryStore.shared.items.isEmpty {
             return CGSize(width: 276, height: 78)
         }
+        if page == .agent {
+            let hasLive = UnifiedActivities.shared.activities.contains { $0.kind == "agent" && $0.progress?.islandPhase?.isTerminal == false }
+            if !hasLive {
+                return CGSize(width: 176, height: previewPillThickness)
+            }
+        }
         return CGSize(width: previewPillLength, height: previewPillThickness)
     }
 
@@ -1399,32 +1405,41 @@ private struct HarborNotchDropPreviewView: View {
     }
 }
 
-// MARK: - Apple Dynamic Island 同款 6 柱有机音频波动条
+// MARK: - Apple Dynamic Island 同款 6 柱真实系统音频 FFT 波动条（CoreAudio Process Tap）
 
 private struct AppleMusicWaveformBars: View {
     let isPlaying: Bool
+    @ObservedObject var signal: MusicSpectrumSignal
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private static let freqs: [Double] = [4.9, 6.3, 5.4, 7.1, 5.8, 4.5]
-    private static let phases: [Double] = [0.2, 1.4, 2.7, 0.9, 3.6, 2.1]
-    private static let weights: [CGFloat] = [0.58, 0.88, 1.0, 0.94, 0.78, 0.54]
+    /// 6 个频段映射到 MusicSpectrumSignal 的 16 段 FFT 输出（低频→中频→高频）
+    private static let bandGroups: [ClosedRange<Int>] = [0...1, 2...4, 5...7, 8...10, 11...13, 14...15]
+    private static let fallbackWeights: [CGFloat] = [0.46, 0.72, 0.92, 0.86, 0.68, 0.44]
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying || reduceMotion)) { timeline in
+            let bands = signal.lightResponse()
+            let hasLiveAudio = signal.audible
             let t = timeline.date.timeIntervalSinceReferenceDate
             HStack(alignment: .center, spacing: 2.2) {
                 ForEach(0..<6, id: \.self) { i in
                     let h: CGFloat = {
                         guard isPlaying else { return 3.0 }
-                        if reduceMotion { return 3.5 + Self.weights[i] * 7.5 }
-                        let s1 = 0.5 + 0.5 * sin(t * Self.freqs[i] + Self.phases[i])
-                        let s2 = 0.5 + 0.5 * sin(t * (Self.freqs[i] * 1.47) + Self.phases[i] * 2.1)
-                        let amp = CGFloat(s1 * 0.65 + s2 * 0.35) * Self.weights[i]
-                        return max(3.0, min(14.5, 3.0 + amp * 11.5))
+                        if reduceMotion { return 3.5 + Self.fallbackWeights[i] * 6.5 }
+                        if hasLiveAudio {
+                            let range = Self.bandGroups[i]
+                            var peak: Float = 0
+                            for idx in range { peak = max(peak, bands[idx]) }
+                            let curved = pow(CGFloat(min(1, max(0, peak))), 0.78)
+                            return max(3.2, min(15.0, 3.2 + curved * 11.8))
+                        } else {
+                            let soft = 0.5 + 0.5 * sin(t * (3.8 + Double(i) * 0.55) + Double(i) * 1.1)
+                            return 3.0 + CGFloat(soft) * 5.0 * Self.fallbackWeights[i]
+                        }
                     }()
                     Capsule(style: .continuous)
-                        .fill(Color.primary.opacity(isPlaying ? 0.86 : 0.34))
-                        .frame(width: 2.2, height: h)
+                        .fill(Color.primary.opacity(isPlaying ? 0.88 : 0.34))
+                        .frame(width: 2.3, height: h)
                 }
             }
             .frame(height: 15, alignment: .center)
@@ -1497,6 +1512,9 @@ private struct HarborFloatingDockView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var albumArtNamespace
+    @StateObject private var dockMusicSignal = MusicSpectrumSignal()
+    @State private var railClickPulses: [NotchPage: Int] = [:]
+    @State private var utilClickPulses: [String: Int] = [:]
 
     let onTogglePin: () -> Void
     let onSwitchToNotch: () -> Void
@@ -1546,6 +1564,15 @@ private struct HarborFloatingDockView: View {
         .task(id: "\(notchWeatherCity)|\(state.weatherRefreshRevision)") {
             await refreshDockWeather(city: notchWeatherCity)
         }
+        .onChange(of: state.phase) { _, _ in syncDockAudioTap() }
+        .onChange(of: state.hoveredPage) { _, _ in syncDockAudioTap() }
+        .onChange(of: musicManager.isPlaying) { _, _ in syncDockAudioTap() }
+        .onDisappear { dockMusicSignal.setActive(false) }
+    }
+
+    private func syncDockAudioTap() {
+        let needsTap = musicManager.isPlaying && state.phase == .preview && state.hoveredPage == .music
+        dockMusicSignal.setActive(needsTap)
     }
 
     @ViewBuilder
@@ -1703,12 +1730,16 @@ private struct HarborFloatingDockView: View {
     }
 
     private var pinButton: some View {
-        Button(action: onTogglePin) {
+        Button {
+            utilClickPulses["pin", default: 0] += 1
+            onTogglePin()
+        } label: {
             HarborMorphLiveIcon(
                 glyph: state.isPinned ? .pinOff : .pin,
                 tint: state.isPinned ? Color.primary : Color.secondary,
                 lineWidth: 1.35,
-                ambient: false
+                ambient: false,
+                pulse: utilClickPulses["pin", default: 0]
             )
             .frame(width: 12, height: 12)
             .frame(width: 24, height: 22)
@@ -1724,12 +1755,16 @@ private struct HarborFloatingDockView: View {
     }
 
     private var switchNotchButton: some View {
-        Button(action: onSwitchToNotch) {
+        Button {
+            utilClickPulses["dock", default: 0] += 1
+            onSwitchToNotch()
+        } label: {
             HarborMorphLiveIcon(
                 glyph: .dock,
                 tint: Color.secondary,
                 lineWidth: 1.3,
-                ambient: false
+                ambient: false,
+                pulse: utilClickPulses["dock", default: 0]
             )
             .frame(width: 12.5, height: 12.5)
             .frame(width: 24, height: 22)
@@ -1740,13 +1775,15 @@ private struct HarborFloatingDockView: View {
 
     private var settingsButton: some View {
         Button {
+            utilClickPulses["settings", default: 0] += 1
             SettingsWindowController.shared.showWindow()
         } label: {
             HarborMorphLiveIcon(
                 glyph: .settings,
                 tint: Color.secondary,
                 lineWidth: 1.3,
-                ambient: false
+                ambient: false,
+                pulse: utilClickPulses["settings", default: 0]
             )
             .frame(width: 12.5, height: 12.5)
             .frame(width: 24, height: 22)
@@ -1780,6 +1817,7 @@ private struct HarborFloatingDockView: View {
         let liveAgents = activities.activities.filter { $0.kind == "agent" && $0.progress?.islandPhase?.isTerminal == false }
 
         Button {
+            railClickPulses[page, default: 0] += 1
             onClickPage(page)
         } label: {
             ZStack(alignment: .topTrailing) {
@@ -1797,7 +1835,8 @@ private struct HarborFloatingDockView: View {
                             glyph: glyph,
                             tint: isActive ? Color.primary : Color.primary.opacity(isHovered ? 0.96 : 0.72),
                             lineWidth: isActive ? 1.55 : 1.35,
-                            ambient: isHovered || isActive
+                            ambient: false,
+                            pulse: railClickPulses[page, default: 0]
                         )
                         .frame(width: 15, height: 15)
                     }
@@ -1862,7 +1901,8 @@ private struct HarborFloatingDockView: View {
         case .bottom: .bottom
         }
         let isRichClipboard = page == .clipboard && !state.clipboardJustCopied && !clipboardStore.items.isEmpty
-        let pillSize = isRichClipboard ? CGSize(width: 276, height: 78) : CGSize(width: 240, height: 36)
+        let isCompactAgent = page == .agent && !activities.activities.contains { $0.kind == "agent" && $0.progress?.islandPhase?.isTerminal == false }
+        let pillSize: CGSize = isRichClipboard ? CGSize(width: 276, height: 78) : (isCompactAgent ? CGSize(width: 176, height: 36) : CGSize(width: 240, height: 36))
         let corner: CGFloat = isRichClipboard ? 16 : 18
 
         Button(action: onClickPreview) {
@@ -1961,7 +2001,7 @@ private struct HarborFloatingDockView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 4)
-                AppleMusicWaveformBars(isPlaying: musicManager.isPlaying)
+                AppleMusicWaveformBars(isPlaying: musicManager.isPlaying, signal: dockMusicSignal)
             }
             .frame(maxWidth: 250, alignment: .leading)
 
