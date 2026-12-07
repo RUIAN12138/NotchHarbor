@@ -506,10 +506,6 @@ struct ContentView: View {
     }
 
     private var glassMaterialScheme: ColorScheme {
-        // The opened panel is an opaque near-black card now, so light content
-        // ink is mandatory; the transparency slider only governs the closed
-        // menu-bar pill.
-        if vm.notchState == .open { return .dark }
         if siriGlassEnabled && siriGlassTransparency >= 0.72 {
             return systemColorScheme
         }

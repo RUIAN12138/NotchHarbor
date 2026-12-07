@@ -273,11 +273,12 @@ struct NotchGlassBackground: View, Animatable {
 
             // 2. Clipped optical overlays: only mounted while expanding/open.
             ZStack {
-                if isGlassVisible && effectiveGlassEnabled && opticalSurfaceActive && desktopRefractionEnabled && clampedReveal > 0.08 {
-                    // Open keeps the glass refraction, softened so a bright
-                    // desktop reads as a highlight rather than a grey wash.
-                    NotchDesktopRefraction(shape: shape,
-                                           intensity: effectiveLightIntensity * (isExpanded ? 0.45 : 1),
+                if isGlassVisible && effectiveGlassEnabled && opticalSurfaceActive && desktopRefractionEnabled && !isExpanded && clampedReveal > 0.08 {
+                    // The captured-desktop refraction only belongs to the
+                    // collapsed pill. Drawn over an open panel it becomes the
+                    // soft milky sheet the user rejected, so expanded shows
+                    // only the system's own sharp glass.
+                    NotchDesktopRefraction(shape: shape, intensity: effectiveLightIntensity,
                                            previewCaptureSize: previewCaptureSize, textContrastChanged: textContrastChanged)
                         .opacity(Double(notchPhase(clampedReveal, from: 0.08, to: 0.70)))
                         .allowsHitTesting(false)
@@ -601,16 +602,15 @@ struct NotchGlassBackground: View, Animatable {
         } else if reduceTransparency {
             shape.fill(Color(nsColor: .windowBackgroundColor))
         } else if isExpanded {
-            // Expanded keeps real Liquid Glass — Apple's own diffusion, edge
-            // refraction and specular — but under a dark tint so a pale
-            // wallpaper cannot wash the lower half into grey fog. The tint is
-            // strong enough for white ink, light enough to stay glass.
+            // Liquid Glass, not frosted glass: zero tint, zero blur material.
+            // The panel stays optically clear so the desktop reads sharp
+            // through it, and only the rim specular marks the surface. Any
+            // tint here reads as the opaque frosted slab the user rejected.
             if #available(macOS 26.0, *) {
                 Color.clear
-                    .glassEffect(.clear.tint(.black.opacity(0.34)), in: shape)
+                    .glassEffect(.clear, in: shape)
             } else {
-                shape.fill(.ultraThinMaterial)
-                    .overlay { shape.fill(.black.opacity(0.34)) }
+                Color.clear
             }
         } else if #available(macOS 26.0, *) {
             // 高通透区间直接使用零着色的纯净 .glassEffect(.clear)，与系统菜单栏完全一致
