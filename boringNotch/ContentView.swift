@@ -506,6 +506,9 @@ struct ContentView: View {
     }
 
     private var glassMaterialScheme: ColorScheme {
+        // Solid black shell in every open state: light ink is mandatory, or a
+        // light-mode system resolves labels to black on black.
+        if vm.notchState == .open { return .dark }
         if siriGlassEnabled && siriGlassTransparency >= 0.72 {
             return systemColorScheme
         }

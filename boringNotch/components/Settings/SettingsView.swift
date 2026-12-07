@@ -1358,6 +1358,9 @@ private struct HarborNotchPreview: View {
 
     private var usesGlass: Bool { glassEnabled && !reduceTransparency }
     private var inkScheme: ColorScheme {
+        // Mirrors the live island: the opened panel is solid black, so ink is
+        // always light no matter which system appearance the Mac is in.
+        if expanded { return .dark }
         if glassEnabled && transparency >= 0.72 { return colorScheme }
         return usesGlass || !glassEnabled ? .dark : colorScheme
     }

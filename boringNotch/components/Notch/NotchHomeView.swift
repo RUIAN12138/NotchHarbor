@@ -587,9 +587,9 @@ struct MusicPlayerView: View {
             // exactly the grey haze the bottom progress row sits on.
             let tint = Color(nsColor: music.glassSafeAccentColor)
             RadialGradient(stops: [
-                .init(color: tint.opacity(0.26), location: 0),
-                .init(color: tint.opacity(0.12), location: 0.40),
-                .init(color: tint.opacity(0.04), location: 0.72),
+                .init(color: tint.opacity(0.14), location: 0),
+                .init(color: tint.opacity(0.06), location: 0.40),
+                .init(color: tint.opacity(0.02), location: 0.72),
                 .init(color: .clear, location: 1),
             ], center: UnitPoint(x: min(0.32, 64 / max(1, geometry.size.width)), y: 0.38),
                startRadius: 0, endRadius: min(310, max(geometry.size.height * 0.85, geometry.size.width * 0.56)))

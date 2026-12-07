@@ -164,6 +164,9 @@ struct NotchGlassBackground: View, Animatable {
     var textContrastChanged: ((Bool?) -> Void)?
     private var agentConversationContrast: CGFloat
 
+    /// Opaque expanded shell colour (~#080808), alpha 1.0. Kept a hair off pure
+    /// black so the card still separates from the cutout and from its shadow.
+    static let expandedInk = Color(white: 0.03)
 
     /// Driven by `isExpanded`, but interpolated between states instead of
     /// switching. The stored value is what the animation engine mutates.
@@ -300,7 +303,10 @@ struct NotchGlassBackground: View, Animatable {
                         bottomCaustics: isExpanded ? 0 : bottomCausticsStrength,
                         tint: tint
                     )
-                    .opacity(Double(clampedReveal))
+                    // The opened panel is solid black, so the backing's
+                    // top-black / bottom-clear gradient would only lighten the
+                    // lower edge. Keep it for the collapsed pill exclusively.
+                    .opacity(Double(clampedReveal) * (isExpanded ? 0 : 1))
                 }
 
                 if isGlassVisible && usesSharedGlassShell && effectiveGlassEnabled && !reduceTransparency {
@@ -360,7 +366,10 @@ struct NotchGlassBackground: View, Animatable {
 
     /// Exact menu-bar-matched Liquid Glass specular rim & hairline outer contour.
     private var liquidGlassRimOverlay: some View {
-        let rim = min(1, max(0, edgeHighlightStrength)) * Double(clampedReveal)
+        // Open panel keeps only a hairline: a 0.10-white contour, no specular
+        // sheet. Glass rim light over a solid black body reads as fog.
+        let gain: Double = isExpanded ? 0.28 : 1
+        let rim = min(1, max(0, edgeHighlightStrength)) * Double(clampedReveal) * gain
         return ZStack {
             // Razor-thin top curved specular highlight (identical to HarborPopoverLiquidGlassBackground)
             shape.fill(
@@ -602,16 +611,11 @@ struct NotchGlassBackground: View, Animatable {
         } else if reduceTransparency {
             shape.fill(Color(nsColor: .windowBackgroundColor))
         } else if isExpanded {
-            // Liquid Glass, not frosted glass: zero tint, zero blur material.
-            // The panel stays optically clear so the desktop reads sharp
-            // through it, and only the rim specular marks the surface. Any
-            // tint here reads as the opaque frosted slab the user rejected.
-            if #available(macOS 26.0, *) {
-                Color.clear
-                    .glassEffect(.clear, in: shape)
-            } else {
-                Color.clear
-            }
+            // The opened panel is solid black, alpha 1.0 — the same surface as
+            // the physical cutout, so the two read as one body. No glassEffect,
+            // no NSVisualEffectView, no Material: nothing transluces the
+            // desktop through it.
+            shape.fill(Self.expandedInk)
         } else if #available(macOS 26.0, *) {
             // 高通透区间直接使用零着色的纯净 .glassEffect(.clear)，与系统菜单栏完全一致
             if transmission >= 0.85 {
