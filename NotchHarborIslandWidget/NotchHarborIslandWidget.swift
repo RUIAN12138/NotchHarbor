@@ -321,6 +321,10 @@ struct NotchHarborLiveActivityWidget: Widget {
                             } else {
                                 agentLiveActionRow(s)
                             }
+
+                            if !s.secondaryChips.isEmpty {
+                                concurrentAgentsStrip(s)
+                            }
                         } else if s.kind == .idle {
                             HStack(alignment: .center, spacing: 8) {
                                 Circle()
@@ -568,6 +572,23 @@ struct NotchHarborLiveActivityWidget: Widget {
                 Capsule(style: .continuous)
                     .stroke(visual.accent.opacity(0.42), lineWidth: 0.75)
             )
+        } else if s.kind == .headphones {
+            HStack(spacing: 5.5) {
+                Image(systemName: "wave.3.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.82))
+                Text("音频设备")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.95))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4.5)
+            .background(Color.white.opacity(0.09), in: Capsule(style: .continuous))
+            .overlay(
+                Capsule(style: .continuous)
+                    .stroke(Color.white.opacity(0.18), lineWidth: 0.75)
+            )
         } else {
             HStack(spacing: 6) {
                 AgentHUDIconBadge(state: s, size: 17)
@@ -699,34 +720,102 @@ struct NotchHarborLiveActivityWidget: Widget {
         let rightMeta: String = {
             var parts: [String] = []
             if s.stepCount > 0 { parts.append("第 \(s.stepCount) 步") }
-            if s.activeCount > 1 { parts.append("\(s.activeCount) 会话") }
-            if !s.quotaBadgeText.isEmpty && parts.count < 2 { parts.append(s.quotaBadgeText) }
+            if !s.currentToolName.isEmpty && !s.quotaBadgeText.isEmpty {
+                parts.append(s.quotaBadgeText)
+            }
             return parts.joined(separator: " · ")
         }()
-
-        HStack(alignment: .top, spacing: 8) {
-            if s.urgency.isBusy {
-                HarborOrbIndicator(state: s, size: 15)
-                    .padding(.top, 1.5)
-            } else {
-                Image(systemName: s.urgency == .done ? "checkmark.circle.fill" : "circle.dotted")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.75))
-                    .padding(.top, 1.5)
+        let leadingSymbol: String = {
+            switch s.urgency {
+            case .runningTool: return "terminal"
+            case .done: return "checkmark.circle.fill"
+            case .attention: return "exclamationmark.circle"
+            case .approval: return "hand.raised.fill"
+            default: return "text.bubble"
             }
+        }()
+
+        HStack(alignment: .top, spacing: 7) {
+            Image(systemName: leadingSymbol)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.54))
+                .padding(.top, 2.5)
             Text(lineText)
                 .font(.system(size: 12.5, weight: .regular))
-                .foregroundStyle(.white.opacity(0.80))
-                .lineLimit(2)
+                .foregroundStyle(.white.opacity(0.82))
+                .lineLimit(s.secondaryChips.isEmpty ? 2 : 1)
                 .truncationMode(.tail)
-                .layoutPriority(1)
-            Spacer(minLength: 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
             if !rightMeta.isEmpty {
                 Text(rightMeta)
                     .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.44))
                     .lineLimit(1)
-                    .padding(.top, 1.5)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.top, 2)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func concurrentAgentsStrip(_ s: NotchHarborIslandContentState) -> some View {
+        VStack(spacing: 6) {
+            Rectangle()
+                .fill(Color.white.opacity(0.10))
+                .frame(height: 0.6)
+            HStack(spacing: 6) {
+                ForEach(s.secondaryChips.prefix(3)) { chip in
+                    let encID = chip.id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+                    let dest = URL(string: "notchharbor://island?focus=\(encID)")!
+                    Link(destination: dest) {
+                        HStack(spacing: 5) {
+                            AgentHUDQuotaAvatar(
+                                brand: chip.brand,
+                                quotaPrimary: chip.quotaPrimaryRemaining,
+                                quotaSecondary: chip.quotaSecondaryRemaining,
+                                urgency: chip.urgency,
+                                size: 14
+                            )
+                            Text(chip.brand.shortBrandTitle)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .lineLimit(1)
+                            if chip.isAlert {
+                                Image(systemName: "hand.raised.fill")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundStyle(.white)
+                            } else if chip.urgency.isBusy {
+                                ThinkingOrbStaticView(
+                                    design: chip.orbDesign,
+                                    size: .small,
+                                    time: Double(s.animPhase) * 0.55 + 0.9,
+                                    tint: .white,
+                                    darkBackground: true,
+                                    diameter: 11
+                                )
+                            } else if chip.urgency == .done {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(.white.opacity(0.75))
+                            }
+                            Text(chip.shortBadge)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.white.opacity(chip.isAlert ? 0.95 : 0.56))
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 7.5)
+                        .padding(.vertical, 4)
+                        .background(
+                            Color.white.opacity(chip.isAlert ? 0.18 : 0.08),
+                            in: Capsule(style: .continuous)
+                        )
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .stroke(Color.white.opacity(chip.isAlert ? 0.40 : 0.15), lineWidth: 0.65)
+                        )
+                    }
+                }
+                Spacer(minLength: 0)
             }
         }
     }
@@ -944,18 +1033,43 @@ struct NotchHarborLiveActivityWidget: Widget {
         let hp = s.headphonePayload
         let hasSeparateBuds = hp?.leftBattery != nil && hp?.rightBattery != nil
         let hasCase = hp?.caseBattery != nil || hp?.isAirPods == true
+        let phaseRad = Double(s.animPhase) * 0.72
+        let spinYaw = sin(phaseRad) * 32.0
+        let floatY = cos(phaseRad) * -2.2
+        let haloOpacity = 0.14 + 0.10 * (0.5 + 0.5 * sin(phaseRad))
 
-        HStack(alignment: .center, spacing: 14) {
+        HStack(alignment: .center, spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [Color.white.opacity(haloOpacity), Color.clear],
+                            center: .center,
+                            startRadius: 2,
+                            endRadius: 24
+                        )
+                    )
+                    .frame(width: 44, height: 44)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.white.opacity(0.08))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(Color.white.opacity(0.18), lineWidth: 0.75)
+                    )
+                    .frame(width: 40, height: 40)
+                Image(systemName: hp?.symbol ?? (s.symbolName.isEmpty ? "airpodspro" : s.symbolName))
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(.white)
+                    .rotation3DEffect(.degrees(spinYaw), axis: (x: 0, y: 1, z: 0), perspective: 0.45)
+                    .offset(y: floatY)
+                    .animation(.easeInOut(duration: 0.52), value: s.animPhase)
+            }
+
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 7) {
-                    Image(systemName: hp?.symbol ?? (s.symbolName.isEmpty ? "airpodspro" : s.symbolName))
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(.white)
-                    Text(s.title)
-                        .font(.system(size: 15.5, weight: .bold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                }
+                Text(s.title)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
                 Text(hp?.status ?? s.statusSummaryLabel)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.white.opacity(0.62))
@@ -963,28 +1077,30 @@ struct NotchHarborLiveActivityWidget: Widget {
             }
             .layoutPriority(1)
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
 
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 if hasSeparateBuds, let hp {
-                    islandBatteryRing(level: hp.leftBattery, label: "L", charging: hp.leftCharging)
-                    islandBatteryRing(level: hp.rightBattery, label: "R", charging: hp.rightCharging)
+                    islandBatteryRing(level: hp.leftBattery, label: "L", charging: hp.leftCharging, animPhase: s.animPhase)
+                    islandBatteryRing(level: hp.rightBattery, label: "R", charging: hp.rightCharging, animPhase: s.animPhase)
                 } else {
                     islandBatteryRing(
                         level: hp?.battery,
                         label: "耳机",
-                        charging: (hp?.leftCharging == true) || (hp?.rightCharging == true)
+                        charging: (hp?.leftCharging == true) || (hp?.rightCharging == true),
+                        animPhase: s.animPhase
                     )
                 }
                 if hasCase {
-                    islandBatteryRing(level: hp?.caseBattery, label: "充电盒", charging: hp?.caseCharging == true)
+                    islandBatteryRing(level: hp?.caseBattery, label: "充电盒", charging: hp?.caseCharging == true, animPhase: s.animPhase)
                 }
             }
         }
     }
 
-    private func islandBatteryRing(level: Int?, label: String, charging: Bool) -> some View {
+    private func islandBatteryRing(level: Int?, label: String, charging: Bool, animPhase: Int) -> some View {
         let pct = level.map { min(100, max(0, $0)) }
+        let boltPulse = 0.72 + 0.28 * (0.5 + 0.5 * sin(Double(animPhase) * 1.1))
         return VStack(spacing: 3) {
             ZStack {
                 Circle()
@@ -995,17 +1111,21 @@ struct NotchHarborLiveActivityWidget: Widget {
                         .stroke(Color.white.opacity(pct <= 15 ? 0.55 : 0.92), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                 }
-                if charging {
-                    Image(systemName: "bolt.fill")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.white)
-                } else {
-                    Text(pct.map { "\($0)" } ?? "—")
-                        .font(.system(size: 9, weight: .bold).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.92))
-                }
+                Text(pct.map { "\($0)" } ?? "—")
+                    .font(.system(size: 9, weight: .bold).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.94))
             }
             .frame(width: 28, height: 28)
+            .overlay(alignment: .topTrailing) {
+                if charging {
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 7.5, weight: .black))
+                        .foregroundStyle(.black)
+                        .padding(2)
+                        .background(Color.white.opacity(boltPulse), in: Circle())
+                        .offset(x: 3, y: -3)
+                }
+            }
             Text(label)
                 .font(.system(size: 9.5, weight: .medium))
                 .foregroundStyle(.white.opacity(0.60))

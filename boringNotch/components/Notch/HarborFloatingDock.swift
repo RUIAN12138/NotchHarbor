@@ -2128,6 +2128,12 @@ private struct HarborFloatingDockView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
+                    Spacer(minLength: 6)
+                    Text(calendarEventTimeTag(event, now: now))
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 } else if let w = activities.currentWeather {
                     Text(w.detail.isEmpty ? w.title : "\(w.title) · \(w.detail)")
                         .font(.system(size: 12, weight: .medium))
@@ -2141,6 +2147,20 @@ private struct HarborFloatingDockView: View {
             }
             .frame(maxWidth: 246, alignment: .leading)
         }
+    }
+
+    private func calendarEventTimeTag(_ event: EventModel, now: Date) -> String {
+        if event.start <= now {
+            return "进行中"
+        }
+        let mins = Int(ceil(event.start.timeIntervalSince(now) / 60))
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        let clock = formatter.string(from: event.start)
+        if mins <= 60 {
+            return "\(mins)分后 · \(clock)"
+        }
+        return clock
     }
 
     private func clipboardSummary(_ entry: ClipboardHistoryEntry) -> String {

@@ -3344,35 +3344,108 @@ private struct AgentConversationSection<Header: View>: View {
 
     private var conversationContent: some View {
         LazyVStack(alignment: .leading, spacing: 8) {
-            if cursor != nil {
-                Button("加载更早的消息") {
+            if cursor != nil && !messages.isEmpty {
+                Button {
                     guard let cursor else { return }
                     showingOlder = true
                     Task { await load(before: cursor) }
+                } label: {
+                    HStack(spacing: 4) {
+                        HarborIcon(systemName: "arrow.up.circle")
+                            .harborFont(10.5, weight: .medium)
+                        Text("加载更早的消息")
+                            .harborFont(11, weight: .medium)
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.primary.opacity(0.08), in: Capsule(style: .continuous))
                 }
-                .buttonStyle(NotchControlStyle()).font(.caption)
+                .buttonStyle(NotchControlStyle())
+                .frame(maxWidth: .infinity, alignment: .center)
                 .disabled(isLoading)
             }
             if let message {
-                Text(message).font(.caption).foregroundStyle(.secondary)
-                if source == .doubao {
-                    Button("重试读取") { Task { await load(before: nil, refresh: true) } }
-                        .buttonStyle(NotchControlStyle()).font(.caption)
-                } else {
-                    Button("选择会话记录目录…", action: chooseFolder)
-                        .buttonStyle(NotchControlStyle()).font(.caption)
+                VStack(spacing: 10) {
+                    HarborIcon(systemName: "exclamationmark.bubble")
+                        .harborFont(19, weight: .light)
+                        .foregroundStyle(.secondary.opacity(0.75))
+                    Text(message)
+                        .harborFont(12, weight: .medium)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    if source == .doubao {
+                        Button {
+                            Task { await load(before: nil, refresh: true) }
+                        } label: {
+                            HStack(spacing: 5) {
+                                HarborIcon(systemName: "arrow.clockwise")
+                                    .harborFont(10.5, weight: .semibold)
+                                Text("重试读取")
+                                    .harborFont(11.5, weight: .semibold)
+                            }
+                            .foregroundStyle(.primary.opacity(0.90))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
+                            .background(Color.primary.opacity(0.11), in: Capsule(style: .continuous))
+                            .overlay(Capsule(style: .continuous).strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.7))
+                        }
+                        .buttonStyle(NotchControlStyle())
+                    } else {
+                        Button(action: chooseFolder) {
+                            HStack(spacing: 5) {
+                                HarborIcon(systemName: "folder")
+                                    .harborFont(10.5, weight: .semibold)
+                                Text("选择会话记录目录…")
+                                    .harborFont(11.5, weight: .semibold)
+                            }
+                            .foregroundStyle(.primary.opacity(0.90))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
+                            .background(Color.primary.opacity(0.11), in: Capsule(style: .continuous))
+                            .overlay(Capsule(style: .continuous).strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.7))
+                        }
+                        .buttonStyle(NotchControlStyle())
+                    }
                 }
+                .frame(maxWidth: .infinity, minHeight: max(120, viewportHeight - 108), alignment: .center)
             } else if messages.isEmpty && !isLoading {
-                Text("这条会话还没有保存聊天正文").font(.caption).foregroundStyle(.secondary)
-                Button("重新读取") { Task { await load(before: nil) } }
-                    .buttonStyle(NotchControlStyle()).font(.caption)
+                VStack(spacing: 10) {
+                    HarborIcon(systemName: "text.bubble")
+                        .harborFont(20, weight: .light)
+                        .foregroundStyle(.secondary.opacity(0.65))
+                    Text("这条会话还没有保存聊天正文")
+                        .harborFont(12, weight: .medium)
+                        .foregroundStyle(.secondary)
+                    Button {
+                        Task { await load(before: nil) }
+                    } label: {
+                        HStack(spacing: 5) {
+                            HarborIcon(systemName: "arrow.clockwise")
+                                .harborFont(10.5, weight: .semibold)
+                            Text("重新读取")
+                                .harborFont(11.5, weight: .semibold)
+                        }
+                        .foregroundStyle(.primary.opacity(0.90))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(Color.primary.opacity(0.11), in: Capsule(style: .continuous))
+                        .overlay(Capsule(style: .continuous).strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.7))
+                    }
+                    .buttonStyle(NotchControlStyle())
+                }
+                .frame(maxWidth: .infinity, minHeight: max(120, viewportHeight - 108), alignment: .center)
             }
             ForEach(messages) { entry in
                 conversationRow(entry)
                     .id(entry.id)
                     .transition(.opacity.combined(with: .offset(y: 6)))
             }
-            if isLoading && messages.isEmpty { ProgressView().controlSize(.small) }
+            if isLoading && messages.isEmpty {
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity, minHeight: max(120, viewportHeight - 108), alignment: .center)
+            }
             if showingOlder {
                 Button("返回最新消息") {
                     showingOlder = false

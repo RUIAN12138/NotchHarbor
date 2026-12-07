@@ -660,7 +660,8 @@ final class NativeDynamicIslandController: ObservableObject {
         let shouldAnimate = isActivityActive
             && !isSystemSuspended
             && ((state.kind == .agent && (state.urgency.isBusy || state.urgency.requiresIntervention))
-                || (state.kind == .faceUnlock && state.urgency.isBusy))
+                || (state.kind == .faceUnlock && state.urgency.isBusy)
+                || state.kind == .headphones)
 
         if shouldAnimate {
             if animationTimer == nil {
@@ -1464,12 +1465,28 @@ final class NativeDynamicIslandController: ObservableObject {
         guard let latest = messages?.last(where: { $0.role == "assistant" }) ?? messages?.last else {
             return nil
         }
-        let compact = latest.text
-            .split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty && !$0.hasPrefix("```") }
-            .joined(separator: " ")
+        let compact = stripInlineMarkdown(
+            latest.text
+                .split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty && !$0.hasPrefix("```") }
+                .joined(separator: " ")
+        )
         return compact.isEmpty ? nil : compact
+    }
+
+    private func stripInlineMarkdown(_ text: String) -> String {
+        var cleaned = text
+            .replacingOccurrences(of: "`", with: "")
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "__", with: "")
+            .replacingOccurrences(of: "### ", with: "")
+            .replacingOccurrences(of: "## ", with: "")
+            .replacingOccurrences(of: "# ", with: "")
+        while cleaned.contains("  ") {
+            cleaned = cleaned.replacingOccurrences(of: "  ", with: " ")
+        }
+        return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func buildPinnedModuleState(_ module: NativeIslandPinnedModule, now: Date) -> NotchHarborIslandContentState {
