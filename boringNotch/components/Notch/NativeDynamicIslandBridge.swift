@@ -955,6 +955,10 @@ final class NativeDynamicIslandController: ObservableObject {
             activeSeen.insert(item.id)
             let newUrgency = mapUrgency(item)
             if newUrgency.isBusy {
+                if previousAgentUrgencyByID[item.id]?.isBusy != true {
+                    startTimesByKey.removeValue(forKey: item.id)
+                    seenStepsByKey.removeValue(forKey: item.id)
+                }
                 dismissedCompletionIDs.remove(item.id)
                 localAgentCompletionNotices.removeValue(forKey: item.id)
             } else if let old = previousAgentUrgencyByID[item.id], old.isBusy, newUrgency == .done {
@@ -1043,8 +1047,8 @@ final class NativeDynamicIslandController: ObservableObject {
         let urgency = mapUrgency(item)
         let tab = targetTab(for: kind)
 
-        let stepStartedAt = item.progress?.recentTools?.last?.startedAt ?? item.progress?.observedAt
-        let start = startDate(for: item.id, observedAt: stepStartedAt)
+        let fallbackStartedAt = item.progress?.recentTools?.first?.startedAt ?? item.progress?.observedAt
+        let start = startDate(for: item.id, turnStartedAt: item.progress?.turnStartedAt, observedAt: fallbackStartedAt)
 
         let allLiveAgents = unified.activities.filter { $0.kind == "agent" && $0.progress?.islandPhase?.isTerminal == false }
         let agentPool: [IslandActivity] = {
@@ -1461,15 +1465,45 @@ final class NativeDynamicIslandController: ObservableObject {
         let cleanDetail = detail
             .replacingOccurrences(of: "本轮回复结束", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let generic = Set([statusLabel, toolText, "思考中", "正在处理", "本地会话"])
+        let generic = Set([statusLabel, toolText, "思考中", "正在处理", "本地会话", "最近会话", "project"])
 
         if urgency == .approval || urgency == .attention {
             if !cleanDetail.isEmpty && !generic.contains(cleanDetail) { return cleanDetail }
             return toolText.isEmpty ? "等待你的确认" : "请求执行 \(toolText)"
         }
 
-        if let latestSnippet = latestAgentConversationSnippet(for: item) {
-            return latestSnippet
+        // 运行中（思考/调用工具/整理上下文）严格展示本轮实时进度，绝不回退到上一轮对话回复
+        if urgency.isBusy {
+            if let liveStatus = item.progress?.statusText?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !liveStatus.isEmpty,
+               !generic.contains(liveStatus) {
+                return liveStatus
+            }
+
+            let activeChildren = item.progress?.children.filter(\.active).count ?? 0
+            let action = item.agentCurrentAction.trimmingCharacters(in: .whitespacesAndNewlines)
+            let baseProgress: String = {
+                if !action.isEmpty && action != "思考中" && action != "正在处理" && action != "状态尚未更新" {
+                    return action
+                }
+                if item.progress?.islandPhase == .compacting {
+                    return "正在整理上下文"
+                }
+                if !toolText.isEmpty {
+                    return "正在执行 \(toolText)"
+                }
+                return "正在思考与规划下一步"
+            }()
+
+            if activeChildren > 0 {
+                return "\(baseProgress) · \(activeChildren) 个子 Agent 运行中"
+            }
+            if !cleanDetail.isEmpty,
+               !generic.contains(cleanDetail),
+               !baseProgress.contains(cleanDetail) {
+                return "\(baseProgress) · \(cleanDetail)"
+            }
+            return baseProgress
         }
 
         if urgency == .done {
@@ -1478,20 +1512,16 @@ final class NativeDynamicIslandController: ObservableObject {
             if !summary.isEmpty && !generic.contains(summary) {
                 return summary
             }
+            if let latestSnippet = latestAgentConversationSnippet(for: item) {
+                return latestSnippet
+            }
             return (!cleanDetail.isEmpty && !generic.contains(cleanDetail)) ? cleanDetail : "本轮任务已完成"
         }
 
         if !cleanDetail.isEmpty && !generic.contains(cleanDetail) {
-            if !toolText.isEmpty && !cleanDetail.contains(toolText) {
-                return "\(cleanDetail) · \(toolText)"
-            }
             return cleanDetail
         }
-        let action = item.agentCurrentAction.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !toolText.isEmpty && !action.contains(toolText) {
-            return "\(action)：\(toolText)"
-        }
-        return action.isEmpty ? "正在处理任务" : action
+        return statusLabel.isEmpty ? "正在处理任务" : statusLabel
     }
 
     private func latestAgentConversationSnippet(for item: IslandActivity) -> String? {
@@ -2125,7 +2155,12 @@ final class NativeDynamicIslandController: ObservableObject {
         return max(seen.count, item.progress?.children.count ?? 0)
     }
 
-    private func startDate(for id: String, observedAt: Double?) -> Date {
+    private func startDate(for id: String, turnStartedAt: Double?, observedAt: Double?) -> Date {
+        if let turnStartedAt, turnStartedAt.isFinite, turnStartedAt > 1_000_000_000 {
+            let exact = Date(timeIntervalSince1970: turnStartedAt)
+            startTimesByKey[id] = exact
+            return exact
+        }
         if let existing = startTimesByKey[id] { return existing }
         let created = observedAt.map { Date(timeIntervalSince1970: $0) } ?? Date()
         startTimesByKey[id] = created

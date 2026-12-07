@@ -14,8 +14,15 @@ import time
 import uuid
 
 
+def _read_json(raw):
+    try:
+        return json.loads(raw)
+    except RecursionError as error:
+        raise ValueError('JSON nesting exceeds the parser limit') from error
+
+
 def enrich_session_titles(items, index):
-    by_id = {item['sessionID']: item for item in items
+    by_id = {item['sessionID'].lower(): item for item in items
              if item.get('source') == 'codex' and item.get('sessionID')}
     if not by_id:
         return
@@ -30,7 +37,7 @@ def enrich_session_titles(items, index):
             lines = stream.read(524288).splitlines()
             for line in reversed(lines[1:] if offset else lines):
                 try:
-                    entry = json.loads(line)
+                    entry = _read_json(line)
                 except (ValueError, UnicodeError):
                     continue
                 if not isinstance(entry, dict):
@@ -58,7 +65,22 @@ def is_root_lifecycle(payload):
     return not (isinstance(root, str) and isinstance(turn, str) and root and turn and root != turn)
 
 
-def activity_details(path, lifecycle=None, tail_bytes=131072):
+def _extract_reasoning_heading(text):
+    if not isinstance(text, str):
+        return None
+    for raw in text.splitlines()[:12]:
+        line = raw.strip()
+        if not line:
+            continue
+        m = re.match(r'^\*\*([^*]{3,110})\*\*', line)
+        if m:
+            cleaned = ' '.join(m.group(1).split()).strip(' :：.-')
+            if cleaned:
+                return cleaned[:100]
+    return None
+
+
+def activity_details(path, lifecycle=None, tail_bytes=131072, meta=None):
     steps = {}
     tokens = None
     latest_tool = None
@@ -76,20 +98,32 @@ def activity_details(path, lifecycle=None, tail_bytes=131072):
             for line in lines:
                 if not any(marker in line for marker in (b'"function_call"', b'"custom_tool_call"',
                     b'"function_call_output"', b'"custom_tool_call_output"', b'"token_count"',
-                    b'"task_started"', b'"task_complete"', b'"turn_aborted"')):
+                    b'"task_started"', b'"task_complete"', b'"turn_aborted"', b'"agent_reasoning"')):
                     continue
                 try:
-                    row = json.loads(line)
+                    row = _read_json(line)
                     payload = row.get('payload', {})
                     kind = payload.get('type')
-                    if lifecycle is not None and row.get('type') == 'event_msg' and kind in (
+                    if row.get('type') == 'event_msg' and kind in (
                         'task_started', 'task_complete', 'turn_aborted'
                     ) and is_root_lifecycle(payload):
                         timestamp = row.get('timestamp')
                         if isinstance(timestamp, str):
                             date = datetime.fromisoformat(timestamp)
                             if date.tzinfo:
-                                lifecycle[:] = [(kind, date.timestamp())]
+                                ts = date.timestamp()
+                                if lifecycle is not None:
+                                    lifecycle[:] = [(kind, ts)]
+                                if meta is not None:
+                                    if kind == 'task_started':
+                                        meta['turnStartedAt'] = ts
+                                        meta.pop('statusText', None)
+                                    else:
+                                        meta.pop('statusText', None)
+                    elif meta is not None and row.get('type') == 'event_msg' and kind == 'agent_reasoning':
+                        heading = _extract_reasoning_heading(payload.get('text'))
+                        if heading:
+                            meta['statusText'] = heading
                     name = payload.get('name')
                     identity = payload.get('call_id')
                     if kind in ('function_call', 'custom_tool_call') and isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,96}', name):
@@ -143,7 +177,7 @@ def latest_codex_lifecycle(stream, size):
             if not any(marker in line for marker in (b'"task_started"', b'"task_complete"', b'"turn_aborted"')):
                 continue
             try:
-                row = json.loads(line)
+                row = _read_json(line)
                 kind = row.get('payload', {}).get('type')
                 if row.get('type') == 'event_msg' and kind in ('task_started', 'task_complete', 'turn_aborted') and is_root_lifecycle(row.get('payload', {})):
                     timestamp = datetime.fromisoformat(row['timestamp'])
@@ -212,7 +246,7 @@ def recent_codex_sessions(root, now):
                 info = os.fstat(stream.fileno())
                 if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
                     continue
-                row = json.loads(stream.readline(131072))
+                row = _read_json(stream.readline(131072))
                 lifecycle = latest_codex_lifecycle(stream, info.st_size)
             if row.get('type') != 'session_meta':
                 continue
@@ -250,7 +284,7 @@ def enrich_progress(items, root, cache):
     checked_at = time.time()
     try:
         if not cache.is_symlink() and cache.stat().st_uid == os.getuid() and cache.stat().st_size < 32768:
-            saved = json.loads(cache.read_text())
+            saved = _read_json(cache.read_text())
             if isinstance(saved, dict) and type(saved.get('checkedAt')) in (int, float) and 0 <= time.time()-saved['checkedAt'] < 20:
                 checked_at = saved['checkedAt']
                 saved = saved.get('paths', {})
@@ -285,7 +319,8 @@ def enrich_progress(items, root, cache):
         path = paths.get(item.get('sessionID'))
         if path and isinstance(item.get('progress'), dict):
             lifecycle = []
-            tool, steps, tokens = activity_details(path, lifecycle)
+            meta = {}
+            tool, steps, tokens = activity_details(path, lifecycle, meta=meta)
             progress = item['progress']
             observed = progress.get('observedAt')
             if lifecycle and type(observed) in (float, int) and progress.get('phase') in (
@@ -302,6 +337,10 @@ def enrich_progress(items, root, cache):
                 item['progress']['recentTools'] = steps
             if tokens:
                 item['progress']['tokenUsage'] = tokens
+            if meta.get('turnStartedAt'):
+                item['progress']['turnStartedAt'] = meta['turnStartedAt']
+            if meta.get('statusText') and progress.get('phase') in ('processing', 'running_tool', 'compacting'):
+                item['progress']['statusText'] = meta['statusText']
     temporary = cache.with_name(cache.name+'.'+uuid.uuid4().hex+'.tmp')
     try:
         cache.parent.mkdir(parents=True, exist_ok=True)
@@ -357,29 +396,49 @@ def _clean_antigravity_user_text(body):
     return ' '.join(text.split()).strip()
 
 
+def _parse_iso_or_epoch(value):
+    if isinstance(value, (int, float)) and value > 1_000_000_000:
+        return float(value)
+    if isinstance(value, str) and value.strip():
+        try:
+            dt = datetime.fromisoformat(value.strip().replace('Z', '+00:00'))
+            if dt.tzinfo:
+                return dt.timestamp()
+        except (ValueError, OverflowError):
+            pass
+    return None
+
+
 def _extract_antigravity_brain_info(brain_dir):
-    """Read bounded title and latest step/tool metadata from an Antigravity brain folder."""
+    """Read bounded title, live status step, active tool name and turn start from an Antigravity brain folder."""
     title = None
-    step = None
+    status_text = None
+    tool_name = None
+    turn_started_at = None
     for meta_name in ('metadata.json', 'session.json', 'conversation.json'):
         meta_path = brain_dir / meta_name
         try:
             if meta_path.is_file() and not meta_path.is_symlink() and meta_path.stat().st_size <= 65536:
-                data = json.loads(meta_path.read_text(encoding='utf-8', errors='ignore'))
+                data = _read_json(meta_path.read_text(encoding='utf-8', errors='ignore'))
                 if isinstance(data, dict):
                     for key in ('title', 'sessionTitle', 'session_title', 'taskName', 'name', 'summary'):
                         val = data.get(key)
                         if isinstance(val, str) and val.strip():
                             title = ' '.join(val.split())[:80]
                             break
-                    for key in ('currentStep', 'current_step', 'lastTool', 'last_tool', 'statusMessage'):
+                    for key in ('currentStep', 'current_step', 'statusMessage'):
                         val = data.get(key)
                         if isinstance(val, str) and val.strip():
-                            step = ' '.join(val.split())[:64]
+                            status_text = ' '.join(val.split())[:100]
+                            break
+                    for key in ('lastTool', 'last_tool'):
+                        val = data.get(key)
+                        if isinstance(val, str) and val.strip():
+                            tool_name = ' '.join(val.split())[:60]
                             break
         except (OSError, ValueError, TypeError):
             continue
-        if title and step:
+        if title and status_text and tool_name:
             break
 
     for md_name in ('task.md', 'implementation_plan.md', 'walkthrough.md'):
@@ -388,9 +447,9 @@ def _extract_antigravity_brain_info(brain_dir):
             md_title, md_step = _extract_markdown_title_and_step(md_path)
             if not title and md_title:
                 title = md_title
-            if not step and md_step:
-                step = md_step
-            if title and step:
+            if not status_text and md_step:
+                status_text = md_step
+            if title and status_text:
                 break
 
     transcript = brain_dir / '.system_generated' / 'logs' / 'transcript.jsonl'
@@ -404,7 +463,7 @@ def _extract_antigravity_brain_info(brain_dir):
                     if b'USER_INPUT' not in raw:
                         continue
                     try:
-                        row = json.loads(raw)
+                        row = _read_json(raw)
                     except (ValueError, UnicodeError):
                         continue
                     if isinstance(row, dict) and row.get('type') == 'USER_INPUT':
@@ -412,44 +471,72 @@ def _extract_antigravity_brain_info(brain_dir):
                         if cleaned:
                             title = cleaned[:48]
                             break
-            if not step:
-                with transcript.open('rb') as stream:
-                    stream.seek(max(0, size - 65536))
-                    tail_lines = stream.read(65536).splitlines()
-                for raw in reversed(tail_lines):
-                    if not raw.strip():
-                        continue
-                    try:
-                        row = json.loads(raw)
-                    except (ValueError, UnicodeError):
-                        continue
-                    if not isinstance(row, dict):
-                        continue
-                    tool_calls = row.get('tool_calls')
-                    if isinstance(tool_calls, list) and tool_calls:
-                        last_tc = tool_calls[-1]
-                        if isinstance(last_tc, dict):
-                            fn = last_tc.get('function') if isinstance(last_tc.get('function'), dict) else last_tc
+            with transcript.open('rb') as stream:
+                stream.seek(max(0, size - 65536))
+                tail_lines = stream.read(65536).splitlines()
+            for raw in reversed(tail_lines):
+                if not raw.strip():
+                    continue
+                try:
+                    row = _read_json(raw)
+                except (ValueError, UnicodeError):
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                if row.get('type') == 'USER_INPUT':
+                    if turn_started_at is None:
+                        turn_started_at = _parse_iso_or_epoch(row.get('timestamp') or row.get('createdAt'))
+                    # Stop walking back at the start of the current turn so previous turns never leak.
+                    break
+                tool_calls = row.get('tool_calls')
+                if isinstance(tool_calls, list) and tool_calls:
+                    last_tc = tool_calls[-1]
+                    if isinstance(last_tc, dict):
+                        fn = last_tc.get('function') if isinstance(last_tc.get('function'), dict) else last_tc
+                        if not tool_name:
                             tname = fn.get('name') or last_tc.get('name') or last_tc.get('tool_name')
                             if isinstance(tname, str) and tname.strip():
-                                step = ' '.join(tname.split())[:60]
+                                tool_name = ' '.join(tname.split())[:60]
+                        if not status_text:
+                            args = fn.get('arguments')
+                            if isinstance(args, str) and args.strip().startswith('{'):
+                                try:
+                                    args = _read_json(args)
+                                except ValueError:
+                                    args = None
+                            if isinstance(args, dict):
+                                for ek in ('TaskStatus', 'explanation', 'intent', 'Description', 'TaskName'):
+                                    ev = args.get(ek)
+                                    if isinstance(ev, str) and ev.strip():
+                                        status_text = ' '.join(ev.split())[:100]
+                                        break
+                if not tool_name:
+                    for tk in ('tool_name', 'toolName', 'tool'):
+                        tv = row.get(tk)
+                        if isinstance(tv, str) and tv.strip() and len(tv.strip()) <= 64:
+                            cleaned = ' '.join(tv.split())
+                            if cleaned.lower() not in ('assistant', 'user', 'system', 'model', 'text'):
+                                tool_name = cleaned[:60]
                                 break
-                    for sk in ('tool_name', 'toolName', 'tool', 'action', 'step', 'statusText'):
+                if not status_text:
+                    for sk in ('statusText', 'status_text', 'currentStep', 'step', 'action'):
                         sv = row.get(sk)
-                        if isinstance(sv, str) and sv.strip() and len(sv.strip()) <= 96:
+                        if isinstance(sv, str) and sv.strip() and len(sv.strip()) <= 110:
                             cleaned = ' '.join(sv.split())
                             if cleaned.lower() not in ('assistant', 'user', 'system', 'model', 'text'):
-                                step = cleaned[:64]
+                                status_text = cleaned[:100]
                                 break
-                    if step:
-                        break
+                if not status_text and row.get('type') in ('THINKING', 'REASONING', 'PLANNER_THOUGHT'):
+                    heading = _extract_reasoning_heading(row.get('content') or row.get('text'))
+                    if heading:
+                        status_text = heading
         except OSError:
             pass
-    return title, step
+    return title, status_text, tool_name, turn_started_at
 
 
 def enrich_antigravity_sessions(items, home):
-    """Fill missing Antigravity sessionTitle and current step from antigravity & antigravity-cli brain dirs."""
+    """Fill missing Antigravity sessionTitle, live statusText, active tool and turn start from brain dirs."""
     agy_items = [item for item in items if item.get('source') == 'antigravity']
     if not agy_items:
         return
@@ -501,13 +588,18 @@ def enrich_antigravity_sessions(items, home):
         if target_dir is None:
             continue
         used_dirs.add(target_dir)
-        title, step = _extract_antigravity_brain_info(target_dir)
+        title, status_text, tool_name, turn_started_at = _extract_antigravity_brain_info(target_dir)
         if title and not item.get('sessionTitle'):
             item['sessionTitle'] = title
-        if step and isinstance(item.get('progress'), dict):
-            if not item['progress'].get('lastTool'):
-                item['progress']['lastTool'] = step
+        if isinstance(item.get('progress'), dict):
+            progress = item['progress']
+            if tool_name and not progress.get('lastTool'):
+                progress['lastTool'] = tool_name
+            if status_text and progress.get('phase') in ('processing', 'running_tool', 'compacting'):
+                progress['statusText'] = status_text
+            if turn_started_at and not progress.get('turnStartedAt'):
+                progress['turnStartedAt'] = turn_started_at
             generic_details = {'project', '本地会话', '最近会话', ''}
-            if str(item.get('detail') or '').strip().lower() in generic_details:
-                item['detail'] = step
+            if status_text and str(item.get('detail') or '').strip().lower() in generic_details:
+                item['detail'] = status_text
 

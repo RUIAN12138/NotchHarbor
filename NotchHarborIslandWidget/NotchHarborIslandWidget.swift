@@ -747,7 +747,7 @@ struct NotchHarborLiveActivityWidget: Widget {
         }
     }
 
-    // MARK: - GPT Mini 风格黑白实时动态行（思考动画 + 正在做什么/用什么工具 + 步数/额度）
+    // MARK: - 实时进度行（进度图标 + 当前实时步骤/工具动作 + 本轮实时计时器）
 
     @ViewBuilder
     private func agentLiveActionRow(_ s: NotchHarborIslandContentState) -> some View {
@@ -760,42 +760,54 @@ struct NotchHarborLiveActivityWidget: Widget {
             }
             return s.statusSummaryLabel.isEmpty ? s.urgency.fullLabel : s.statusSummaryLabel
         }()
-        let rightMeta: String = {
-            var parts: [String] = []
-            if s.stepCount > 0 { parts.append("第 \(s.stepCount) 步") }
-            if !s.currentToolName.isEmpty && !s.quotaBadgeText.isEmpty {
-                parts.append(s.quotaBadgeText)
-            }
-            return parts.joined(separator: " · ")
-        }()
         let leadingSymbol: String = {
             switch s.urgency {
             case .runningTool: return "terminal"
+            case .thinking: return "sparkles"
             case .done: return "checkmark.circle.fill"
             case .attention: return "exclamationmark.circle"
             case .approval: return "hand.raised.fill"
-            default: return "text.bubble"
+            default: return "sparkles"
             }
         }()
 
-        HStack(alignment: .top, spacing: 7) {
+        HStack(alignment: .center, spacing: 7) {
             Image(systemName: leadingSymbol)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.54))
-                .padding(.top, 2.5)
+                .foregroundStyle(.white.opacity(s.urgency.isBusy ? 0.68 : 0.54))
             Text(lineText)
                 .font(.system(size: 12.5, weight: .regular))
-                .foregroundStyle(.white.opacity(0.82))
+                .foregroundStyle(.white.opacity(0.84))
                 .lineLimit(s.secondaryChips.isEmpty ? 2 : 1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if !rightMeta.isEmpty {
-                Text(rightMeta)
+                .layoutPriority(1)
+            if s.urgency.isBusy {
+                HStack(spacing: 4) {
+                    if s.stepCount > 0 {
+                        Text("\(s.stepCount)步")
+                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.42))
+                        Text("·")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.28))
+                    }
+                    Text(s.startDate, style: .timer)
+                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.56))
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.36))
+                }
+                .fixedSize(horizontal: true, vertical: false)
+            } else if !s.currentToolName.isEmpty && !s.quotaBadgeText.isEmpty {
+                Text(s.quotaBadgeText)
                     .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.44))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                    .padding(.top, 2)
             }
         }
     }

@@ -4,7 +4,6 @@ import AppKit
 import Combine
 import CoreAudio
 import CryptoKit
-import Defaults
 
 // Adapted from Agent Notch's SessionRowPresentation / UsageLimitMonitor.
 // Apache-2.0 attribution is retained in ThirdParty/AgentNotch.
@@ -123,6 +122,8 @@ struct AgentProgress: Codable, Equatable {
     var recentTools: [AgentToolStep]? = nil
     var tokenUsage: AgentSessionTokens? = nil
     var requestID: String? = nil
+    var statusText: String? = nil
+    var turnStartedAt: Double? = nil
 
     var islandPhase: AgentIslandPhase? { AgentIslandPhase(rawValue: phase) }
 
@@ -131,6 +132,8 @@ struct AgentProgress: Codable, Equatable {
             && observedAt.isFinite && observedAt > 0 && children.count <= 16
             && children.allSatisfy { $0.id.count <= 64 }
             && (lastTool?.count ?? 0) <= 96 && (requestID?.count ?? 0) <= 64
+            && (statusText?.count ?? 0) <= 120
+            && (turnStartedAt.map { $0.isFinite && $0 > 0 } ?? true)
             && (recentTools.map { $0.count <= 6 && $0.allSatisfy(\.isValid) } ?? true)
             && (tokenUsage?.isValid ?? true)
     }
@@ -514,17 +517,26 @@ extension IslandActivity {
     var agentCurrentAction: String {
         let fallback = title.components(separatedBy: " · ").dropFirst().joined(separator: " · ")
         guard let progress = progress else { return fallback.isEmpty ? "状态尚未更新" : fallback }
+        if progress.islandPhase?.isTerminal != true,
+           let live = progress.statusText?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !live.isEmpty {
+            return live
+        }
+        let tool = (progress.recentTools?.last?.tool ?? progress.lastTool ?? "").lowercased()
+        if progress.phase == "running_tool" || (progress.phase == "processing" && !tool.isEmpty) {
+            if tool.contains("apply_patch") || tool.contains("replace_file") || tool.contains("write_to_file") || ["edit", "write", "multiedit", "str_replace_editor"].contains(tool) { return "正在修改代码文件" }
+            if tool.contains("run_command") || tool.contains("exec_command") || tool.contains("command_status") || tool == "bash" || tool.contains("shell") { return "正在执行终端命令" }
+            if tool.contains("search") || tool.contains("find_by_name") || ["grep", "glob", "rg"].contains(tool) { return "正在检索代码与文件" }
+            if tool.contains("read_file") || tool.contains("view_file") || tool.contains("open_file") || tool == "read" { return "正在读取文件内容" }
+            if tool.contains("list_dir") { return "正在浏览目录结构" }
+            if tool.contains("browser") || tool.contains("fetch") || tool.contains("web") { return "正在检索网页资料" }
+            if tool.contains("spawn_agent") || tool.contains("invoke_subagent") { return "正在启动子 Agent" }
+            if tool.contains("wait_agent") { return "正在等待子 Agent" }
+            if progress.phase == "running_tool" { return progress.title }
+        }
         switch progress.phase {
         case "processing": return "思考中"
-        case "running_tool":
-            guard let tool = progress.lastTool?.lowercased() else { return progress.title }
-            if tool.contains("apply_patch") || ["edit", "write", "multiedit"].contains(tool) { return "正在修改文件" }
-            if tool.contains("exec_command") || tool == "bash" { return "正在运行命令" }
-            if tool.contains("search") || ["grep", "glob"].contains(tool) { return "正在搜索" }
-            if tool.contains("read_file") || tool == "read" { return "正在读取文件" }
-            if tool.contains("spawn_agent") { return "正在启动子 Agent" }
-            if tool.contains("wait_agent") { return "正在等待子 Agent" }
-            return progress.title
+        case "running_tool": return progress.title
         default: return progress.title
         }
     }
@@ -1520,9 +1532,13 @@ final class UnifiedActivities: ObservableObject {
             .map { ($0.id, $0) }, uniquingKeysWith: { Self.newerSession($0, $1) ? $0 : $1 })
         let newest = Dictionary(valid.map { ($0.id, $0) },
                                 uniquingKeysWith: { Self.newerSession($0, $1) ? $0 : $1 })
+        let idleHistory = Dictionary(uniqueKeysWithValues: Self.recentAgentHistory(
+            recentlyEndedSessions, now: now.timeIntervalSince1970
+        ).map { ($0.id, $0.progress?.observedAt ?? 0) })
         let accepted = newest.values.compactMap { item -> IslandActivity? in
             let stamp = item.progress?.observedAt ?? 0
             if let current = live[item.id], (current.progress?.observedAt ?? 0) > stamp { return current }
+            if item.agentAttentionKey != nil, let idleStamp = idleHistory[item.id], stamp <= idleStamp { return nil }
             if let prior = completedHistory[item.id], let priorStamp = prior.progress?.observedAt {
                 if stamp < priorStamp || (stamp == priorStamp && !item.isCompletedAgentSession) { return nil }
             }
