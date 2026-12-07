@@ -193,6 +193,7 @@ final class HarborFloatingDockController: NSObject {
 
     private var externalFileDragActive: Bool = false
     private var dragStartSnapshot: (frame: CGRect, edge: HarborFloatingDockEdge)?
+    private var notchDragWasEngaged = false
     private var notchPreviewPanel: NSPanel?
     private var notchPreviewHost: NSHostingController<AnyView>?
 
@@ -751,6 +752,7 @@ final class HarborFloatingDockController: NSObject {
         guard let panel else { return }
         if !state.isDraggingDock {
             dragStartSnapshot = (frame: panel.frame, edge: state.edge)
+            notchDragWasEngaged = false
             cancelAllTimers()
             state.isDraggingDock = true
             if state.phase == .tucked {
@@ -774,7 +776,7 @@ final class HarborFloatingDockController: NSObject {
             commitNotchDrop()
             return
         }
-        if state.notchDragStage != .inactive {
+        if notchDragWasEngaged || state.notchDragStage != .inactive {
             cancelDragAndRestore()
             return
         }
@@ -872,6 +874,7 @@ final class HarborFloatingDockController: NSObject {
         let stage = evaluatedNotchDragStage(distance: distance)
 
         if state.notchDragStage != stage { state.notchDragStage = stage }
+        if stage != .inactive { notchDragWasEngaged = true }
         guard stage != .inactive else {
             notchPreviewPanel?.orderOut(nil)
             return
@@ -918,13 +921,17 @@ final class HarborFloatingDockController: NSObject {
         defer { dragStartSnapshot = nil }
         guard let panel, let snapshot = dragStartSnapshot else { return }
         state.edge = snapshot.edge
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            panel.setFrame(snapshot.frame, display: true)
-        } else {
+        // Restoration is a state guarantee, not an animation completion side effect.
+        // Inactive borderless panels can drop AppKit frame animations, so commit the
+        // original frame synchronously and use a light fade when motion is allowed.
+        panel.setFrame(snapshot.frame, display: true)
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let targetAlpha = panel.alphaValue
+            panel.alphaValue = max(0.72, targetAlpha * 0.82)
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.26
+                context.duration = 0.18
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                panel.animator().setFrame(snapshot.frame, display: true)
+                panel.animator().alphaValue = targetAlpha
             }
         }
         updatePointerRouting()
@@ -939,6 +946,7 @@ final class HarborFloatingDockController: NSObject {
 
     private func hideNotchDropPreview() {
         state.notchDragStage = .inactive
+        notchDragWasEngaged = false
         notchPreviewPanel?.orderOut(nil)
     }
 
@@ -2243,6 +2251,32 @@ extension HarborFloatingDockController {
             check(notchPreviewPanel?.isVisible != true, "drag cycle \(cycle) cancel leaves no preview panel")
             check(Defaults[.harborPresentationMode] == .floatingDock, "drag cycle \(cycle) cancel never commits notch mode")
         }
+
+        state.isDraggingDock = true
+        dragStartSnapshot = (frame: restingFrame, edge: restingEdge)
+        notchDragWasEngaged = true
+        state.notchDragStage = .approaching(progress: 0.45)
+        panel?.setFrameOrigin(CGPoint(x: restingFrame.minX + 32, y: restingFrame.minY - 72))
+        finishDragAndSnap()
+        await settle(0.32)
+        lines.append("MEASURE non-confirm expected=\(NSStringFromRect(restingFrame)) actual=\(NSStringFromRect(panel?.frame ?? .zero))")
+        check(!state.isDraggingDock && state.notchDragStage == .inactive, "release during non-confirm approach ends the drag")
+        check(near(panel?.frame.minX ?? -1000, restingFrame.minX) && near(panel?.frame.minY ?? -1000, restingFrame.minY), "release during non-confirm approach restores the original frame")
+        check(state.edge == restingEdge && Defaults[.floatingDockEdge] == restingEdge, "non-confirm approach release does not snap to another edge")
+        check(Defaults[.harborPresentationMode] == .floatingDock, "non-confirm approach release never commits notch mode")
+
+        state.isDraggingDock = true
+        dragStartSnapshot = (frame: restingFrame, edge: restingEdge)
+        notchDragWasEngaged = true
+        state.notchDragStage = .inactive
+        panel?.setFrameOrigin(CGPoint(x: restingFrame.minX - 28, y: restingFrame.minY - 96))
+        finishDragAndSnap()
+        await settle(0.32)
+        lines.append("MEASURE exited-approach expected=\(NSStringFromRect(restingFrame)) actual=\(NSStringFromRect(panel?.frame ?? .zero))")
+        check(!state.isDraggingDock && !notchDragWasEngaged, "release after leaving the approach zone resets the drag")
+        check(near(panel?.frame.minX ?? -1000, restingFrame.minX) && near(panel?.frame.minY ?? -1000, restingFrame.minY), "release after leaving the approach zone restores the original frame")
+        check(state.edge == restingEdge && Defaults[.floatingDockEdge] == restingEdge, "leaving the approach zone cannot trigger nearest-edge snapping")
+        check(Defaults[.harborPresentationMode] == .floatingDock, "leaving the approach zone never commits notch mode")
 
         state.isDraggingDock = true
         dragStartSnapshot = (frame: restingFrame, edge: restingEdge)

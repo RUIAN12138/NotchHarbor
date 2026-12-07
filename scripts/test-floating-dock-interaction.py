@@ -14,6 +14,9 @@ assert 'icon.midX - state.anchors.rail.midX' in text
 assert 'frame.insetBy(dx: -2, dy: -2).contains(screenPoint)' in text
 assert 'Defaults[.harborPresentationMode] = .notch' in text
 assert 'cancelDragAndRestore()' in text
+assert 'if notchDragWasEngaged || state.notchDragStage != .inactive {' in text
+assert 'if stage != .inactive { notchDragWasEngaged = true }' in text
+assert 'notchDragWasEngaged = false' in text
 assert 'HarborNotchIconConvergence.offset(' in text
 assert 'HarborDockGeometry.clampedCenter(' in text
 assert 'HarborNotchDropPreviewView(stage: stage, pages: availablePages)' in text
