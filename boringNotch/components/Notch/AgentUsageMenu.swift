@@ -1242,8 +1242,18 @@ struct AgentUsagePopover: View {
 
     @ViewBuilder
     private func quotaDashboardBody(now: Double) -> some View {
-        if let missingID = unavailableQuotaProvider {
+        let targetID = activeQuotaTabID
+        if targetID == AgentUsageSelection.replyAPIID {
+            replyAPIDashboard(apiUsage.today)
+        } else if let missingID = unavailableQuotaProvider {
             unavailableProviderView(id: missingID)
+        } else if let live = hub.agentUsage.first(where: { AgentProviderUsage.matchesProviderID($0.id, query: targetID) }) {
+            providerDashboard(live, now: now)
+        } else if !targetID.isEmpty {
+            providerDashboard(
+                AgentProviderUsage(id: targetID, updatedAt: 0, windows: [], billing: nil, localTokens30Days: nil),
+                now: now
+            )
         } else {
             switch selection {
             case .provider(let provider):
@@ -1251,7 +1261,10 @@ struct AgentUsagePopover: View {
             case .replyAPI(let today):
                 replyAPIDashboard(today)
             case .unavailable:
-                unavailableProviderView(id: "codex")
+                providerDashboard(
+                    AgentProviderUsage(id: "codex", updatedAt: 0, windows: [], billing: nil, localTokens30Days: nil),
+                    now: now
+                )
             }
         }
     }
@@ -2228,7 +2241,7 @@ struct AgentUsagePopover: View {
 
     private var unavailableQuotaProvider: String? {
         let target = effectivePreferred
-        guard ["doubao", "deepseek", "claude"].contains(target),
+        guard ["doubao", "deepseek"].contains(target),
               !hub.agentUsage.contains(where: { AgentProviderUsage.matchesProviderID($0.id, query: target) }) else { return nil }
         return target
     }

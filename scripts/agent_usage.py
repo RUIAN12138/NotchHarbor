@@ -1184,7 +1184,6 @@ def collect_provider_usage(home, now, codex_snapshot):
             merged_codex['planName'] = plan_from_snap
         entries['codex'] = merged_codex
 
-    _enrich_local_history(home, now, entries)
     if web_selected:
         entries.pop('gemini', None)
         try:
@@ -1194,6 +1193,7 @@ def collect_provider_usage(home, now, codex_snapshot):
                     entries['gemini'] = web
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             pass
+    _enrich_local_history(home, now, entries)
     # DeepSeek is queried directly by the app with its own Keychain credential.
     return [entry for key, entry in entries.items() if key != 'deepseek']
 
@@ -1206,7 +1206,7 @@ def _load_local_history_cache(home, now):
             if info.st_uid == os.getuid() and info.st_size <= 262_144:
                 cached = json.loads(cache_path.read_text())
                 stamp = number(cached.get('checkedAt'))
-                if isinstance(cached, dict) and cached.get('version') == 2 and stamp is not None and 0 <= now - stamp < HISTORY_CACHE_SECONDS:
+                if isinstance(cached, dict) and cached.get('version') == 4 and stamp is not None and 0 <= now - stamp < HISTORY_CACHE_SECONDS:
                     data = cached.get('data')
                     if isinstance(data, dict):
                         return data
@@ -1277,7 +1277,8 @@ def _load_local_history_cache(home, now):
         except OSError:
             pass
 
-    # 2. Claude CodexBar cost-usage report memo (numeric summary & daily rows only)
+    # 2. Claude CodexBar cost-usage report memo + local ~/.claude/projects jsonl rollup
+    claude_hist = None
     memo_path = home / 'Library/Caches/CodexBar/cost-usage/claude-v6.report-memo.json'
     try:
         if not memo_path.is_symlink() and memo_path.is_file():
@@ -1295,9 +1296,24 @@ def _load_local_history_cache(home, now):
                         claude_hist['tokensAllTime'] = t_all
                     if c_all is not None and 0 <= c_all <= 1e9:
                         claude_hist['totalCostUSD'] = round(float(c_all), 4)
-                    data['claude'] = claude_hist
     except (OSError, ValueError, TypeError):
         pass
+    local_claude_hist = _scan_claude_history(home, now)
+    if local_claude_hist:
+        if claude_hist is None:
+            claude_hist = local_claude_hist
+        else:
+            merged_days = {pt['dayKey']: dict(pt) for pt in claude_hist.get('daily') or []}
+            for pt in local_claude_hist.get('daily') or []:
+                dk = pt['dayKey']
+                if dk not in merged_days or pt.get('tokens', 0) > merged_days[dk].get('tokens', 0):
+                    merged_days[dk] = dict(pt)
+            claude_hist['daily'] = [merged_days[k] for k in sorted(merged_days.keys())[-220:]]
+            claude_hist['tokensAllTime'] = max(claude_hist.get('tokensAllTime', 0), local_claude_hist.get('tokensAllTime', 0))
+            claude_hist['tokens1Day'] = max(claude_hist.get('tokens1Day', 0), local_claude_hist.get('tokens1Day', 0))
+            claude_hist['tokens30Days'] = max(claude_hist.get('tokens30Days', 0), local_claude_hist.get('tokens30Days', 0))
+    if claude_hist:
+        data['claude'] = claude_hist
 
     # 3. Antigravity (agy) local brain transcript & session activity rollup (numeric only)
     agy_hist = _scan_antigravity_history(home, now)
@@ -1315,29 +1331,392 @@ def _load_local_history_cache(home, now):
             tmp = cache_path.with_name(cache_path.name + '.' + uuid.uuid4().hex + '.tmp')
             fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             with os.fdopen(fd, 'w') as stream:
-                json.dump({'version': 2, 'checkedAt': now, 'data': data}, stream)
+                json.dump({'version': 4, 'checkedAt': now, 'data': data}, stream)
             tmp.replace(cache_path)
         except OSError:
             pass
     return data
 
 
-def _scan_antigravity_history(home, now):
-    roots = [home / '.gemini/antigravity/brain', home / '.gemini/antigravity-cli/brain']
-    cutoff = now - 366 * 86400
-    deadline = time.monotonic() + 0.22
-    day_tokens = {}
-    visited_dirs = 0
+def _pb_read_varint(buf, i):
+    v = 0
+    s = 0
+    n = len(buf)
+    while i < n:
+        b = buf[i]
+        i += 1
+        v |= (b & 0x7F) << s
+        if not (b & 0x80):
+            return v, i
+        s += 7
+        if s > 63:
+            return None, n
+    return None, n
 
-    def record(day_key, tokens):
+
+def _pb_parse_fields(buf, max_fields=256):
+    if not buf:
+        return []
+    i = 0
+    n = len(buf)
+    out = []
+    while i < n and len(out) < max_fields:
+        key, i = _pb_read_varint(buf, i)
+        if key is None:
+            return None
+        field = key >> 3
+        wire = key & 7
+        if field == 0:
+            return None
+        if wire == 0:
+            val, i = _pb_read_varint(buf, i)
+            if val is None:
+                return None
+            out.append((field, 0, val))
+        elif wire == 1:
+            if i + 8 > n:
+                return None
+            out.append((field, 1, buf[i:i + 8]))
+            i += 8
+        elif wire == 2:
+            ln, i = _pb_read_varint(buf, i)
+            if ln is None or i + ln > n:
+                return None
+            out.append((field, 2, buf[i:i + ln]))
+            i += ln
+        elif wire == 5:
+            if i + 4 > n:
+                return None
+            out.append((field, 5, buf[i:i + 4]))
+            i += 4
+        else:
+            return None
+    return out
+
+
+def _pb_extract_timestamp(blob):
+    fields = _pb_parse_fields(blob)
+    if not fields:
+        return None
+    for f, w, v in fields:
+        if f == 1 and w == 0 and 1_500_000_000 <= v <= 2_500_000_000:
+            return float(v)
+    return None
+
+
+def _pb_extract_gen_model_mapping(blob):
+    """Extract only (model_enum -> model_id) from Antigravity gen_metadata without reading prompt text."""
+    out = {}
+    if not blob:
+        return out
+    i = 0
+    n = len(blob)
+    while i < n:
+        key, i = _pb_read_varint(blob, i)
+        if key is None:
+            break
+        f, w = key >> 3, key & 7
+        if f == 0:
+            break
+        if w == 0:
+            _, i = _pb_read_varint(blob, i)
+        elif w == 1:
+            i += 8
+        elif w == 5:
+            i += 4
+        elif w == 2:
+            ln, i = _pb_read_varint(blob, i)
+            if ln is None or i + ln > n:
+                break
+            sub = blob[i:i + ln]
+            i += ln
+            if f == 3:
+                sf_list = _pb_parse_fields(sub) or []
+                me = None
+                mn = None
+                for sf, sw, sv in sf_list:
+                    if sf == 1 and sw == 0:
+                        me = sv
+                    elif sf == 28 and sw == 2:
+                        s = sv.decode('utf-8', 'ignore').strip()
+                        if s and len(s) <= 80 and all(32 <= ord(c) < 127 for c in s):
+                            mn = s
+                if me is not None and mn:
+                    out[me] = mn
+            elif f == 1 and ln > 0:
+                # Tail slice of f1 holds f17 (usage with model_enum) and f19/f21 (model string)
+                tail = sub[-min(len(sub), 4096):]
+                m_str = re.search(rb'\x9a\x01[\x01-\x50]([a-z0-9._-]{4,64})', tail)
+                m_enum = None
+                for em in re.finditer(rb'\x8a\x01.{2,64}\x12.{1,8}\x08([\x80-\xff]{1,3}[\x00-\x7f])', tail, re.S):
+                    val, _ = _pb_read_varint(em.group(1), 0)
+                    if val and 100 <= val <= 100_000:
+                        m_enum = val
+                        break
+                if m_enum is not None and m_str:
+                    mn = m_str.group(1).decode('utf-8', 'ignore')
+                    if mn and all(32 <= ord(c) < 127 for c in mn):
+                        out.setdefault(m_enum, mn)
+        else:
+            break
+    return out
+
+
+def _estimate_model_cost_usd(model_name, input_tokens, output_tokens, cache_read_tokens=0, cache_write_tokens=0):
+    """Best-effort reference cost estimate in USD per 1M tokens.
+
+    Returns None when the model cannot be mapped reliably (never fabricates zero or guessed billing).
+    """
+    if not isinstance(model_name, str):
+        return None
+    m = model_name.strip().lower()
+    if not m or m.startswith('enum:'):
+        return None
+
+    # Rates per 1M tokens: (input, output, cache_read, cache_write)
+    if 'claude' in m:
+        if 'opus' in m:
+            rates = (5.00, 25.00, 0.50, 6.25)
+        elif 'haiku' in m:
+            rates = (0.80, 4.00, 0.08, 1.00)
+        else:
+            rates = (3.00, 15.00, 0.30, 3.75)
+    elif 'flash-lite' in m or (m.startswith('gemini') and m.endswith('-low')):
+        rates = (0.10, 0.40, 0.025, 0.125)
+    elif 'flash' in m:
+        rates = (0.30, 2.50, 0.075, 0.375)
+    elif 'gemini' in m:
+        rates = (1.25, 10.00, 0.3125, 1.5625)
+    elif m.startswith('gpt-5') or m.startswith('o3') or m.startswith('o4'):
+        rates = (2.50, 10.00, 0.25, 2.50)
+    else:
+        return None
+
+    in_r, out_r, cr_r, cw_r = rates
+    cost = (
+        max(0, int(input_tokens)) * in_r
+        + max(0, int(output_tokens)) * out_r
+        + max(0, int(cache_read_tokens)) * cr_r
+        + max(0, int(cache_write_tokens)) * cw_r
+    ) / 1_000_000.0
+    return cost if math.isfinite(cost) and cost >= 0 else None
+
+
+def _scan_antigravity_history(home, now):
+    cutoff = now - 366 * 86400
+    day_tokens = {}
+    day_costs = {}
+    seen_resp_ids = set()
+    detected_plan = None
+
+    def record(day_key, tokens, cost_usd=None):
         if day_key and tokens > 0:
             day_tokens[day_key] = min(10**14, day_tokens.get(day_key, 0) + int(tokens))
+        if day_key and cost_usd is not None and cost_usd >= 0:
+            day_costs[day_key] = min(1e9, day_costs.get(day_key, 0.0) + float(cost_usd))
 
     def stamp_to_day(ts):
         if ts is None or not cutoff <= ts <= now + 86400:
             return None
         return datetime.fromtimestamp(ts).astimezone().strftime('%Y-%m-%d')
 
+    # 1) Primary source: Antigravity Desktop / CLI / IDE SQLite conversation DBs
+    db_cache_path = home / '.multiagent-notch/antigravity-db-usage-cache.json'
+    db_cache_files = {}
+    try:
+        if not db_cache_path.is_symlink() and db_cache_path.is_file():
+            st_c = db_cache_path.lstat()
+            if stat.S_ISREG(st_c.st_mode) and st_c.st_uid == os.getuid() and st_c.st_size <= 4_194_304:
+                loaded_c = json.loads(db_cache_path.read_text())
+                if isinstance(loaded_c, dict) and loaded_c.get('version') == 1 and isinstance(loaded_c.get('files'), dict):
+                    db_cache_files = loaded_c['files']
+    except (OSError, ValueError, TypeError):
+        db_cache_files = {}
+
+    db_paths = []
+    for dname in ('antigravity', 'antigravity-cli', 'antigravity-ide'):
+        conv_dir = home / '.gemini' / dname / 'conversations'
+        if conv_dir.is_symlink() or not conv_dir.is_dir():
+            continue
+        try:
+            for p in conv_dir.iterdir():
+                if not p.name.endswith('.db') or p.is_symlink():
+                    continue
+                st = p.lstat()
+                if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_size <= 268_435_456:
+                    db_paths.append((st.st_mtime_ns, st.st_size, p))
+        except OSError:
+            continue
+
+    db_paths.sort(key=lambda item: item[0], reverse=True)
+    new_db_cache_files = {}
+    cache_dirty = False
+    global_enum_map = {}
+
+    # Seed enum_to_model from cached DBs first
+    for _, _, p in db_paths:
+        c_entry = db_cache_files.get(str(p))
+        if isinstance(c_entry, dict) and isinstance(c_entry.get('enumMap'), dict):
+            for k, v in c_entry['enumMap'].items():
+                try:
+                    global_enum_map[int(k)] = str(v)
+                except (ValueError, TypeError):
+                    pass
+
+    parse_deadline = time.monotonic() + 2.5
+    for mtime_ns, fsize, dbp in db_paths[:256]:
+        key = str(dbp)
+        cached_item = db_cache_files.get(key)
+        if (
+            isinstance(cached_item, dict)
+            and cached_item.get('mtimeNs') == mtime_ns
+            and cached_item.get('size') == fsize
+            and isinstance(cached_item.get('records'), list)
+        ):
+            new_db_cache_files[key] = cached_item
+            records = cached_item['records']
+            if detected_plan is None:
+                detected_plan = _normalize_plan_name(cached_item.get('detectedPlan'))
+        else:
+            if time.monotonic() > parse_deadline:
+                if isinstance(cached_item, dict) and isinstance(cached_item.get('records'), list):
+                    new_db_cache_files[key] = cached_item
+                    records = cached_item['records']
+                else:
+                    continue
+            else:
+                cache_dirty = True
+                records = []
+                local_enum_map = {}
+                local_plan = None
+                try:
+                    con = sqlite3.connect(f'file:{dbp}?mode=ro', uri=True, timeout=0.4)
+                    try:
+                        # Scan steps.metadata for ModelUsage (f9) + timestamp (f1/f7) + model_enum (f11) + gen_idx (f20.f3)
+                        pending_rows = []
+                        needed_gen_indices = []
+                        for (mb,) in con.execute('SELECT metadata FROM steps WHERE metadata IS NOT NULL'):
+                            pf = _pb_parse_fields(mb)
+                            if not pf:
+                                continue
+                            ts = None
+                            ublob = None
+                            step_enum = None
+                            gen_idx = None
+                            for f, w, v in pf:
+                                if f == 1 and w == 2 and ts is None:
+                                    ts = _pb_extract_timestamp(v)
+                                elif f == 7 and w == 2:
+                                    ts7 = _pb_extract_timestamp(v)
+                                    if ts7 is not None:
+                                        ts = ts7
+                                elif f == 9 and w == 2:
+                                    ublob = v
+                                elif f == 11 and w == 0:
+                                    step_enum = v
+                                elif f == 20 and w == 2:
+                                    for sf, sw, sv in (_pb_parse_fields(v) or []):
+                                        if sf == 3 and sw == 0:
+                                            gen_idx = sv
+                            if not ublob:
+                                continue
+                            upf = _pb_parse_fields(ublob)
+                            if not upf:
+                                continue
+                            u = {}
+                            resp_id = None
+                            for uf, uw, uv in upf:
+                                if uw == 0:
+                                    u[uf] = uv
+                                elif uw == 2 and uf in (7, 11) and not resp_id:
+                                    cand_id = uv.decode('utf-8', 'ignore').strip()
+                                    if cand_id:
+                                        resp_id = cand_id
+                            inp = int(u.get(2, 0))
+                            out = int(u.get(3, 0))
+                            cw = int(u.get(4, 0))
+                            cr = int(u.get(5, 0))
+                            if inp + out + cw + cr <= 0:
+                                continue
+                            me = u.get(1) or step_enum
+                            dk = stamp_to_day(ts or (mtime_ns / 1e9))
+                            if not dk:
+                                continue
+                            if me is not None and me not in global_enum_map and me not in local_enum_map and gen_idx is not None:
+                                needed_gen_indices.append(gen_idx)
+                            pending_rows.append((resp_id, dk, me, inp, out, cw, cr))
+
+                        # Only read gen_metadata rows needed for unmapped model enums (first 64KB + tail)
+                        if needed_gen_indices:
+                            for gidx in set(needed_gen_indices[:32]):
+                                grow = con.execute(
+                                    'SELECT substr(data, 1, 65536) FROM gen_metadata WHERE idx = ?',
+                                    (gidx,),
+                                ).fetchone()
+                                if grow and grow[0]:
+                                    mapped = _pb_extract_gen_model_mapping(grow[0])
+                                    local_enum_map.update(mapped)
+                                    global_enum_map.update(mapped)
+                        elif pending_rows:
+                            # Peek latest gen_metadata row cheaply to harvest recent enum names
+                            grow = con.execute(
+                                'SELECT substr(data, 1, 65536) FROM gen_metadata ORDER BY idx DESC LIMIT 1'
+                            ).fetchone()
+                            if grow and grow[0]:
+                                mapped = _pb_extract_gen_model_mapping(grow[0])
+                                local_enum_map.update(mapped)
+                                global_enum_map.update(mapped)
+
+                        for resp_id, dk, me, inp, out, cw, cr in pending_rows:
+                            m_name = global_enum_map.get(me) or local_enum_map.get(me) or ''
+                            if local_plan is None and m_name:
+                                local_plan = _normalize_plan_name(m_name)
+                            records.append([resp_id or '', dk, m_name, inp, out, cw, cr])
+                    finally:
+                        con.close()
+                except (OSError, sqlite3.Error, ValueError, TypeError):
+                    continue
+
+                if local_plan and detected_plan is None:
+                    detected_plan = local_plan
+                new_db_cache_files[key] = {
+                    'mtimeNs': mtime_ns,
+                    'size': fsize,
+                    'enumMap': {str(k): v for k, v in local_enum_map.items()},
+                    'detectedPlan': local_plan,
+                    'records': records,
+                }
+
+        for rec in records:
+            if not isinstance(rec, list) or len(rec) < 7:
+                continue
+            resp_id, dk, m_name, inp, out, cw, cr = rec[:7]
+            if resp_id:
+                if resp_id in seen_resp_ids:
+                    continue
+                seen_resp_ids.add(resp_id)
+            if not m_name and isinstance(cached_item, dict):
+                # Allow newly discovered enum mappings from other DBs to resolve old records if needed
+                pass
+            tot = int(inp) + int(out) + int(cw) + int(cr)
+            est_cost = _estimate_model_cost_usd(m_name, inp, out, cache_read_tokens=cr, cache_write_tokens=cw)
+            record(dk, tot, est_cost)
+
+    if cache_dirty and new_db_cache_files:
+        try:
+            db_cache_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            tmp = db_cache_path.with_name(db_cache_path.name + '.' + uuid.uuid4().hex + '.tmp')
+            fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, 'w') as stream:
+                json.dump({'version': 1, 'updatedAt': now, 'files': new_db_cache_files}, stream)
+            tmp.replace(db_cache_path)
+        except OSError:
+            pass
+
+    # 2) Secondary fallback: transcript.jsonl under brain directories (kept for tests & lightweight sessions)
+    roots = [home / '.gemini/antigravity/brain', home / '.gemini/antigravity-cli/brain']
+    deadline = time.monotonic() + 0.18
+    visited_dirs = 0
     for root in roots:
         if time.monotonic() > deadline or root.is_symlink() or not root.is_dir():
             continue
@@ -1345,8 +1724,8 @@ def _scan_antigravity_history(home, now):
             children = sorted(root.iterdir(), key=lambda p: p.lstat().st_mtime if not p.is_symlink() else 0, reverse=True)
         except OSError:
             continue
-        for session_dir in children[:512]:
-            if time.monotonic() > deadline or visited_dirs >= 512:
+        for session_dir in children[:256]:
+            if time.monotonic() > deadline or visited_dirs >= 256:
                 break
             try:
                 st = session_dir.lstat()
@@ -1373,14 +1752,17 @@ def _scan_antigravity_history(home, now):
                                     continue
                                 if not isinstance(row, dict):
                                     continue
+                                rid = row.get('requestId') or row.get('responseId') or row.get('id')
+                                if isinstance(rid, str) and rid in seen_resp_ids:
+                                    continue
                                 ts = (snapshot_time(row.get('createdAt') or row.get('timestamp') or row.get('created_at'))
                                       or t_st.st_mtime)
                                 dk = stamp_to_day(ts)
                                 if not dk:
                                     continue
                                 tok = None
-                                for key in ('totalTokens', 'total_tokens', 'tokens'):
-                                    v = number(row.get(key))
+                                for k in ('totalTokens', 'total_tokens', 'tokens'):
+                                    v = number(row.get(k))
                                     if v is not None and 0 < v <= 10**12:
                                         tok = int(v)
                                         break
@@ -1389,7 +1771,9 @@ def _scan_antigravity_history(home, now):
                                     if v is not None and 0 < v <= 10**12:
                                         tok = int(v)
                                 if tok is not None:
-                                    record(dk, tok)
+                                    if isinstance(rid, str) and rid:
+                                        seen_resp_ids.add(rid)
+                                    record(dk, tok, None)
             except OSError:
                 pass
 
@@ -1398,13 +1782,21 @@ def _scan_antigravity_history(home, now):
     today_dt = datetime.fromtimestamp(now).astimezone()
     today_key = today_dt.strftime('%Y-%m-%d')
     cutoff_30d = (today_dt - timedelta(days=29)).strftime('%Y-%m-%d')
-    daily = [dict(dayKey=k, tokens=day_tokens[k]) for k in sorted(day_tokens.keys())[-220:]]
-    return dict(
+    daily = []
+    for k in sorted(day_tokens.keys())[-220:]:
+        pt = dict(dayKey=k, tokens=day_tokens[k])
+        if k in day_costs and day_costs[k] > 0:
+            pt['costUSD'] = round(day_costs[k], 4)
+        daily.append(pt)
+    res = dict(
         tokensAllTime=sum(day_tokens.values()),
         tokens1Day=day_tokens.get(today_key, 0),
         tokens30Days=sum(v for k, v in day_tokens.items() if k >= cutoff_30d),
         daily=daily,
     )
+    if detected_plan:
+        res['planName'] = detected_plan
+    return res
 
 
 def _scan_gemini_history(home, now):
@@ -1412,18 +1804,53 @@ def _scan_gemini_history(home, now):
     if root.is_symlink() or not root.is_dir():
         return None
     cutoff = now - 366 * 86400
-    deadline = time.monotonic() + 0.16
+    deadline = time.monotonic() + 0.25
     day_tokens = {}
+    day_costs = {}
     scanned = 0
 
-    def record(day_key, tokens):
+    def record(day_key, tokens, cost_usd=None):
         if day_key and tokens > 0:
             day_tokens[day_key] = min(10**14, day_tokens.get(day_key, 0) + int(tokens))
+        if day_key and cost_usd is not None and cost_usd >= 0:
+            day_costs[day_key] = min(1e9, day_costs.get(day_key, 0.0) + float(cost_usd))
 
     def stamp_to_day(ts):
         if ts is None or not cutoff <= ts <= now + 86400:
             return None
         return datetime.fromtimestamp(ts).astimezone().strftime('%Y-%m-%d')
+
+    def consume_message(msg, fallback_dk, seen_ids):
+        if not isinstance(msg, dict):
+            return
+        mid = msg.get('id')
+        if isinstance(mid, str) and mid:
+            if mid in seen_ids:
+                return
+            seen_ids.add(mid)
+        t_obj = msg.get('tokens')
+        if not isinstance(t_obj, dict):
+            return
+        inp = number(t_obj.get('input')) or 0
+        out = number(t_obj.get('output')) or 0
+        cached = number(t_obj.get('cached')) or 0
+        thoughts = number(t_obj.get('thoughts')) or 0
+        tool_tok = number(t_obj.get('tool')) or 0
+        tot = number(t_obj.get('total'))
+        if tot is None or tot <= 0:
+            tot = inp + out + cached + thoughts + tool_tok
+        if tot <= 0 or tot > 10**12:
+            return
+        msg_ts = snapshot_time(msg.get('timestamp') or msg.get('createdAt'))
+        dk = stamp_to_day(msg_ts) or fallback_dk
+        model = msg.get('model')
+        est_cost = _estimate_model_cost_usd(
+            model,
+            max(0, inp - cached),
+            out + thoughts + tool_tok,
+            cache_read_tokens=cached,
+        )
+        record(dk, int(tot), est_cost)
 
     try:
         for dpath, dirs, fnames in os.walk(root, followlinks=False):
@@ -1443,34 +1870,32 @@ def _scan_gemini_history(home, now):
                     if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mtime < cutoff:
                         continue
                     scanned += 1
-                    dk = stamp_to_day(st.st_mtime)
-                    tok = 0
-                    if st.st_size <= 2_097_152:
+                    fallback_dk = stamp_to_day(st.st_mtime)
+                    seen_ids = set()
+                    if st.st_size <= 4_194_304:
                         fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                         with os.fdopen(fd, 'rb') as stream:
-                            raw = stream.read(2_097_153)
+                            raw = stream.read(4_194_305)
                         if fn.endswith('.json'):
                             obj = json.loads(raw)
                             if isinstance(obj, dict) and isinstance(obj.get('messages'), list):
-                                for msg in obj['messages'][:2000]:
-                                    if not isinstance(msg, dict):
-                                        continue
-                                    t_obj = msg.get('tokens')
-                                    if isinstance(t_obj, dict):
-                                        v = number(t_obj.get('total'))
-                                        if v is not None and 0 < v <= 10**12:
-                                            tok += int(v)
+                                for msg in obj['messages'][:4000]:
+                                    consume_message(msg, fallback_dk, seen_ids)
                         else:
-                            for line in raw.splitlines()[:2000]:
+                            for line in raw.splitlines()[:4000]:
                                 try:
                                     obj = json.loads(line)
                                 except ValueError:
                                     continue
-                                if isinstance(obj, dict) and isinstance(obj.get('tokens'), dict):
-                                    v = number(obj['tokens'].get('total'))
-                                    if v is not None and 0 < v <= 10**12:
-                                        tok += int(v)
-                    record(dk, tok)
+                                if not isinstance(obj, dict):
+                                    continue
+                                if isinstance(obj.get('messages'), list):
+                                    for msg in obj['messages'][:4000]:
+                                        consume_message(msg, fallback_dk, seen_ids)
+                                if isinstance(obj.get('$set'), dict) and isinstance(obj['$set'].get('messages'), list):
+                                    for msg in obj['$set']['messages'][:4000]:
+                                        consume_message(msg, fallback_dk, seen_ids)
+                                consume_message(obj, fallback_dk, seen_ids)
                 except (OSError, ValueError, TypeError):
                     continue
     except OSError:
@@ -1481,7 +1906,105 @@ def _scan_gemini_history(home, now):
     today_dt = datetime.fromtimestamp(now).astimezone()
     today_key = today_dt.strftime('%Y-%m-%d')
     cutoff_30d = (today_dt - timedelta(days=29)).strftime('%Y-%m-%d')
-    daily = [dict(dayKey=k, tokens=day_tokens[k]) for k in sorted(day_tokens.keys())[-220:]]
+    daily = []
+    for k in sorted(day_tokens.keys())[-220:]:
+        pt = dict(dayKey=k, tokens=day_tokens[k])
+        if k in day_costs and day_costs[k] > 0:
+            pt['costUSD'] = round(day_costs[k], 4)
+        daily.append(pt)
+    return dict(
+        tokensAllTime=sum(day_tokens.values()),
+        tokens1Day=day_tokens.get(today_key, 0),
+        tokens30Days=sum(v for k, v in day_tokens.items() if k >= cutoff_30d),
+        daily=daily,
+    )
+
+
+def _scan_claude_history(home, now):
+    """Scan local ~/.claude/projects/**/*.jsonl for numeric token & estimated cost rollup."""
+    root = home / '.claude/projects'
+    if root.is_symlink() or not root.is_dir():
+        return None
+    cutoff = now - 366 * 86400
+    deadline = time.monotonic() + 0.25
+    candidates = []
+    try:
+        for dpath, dirs, fnames in os.walk(root, followlinks=False):
+            if time.monotonic() > deadline or len(candidates) >= 512:
+                break
+            dirs[:] = [d for d in dirs if not (Path(dpath) / d).is_symlink()]
+            for fn in fnames:
+                if not fn.endswith('.jsonl'):
+                    continue
+                p = Path(dpath) / fn
+                try:
+                    st = p.lstat()
+                    if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_mtime >= cutoff and st.st_size <= 8_388_608:
+                        candidates.append((st.st_mtime, p))
+                except OSError:
+                    continue
+    except OSError:
+        return None
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    day_tokens = {}
+    day_costs = {}
+    seen_ids = set()
+    for mtime, p in candidates[:128]:
+        if time.monotonic() > deadline:
+            break
+        try:
+            fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'rb') as stream:
+                raw_lines = stream.read(4_194_304).splitlines()
+        except OSError:
+            continue
+        for line in raw_lines[:4000]:
+            if b'"usage"' not in line:
+                continue
+            try:
+                row = json.loads(line)
+            except (ValueError, UnicodeError):
+                continue
+            if not isinstance(row, dict):
+                continue
+            msg = row.get('message') if isinstance(row.get('message'), dict) else row
+            usage = msg.get('usage') if isinstance(msg, dict) else None
+            if not isinstance(usage, dict):
+                continue
+            rid = row.get('requestId') or (msg.get('id') if isinstance(msg, dict) else None)
+            if isinstance(rid, str) and rid:
+                if rid in seen_ids:
+                    continue
+                seen_ids.add(rid)
+            inp = int(number(usage.get('input_tokens')) or 0)
+            out = int(number(usage.get('output_tokens')) or 0)
+            cr = int(number(usage.get('cache_read_input_tokens')) or 0)
+            cw = int(number(usage.get('cache_creation_input_tokens')) or 0)
+            tot = inp + out + cr + cw
+            if tot <= 0 or tot > 10**12:
+                continue
+            ts = snapshot_time(row.get('timestamp')) or mtime
+            if not cutoff <= ts <= now + 86400:
+                continue
+            dk = datetime.fromtimestamp(ts).astimezone().strftime('%Y-%m-%d')
+            day_tokens[dk] = min(10**14, day_tokens.get(dk, 0) + tot)
+            model = msg.get('model') if isinstance(msg, dict) else None
+            cost = _estimate_model_cost_usd(model or 'claude-sonnet', inp, out, cache_read_tokens=cr, cache_write_tokens=cw)
+            if cost is not None and cost >= 0:
+                day_costs[dk] = min(1e9, day_costs.get(dk, 0.0) + cost)
+    if not day_tokens:
+        return None
+    today_dt = datetime.fromtimestamp(now).astimezone()
+    today_key = today_dt.strftime('%Y-%m-%d')
+    cutoff_30d = (today_dt - timedelta(days=29)).strftime('%Y-%m-%d')
+    daily = []
+    for k in sorted(day_tokens.keys())[-220:]:
+        pt = dict(dayKey=k, tokens=day_tokens[k])
+        if k in day_costs and day_costs[k] > 0:
+            pt['costUSD'] = round(day_costs[k], 4)
+        daily.append(pt)
     return dict(
         tokensAllTime=sum(day_tokens.values()),
         tokens1Day=day_tokens.get(today_key, 0),
@@ -1492,9 +2015,29 @@ def _scan_gemini_history(home, now):
 
 def _enrich_local_history(home, now, entries):
     hist = _load_local_history_cache(home, now)
-    for pid in ('antigravity', 'gemini'):
+    for pid in ('antigravity', 'gemini', 'claude'):
         if pid not in entries and hist.get(pid, {}).get('daily'):
             entries[pid] = dict(id=pid, updatedAt=now, windows=[])
+    # Project Antigravity's Claude/GPT model pool onto Claude when no separate Anthropic subscription window exists.
+    agy_entry = entries.get('antigravity')
+    if agy_entry and agy_entry.get('windows'):
+        claude_pool = [
+            dict(w) for w in agy_entry['windows']
+            if isinstance(w, dict) and any(
+                tok in (w.get('label') or '').lower() for tok in ('claude', 'gpt', 'sonnet', 'opus', '3p')
+            )
+        ]
+        if claude_pool:
+            c_entry = entries.get('claude')
+            if c_entry is None:
+                c_entry = dict(id='claude', updatedAt=agy_entry.get('updatedAt', now), windows=claude_pool)
+                if agy_entry.get('planName'):
+                    c_entry['planName'] = agy_entry['planName']
+                entries['claude'] = c_entry
+            elif not c_entry.get('windows'):
+                c_entry['windows'] = claude_pool
+                if not c_entry.get('planName') and agy_entry.get('planName'):
+                    c_entry['planName'] = agy_entry['planName']
     if not entries:
         return
     today_dt = datetime.fromtimestamp(now).astimezone()
@@ -1574,7 +2117,7 @@ def _extract_google_plan_from_text(text):
     if not isinstance(text, str) or not text:
         return None
     for pat in (
-        r'"(?:planName|tierName|userTier|subscriptionTier|planType|accountPlan|plan)"\s*:\s*"([^"]{2,64})"',
+        r'"(?:planName|tierName|userTier|subscriptionTier|planType|accountPlan|plan_tier|plan)"\s*:\s*"([^"]{2,64})"',
         r'\b(g1[-_]ultra[-_]tier|g1[-_]pro[-_]tier|google[-_]ai[-_]ultra|google[-_]ai[-_]pro|standard[-_]tier|free[-_]tier|legacy[-_]tier)\b',
         r'\b(Google\s+One\s+AI\s+Ultra|Google\s+AI\s+Ultra|AI\s+Ultra|Google\s+One\s+AI\s+Pro|Google\s+AI\s+Pro|Gemini\s+Advanced|AI\s+Pro|Code\s+Assist)\b',
     ):
@@ -1642,7 +2185,7 @@ def _detect_google_ai_plan(home):
         home / 'Library/Application Support/Antigravity/User/settings.json',
         home / 'Library/Application Support/Antigravity/User/globalStorage/storage.json',
     ]
-    plan_keys = ('planName', 'planType', 'plan', 'tierName', 'userTier', 'subscriptionTier', 'accountPlan', 'tier', 'membership')
+    plan_keys = ('planName', 'planType', 'plan', 'tierName', 'userTier', 'subscriptionTier', 'accountPlan', 'plan_tier', 'tier', 'membership')
     for path in json_candidates:
         try:
             if path.is_symlink() or not path.is_file():
