@@ -212,40 +212,6 @@ private struct HarborOrbIndicator: View {
 
 // MARK: - NotchHarbor 原生灵动岛 Widget（去重高可读 · 无时间 · 图标切换 Agent · 紧凑多 Agent 叠加/下标 · 非 Agent 全黑白）
 
-#if DEBUG
-private struct HarborIslandLayoutProbeKey: PreferenceKey {
-    static var defaultValue: [String: CGRect] = [:]
-    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
-        value.merge(nextValue()) { _, new in new }
-    }
-}
-
-private struct HarborIslandLayoutProbeModifier: ViewModifier {
-    let name: String
-    func body(content: Content) -> some View {
-        content.background {
-            GeometryReader { geometry in
-                Color.clear.preference(
-                    key: HarborIslandLayoutProbeKey.self,
-                    value: [name: geometry.frame(in: .named("harborIslandLayoutAcceptance"))]
-                )
-            }
-        }
-    }
-}
-#endif
-
-private extension View {
-    @ViewBuilder
-    func harborIslandLayoutProbe(_ name: String) -> some View {
-        #if DEBUG
-        modifier(HarborIslandLayoutProbeModifier(name: name))
-        #else
-        self
-        #endif
-    }
-}
-
 struct NotchHarborLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: NotchHarborIslandAttributes.self) { context in
@@ -259,7 +225,6 @@ struct NotchHarborLiveActivityWidget: Widget {
                 // 顶部左侧：单一品牌胶囊 / 多 Agent 图标切换栏
                 DynamicIslandExpandedRegion(.leading) {
                     leadSwitcherHeader(s)
-                        .harborIslandLayoutProbe("header")
                         .padding(.leading, 8)
                         .padding(.top, 6)
                 }
@@ -267,14 +232,60 @@ struct NotchHarborLiveActivityWidget: Widget {
                 // 顶部右侧：唯一状态标识胶囊（思考动画/对勾 + 一眼看懂的清晰状态词）
                 DynamicIslandExpandedRegion(.trailing) {
                     trailingStatusPill(s)
-                        .harborIslandLayoutProbe("status")
                         .padding(.trailing, 8)
                         .padding(.top, 6)
                 }
 
-                // 下半区：共享固定行高，状态切换只替换内容，不改变岛体尺寸。
+                // 下半区：无时间、无冗余、高可读性信息排布
                 DynamicIslandExpandedRegion(.bottom) {
-                    expandedBottomContent(s)
+                    VStack(alignment: .leading, spacing: 7) {
+                        // 主行：任务名称 + 当前工具/额度，不重复品牌与状态。
+                        HStack(alignment: .center, spacing: 10) {
+                            Text(s.title)
+                                .font(.system(size: 17, weight: .bold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .layoutPriority(1)
+
+                            Spacer(minLength: 8)
+
+                            middleRightContextPill(s)
+                        }
+
+                        if (s.kind == .battery || s.kind == .hud), let frac = s.progressFraction {
+                            progressBarRow(fraction: frac)
+                        }
+
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(s.subtitle)
+                                .font(.system(size: 13, weight: .regular))
+                                .foregroundStyle(.white.opacity(0.76))
+                                .lineLimit(2)
+                                .truncationMode(.tail)
+
+                            Spacer(minLength: 8)
+
+                            if s.kind != .agent && !s.badgeValueText.isEmpty && s.kind != .clipboard {
+                                Text(s.badgeValueText)
+                                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(.white.opacity(0.48))
+                                    .lineLimit(1)
+                            }
+                        }
+
+                        // 审批操作替换元信息行，避免展开岛继续增高。
+                        if s.kind == .agent && s.urgency == .approval,
+                           let reqID = s.approvalRequestID, let sesID = s.approvalSessionID {
+                            approvalActionRow(reqID: reqID, sesID: sesID, state: s)
+                        } else {
+                            agentMetadataRow(s)
+                        }
+                    }
+                    .frame(minWidth: 360, maxWidth: .infinity, alignment: .topLeading)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 7)
+                    .padding(.bottom, 10)
                 }
             } compactLeading: {
                 // 紧凑态左侧：不同工具叠加，同一工具多会话数字下标
@@ -290,66 +301,6 @@ struct NotchHarborLiveActivityWidget: Widget {
             .widgetURL(deepLink(for: s))
             .keylineTint(accent)
         }
-    }
-
-    private func expandedBottomContent(_ s: NotchHarborIslandContentState) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            // 主行：任务名称 + 当前工具/额度，不重复品牌与状态。
-            HStack(alignment: .center, spacing: 10) {
-                Text(s.title)
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .layoutPriority(1)
-                    .harborIslandLayoutProbe("title")
-
-                Spacer(minLength: 8)
-
-                middleRightContextPill(s)
-                    .harborIslandLayoutProbe("context")
-            }
-            .frame(height: s.kind == .agent ? 26 : nil)
-
-            if (s.kind == .battery || s.kind == .hud), let frac = s.progressFraction {
-                progressBarRow(fraction: frac)
-            }
-
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(s.subtitle)
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundStyle(.white.opacity(0.76))
-                    .lineLimit(2)
-                    .truncationMode(.tail)
-
-                Spacer(minLength: 8)
-
-                if s.kind != .agent && !s.badgeValueText.isEmpty && s.kind != .clipboard {
-                    Text(s.badgeValueText)
-                        .font(.system(size: 12, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.48))
-                        .lineLimit(1)
-                }
-            }
-            .frame(height: s.kind == .agent ? 34 : nil, alignment: .topLeading)
-            .harborIslandLayoutProbe("summary")
-
-            // 审批与普通元信息使用同一固定高度，审批不会让岛体继续增高。
-            Group {
-                if s.kind == .agent && s.urgency == .approval,
-                   let reqID = s.approvalRequestID, let sesID = s.approvalSessionID {
-                    approvalActionRow(reqID: reqID, sesID: sesID, state: s)
-                } else {
-                    agentMetadataRow(s)
-                }
-            }
-            .harborIslandLayoutProbe("footer")
-        }
-        .frame(minWidth: 360, maxWidth: .infinity, alignment: .topLeading)
-        .padding(.horizontal, 14)
-        .padding(.top, 7)
-        .padding(.bottom, 10)
-        .harborIslandLayoutProbe("bottom")
     }
 
     // MARK: - 紧凑态左侧（不同 Agent 工具叠加，同一 Agent 工具数字下标）
@@ -658,7 +609,7 @@ struct NotchHarborLiveActivityWidget: Widget {
             }
             .font(.system(size: 11.5, weight: .medium).monospacedDigit())
             .foregroundStyle(.white.opacity(0.58))
-            .frame(height: 26, alignment: .leading)
+            .frame(height: 16, alignment: .leading)
             .accessibilityLabel(items.joined(separator: "，"))
         }
     }
@@ -701,7 +652,7 @@ struct NotchHarborLiveActivityWidget: Widget {
                 }
             }
         }
-        .frame(height: 26, alignment: .leading)
+        .padding(.top, 2)
     }
 
     private func keylineAccent(for s: NotchHarborIslandContentState) -> Color {
@@ -763,189 +714,6 @@ private struct HarborBannerCard: View {
         .activitySystemActionForegroundColor(.white)
     }
 }
-
-#if DEBUG
-private final class HarborIslandLayoutMeasurementBox {
-    var frames: [String: CGRect] = [:]
-}
-
-extension NotchHarborLiveActivityWidget {
-    @MainActor
-    static func runNativeIslandLayoutAcceptance() async {
-        var lines = ["Notch Harbor native-island SwiftUI layout acceptance"]
-        var failures = 0
-
-        func check(_ condition: @autoclosure () -> Bool, _ name: String) {
-            let passed = condition()
-            lines.append("\(passed ? "PASS" : "FAIL") \(name)")
-            if !passed { failures += 1 }
-        }
-
-        func switcher(
-            _ id: String,
-            _ brand: NativeIslandAgentBrand,
-            _ index: Int,
-            focused: Bool = false,
-            urgency: NativeIslandUrgency = .thinking
-        ) -> NativeIslandAgentSwitcherItem {
-            NativeIslandAgentSwitcherItem(
-                id: id,
-                brand: brand,
-                sessionIndex: index,
-                urgency: urgency,
-                quotaPrimaryRemaining: focused ? 0.72 : nil,
-                quotaSecondaryRemaining: nil,
-                isFocused: focused
-            )
-        }
-
-        func agentState(
-            urgency: NativeIslandUrgency = .runningTool,
-            activeCount: Int = 1,
-            attentionCount: Int = 0,
-            stepCount: Int = 12,
-            tool: String = "Read",
-            quota: String = "82%",
-            switchers: [NativeIslandAgentSwitcherItem]? = nil,
-            approval: Bool = false
-        ) -> NotchHarborIslandContentState {
-            var state = NotchHarborIslandContentState.idleDefault
-            state.kind = .agent
-            state.brand = .claude
-            state.urgency = urgency
-            state.title = "重构统一悬浮窗与原生灵动岛交互状态并验证超长任务标题安全截断"
-            state.subtitle = "正在校验真实面板与多显示器边界，等待最后一次布局测量完成"
-            state.currentToolName = tool
-            state.statusSummaryLabel = urgency.fullLabel
-            state.quotaBadgeText = quota
-            state.activeCount = activeCount
-            state.attentionCount = attentionCount
-            state.stepCount = stepCount
-            state.quotaPrimaryRemaining = quota.isEmpty ? nil : 0.82
-            state.approvalRequestID = approval ? "request-1" : nil
-            state.approvalSessionID = approval ? "session-1" : nil
-            state.agentSwitchers = switchers ?? [switcher("one", .claude, 1, focused: true, urgency: urgency)]
-            return state
-        }
-
-        let single = agentState()
-        let multiple = agentState(
-            activeCount: 3,
-            attentionCount: 1,
-            stepCount: 18,
-            tool: "Bash",
-            quota: "64%",
-            switchers: [
-                switcher("one", .claude, 1, focused: true, urgency: .runningTool),
-                switcher("two", .codex, 2),
-                switcher("three", .gemini, 3),
-            ]
-        )
-        let noQuota = agentState(stepCount: 7, tool: "", quota: "")
-        let done = agentState(urgency: .done, stepCount: 9, tool: "", quota: "")
-        let approval = agentState(
-            urgency: .approval,
-            activeCount: 2,
-            attentionCount: 1,
-            stepCount: 4,
-            tool: "Bash",
-            quota: "51%",
-            approval: true
-        )
-        let cases = [
-            ("single-long-title", single),
-            ("multiple-agents", multiple),
-            ("no-quota", noQuota),
-            ("done", done),
-            ("approval", approval),
-        ]
-        let widget = Self()
-
-        var retainedWindows: [NSWindow] = []
-        var retainedControllers: [NSHostingController<AnyView>] = []
-
-        func measure<V: View>(_ content: V, width: CGFloat) async -> (CGSize, [String: CGRect]) {
-            let box = HarborIslandLayoutMeasurementBox()
-            let root = content
-                .frame(width: width)
-                .coordinateSpace(name: "harborIslandLayoutAcceptance")
-                .onPreferenceChange(HarborIslandLayoutProbeKey.self) { box.frames = $0 }
-            let controller = NSHostingController(rootView: AnyView(root))
-            let fitting = controller.sizeThatFits(in: CGSize(width: width, height: 1000))
-            let size = CGSize(width: width, height: fitting.height)
-            let window = NSWindow(
-                contentRect: CGRect(origin: .zero, size: size),
-                styleMask: [.borderless],
-                backing: .buffered,
-                defer: false
-            )
-            window.contentViewController = controller
-            window.setContentSize(size)
-            retainedWindows.append(window)
-            retainedControllers.append(controller)
-            controller.view.layoutSubtreeIfNeeded()
-            CATransaction.flush()
-            try? await Task.sleep(for: .milliseconds(60))
-            controller.view.layoutSubtreeIfNeeded()
-            CATransaction.flush()
-            let measured = controller.view.frame.size
-            let frames = box.frames
-            window.orderOut(nil)
-            return (measured, frames)
-        }
-
-        var baselineHeights: [Int: CGFloat] = [:]
-        for (name, state) in cases {
-            for width in [CGFloat(388), CGFloat(420)] {
-                let (size, frames) = await measure(widget.expandedBottomContent(state), width: width)
-                let title = frames["title"] ?? .zero
-                let context = frames["context"] ?? .zero
-                let summary = frames["summary"] ?? .zero
-                let footer = frames["footer"] ?? .zero
-                let bottom = frames["bottom"] ?? .zero
-                check(bottom.width >= 360 && bottom.width <= width + 0.5, "\(name) \(Int(width))pt keeps compact content width")
-                check(title.height > 0 && title.height <= 22, "\(name) \(Int(width))pt title remains one line")
-                check(summary.height > 0 && summary.height <= 34.5, "\(name) \(Int(width))pt summary stays within two lines")
-                check(footer.height <= 26.5, "\(name) \(Int(width))pt footer does not exceed the shared row")
-                check(size.height <= 120, "\(name) \(Int(width))pt expanded bottom remains compact")
-                if context.width > 1 {
-                    check(title.maxX + 8 <= context.minX + 0.5, "\(name) \(Int(width))pt long title and context pill do not overlap")
-                } else {
-                    check(title.maxX <= bottom.maxX - 14, "\(name) \(Int(width))pt title stays inside when context is absent")
-                }
-                if name == "single-long-title" {
-                    baselineHeights[Int(width)] = size.height
-                } else if let baseline = baselineHeights[Int(width)] {
-                    check(abs(size.height - baseline) <= 0.5, "\(name) \(Int(width))pt shares the regular state height")
-                }
-                lines.append("MEASURE \(name) width=\(Int(width)) height=\(size.height) title=\(NSStringFromRect(title)) summary=\(NSStringFromRect(summary)) footer=\(NSStringFromRect(footer))")
-            }
-
-            if name == "single-long-title" || name == "multiple-agents" {
-                let header = HStack(spacing: 8) {
-                    widget.leadSwitcherHeader(state)
-                        .harborIslandLayoutProbe("header")
-                    Spacer(minLength: 8)
-                    widget.trailingStatusPill(state)
-                        .harborIslandLayoutProbe("status")
-                }
-                .padding(.horizontal, 8)
-                let (_, frames) = await measure(header, width: 360)
-                let leading = frames["header"] ?? .zero
-                let trailing = frames["status"] ?? .zero
-                check(leading.maxX + 8 <= trailing.minX + 0.5, "\(name) header and status do not overlap at 360pt")
-                check(trailing.maxX <= 360, "\(name) header remains inside the compact island")
-            }
-        }
-
-        lines.append("RESULT \(failures == 0 ? "PASS" : "FAIL") failures=\(failures)")
-        let report = lines.joined(separator: "\n") + "\n"
-        try? report.write(toFile: "/tmp/notchharbor-island-layout-acceptance.log", atomically: true, encoding: .utf8)
-        print(report)
-        exit(failures == 0 ? 0 : 1)
-    }
-}
-#endif
 
 struct NotchHarborIslandWidgetBundle: WidgetBundle {
     var body: some Widget {
