@@ -1025,7 +1025,7 @@ final class HarborFloatingDockController: NSObject {
     }
 
     private func showNotchDropPreview(_ stage: HarborNotchDragStage, on screen: NSScreen, notchRect: CGRect) {
-        let panelSize = CGSize(width: max(300, notchRect.width + 84), height: max(58, notchRect.height + 24))
+        let panelSize = CGSize(width: max(400, notchRect.width + 188), height: max(112, notchRect.height + 72))
         let panelX = min(screen.frame.maxX - panelSize.width, max(screen.frame.minX, notchRect.midX - panelSize.width / 2))
         let panelFrame = CGRect(x: panelX, y: screen.frame.maxY - panelSize.height, width: panelSize.width, height: panelSize.height)
 
@@ -1043,7 +1043,14 @@ final class HarborFloatingDockController: NSObject {
             preview.hidesOnDeactivate = false
             preview.ignoresMouseEvents = true
             preview.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-            let host = NSHostingController(rootView: AnyView(HarborNotchDropPreviewView(stage: stage, pages: availablePages)))
+            let host = NSHostingController(rootView: AnyView(
+                HarborNotchDropPreviewView(
+                    stage: stage,
+                    pages: availablePages,
+                    notchWidth: notchRect.width,
+                    notchHeight: notchRect.height
+                )
+            ))
             host.sizingOptions = []
             host.view.wantsLayer = true
             host.view.layer?.backgroundColor = NSColor.clear.cgColor
@@ -1051,7 +1058,14 @@ final class HarborFloatingDockController: NSObject {
             notchPreviewPanel = preview
             notchPreviewHost = host
         }
-        notchPreviewHost?.rootView = AnyView(HarborNotchDropPreviewView(stage: stage, pages: availablePages))
+        notchPreviewHost?.rootView = AnyView(
+            HarborNotchDropPreviewView(
+                stage: stage,
+                pages: availablePages,
+                notchWidth: notchRect.width,
+                notchHeight: notchRect.height
+            )
+        )
         notchPreviewPanel?.setFrame(panelFrame, display: true)
         notchPreviewPanel?.orderFrontRegardless()
     }
@@ -1634,63 +1648,207 @@ final class HarborFloatingDockController: NSObject {
 
 // MARK: - 刘海投放预告（独立、鼠标穿透、与真实刘海中心对齐）
 
+/// 贴合屏幕顶部的刘海轮廓：顶部外翻圆弧过渡到菜单栏，底部圆角柔和收拢。
+private struct HarborNotchPreviewSilhouetteShape: Shape {
+    var topRadius: CGFloat
+    var bottomRadius: CGFloat
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(topRadius, bottomRadius) }
+        set {
+            topRadius = newValue.first
+            bottomRadius = newValue.second
+        }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let tr = min(topRadius, rect.height * 0.45, rect.width * 0.14)
+        let br = min(bottomRadius, rect.height * 0.55, rect.width * 0.22)
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addQuadCurve(
+            to: CGPoint(x: rect.minX + tr, y: rect.minY + tr),
+            control: CGPoint(x: rect.minX + tr, y: rect.minY)
+        )
+        path.addLine(to: CGPoint(x: rect.minX + tr, y: rect.maxY - br))
+        path.addQuadCurve(
+            to: CGPoint(x: rect.minX + tr + br, y: rect.maxY),
+            control: CGPoint(x: rect.minX + tr, y: rect.maxY)
+        )
+        path.addLine(to: CGPoint(x: rect.maxX - tr - br, y: rect.maxY))
+        path.addQuadCurve(
+            to: CGPoint(x: rect.maxX - tr, y: rect.maxY - br),
+            control: CGPoint(x: rect.maxX - tr, y: rect.maxY)
+        )
+        path.addLine(to: CGPoint(x: rect.maxX - tr, y: rect.minY + tr))
+        path.addQuadCurve(
+            to: CGPoint(x: rect.maxX, y: rect.minY),
+            control: CGPoint(x: rect.maxX - tr, y: rect.minY)
+        )
+        path.closeSubpath()
+        return path
+    }
+}
+
 private struct HarborNotchDropPreviewView: View {
     let stage: HarborNotchDragStage
     let pages: [NotchPage]
+    var notchWidth: CGFloat = 200
+    var notchHeight: CGFloat = 32
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ZStack {
-            ForEach(Array(pages.enumerated()), id: \.element.id) { index, page in
-                let convergence = CGFloat(reduceMotion ? 1 : stage.progress)
-                let iconOffset = HarborNotchIconConvergence.offset(
-                    index: index,
-                    count: pages.count,
-                    progress: stage.progress,
-                    reduceMotion: reduceMotion
-                )
-                Image(systemName: page.symbolName)
-                    .font(.system(size: 12, weight: .semibold))
-                    .symbolRenderingMode(.monochrome)
-                    .foregroundStyle(Color.white.opacity(0.92))
-                    .frame(width: 22, height: 22)
-                    .offset(iconOffset)
-                    .scaleEffect(0.82 + convergence * 0.18)
-                    .opacity(stage.isPrimed ? 0 : 0.28 + stage.progress * 0.72)
-            }
+        let p = CGFloat(reduceMotion ? (stage.isPrimed ? 1.0 : 0.65) : max(0.0, min(1.0, stage.progress)))
+        let clampedNotchW = max(168, min(228, notchWidth))
+        let wingWidth = 18 + 56 * p
+        let islandWidth = clampedNotchW + wingWidth * 2
+        let islandHeight = max(32, notchHeight + 2) + 10 * p
+        let silhouette = HarborNotchPreviewSilhouetteShape(
+            topRadius: 8 + 4 * p,
+            bottomRadius: 13 + 5 * p
+        )
 
-            HStack(spacing: 7) {
+        VStack(spacing: 10) {
+            ZStack {
+                // 顶部刘海实体轮廓预告：随拖近向两侧展开左右双翼，直观展示贴合后的灵动刘海形态
+                silhouette
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color.black.opacity(0.97),
+                                Color(red: 0.05, green: 0.06, blue: 0.09).opacity(0.95)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .overlay {
+                        silhouette
+                            .stroke(
+                                LinearGradient(
+                                    colors: stage.isPrimed
+                                        ? [Color.white.opacity(0.18), Color(red: 0.56, green: 0.84, blue: 1.0).opacity(0.88), Color.white.opacity(0.82), Color(red: 0.56, green: 0.84, blue: 1.0).opacity(0.88), Color.white.opacity(0.18)]
+                                        : [Color.white.opacity(0.06), Color.white.opacity(0.32 + 0.25 * p), Color.white.opacity(0.06)],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                ),
+                                lineWidth: stage.isPrimed ? 1.4 : 0.9
+                            )
+                    }
+                    .shadow(
+                        color: stage.isPrimed
+                            ? Color(red: 0.45, green: 0.78, blue: 1.0).opacity(0.38)
+                            : Color.black.opacity(0.35),
+                        radius: stage.isPrimed ? 16 : 8,
+                        y: stage.isPrimed ? 5 : 3
+                    )
+
+                // 左右翼真实刘海预览内容：左侧唱片/状态徽章，中间预留摄像头区域，右侧实时波形条
+                HStack(spacing: 0) {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color(red: 0.46, green: 0.78, blue: 1.0), Color(red: 0.54, green: 0.48, blue: 1.0)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .frame(width: 16, height: 16)
+                            .overlay {
+                                Image(systemName: pages.first?.symbolName ?? "music.note")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .foregroundStyle(Color.white)
+                            }
+                            .shadow(color: Color(red: 0.46, green: 0.78, blue: 1.0).opacity(0.45), radius: 4)
+
+                        Circle()
+                            .fill(Color(red: 0.34, green: 0.90, blue: 0.62))
+                            .frame(width: 5, height: 5)
+                            .opacity(stage.isPrimed ? 1 : 0.55)
+                    }
+                    .frame(width: max(0, wingWidth - 12), alignment: .leading)
+                    .padding(.leading, 12)
+                    .opacity(max(0, Double((p - 0.28) / 0.72)))
+                    .scaleEffect(0.76 + 0.24 * p)
+
+                    Spacer(minLength: clampedNotchW)
+
+                    HStack(alignment: .center, spacing: 2.5) {
+                        let heights: [CGFloat] = stage.isPrimed ? [7, 13, 16, 11, 8] : [5, 8, 10, 7, 5]
+                        ForEach(Array(heights.enumerated()), id: \.offset) { _, h in
+                            Capsule(style: .continuous)
+                                .fill(
+                                    stage.isPrimed
+                                        ? Color(red: 0.66, green: 0.88, blue: 1.0).opacity(0.95)
+                                        : Color.white.opacity(0.55)
+                                )
+                                .frame(width: 2.4, height: h)
+                        }
+                    }
+                    .frame(width: max(0, wingWidth - 12), alignment: .trailing)
+                    .padding(.trailing, 12)
+                    .opacity(max(0, Double((p - 0.28) / 0.72)))
+                    .scaleEffect(0.76 + 0.24 * p)
+                }
+
+                // 拖近阶段：浮窗功能图标向刘海中心收拢飞入
+                ForEach(Array(pages.enumerated()), id: \.element.id) { index, page in
+                    let convergence = CGFloat(reduceMotion ? 1 : stage.progress)
+                    let iconOffset = HarborNotchIconConvergence.offset(
+                        index: index,
+                        count: pages.count,
+                        progress: stage.progress,
+                        reduceMotion: reduceMotion
+                    )
+                    Image(systemName: page.symbolName)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .symbolRenderingMode(.monochrome)
+                        .foregroundStyle(Color.white.opacity(0.92))
+                        .frame(width: 20, height: 20)
+                        .offset(iconOffset)
+                        .scaleEffect(0.80 + convergence * 0.20)
+                        .opacity(stage.isPrimed ? 0 : (0.22 + stage.progress * 0.72) * (1.0 - max(0, (stage.progress - 0.72) / 0.28)))
+                }
+            }
+            .frame(width: islandWidth, height: islandHeight)
+
+            // 下方轻量提示胶囊
+            HStack(spacing: 6) {
                 Image(systemName: stage.isPrimed ? "arrow.up.to.line.circle.fill" : "dock.rectangle")
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(stage.isPrimed ? Color(red: 0.58, green: 0.86, blue: 1.0) : Color.white.opacity(0.86))
                     .contentTransition(.symbolEffect(.replace))
-                Text(stage.isPrimed ? "松开切换为刘海模式" : "拖近切换刘海")
+                Text(stage.isPrimed ? "松开切换为顶部刘海" : "拖近吸附为顶部刘海")
                     .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.96))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
-            .foregroundStyle(Color.white.opacity(0.96))
-            .padding(.horizontal, stage.isPrimed ? 16 : 14)
-            .frame(height: 34)
+            .padding(.horizontal, stage.isPrimed ? 15 : 13)
+            .frame(height: 30)
             .background(
                 Capsule(style: .continuous)
-                    .fill(Color.black.opacity(0.92))
+                    .fill(Color.black.opacity(0.88))
             )
             .overlay(
                 Capsule(style: .continuous)
                     .strokeBorder(
-                        Color.white.opacity(stage.isPrimed ? 0.68 : 0.24),
-                        lineWidth: stage.isPrimed ? 1.2 : 0.8
+                        stage.isPrimed
+                            ? Color(red: 0.58, green: 0.86, blue: 1.0).opacity(0.75)
+                            : Color.white.opacity(0.22),
+                        lineWidth: stage.isPrimed ? 1.15 : 0.75
                     )
             )
-            .shadow(color: Color.white.opacity(stage.isPrimed ? 0.24 : 0), radius: stage.isPrimed ? 8 : 0)
-            .scaleEffect(reduceMotion ? 1 : (stage.isPrimed ? 1.03 : 0.92 + stage.progress * 0.08))
-            .opacity(stage.isPrimed ? 1 : max(0.25, (stage.progress - 0.15) / 0.85))
+            .shadow(color: Color.black.opacity(0.28), radius: 8, y: 3)
+            .scaleEffect(reduceMotion ? 1 : (stage.isPrimed ? 1.04 : 0.90 + p * 0.10))
+            .opacity(stage.isPrimed ? 1 : max(0.28, Double((p - 0.12) / 0.88)))
         }
-        .opacity(0.42 + stage.progress * 0.58)
-        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.80), value: stage)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .opacity(0.36 + Double(p) * 0.64)
+        .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.82), value: stage)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(stage.isPrimed ? "松开切换为刘海模式" : "正在收拢到刘海")
+        .accessibilityLabel(stage.isPrimed ? "松开切换为顶部刘海" : "正在收拢到顶部刘海")
     }
 }
 

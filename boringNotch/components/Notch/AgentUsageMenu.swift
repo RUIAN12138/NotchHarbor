@@ -1203,7 +1203,7 @@ struct AgentUsagePopover: View {
                     .transition(.opacity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .animation(reduceMotion ? nil : HarborMotion.quick, value: activeQuotaTabID)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: activeQuotaTabID)
         }
         .accessibilityIdentifier("menu-quota-detail")
     }
@@ -1335,23 +1335,19 @@ struct AgentUsagePopover: View {
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .harborLiquidGlassCard(radius: 15, emphasized: true)
-                .harborDataReveal(delay: 0.0)
 
             // 3. Compact Horizontal Account Strip
             accountCard(for: provider, windows: windows, now: now)
-                .harborDataReveal(delay: 0.04)
 
             // 4. Cost Estimation + 22-Day Vertical Spark-Bars
             costEstimationSection(for: provider, now: now)
                 .padding(10)
                 .harborLiquidGlassCard(radius: 15)
-                .harborDataReveal(delay: 0.08)
 
             // 5. Token Activity Heatmap (7x28 with Daily / Weekly / Cumulative pills)
             tokenActivitySection(for: provider)
                 .padding(10)
                 .harborLiquidGlassCard(radius: 15)
-                .harborDataReveal(delay: 0.12)
         }
     }
 
@@ -1417,7 +1413,6 @@ struct AgentUsagePopover: View {
                         .harborFont(28, weight: .bold, design: .rounded)
                         .foregroundStyle(palette.primary)
                         .monospacedDigit()
-                        .contentTransition(.numericText())
                     Text("剩余")
                         .harborFont(11, weight: .medium)
                         .foregroundStyle(palette.secondary)
@@ -3687,6 +3682,7 @@ private struct HoloFloatAccountCard<Content: View>: View {
     @State private var unit = CGPoint(x: 0.5, y: 0.5)
     @State private var cardSize = CGSize(width: 300, height: 45)
     @State private var hovered = false
+    @State private var hoverAmount: Double = 0
     @State private var idleFloat = false
     private let brandID: String
     private let tier: AIAccountCardTier
@@ -3704,9 +3700,9 @@ private struct HoloFloatAccountCard<Content: View>: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        let tiltX = hovered ? Double(0.5 - unit.y) * 10 : 0
-        let tiltY = hovered ? Double(unit.x - 0.5) * 14 : 0
-        let heat = hovered ? 1.0 : 0.52
+        let tiltX = Double(0.5 - unit.y) * 10 * hoverAmount
+        let tiltY = Double(unit.x - 0.5) * 14 * hoverAmount
+        let heat = 0.52 + 0.48 * hoverAmount
 
         let card = content
             .padding(.horizontal, 11)
@@ -3741,7 +3737,7 @@ private struct HoloFloatAccountCard<Content: View>: View {
                         .modifier(ConditionalColorInvert(enabled: isMonoDarkGlyph && tier != .flagship))
                         .saturation(brandID.lowercased() == "deepseek" ? 0 : 1)
                         .opacity(isDark ? 0.09 : 0.07)
-                        .offset(x: 92 + CGFloat(unit.x - 0.5) * -8, y: 12 + CGFloat(unit.y - 0.5) * -5)
+                        .offset(x: 92 + CGFloat(unit.x - 0.5) * -8 * hoverAmount, y: 12 + CGFloat(unit.y - 0.5) * -5 * hoverAmount)
                         .allowsHitTesting(false)
                     }
                 }
@@ -3775,8 +3771,9 @@ private struct HoloFloatAccountCard<Content: View>: View {
             // 主体浮出：the face lifts and turns while its backdrop stays flat.
             .rotation3DEffect(.degrees(tiltX), axis: (x: 1, y: 0, z: 0), perspective: 0.62)
             .rotation3DEffect(.degrees(tiltY), axis: (x: 0, y: 1, z: 0), perspective: 0.62)
-            .scaleEffect(hovered ? 1.012 : 1.0)
-            .offset(y: hovered ? -1.6 : (idleFloat ? -0.6 : 0.6))
+            .scaleEffect(1.0 + 0.012 * hoverAmount)
+            .offset(y: -1.6 * hoverAmount)
+            .offset(y: (idleFloat ? -0.6 : 0.6) * (1.0 - hoverAmount))
             .contentShape(shape)
             .background {
                 GeometryReader { proxy in
@@ -3788,14 +3785,27 @@ private struct HoloFloatAccountCard<Content: View>: View {
             .onContinuousHover { phase in
                 switch phase {
                 case .active(let point):
-                    hovered = true
-                    unit = CGPoint(
+                    let nextUnit = CGPoint(
                         x: min(1, max(0, point.x / max(1, cardSize.width))),
                         y: min(1, max(0, point.y / max(1, cardSize.height)))
                     )
+                    if !hovered {
+                        hovered = true
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.82)) {
+                            hoverAmount = 1
+                            unit = nextUnit
+                        }
+                    } else {
+                        withAnimation(reduceMotion ? nil : .interactiveSpring(response: 0.20, dampingFraction: 0.82)) {
+                            unit = nextUnit
+                        }
+                    }
                 case .ended:
                     hovered = false
-                    unit = CGPoint(x: 0.5, y: 0.5)
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.52, dampingFraction: 0.80)) {
+                        hoverAmount = 0
+                        unit = CGPoint(x: 0.5, y: 0.5)
+                    }
                 }
             }
             .onAppear {
@@ -3810,7 +3820,7 @@ private struct HoloFloatAccountCard<Content: View>: View {
             .background {
                 shape
                     .fill(Color.black.opacity(isDark ? 0.42 : 0.14))
-                    .blur(radius: hovered ? 11 : 7)
+                    .blur(radius: 7 + 4 * hoverAmount)
                     .scaleEffect(x: 0.965, y: 0.91)
                     .offset(x: -tiltY * 1.45, y: 6.5 + tiltX * 0.85)
             }
@@ -3826,17 +3836,9 @@ private struct HoloFloatAccountCard<Content: View>: View {
                     )
                     .blur(radius: 11)
                     .opacity(0.62 * heat)
-                    .scaleEffect(hovered ? 1.018 : 1.0)
+                    .scaleEffect(1.0 + 0.018 * hoverAmount)
                     .offset(x: -tiltY * 0.45, y: -tiltX * 0.38)
             }
-            .animation(
-                reduceMotion ? nil : .interactiveSpring(response: 0.24, dampingFraction: 0.78),
-                value: unit
-            )
-            .animation(
-                reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.80),
-                value: hovered
-            )
             .accessibilityElement(children: .contain)
     }
 }
@@ -4312,6 +4314,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
     @State private var unit = CGPoint(x: 0.5, y: 0.5)
     @State private var cardSize = CGSize(width: 292, height: 206)
     @State private var hovered = false
+    @State private var hoverAmount: Double = 0
     @State private var idleFloat = false
     private let content: (CGSize) -> Content
 
@@ -4341,15 +4344,17 @@ private struct HoloExpandedAccountCard<Content: View>: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        let baseTiltX = hovered ? Double(0.5 - unit.y) * 15 : (idleFloat ? 1.5 : -1.5)
-        let baseTiltY = hovered ? Double(unit.x - 0.5) * 18 : (idleFloat ? -1.8 : 1.8)
-        let tiltX = baseTiltX + ceremonyTiltX
-        let tiltY = baseTiltY + ceremonyTiltY
+        let idleTiltX = (idleFloat ? 1.4 : -1.4) * (1.0 - hoverAmount)
+        let idleTiltY = (idleFloat ? -1.6 : 1.6) * (1.0 - hoverAmount)
+        let hoverTiltX = Double(0.5 - unit.y) * 15 * hoverAmount
+        let hoverTiltY = Double(unit.x - 0.5) * 18 * hoverAmount
+        let tiltX = idleTiltX + hoverTiltX + ceremonyTiltX
+        let tiltY = idleTiltY + hoverTiltY + ceremonyTiltY
         let parallax = CGSize(
-            width: hovered ? CGFloat(unit.x - 0.5) * 9 : CGFloat(ceremonyTiltY) * 0.35,
-            height: hovered ? CGFloat(unit.y - 0.5) * 7 : CGFloat(-ceremonyTiltX) * 0.35
+            width: CGFloat(unit.x - 0.5) * 9 * hoverAmount + CGFloat(ceremonyTiltY) * 0.35 * (1.0 - hoverAmount),
+            height: CGFloat(unit.y - 0.5) * 7 * hoverAmount + CGFloat(-ceremonyTiltX) * 0.35 * (1.0 - hoverAmount)
         )
-        let heat = (hovered || isCeremonyActive) ? 1.0 : 0.66
+        let heat = isCeremonyActive ? 1.0 : (0.66 + 0.34 * hoverAmount)
 
         let cardFace = content(parallax)
             .padding(16)
@@ -4413,13 +4418,13 @@ private struct HoloExpandedAccountCard<Content: View>: View {
             .clipShape(shape)
             // 1. Soft holographic diffraction foil tuned to tier
             .overlay {
-                HoloExpandedFoil(unit: unit, hovered: hovered, strength: heat, isDark: isDark, tier: tier)
+                HoloExpandedFoil(unit: unit, hoverAmount: hoverAmount, strength: heat, isDark: isDark, tier: tier)
                     .clipShape(shape)
                     .allowsHitTesting(false)
             }
             // 2. Soft cursor-following specular sheen
             .overlay {
-                HoloExpandedGlare(unit: unit, hovered: hovered, isDark: isDark)
+                HoloExpandedGlare(unit: unit, hoverAmount: hoverAmount, isDark: isDark)
                     .clipShape(shape)
                     .allowsHitTesting(false)
             }
@@ -4454,8 +4459,9 @@ private struct HoloExpandedAccountCard<Content: View>: View {
             }
             .rotation3DEffect(.degrees(tiltX), axis: (x: 1, y: 0, z: 0), perspective: 0.56)
             .rotation3DEffect(.degrees(tiltY), axis: (x: 0, y: 1, z: 0), perspective: 0.56)
-            .scaleEffect(hovered ? 1.02 : 1.0)
-            .offset(y: hovered ? -3.5 : (idleFloat ? -2.5 : 2.5))
+            .scaleEffect(1.0 + 0.02 * hoverAmount)
+            .offset(y: -3.5 * hoverAmount)
+            .offset(y: (idleFloat ? -2.0 : 2.0) * (1.0 - hoverAmount))
             .contentShape(shape)
             .background {
                 GeometryReader { proxy in
@@ -4467,14 +4473,27 @@ private struct HoloExpandedAccountCard<Content: View>: View {
             .onContinuousHover { phase in
                 switch phase {
                 case .active(let point):
-                    hovered = true
-                    unit = CGPoint(
+                    let nextUnit = CGPoint(
                         x: min(1, max(0, point.x / max(1, cardSize.width))),
                         y: min(1, max(0, point.y / max(1, cardSize.height)))
                     )
+                    if !hovered {
+                        hovered = true
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.82)) {
+                            hoverAmount = 1
+                            unit = nextUnit
+                        }
+                    } else {
+                        withAnimation(reduceMotion ? nil : .interactiveSpring(response: 0.20, dampingFraction: 0.82)) {
+                            unit = nextUnit
+                        }
+                    }
                 case .ended:
                     hovered = false
-                    unit = CGPoint(x: 0.5, y: 0.5)
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.52, dampingFraction: 0.80)) {
+                        hoverAmount = 0
+                        unit = CGPoint(x: 0.5, y: 0.5)
+                    }
                 }
             }
             .onAppear {
@@ -4489,7 +4508,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
             .background {
                 shape
                     .fill(Color.black.opacity(isDark ? 0.54 : 0.22))
-                    .blur(radius: hovered ? 20 : 15)
+                    .blur(radius: 15 + 5 * hoverAmount)
                     .scaleEffect(x: 0.94, y: 0.92)
                     .offset(x: -tiltY * 1.5, y: 16 + tiltX * 0.95)
             }
@@ -4506,36 +4525,31 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                     )
                     .blur(radius: isCeremonyActive ? 28 : 24)
                     .opacity((tier == .flagship ? 0.58 : 0.46) * heat * (isCeremonyActive ? 1.24 : 1.0))
-                    .scaleEffect(isCeremonyActive ? 1.06 : (hovered ? 1.04 : 1.01))
+                    .scaleEffect(isCeremonyActive ? 1.06 : (1.01 + 0.03 * hoverAmount))
                     .rotation3DEffect(.degrees(tiltX), axis: (x: 1, y: 0, z: 0), perspective: 0.56)
                     .rotation3DEffect(.degrees(tiltY), axis: (x: 0, y: 1, z: 0), perspective: 0.56)
                     .offset(x: -tiltY * 0.55, y: -tiltX * 0.45)
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: isCeremonyActive)
             }
-            .animation(
-                reduceMotion ? nil : .interactiveSpring(response: 0.22, dampingFraction: 0.76),
-                value: unit
-            )
-            .animation(
-                reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.78),
-                value: hovered
-            )
     }
 }
 
 private struct HoloExpandedFoil: View {
     let unit: CGPoint
-    let hovered: Bool
+    let hoverAmount: Double
     let strength: Double
     let isDark: Bool
     var tier: AIAccountCardTier = .plus
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || hovered)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || hoverAmount >= 0.999)) { timeline in
             let t = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
-            let autoX = hovered ? unit.x : CGFloat(0.5 + 0.34 * sin(t * 0.70))
-            let autoY = hovered ? unit.y : CGFloat(0.5 + 0.20 * cos(t * 0.52))
+            let idleX = CGFloat(0.5 + 0.34 * sin(t * 0.70))
+            let idleY = CGFloat(0.5 + 0.20 * cos(t * 0.52))
+            let blend = CGFloat(hoverAmount)
+            let autoX = idleX + (unit.x - idleX) * blend
+            let autoY = idleY + (unit.y - idleY) * blend
             let shift = Double(autoX - 0.5)
 
             AngularGradient(
@@ -4565,19 +4579,19 @@ private struct HoloExpandedFoil: View {
 
 private struct HoloExpandedGlare: View {
     let unit: CGPoint
-    let hovered: Bool
+    let hoverAmount: Double
     let isDark: Bool
 
     var body: some View {
         RadialGradient(
             colors: [
-                Color.white.opacity(hovered ? (isDark ? 0.12 : 0.20) : (isDark ? 0.04 : 0.08)),
-                Color(red: 0.72, green: 0.92, blue: 1.0).opacity(hovered ? 0.05 : 0.02),
+                Color.white.opacity((isDark ? 0.04 : 0.08) + (isDark ? 0.08 : 0.12) * hoverAmount),
+                Color(red: 0.72, green: 0.92, blue: 1.0).opacity(0.02 + 0.03 * hoverAmount),
                 Color.clear,
             ],
             center: UnitPoint(x: unit.x, y: unit.y),
             startRadius: 8,
-            endRadius: hovered ? 145 : 115
+            endRadius: 115 + 30 * hoverAmount
         )
         .allowsHitTesting(false)
     }

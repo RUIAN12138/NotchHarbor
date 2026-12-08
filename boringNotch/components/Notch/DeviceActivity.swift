@@ -10,7 +10,7 @@ import SwiftUI
 struct DeviceAlert: Equatable {
     /// Corrected from the product ID once the system lookup resolves it.
     var symbol: String
-    let name: String
+    var name: String
     var productID: Int?
     /// 0...100, once known. For AirPods, the lower of the two buds.
     var battery: Int?
@@ -140,6 +140,7 @@ enum BluetoothInfo {
         switch productID {
         case 0x200e, 0x2014, 0x2024, 0x2027: return "airpodspro"
         case 0x2002, 0x200f, 0x2013, 0x2019, 0x201b: return "airpods"
+        case 0x200a, 0x201f: return "airpodsmax"
         default: return nil
         }
     }
@@ -703,6 +704,7 @@ final class AirPodsBottomSheetController: NSObject, ObservableObject {
     private var hidePanelTask: Task<Void, Never>?
     private var started = false
     private var visualCache: [String: CachedDeviceVisual] = [:]
+    private var lastAirPodsVisual: CachedDeviceVisual?
 
     private let cardSize = CGSize(width: 344, height: 304)
     private let panelSize = CGSize(width: 384, height: 372)
@@ -748,17 +750,32 @@ final class AirPodsBottomSheetController: NSObject, ObservableObject {
             if isPresented { dismiss(animated: true) }
             return
         }
-        present(mergedAlert(alert))
+        let merged = mergedAlert(alert)
+        let hasBattery = merged.battery != nil || merged.leftBattery != nil || merged.rightBattery != nil
+        let hasRichVisual = merged.isAirPods || merged.spin != nil
+        // 防止自定义命名的 AirPods 或通用耳机在尚未拿到型号/电量时弹出空荡荡的黑框头戴图标卡片
+        if !merged.isPreview && !hasRichVisual && !hasBattery {
+            if merged.awaitingBattery || merged.artworkLoading {
+                return
+            }
+            if isPresented { dismiss(animated: true) }
+            return
+        }
+        present(merged)
     }
 
     /// 合并同一设备在「开盖 → 佩戴 → 已连接」阶段上报的 3D 素材与电量，防止状态切换时退化成通用图标或丢电量
     private func mergedAlert(_ incoming: DeviceAlert) -> DeviceAlert {
         let now = Date()
         visualCache = visualCache.filter { now.timeIntervalSince($0.value.updatedAt) < 120 }
+        if let recent = lastAirPodsVisual, now.timeIntervalSince(recent.updatedAt) >= 90 {
+            lastAirPodsVisual = nil
+        }
         let key = incoming.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         var merged = incoming
 
-        if let cached = visualCache[key] {
+        let cached = visualCache[key] ?? ((incoming.symbol == "headphones" && incoming.spin == nil) ? lastAirPodsVisual : nil)
+        if let cached {
             if merged.symbol == "headphones" && cached.symbol != "headphones" {
                 merged.symbol = cached.symbol
             }
@@ -783,7 +800,7 @@ final class AirPodsBottomSheetController: NSObject, ObservableObject {
             }
         }
 
-        visualCache[key] = CachedDeviceVisual(
+        let entry = CachedDeviceVisual(
             symbol: merged.symbol,
             productID: merged.productID,
             spin: merged.spin,
@@ -797,6 +814,10 @@ final class AirPodsBottomSheetController: NSObject, ObservableObject {
             caseCharging: merged.caseCharging,
             updatedAt: now
         )
+        visualCache[key] = entry
+        if merged.isAirPods || merged.spin != nil {
+            lastAirPodsVisual = entry
+        }
         return merged
     }
 

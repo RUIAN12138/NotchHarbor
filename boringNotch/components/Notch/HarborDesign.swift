@@ -1273,7 +1273,7 @@ struct HarborAnimatedSignalBadge: View {
 /// Smooth entrance transition for data cards/sections so numbers and charts glide in rather than popping abruptly.
 struct HarborDataRevealModifier: ViewModifier {
     var delay: Double = 0
-    var offsetY: CGFloat = 6
+    var offsetY: CGFloat = 4
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var revealed = false
 
@@ -1281,14 +1281,13 @@ struct HarborDataRevealModifier: ViewModifier {
         content
             .opacity(reduceMotion || revealed ? 1 : 0)
             .offset(y: reduceMotion || revealed ? 0 : offsetY)
-            .scaleEffect(reduceMotion || revealed ? 1 : 0.985, anchor: .top)
             .onAppear {
                 guard !reduceMotion else {
                     revealed = true
                     return
                 }
                 if !revealed {
-                    withAnimation(.spring(response: 0.42, dampingFraction: 0.84).delay(delay)) {
+                    withAnimation(.easeOut(duration: 0.22).delay(delay)) {
                         revealed = true
                     }
                 }

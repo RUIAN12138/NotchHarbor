@@ -1747,17 +1747,23 @@ final class UnifiedActivities: ObservableObject {
             ?? BluetoothInfo.symbol(named: title)
         let cachedSpin = cached?.spin
 
-        // Convert the matching wear cue in place. Audio routing never creates an open-case card.
+        // Convert the matching wear cue in place (including custom-named AirPods whose BLE cue used a generic model title).
         let previous: DeviceAlert? = showCue ? headphoneAlert.flatMap {
-            guard $0.isWearing, !$0.isPreview, $0.name == title,
+            guard !$0.isPreview,
                   $0.id != audioDeviceSnapshot?.id || sameAddress,
                   cached?.productID == nil || $0.productID == cached?.productID else { return nil }
+            let exactNameMatch = $0.isWearing && $0.name == title
+            let renamedAirPodsMatch = ($0.isWearing || $0.isBanner) && $0.isAirPods
+                && (cached?.productID == nil || BluetoothInfo.symbol(forProductID: cached!.productID!)?.hasPrefix("airpods") == true)
+            guard exactNameMatch || renamedAirPodsMatch else { return nil }
             return $0
         } : nil
         var alert = previous ?? DeviceAlert(symbol: knownSymbol, name: title, productID: cached?.productID,
                     awaitingBattery: observeDevices, artworkLoading: observeDevices && cachedSpin == nil,
                     spin: cachedSpin, caseSpin: cached?.productID.flatMap { ProductSpin.url(productID: $0, caseArtwork: true) },
                     isBanner: false)
+        alert.name = title
+        alert.isBanner = false
         alert.status = "已连接"
         audioDeviceAddress = address
         audioDeviceSnapshot = alert
