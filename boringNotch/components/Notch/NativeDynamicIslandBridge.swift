@@ -97,12 +97,15 @@ final class NativeDynamicIslandController: ObservableObject {
 
     func bootstrapOnLaunch() {
         guard isModePermitted else {
-            Defaults[.nativeDynamicIslandEnabled] = false
-            statusDescription = "刘海模式下已自动关闭"
+            statusDescription = "刘海模式下已暂停"
             Task { await stopAsync() }
             return
         }
-        Defaults[.nativeDynamicIslandEnabled] = true
+        guard Defaults[.nativeDynamicIslandEnabled] else {
+            statusDescription = "扩展未开启"
+            Task { await stopAsync() }
+            return
+        }
         syncDemand(allowStart: true, force: true)
     }
 
@@ -309,10 +312,8 @@ final class NativeDynamicIslandController: ObservableObject {
             .sink { [weak self] mode in
                 guard let self else { return }
                 if mode == .floatingDock {
-                    Defaults[.nativeDynamicIslandEnabled] = true
-                    self.setEnabled(true)
+                    self.setEnabled(Defaults[.nativeDynamicIslandEnabled])
                 } else {
-                    Defaults[.nativeDynamicIslandEnabled] = false
                     self.setEnabled(false)
                 }
             }
@@ -470,69 +471,14 @@ final class NativeDynamicIslandController: ObservableObject {
         isRequesting = true
         statusDescription = "正在连接系统灵动岛…"
 
-        let hadForegroundWindow = NSApp.isActive && NSApp.windows.contains(where: {
-            $0.isVisible && $0.alphaValue > 0.05 && $0.frame.width > 120
-        })
-
         Task {
             await endAllActivities()
-            if hadForegroundWindow {
-                try? await Task.sleep(for: .milliseconds(120))
-                self.performActivityRequest(state: initialState)
-                self.isRequesting = false
-            } else {
-                self.presentSilentForegroundAssertionThenRequest(state: initialState)
-            }
-        }
-    }
-
-    private func presentSilentForegroundAssertionThenRequest(state: NotchHarborIslandContentState) {
-        let priorApp = NSWorkspace.shared.frontmostApplication
-        let priorPolicy = NSApp.activationPolicy()
-        let screenOrigin = (NSScreen.main ?? NSScreen.screens.first)?.frame.origin ?? .zero
-
-        let win = NSWindow(
-            contentRect: NSRect(x: screenOrigin.x, y: screenOrigin.y, width: 2, height: 2),
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        win.isOpaque = false
-        win.backgroundColor = .clear
-        win.alphaValue = 0.0
-        win.ignoresMouseEvents = true
-        win.isExcludedFromWindowsMenu = true
-        win.collectionBehavior = [.transient, .ignoresCycle, .canJoinAllSpaces]
-        win.level = .floating
-        helperWindow = win
-
-        NSApp.setActivationPolicy(.regular)
-        NSApp.unhide(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        win.makeKeyAndOrderFront(nil)
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) { [weak self] in
-            guard let self else { return }
             let latest = self.evaluateDesiredState()
             if latest.shouldBeActive {
+                // 直接无焦点静默上岛，绝不调用 NSApp.activate 或 makeKeyAndOrderFront 抢占前台应用焦点
                 self.performActivityRequest(state: latest.state)
             }
             self.isRequesting = false
-
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-                guard let self else { return }
-                win.orderOut(nil)
-                self.helperWindow = nil
-                let hasVisibleNormalWindow = NSApp.windows.contains(where: {
-                    $0.isVisible && $0.alphaValue > 0.05 && $0.frame.width > 120
-                })
-                if !hasVisibleNormalWindow {
-                    NSApp.setActivationPolicy(priorPolicy == .regular ? .accessory : priorPolicy)
-                    if let priorApp, priorApp.bundleIdentifier != Bundle.main.bundleIdentifier {
-                        priorApp.activate(options: [])
-                    }
-                }
-            }
         }
     }
 

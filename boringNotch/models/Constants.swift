@@ -218,7 +218,7 @@ extension Defaults.Keys {
     static let collapsedShellStyle = Key<CollapsedShellStyle>("collapsedShellStyle", default: .hidden)
     static let restingExtension = Key<Double>("restingExtension", default: 16)
     static let splitIslandEnabled = Key<Bool>("splitIslandEnabled", default: true)
-    static let nativeDynamicIslandEnabled = Key<Bool>("nativeDynamicIslandEnabled", default: true)
+    static let nativeDynamicIslandEnabled = Key<Bool>("nativeDynamicIslandEnabled", default: false)
     static let nativeDynamicIslandReplacesClosedWings = Key<Bool>("nativeDynamicIslandReplacesClosedWings", default: true)
     static let nativeDynamicIslandAppMode = Key<Bool>("nativeDynamicIslandAppMode", default: true)
     static let nativeDynamicIslandAgentAlerts = Key<Bool>("nativeDynamicIslandAgentAlerts", default: true)

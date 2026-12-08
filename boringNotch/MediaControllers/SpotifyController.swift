@@ -11,7 +11,15 @@ import SwiftUI
 
 class SpotifyController: MediaControllerProtocol {
     func setFavorite(_ favorite: Bool) async {
-        //Placeholder
+        let toggled = await ThirdPartyMusicFavoriteHelper.toggleFavorite(
+            bundleIdentifier: "com.spotify.client",
+            desiredFavorite: favorite
+        )
+        await MainActor.run {
+            if toggled {
+                self.playbackState.isFavorite = favorite
+            }
+        }
     }
     
     // MARK: - Properties
@@ -27,7 +35,7 @@ class SpotifyController: MediaControllerProtocol {
         return true
     }
 
-    var supportsFavorite: Bool { false }
+    var supportsFavorite: Bool { true }
 
     private var notificationTask: Task<Void, Never>?
     
@@ -82,9 +90,18 @@ class SpotifyController: MediaControllerProtocol {
     func toggleShuffle() async {
         await executeAndRefresh("set shuffling to not shuffling")
     }
-    
+
+    func setShuffle(_ enabled: Bool) async {
+        await executeAndRefresh("set shuffling to \(enabled ? "true" : "false")")
+    }
+
     func toggleRepeat() async {
         await executeAndRefresh("set repeating to not repeating")
+    }
+
+    func setRepeatMode(_ mode: RepeatMode) async {
+        let shouldRepeat = mode != .off
+        await executeAndRefresh("set repeating to \(shouldRepeat ? "true" : "false")")
     }
     
     func setVolume(_ level: Double) async {

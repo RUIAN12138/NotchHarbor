@@ -50,11 +50,11 @@ private final class DesktopLyricsPanel: NSPanel {
     @objc var _hasMainAppearance: Bool { true }
     @objc var _hasActiveControls: Bool { true }
     @objc var _hasActiveAppearanceIgnoringKeyFocus: Bool { true }
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown {
-            NSApp.activate(ignoringOtherApps: true)
-            makeKey()
+            orderFrontRegardless()
         }
         super.sendEvent(event)
     }
@@ -156,13 +156,24 @@ final class DesktopLyricsController: NSObject, ObservableObject, NSWindowDelegat
         current ? distance < 50 : distance < 12
     }
 
-    func keepOnScreen() {
+    func keepOnScreen(animated: Bool = true) {
         guard let panel, isVisible, let screen = NSScreen.screens.max(by: { left, right in
             let l = left.frame.intersection(panel.frame), r = right.frame.intersection(panel.frame)
             return max(0, l.width) * max(0, l.height) < max(0, r.width) * max(0, r.height)
         }) else { return }
         let next = Self.constrained(panel.frame, to: Self.placementFrame(Self.availableFrame(screen)))
-        if next != panel.frame { panel.setFrame(next, display: true) }
+        if next != panel.frame {
+            if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.38
+                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                    ctx.allowsImplicitAnimation = true
+                    panel.animator().setFrame(next, display: true)
+                }
+            } else {
+                panel.setFrame(next, display: true)
+            }
+        }
         updateControlsPlacement()
         UserDefaults.standard.set(NSStringFromPoint(next.origin), forKey: "desktopLyricsWindowOrigin")
     }
@@ -261,6 +272,7 @@ private struct DesktopLyricsView: View {
     @AppStorage("desktopLyricsFont") private var font = 27
     @AppStorage("desktopLyricsFontFamily") private var fontFamily = "system"
     @AppStorage("desktopLyricsHorizontal") private var horizontal = false
+    @AppStorage("desktopLyricsPopMode") private var wordPop = false
     @AppStorage("desktopLyricsGlassBackdrop") private var glassBackdrop = false
     @AppStorage("desktopLyricsOpacity") private var lyricOpacity = 1.0
     @AppStorage(DesktopLyricsController.lineCountKey) private var count = 2
@@ -282,15 +294,47 @@ private struct DesktopLyricsView: View {
             ink = String(format: "#%02X%02X%02X", Int(round(rgb.redComponent * 255)), Int(round(rgb.greenComponent * 255)), Int(round(rgb.blueComponent * 255)))
         })
     }
+
+    private var displayModeIcon: String {
+        if wordPop { return "sparkles" }
+        if count == 1 { return "text.aligncenter" }
+        return horizontal ? "rectangle.split.2x1" : "rectangle.split.1x2"
+    }
+
+    private var displayModeLabel: String {
+        if wordPop { return "逐字蹦出" }
+        if count == 1 { return "单行" }
+        return horizontal ? "双行左右" : "双行上下"
+    }
+
+    private func cycleDisplayMode() {
+        if wordPop {
+            wordPop = false
+            count = 1
+            horizontal = false
+        } else if count == 1 {
+            count = 2
+            horizontal = false
+        } else if !horizontal {
+            count = 2
+            horizontal = true
+        } else {
+            horizontal = false
+            count = 1
+            wordPop = true
+        }
+    }
+
     private var desktopOptions: some View {
         let adjustment = musicManager.lyricAdjustmentMilliseconds
         let trackKey = musicManager.lyricTimingTrackKey
         let timing = String(format: "%+.2f 秒", Double(adjustment) / 1000)
         return Menu {
             Section("显示方式") {
-                Button { count = 1 } label: { optionLabel("单行", selected: count == 1) }
-                Button { count = 2; horizontal = false } label: { optionLabel("双行上下", selected: count == 2 && !horizontal) }
-                Button { count = 2; horizontal = true } label: { optionLabel("双行左右", selected: count == 2 && horizontal) }
+                Button { wordPop = false; count = 1; horizontal = false } label: { optionLabel("单行", selected: !wordPop && count == 1) }
+                Button { wordPop = false; count = 2; horizontal = false } label: { optionLabel("双行上下", selected: !wordPop && count == 2 && !horizontal) }
+                Button { wordPop = false; count = 2; horizontal = true } label: { optionLabel("双行左右", selected: !wordPop && count == 2 && horizontal) }
+                Button { wordPop = true; count = 1; horizontal = false } label: { optionLabel("逐字蹦出", selected: wordPop) }
             }
             Section("外观与字体") {
                 Button { fontFamily = "system" } label: { optionLabel("系统字体", selected: fontFamily == "system") }
@@ -530,6 +574,13 @@ private struct DesktopLyricsView: View {
                     Divider().frame(height: 14)
                     ColorPicker("歌词颜色", selection: inkSelection, supportsOpacity: false)
                         .labelsHidden().help("歌词颜色")
+                    Button { cycleDisplayMode() } label: {
+                        HarborIcon(systemName: displayModeIcon)
+                            .foregroundStyle(wordPop || horizontal ? Color.accentColor : .primary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .help("切换显示方式：\(displayModeLabel)").accessibilityLabel("切换显示方式：\(displayModeLabel)")
                     Button { withAnimation(reduceMotion ? nil : HarborMotion.snappy) { showAlbumDisc.toggle() } } label: {
                         HarborIcon(systemName: "opticaldisc")
                             .foregroundStyle(showAlbumDisc ? Color.accentColor : .primary)
@@ -579,7 +630,9 @@ private struct DesktopLyricsView: View {
         .onChange(of: ink) { _, _ in FoliaWebViewHost.desktop.forceSyncOnAttach() }
         .onChange(of: font) { _, _ in FoliaWebViewHost.desktop.forceSyncOnAttach() }
         .onChange(of: fontFamily) { _, _ in FoliaWebViewHost.desktop.forceSyncOnAttach() }
+        .onChange(of: count) { _, _ in FoliaWebViewHost.desktop.forceSyncOnAttach() }
         .onChange(of: horizontal) { _, _ in FoliaWebViewHost.desktop.forceSyncOnAttach() }
+        .onChange(of: wordPop) { _, _ in FoliaWebViewHost.desktop.forceSyncOnAttach() }
     }
 }
 
@@ -1263,8 +1316,8 @@ struct MusicControlsView: View {
                 MusicManager.shared.nextTrack()
             }
         case .repeatMode:
-            MusicDeckButton(icon: repeatIcon, label: "循环播放", active: musicManager.repeatMode != .off) {
-                MusicManager.shared.toggleRepeat()
+            MusicDeckButton(icon: playbackModeIcon, label: playbackModeLabel, active: musicManager.isShuffled || musicManager.repeatMode != .off) {
+                MusicManager.shared.cyclePlaybackMode()
             }
         case .volume:
             VolumeControlView()
@@ -1285,7 +1338,10 @@ struct MusicControlsView: View {
         }
     }
 
-    private var repeatIcon: String {
+    private var playbackModeIcon: String {
+        if musicManager.isShuffled {
+            return "shuffle"
+        }
         switch musicManager.repeatMode {
         case .off:
             return "repeat"
@@ -1293,6 +1349,20 @@ struct MusicControlsView: View {
             return "repeat"
         case .one:
             return "repeat.1"
+        }
+    }
+
+    private var playbackModeLabel: String {
+        if musicManager.isShuffled {
+            return "随机播放（点击切换）"
+        }
+        switch musicManager.repeatMode {
+        case .off:
+            return "顺序播放（点击切换）"
+        case .all:
+            return "列表循环（点击切换）"
+        case .one:
+            return "单曲循环（点击切换）"
         }
     }
 
@@ -1703,9 +1773,11 @@ private struct MusicLyricsFocusView: View {
     @AppStorage("desktopLyricsInk") private var customInk = ""
     @AppStorage("desktopLyricsFont") private var desktopFont = 27
     @AppStorage("desktopLyricsFontFamily") private var desktopFontFamily = "system"
+    @AppStorage("desktopLyricsHorizontal") private var desktopHorizontal = false
+    @AppStorage("desktopLyricsPopMode") private var desktopWordPop = false
     @Default(.lyricLineCount) private var notchLineCount
     @AppStorage(DesktopLyricsController.lineCountKey) private var desktopLineCount = 2
-    private var lineCount: Int { desktop ? min(2, max(1, desktopLineCount)) : notchLineCount }
+    private var lineCount: Int { desktop ? (desktopWordPop ? 1 : min(2, max(1, desktopLineCount))) : notchLineCount }
     @ObservedObject private var music = MusicManager.shared
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1786,7 +1858,7 @@ private struct MusicLyricsFocusView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
         } else {
-            let syncTrigger = "\(music.lyricsTimingRevision)|\(music.elapsedTime)|\(music.timestampDate.timeIntervalSinceReferenceDate)|\(music.isPlaying)|\(music.playbackRate)|\(music.repeatMode.rawValue)|\(lineCount)|\(desktop ? desktopFont : 0)|\(colorScheme == .light)"
+            let syncTrigger = "\(music.lyricsTimingRevision)|\(music.elapsedTime)|\(music.timestampDate.timeIntervalSinceReferenceDate)|\(music.isPlaying)|\(music.playbackRate)|\(music.repeatMode.rawValue)|\(lineCount)|\(desktop ? desktopFont : 0)|\(desktop ? desktopHorizontal : false)|\(desktop ? desktopWordPop : false)|\(colorScheme == .light)"
             ZStack {
                 if !foliaRendered || foliaFailed { nativeRail }
                 if !foliaFailed, let url = Bundle.main.url(forResource: "FoliaRail", withExtension: "html") {
@@ -2109,9 +2181,10 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
         let trackKey = music.lyricTimingTrackKey ?? "\(music.songTitle)|\(music.artistName)"
         let desktopFont = UserDefaults.standard.object(forKey: "desktopLyricsFont") as? Int ?? 27
         let fontFamily = isDesktop ? UserDefaults.standard.string(forKey: "desktopLyricsFontFamily") ?? "system" : "system"
-        let horizontal = isDesktop && UserDefaults.standard.bool(forKey: "desktopLyricsHorizontal") && lineCount == 2
+        let wordPop = isDesktop && UserDefaults.standard.bool(forKey: "desktopLyricsPopMode")
+        let horizontal = isDesktop && !wordPop && UserDefaults.standard.bool(forKey: "desktopLyricsHorizontal") && lineCount == 2
         let sentLightSurface = !isDesktop && lightSurface
-        let key = "\(isDesktop ? desktopFont : 0)|\(fontFamily)|\(horizontal)|\(sentLightSurface)|\(trackKey)|\(music.lyricsTimingRevision)|\(music.songDuration)|\(music.repeatMode.rawValue)|\(lineCount)"
+        let key = "\(isDesktop ? desktopFont : 0)|\(fontFamily)|\(horizontal)|\(wordPop)|\(sentLightSurface)|\(trackKey)|\(music.lyricsTimingRevision)|\(music.songDuration)|\(music.repeatMode.rawValue)|\(lineCount)"
         let changed = force || lastKey != key
         let rgb = albumLyricInk(music.avgColor, lightSurface: sentLightSurface).usingColorSpace(.sRGB)
         let channels = [rgb?.redComponent, rgb?.greenComponent, rgb?.blueComponent].map {
@@ -2143,6 +2216,7 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
             "desktopFont": desktopFont,
             "fontFamily": fontFamily,
             "horizontal": horizontal,
+            "wordPop": wordPop,
             "duration": music.songDuration.isFinite ? music.songDuration : 0,
         ]
         if changed {

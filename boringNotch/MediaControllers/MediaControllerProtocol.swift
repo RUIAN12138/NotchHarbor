@@ -13,7 +13,7 @@ protocol MediaControllerProtocol: ObservableObject {
     var playbackStatePublisher: AnyPublisher<PlaybackState, Never> { get }
     var supportsVolumeControl: Bool { get }
     var supportsFavorite: Bool { get }
-    
+
     func setFavorite(_ favorite: Bool) async
     func play() async
     func pause() async
@@ -23,6 +23,8 @@ protocol MediaControllerProtocol: ObservableObject {
     func togglePlay() async
     func toggleShuffle() async
     func toggleRepeat() async
+    func setShuffle(_ enabled: Bool) async
+    func setRepeatMode(_ mode: RepeatMode) async
     func setVolume(_ level: Double) async
     func isActive() -> Bool
     func updatePlaybackInfo() async
@@ -30,6 +32,14 @@ protocol MediaControllerProtocol: ObservableObject {
 }
 
 extension MediaControllerProtocol {
+    func setShuffle(_ enabled: Bool) async {
+        await toggleShuffle()
+    }
+
+    func setRepeatMode(_ mode: RepeatMode) async {
+        await toggleRepeat()
+    }
+
     func refreshTimelineOnly() async {
         await updatePlaybackInfo()
     }

@@ -1285,11 +1285,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 if kind == "permissions-wizard" {
                     self?.showOnboardingWindow(step: .welcome)
                 } else if kind == "stage-spotlight" {
-                    SettingsWindowController.shared.showWindow()
-                    HarborStageSpotlightController.shared.start(force: true)
+                    HarborFullScreenGuideController.shared.start(force: true)
                 } else if self?.isFloatingDockMode == true {
-                    SettingsWindowController.shared.showWindow()
-                    HarborStageSpotlightController.shared.start(force: true)
+                    HarborFullScreenGuideController.shared.start(force: true)
                 } else {
                     SettingsWindowController.shared.close()
                     NSApp.deactivate()
@@ -1298,12 +1296,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        if CommandLine.arguments.contains("--spotlight-guide") || coordinator.firstLaunch || !HarborStageSpotlightController.shared.hasCompleted {
+        if CommandLine.arguments.contains("--spotlight-guide") || coordinator.firstLaunch || !HarborFullScreenGuideController.shared.hasCompleted {
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(480))
                 self.coordinator.firstLaunch = false
-                SettingsWindowController.shared.showWindow()
-                HarborStageSpotlightController.shared.start(force: true)
+                HarborFullScreenGuideController.shared.start(force: true)
             }
             if coordinator.firstLaunch { playWelcomeSound() }
         } else if CommandLine.arguments.contains("--onboarding") {
@@ -1321,12 +1318,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         if isSystemIslandCompanion && !isFloatingDockMode {
             startCompanionTracking()
-        }
-
-        if isFloatingDockMode {
-            Defaults[.nativeDynamicIslandEnabled] = true
-        } else {
-            Defaults[.nativeDynamicIslandEnabled] = false
         }
 
         Task { @MainActor in
@@ -1372,10 +1363,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             if !HarborFloatingDockController.shared.isDetachingFromNotch {
                 HarborFloatingDockController.shared.start(animated: true)
             }
-            Defaults[.nativeDynamicIslandEnabled] = true
-            NativeDynamicIslandController.shared.setEnabled(true)
+            NativeDynamicIslandController.shared.setEnabled(Defaults[.nativeDynamicIslandEnabled])
         } else {
-            Defaults[.nativeDynamicIslandEnabled] = false
             NativeDynamicIslandController.shared.setEnabled(false)
 
             HarborFloatingDockController.shared.stop(animated: true) { [weak self] in

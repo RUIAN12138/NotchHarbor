@@ -79,25 +79,51 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
     }
 
     var supportsFavorite: Bool {
-        let bundleID = playbackState.bundleIdentifier
-        return bundleID == "com.apple.Music"
+        let bundleID = playbackState.bundleIdentifier.lowercased()
+        if bundleID.isEmpty { return false }
+        return ThirdPartyMusicFavoriteHelper.supports(bundleIdentifier: bundleID) || playbackState.isSong
     }
 
     func setFavorite(_ favorite: Bool) async {
         let bundleID = playbackState.bundleIdentifier
-        
+
         if bundleID == "com.apple.Music" {
+            let flag = favorite ? "true" : "false"
             let script = """
             tell application "Music"
                 try
-                    set favorited of current track to \(favorite ? "true" : "false")
+                    set favorited of current track to \(flag)
+                on error
+                    try
+                        set loved of current track to \(flag)
+                    end try
                 end try
             end tell
             """
             try? await AppleScriptHelper.executeVoid(script)
+            await MainActor.run {
+                self.playbackState.isFavorite = favorite
+            }
+        } else if ThirdPartyMusicFavoriteHelper.supports(bundleIdentifier: bundleID) {
+            let handled = await ThirdPartyMusicFavoriteHelper.toggleFavorite(
+                bundleIdentifier: bundleID,
+                desiredFavorite: favorite
+            )
+            if !handled {
+                // MediaRemote fallback: kMRLikeTrack (21) / kMRDislikeTrack (22)
+                await command("send", favorite ? "21" : "22")
+            }
+            await MainActor.run {
+                self.playbackState.isFavorite = favorite
+            }
+        } else {
+            await command("send", favorite ? "21" : "22")
+            await MainActor.run {
+                self.playbackState.isFavorite = favorite
+            }
         }
-        
-        // Update the favorite state locally and fetch updated info
+
+        // Fetch updated info
         try? await Task.sleep(for: .milliseconds(150))
         await updatePlaybackInfo()
     }
@@ -160,12 +186,30 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
     func isActive() -> Bool { true }
 
     func toggleShuffle() async {
-        await command("shuffle", playbackState.isShuffled ? "1" : "3")
+        await setShuffle(!playbackState.isShuffled)
+    }
+
+    func setShuffle(_ enabled: Bool) async {
+        await command("shuffle", enabled ? "3" : "1")
+        await MainActor.run {
+            self.playbackState.isShuffled = enabled
+        }
     }
 
     func toggleRepeat() async {
-        let mode = playbackState.repeatMode == .off ? 3 : playbackState.repeatMode.rawValue - 1
-        await command("repeat", String(mode))
+        let next: RepeatMode = switch playbackState.repeatMode {
+        case .off: .all
+        case .all: .one
+        case .one: .off
+        }
+        await setRepeatMode(next)
+    }
+
+    func setRepeatMode(_ mode: RepeatMode) async {
+        await command("repeat", String(mode.rawValue))
+        await MainActor.run {
+            self.playbackState.repeatMode = mode
+        }
     }
 
     private func command(_ function: String, _ argument: String) async {
@@ -421,5 +465,106 @@ actor JSONLinesPipeHandler {
         } catch {
             print("Error closing pipe handler: \(error)")
         }
+    }
+}
+
+/// 跨音乐软件无焦点真实收藏助手：支持 Apple Music、Spotify、网易云音乐、QQ 音乐。
+/// 通过后台 AppleScript / System Events 菜单点击触发收藏，不激活目标软件、不抢占用户焦点。
+enum ThirdPartyMusicFavoriteHelper {
+    private static let supportedBundles: Set<String> = [
+        "com.apple.music",
+        "com.spotify.client",
+        "com.netease.163music",
+        "com.tencent.qqmusicmac"
+    ]
+
+    static func supports(bundleIdentifier: String) -> Bool {
+        supportedBundles.contains(bundleIdentifier.lowercased())
+    }
+
+    static func toggleFavorite(bundleIdentifier: String, desiredFavorite: Bool) async -> Bool {
+        let lower = bundleIdentifier.lowercased()
+        let script: String?
+        switch lower {
+        case "com.netease.163music":
+            let targetTitles = desiredFavorite
+                ? "{\"喜欢\", \"收藏\", \"Like\", \"红心\"}"
+                : "{\"取消喜欢\", \"取消收藏\", \"Unlike\", \"喜欢\"}"
+            script = menuClickScript(processNames: ["NeteaseMusic", "网易云音乐"], menuCandidates: ["控制", "播放", "Controls"], itemTitles: targetTitles)
+        case "com.tencent.qqmusicmac":
+            let targetTitles = desiredFavorite
+                ? "{\"喜欢\", \"收藏\", \"我喜欢\", \"Like\"}"
+                : "{\"取消喜欢\", \"取消收藏\", \"Unlike\", \"喜欢\"}"
+            script = menuClickScript(processNames: ["QQMusic", "QQ音乐"], menuCandidates: ["播放控制", "控制", "播放", "Controls"], itemTitles: targetTitles)
+        case "com.spotify.client":
+            let targetTitles = desiredFavorite
+                ? "{\"Save to Your Liked Songs\", \"Like\", \"收藏到已点赞的歌曲\", \"点赞\", \"喜欢\"}"
+                : "{\"Remove from Your Liked Songs\", \"Unlike\", \"从已点赞的歌曲中移除\", \"取消点赞\", \"取消喜欢\", \"Save to Your Liked Songs\"}"
+            script = menuClickScript(processNames: ["Spotify"], menuCandidates: ["Playback", "Song", "播放", "歌曲", "控制"], itemTitles: targetTitles)
+        default:
+            script = nil
+        }
+
+        guard let script else { return false }
+        if let result = try? await AppleScriptHelper.execute(script) {
+            return result.booleanValue
+        }
+        return false
+    }
+
+    private static func menuClickScript(processNames: [String], menuCandidates: [String], itemTitles: String) -> String {
+        let procList = processNames.map { "\"\($0)\"" }.joined(separator: ", ")
+        let menuList = menuCandidates.map { "\"\($0)\"" }.joined(separator: ", ")
+        return """
+        tell application "System Events"
+            set procNames to {\(procList)}
+            set targetProc to missing value
+            repeat with pn in procNames
+                if exists process (pn as text) then
+                    set targetProc to process (pn as text)
+                    exit repeat
+                end if
+            end repeat
+            if targetProc is missing value then return false
+            try
+                set mb to menu bar 1 of targetProc
+                set preferredMenus to {\(menuList)}
+                set targetItems to \(itemTitles)
+                repeat with mn in preferredMenus
+                    if exists menu bar item (mn as text) of mb then
+                        set m to menu 1 of menu bar item (mn as text) of mb
+                        repeat with ti in targetItems
+                            repeat with mi in (every menu item of m)
+                                try
+                                    set itemName to name of mi
+                                    if itemName is not missing value and (itemName as text) contains (ti as text) then
+                                        click mi
+                                        return true
+                                    end if
+                                end try
+                            end repeat
+                        end repeat
+                    end if
+                end repeat
+                repeat with mbi in (every menu bar item of mb)
+                    try
+                        set m to menu 1 of mbi
+                        repeat with ti in targetItems
+                            repeat with mi in (every menu item of m)
+                                try
+                                    set itemName to name of mi
+                                    if itemName is not missing value and (itemName as text) contains (ti as text) then
+                                        click mi
+                                        return true
+                                    end if
+                                end try
+                            end repeat
+                        end repeat
+                    end try
+                end repeat
+            end try
+        end tell
+        return false
+        """
     }
 }

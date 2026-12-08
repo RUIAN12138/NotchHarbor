@@ -1080,3 +1080,599 @@ struct HarborStageSpotlightOverlay: View {
     }
 }
 
+// MARK: - VibeIsland 风格全屏透明呼吸感安装引导（保留用户真实桌面可见 + 创新交互动画演示）
+
+@MainActor
+final class HarborFullScreenGuideController: ObservableObject {
+    static let shared = HarborFullScreenGuideController()
+    static let completedKey = "hasCompletedVibeFullScreenGuideV1"
+
+    @Published private(set) var isPresented = false
+    @Published var stepIndex = 0
+    private var panel: NSPanel?
+    private var keyMonitor: Any?
+
+    private init() {}
+
+    var hasCompleted: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.completedKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.completedKey) }
+    }
+
+    func start(force: Bool = false) {
+        if !force && hasCompleted { return }
+        guard !isPresented else { return }
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+
+        stepIndex = 0
+        isPresented = true
+
+        let win = NSPanel(
+            contentRect: screen.frame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        win.isOpaque = false
+        win.backgroundColor = .clear
+        win.hasShadow = false
+        win.level = .floating
+        win.hidesOnDeactivate = false
+        win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        win.alphaValue = 0
+
+        let host = NSHostingView(rootView: HarborFullScreenGuideView(controller: self))
+        host.frame = NSRect(origin: .zero, size: screen.frame.size)
+        host.autoresizingMask = [.width, .height]
+        win.contentView = host
+        panel = win
+
+        win.orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.42
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+            win.animator().alphaValue = 1.0
+        }
+
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.isPresented else { return event }
+            if event.keyCode == 53 {
+                self.dismiss()
+                return nil
+            }
+            if event.keyCode == 36 || event.keyCode == 49 || event.keyCode == 124 {
+                self.nextStep()
+                return nil
+            }
+            if event.keyCode == 123 {
+                self.previousStep()
+                return nil
+            }
+            return event
+        }
+    }
+
+    func nextStep() {
+        if stepIndex < 3 {
+            withAnimation(.spring(response: 0.48, dampingFraction: 0.82)) {
+                stepIndex += 1
+            }
+        } else {
+            dismiss()
+        }
+    }
+
+    func previousStep() {
+        guard stepIndex > 0 else { return }
+        withAnimation(.spring(response: 0.48, dampingFraction: 0.82)) {
+            stepIndex -= 1
+        }
+    }
+
+    func dismiss() {
+        hasCompleted = true
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
+        guard let closing = panel else {
+            isPresented = false
+            return
+        }
+        panel = nil
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.32
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0.0, 0.2, 1.0)
+            closing.animator().alphaValue = 0.0
+        }, completionHandler: { [weak self] in
+            Task { @MainActor in
+                closing.orderOut(nil)
+                self?.isPresented = false
+            }
+        })
+    }
+}
+
+private struct HarborFullScreenGuideView: View {
+    @ObservedObject var controller: HarborFullScreenGuideController
+    @Default(.harborPresentationMode) private var presentationMode
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var cardAppeared = false
+
+    private struct GuidePageMeta {
+        let tag: String
+        let title: String
+        let accent: Color
+    }
+
+    private let pages: [GuidePageMeta] = [
+        .init(tag: "MORPHING ISLAND", title: "刘海与边缘浮窗，一拖即变", accent: Color(red: 0.32, green: 0.86, blue: 1.0)),
+        .init(tag: "LIVE WORKSPACE", title: "逐字歌词、文件暂存与剪贴板", accent: Color(red: 0.56, green: 0.52, blue: 1.0)),
+        .init(tag: "AGENT PULSE", title: "多智能体脉冲与全息会员卡", accent: Color(red: 0.32, green: 0.94, blue: 0.78)),
+        .init(tag: "READY TO FLOW", title: "选择你喜欢的形态，即刻开始", accent: Color(red: 1.0, green: 0.78, blue: 0.38)),
+    ]
+
+    var body: some View {
+        let meta = pages[min(max(0, controller.stepIndex), pages.count - 1)]
+        ZStack {
+            // 轻透呼吸感全屏聚光晕：仅柔和暗角，完整保留用户原本桌面与窗口可见，不突兀黑屏
+            RadialGradient(
+                stops: [
+                    .init(color: Color.black.opacity(0.14), location: 0.0),
+                    .init(color: Color.black.opacity(0.28), location: 0.62),
+                    .init(color: Color.black.opacity(0.42), location: 1.0),
+                ],
+                center: .center,
+                startRadius: 120,
+                endRadius: 920
+            )
+            .ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(meta.accent)
+                            .frame(width: 6.5, height: 6.5)
+                            .shadow(color: meta.accent.opacity(0.8), radius: 5)
+                        Text(meta.tag)
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .tracking(1.4)
+                            .foregroundStyle(.white.opacity(0.68))
+                    }
+                    Spacer()
+                    Button {
+                        controller.dismiss()
+                    } label: {
+                        Text("跳过")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.62))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color.white.opacity(0.08), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 22)
+                .padding(.top, 18)
+
+                ZStack {
+                    switch controller.stepIndex {
+                    case 0:
+                        GuideMorphingStageDemo(accent: meta.accent, reduceMotion: reduceMotion)
+                            .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.94)), removal: .opacity))
+                    case 1:
+                        GuideWorkspaceStageDemo(accent: meta.accent, reduceMotion: reduceMotion)
+                            .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.94)), removal: .opacity))
+                    case 2:
+                        GuideAgentHoloStageDemo(accent: meta.accent, reduceMotion: reduceMotion)
+                            .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.94)), removal: .opacity))
+                    default:
+                        GuideModePickerStageDemo(presentationMode: $presentationMode, accent: meta.accent)
+                            .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.94)), removal: .opacity))
+                    }
+                }
+                .frame(height: 224)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+                .animation(reduceMotion ? nil : .spring(response: 0.46, dampingFraction: 0.84), value: controller.stepIndex)
+
+                Text(meta.title)
+                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .contentTransition(.opacity)
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 18)
+
+                HStack(spacing: 12) {
+                    HStack(spacing: 6) {
+                        ForEach(0..<pages.count, id: \.self) { idx in
+                            Capsule()
+                                .fill(idx == controller.stepIndex ? Color.white : Color.white.opacity(0.24))
+                                .frame(width: idx == controller.stepIndex ? 20 : 6, height: 6)
+                                .animation(.spring(response: 0.34, dampingFraction: 0.8), value: controller.stepIndex)
+                                .onTapGesture {
+                                    withAnimation(.spring(response: 0.44, dampingFraction: 0.82)) {
+                                        controller.stepIndex = idx
+                                    }
+                                }
+                        }
+                    }
+
+                    Spacer()
+
+                    if controller.stepIndex > 0 {
+                        Button {
+                            controller.previousStep()
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.84))
+                                .frame(width: 32, height: 32)
+                                .background(Color.white.opacity(0.10), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Button {
+                        controller.nextStep()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(controller.stepIndex == pages.count - 1 ? "开始体验" : "继续")
+                                .font(.system(size: 13, weight: .semibold))
+                            Image(systemName: controller.stepIndex == pages.count - 1 ? "sparkles" : "arrow.right")
+                                .font(.system(size: 11, weight: .bold))
+                        }
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 8.5)
+                        .background(Color.white, in: Capsule())
+                        .shadow(color: meta.accent.opacity(0.35), radius: 10, y: 2)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 22)
+                .padding(.bottom, 20)
+            }
+            .frame(width: 480)
+            .background {
+                let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
+                ZStack {
+                    if #available(macOS 26.0, *) {
+                        Color.clear.glassEffect(.clear.tint(.black.opacity(0.34)), in: shape)
+                    } else {
+                        shape.fill(.ultraThinMaterial)
+                    }
+                    shape.fill(
+                        LinearGradient(
+                            colors: [Color(red: 0.07, green: 0.08, blue: 0.12).opacity(0.76), Color(red: 0.05, green: 0.06, blue: 0.09).opacity(0.68)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    RadialGradient(
+                        colors: [meta.accent.opacity(0.18), .clear],
+                        center: .top,
+                        startRadius: 10,
+                        endRadius: 240
+                    )
+                    .clipShape(shape)
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [.white.opacity(0.38), meta.accent.opacity(0.34), .white.opacity(0.10)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1.0
+                    )
+                }
+            }
+            .shadow(color: .black.opacity(0.42), radius: 34, y: 14)
+            .scaleEffect(cardAppeared ? 1.0 : 0.92)
+            .opacity(cardAppeared ? 1.0 : 0.0)
+        }
+        .onAppear {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.52, dampingFraction: 0.80)) {
+                cardAppeared = true
+            }
+        }
+    }
+}
+
+private struct GuideMorphingStageDemo: View {
+    let accent: Color
+    let reduceMotion: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { timeline in
+            let t = reduceMotion ? 0.5 : timeline.date.timeIntervalSinceReferenceDate
+            let cycle = (sin(t * 1.15) + 1.0) * 0.5
+            let eased = cycle < 0.5 ? 2 * cycle * cycle : 1 - pow(-2 * cycle + 2, 2) / 2
+
+            GeometryReader { geo in
+                let w = geo.size.width
+                let h = geo.size.height
+                let notchW: CGFloat = 152
+                let notchH: CGFloat = 34
+                let dockW: CGFloat = 40
+                let dockH: CGFloat = 136
+
+                let curW = notchW + (dockW - notchW) * eased
+                let curH = notchH + (dockH - notchH) * eased
+                let curX = (w * 0.5) + (34 - w * 0.5) * eased
+                let curY = 26 + (h * 0.54 - 26) * eased
+                let radius = 17 + 4 * eased
+
+                ZStack {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(Color.white.opacity(0.04))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
+                        )
+
+                    Path { p in
+                        p.move(to: CGPoint(x: w * 0.5, y: 26))
+                        p.addQuadCurve(to: CGPoint(x: 34, y: h * 0.54), control: CGPoint(x: w * 0.24, y: 28))
+                    }
+                    .stroke(
+                        accent.opacity(0.32),
+                        style: StrokeStyle(lineWidth: 1.4, lineCap: .round, dash: [4, 5])
+                    )
+
+                    ZStack {
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .fill(Color.black.opacity(0.82))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                                    .strokeBorder(
+                                        LinearGradient(
+                                            colors: [.white.opacity(0.55), accent.opacity(0.65), .white.opacity(0.15)],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        ),
+                                        lineWidth: 1.2
+                                    )
+                            )
+                            .shadow(color: accent.opacity(0.45), radius: 14, y: 4)
+
+                        if eased < 0.5 {
+                            HStack(spacing: 10) {
+                                Image(systemName: "music.note")
+                                Image(systemName: "tray.fill")
+                                Image(systemName: "terminal.fill")
+                                Image(systemName: "calendar")
+                            }
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white.opacity(1.0 - eased * 2.0))
+                        } else {
+                            VStack(spacing: 12) {
+                                Image(systemName: "music.note")
+                                Image(systemName: "tray.fill")
+                                Image(systemName: "terminal.fill")
+                                Image(systemName: "calendar")
+                            }
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white.opacity((eased - 0.5) * 2.0))
+                        }
+                    }
+                    .frame(width: curW, height: curH)
+                    .position(x: curX, y: curY)
+
+                    Text(eased < 0.5 ? "顶部刘海模式" : "边缘浮窗模式")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.84))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(Color.white.opacity(0.09), in: Capsule())
+                        .position(x: w * 0.62, y: h * 0.60)
+                }
+            }
+        }
+    }
+}
+
+private struct GuideWorkspaceStageDemo: View {
+    let accent: Color
+    let reduceMotion: Bool
+    private let lyricChars = Array("逐字跃动 · 悬浮歌词")
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
+            let t = reduceMotion ? 3.0 : timeline.date.timeIntervalSinceReferenceDate
+            let revealed = reduceMotion ? lyricChars.count : (Int(t * 3.2) % (lyricChars.count + 4))
+            let spin = reduceMotion ? 0 : (t * 48).truncatingRemainder(dividingBy: 360)
+
+            VStack(spacing: 14) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .fill(AngularGradient(colors: [accent, .purple, .pink, accent], center: .center))
+                            .rotationEffect(.degrees(spin))
+                        Circle()
+                            .fill(Color.black.opacity(0.76))
+                            .frame(width: 11, height: 11)
+                    }
+                    .frame(width: 40, height: 40)
+                    .shadow(color: accent.opacity(0.45), radius: 8)
+
+                    HStack(spacing: 1.5) {
+                        ForEach(Array(lyricChars.enumerated()), id: \.offset) { idx, ch in
+                            let on = idx < revealed
+                            let newest = idx == revealed - 1
+                            Text(String(ch))
+                                .font(.system(size: 17, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .scaleEffect(on ? (newest ? 1.14 : 1.0) : 0.62)
+                                .offset(y: on ? 0 : 8)
+                                .opacity(on ? 1.0 : 0.14)
+                                .animation(.spring(response: 0.28, dampingFraction: 0.66), value: on)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.16), lineWidth: 0.8))
+
+                HStack(spacing: 10) {
+                    miniFeatureTile(icon: "tray.and.arrow.down.fill", title: "文件暂存架", tint: Color(red: 0.36, green: 0.82, blue: 1.0), pulse: sin(t * 2.2))
+                    miniFeatureTile(icon: "doc.on.clipboard.fill", title: "大剪贴板", tint: Color(red: 0.72, green: 0.54, blue: 1.0), pulse: cos(t * 2.2))
+                }
+            }
+        }
+    }
+
+    private func miniFeatureTile(icon: String, title: String, tint: Color, pulse: Double) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(tint)
+                .scaleEffect(1.0 + 0.06 * pulse)
+                .frame(width: 32, height: 32)
+                .background(tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            Text(title)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.92))
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8))
+    }
+}
+
+private struct GuideAgentHoloStageDemo: View {
+    let accent: Color
+    let reduceMotion: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { timeline in
+            let t = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
+            let tiltY = sin(t * 1.4) * 14
+            let tiltX = cos(t * 1.1) * 7
+            let sweep = (t * 0.45).truncatingRemainder(dividingBy: 1.0)
+
+            HStack(spacing: 16) {
+                ZStack {
+                    ForEach(0..<3, id: \.self) { ring in
+                        Circle()
+                            .strokeBorder(accent.opacity(0.28 - Double(ring) * 0.07), lineWidth: 1.2)
+                            .frame(width: CGFloat(54 + ring * 28), height: CGFloat(54 + ring * 28))
+                            .scaleEffect(1.0 + 0.05 * sin(t * 2.0 - Double(ring) * 0.9))
+                    }
+                    Image(systemName: "terminal.fill")
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundStyle(accent)
+                }
+                .frame(width: 124, height: 124)
+
+                ZStack(alignment: .bottomLeading) {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [Color(red: 0.11, green: 0.13, blue: 0.22), Color(red: 0.06, green: 0.14, blue: 0.18)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .overlay {
+                            LinearGradient(
+                                colors: [.clear, Color.white.opacity(0.32), accent.opacity(0.35), .clear],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                            .frame(width: 64, height: 180)
+                            .rotationEffect(.degrees(22))
+                            .offset(x: -130 + CGFloat(sweep) * 260)
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(
+                                    AngularGradient(colors: [.white.opacity(0.6), accent, .purple, .white.opacity(0.6)], center: .center),
+                                    lineWidth: 1.1
+                                )
+                        )
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(Color(red: 0.96, green: 0.82, blue: 0.48))
+                                .frame(width: 22, height: 15)
+                            Spacer()
+                            Text("PRO")
+                                .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(.black)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(accent, in: Capsule())
+                        }
+                        Spacer()
+                        Text("AI 会员礼遇")
+                            .font(.system(size: 14, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(14)
+                }
+                .frame(width: 190, height: 124)
+                .rotation3DEffect(.degrees(tiltX), axis: (x: 1, y: 0, z: 0), perspective: 0.55)
+                .rotation3DEffect(.degrees(tiltY), axis: (x: 0, y: 1, z: 0), perspective: 0.55)
+                .shadow(color: accent.opacity(0.28), radius: 16, y: 8)
+            }
+        }
+    }
+}
+
+private struct GuideModePickerStageDemo: View {
+    @Binding var presentationMode: HarborPresentationMode
+    let accent: Color
+
+    var body: some View {
+        HStack(spacing: 14) {
+            modeCard(mode: .floatingDock, symbol: "sidebar.left", title: "边缘浮窗", tag: "灵动贴边")
+            modeCard(mode: .notch, symbol: "dock.rectangle", title: "顶部刘海", tag: "经典沉浸")
+        }
+    }
+
+    private func modeCard(mode: HarborPresentationMode, symbol: String, title: String, tag: String) -> some View {
+        let selected = presentationMode == mode
+        return Button {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                presentationMode = mode
+            }
+        } label: {
+            VStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.system(size: 26, weight: .semibold))
+                    .foregroundStyle(selected ? accent : .white.opacity(0.72))
+                    .frame(width: 56, height: 56)
+                    .background((selected ? accent.opacity(0.18) : Color.white.opacity(0.06)), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                Text(title)
+                    .font(.system(size: 14.5, weight: .bold))
+                    .foregroundStyle(.white)
+                Text(tag)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(selected ? accent : .white.opacity(0.55))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 20)
+            .background(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(selected ? Color.white.opacity(0.11) : Color.white.opacity(0.04))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(selected ? accent.opacity(0.75) : Color.white.opacity(0.12), lineWidth: selected ? 1.4 : 0.8)
+            )
+            .scaleEffect(selected ? 1.02 : 0.98)
+        }
+        .buttonStyle(.plain)
+    }
+}
+

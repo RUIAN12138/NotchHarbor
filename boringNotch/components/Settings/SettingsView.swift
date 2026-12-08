@@ -587,13 +587,6 @@ struct GeneralSettings: View {
                 HarborSectionHeader("Gesture control")
                 customBadge(text: "Beta")
             }
-        } footer: {
-            Text(
-                "展开后，在导航栏或面板空白处用双指左右滑动切页。启用收起手势后可双指上滑收起；关闭悬停展开时可双指下滑打开。"
-            )
-            .multilineTextAlignment(.leading)
-            .foregroundStyle(.secondary)
-            .font(.caption)
         }
     }
 
@@ -854,9 +847,6 @@ struct Media: View {
             if #available(macOS 14.4, *) {
                 Section {
                     Toggle("底部呼吸光跟随音乐", isOn: $audioSpectrumEnabled)
-                } footer: {
-                    Text("音乐页展开且正在播放时读取系统音频，首次使用会请求系统音频权限。")
-                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
 
@@ -875,10 +865,6 @@ struct Media: View {
                 .onChange(of: musicPageExtraHeight) { NotificationCenter.default.post(name: .notchHeightChanged, object: nil) }
             } header: {
                 HarborSectionHeader("Media controls")
-            }  footer: {
-                Text("Customize which controls appear in the music player. Volume expands when active.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
         }
         .accentColor(.effectiveAccent)
@@ -1036,11 +1022,11 @@ struct About: View {
                     CheckForUpdatesView(updater: updaterController.updater)
                 }
 
-                Button("重播首次打开聚光灯引导") {
+                Button("重播全屏动画引导") {
                     NotificationCenter.default.post(name: .showOnboardingTutorial, object: "stage-spotlight")
                 }
 
-                Button("开始灵动岛点击引导") {
+                Button("灵动岛点击引导") {
                     NotificationCenter.default.post(name: .showOnboardingTutorial, object: "spotlight-only")
                 }
 
@@ -1185,10 +1171,6 @@ struct Shelf: View {
                 HStack {
                     HarborSectionHeader("Quick Share")
                 }
-            } footer: {
-                Text("Choose which service to use when sharing files from the shelf. Click the shelf button to select files, or drag files onto it to share immediately.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
             }
         }
         .accentColor(.effectiveAccent)
@@ -2194,8 +2176,10 @@ struct Appearance: View {
     @Default(.harborPresentationMode) private var presentationMode
     @Default(.floatingDockEdge) private var floatingDockEdge
     @Default(.floatingDockAutoHide) private var floatingDockAutoHide
+    @Default(.nativeDynamicIslandEnabled) private var nativeDynamicIslandEnabled
     @Default(.nativeDynamicIslandAgentAlerts) private var nativeDynamicIslandAgentAlerts
     @ObservedObject private var nativeIsland = NativeDynamicIslandController.shared
+    @State private var showNativeIslandDisclosure = false
     @State private var copiedDynamicEnablerPrompt = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Default(.appAppearance) private var appearance
@@ -2330,77 +2314,143 @@ struct Appearance: View {
                 }
             }
 
-            Section("原生灵动岛") {
-                if presentationMode == .notch {
-                    HStack(spacing: 8) {
-                        Image(systemName: "pause.circle")
-                            .foregroundStyle(.secondary)
-                        Text("刘海形态下已自动关闭")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button {
-                            presentationMode = .floatingDock
-                        } label: {
-                            Label("切至浮窗开启", systemImage: "sidebar.left")
-                        }
-                        .controlSize(.small)
-                    }
-                } else {
-                    Toggle(isOn: $nativeDynamicIslandAgentAlerts) {
-                        Label("Agent 审批与完成通知", systemImage: "bell.badge")
-                    }
-
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(nativeIsland.isActivityActive ? Color.green : Color.orange)
-                            .frame(width: 7, height: 7)
-                        Text(nativeIsland.statusDescription)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Spacer()
-                        Button {
-                            NativeDynamicIslandController.shared.sendTestAgentNotification()
-                        } label: {
-                            Label("测试", systemImage: "bell")
-                        }
-                        .controlSize(.small)
-                        Button {
-                            NativeDynamicIslandController.shared.restartIsland()
-                        } label: {
-                            Label("重连", systemImage: "arrow.clockwise")
-                        }
-                        .controlSize(.small)
-                        if nativeIsland.isActivityActive {
-                            Button {
-                                NativeDynamicIslandController.shared.dismissCurrentTransient()
-                            } label: {
-                                Image(systemName: "xmark")
+            Section("原生灵动岛（可选扩展）") {
+                HStack(spacing: 10) {
+                    Label("启用原生灵动岛扩展", systemImage: "sparkles.rectangle.stack")
+                    Spacer()
+                    if nativeDynamicIslandEnabled {
+                        Toggle("", isOn: Binding(
+                            get: { nativeDynamicIslandEnabled },
+                            set: { enabled in
+                                nativeDynamicIslandEnabled = enabled
+                                NativeDynamicIslandController.shared.setEnabled(enabled)
                             }
-                            .controlSize(.small)
-                            .help("收起当前灵动岛")
+                        ))
+                        .labelsHidden()
+                    } else {
+                        Button {
+                            showNativeIslandDisclosure.toggle()
+                        } label: {
+                            Label("开启扩展", systemImage: "plus.circle.fill")
+                        }
+                        .buttonStyle(HarborSystemButtonStyle(.bordered))
+                        .controlSize(.small)
+                        .popover(isPresented: $showNativeIslandDisclosure, arrowEdge: .trailing) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                HStack(spacing: 7) {
+                                    Image(systemName: "sparkles.rectangle.stack")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(Color.accentColor)
+                                    Text("原生灵动岛扩展")
+                                        .font(.system(size: 14, weight: .bold))
+                                    Spacer()
+                                }
+
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Label("开启后效果", systemImage: "checkmark.seal.fill")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(.green)
+                                    Text("在顶部系统级灵动岛呈现 Agent 思考与审批、临近日程、电量与面容状态，不遮挡工作区。")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                .padding(9)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Label("前提与风险", systemImage: "exclamationmark.triangle.fill")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(.orange)
+                                    Text("• 需 macOS 27.3+ 且配合边缘浮窗模式使用\n• 非苹果内部构建需搭配 DynamicEnabler（涉及关闭 SIP 调试限制）\n• 属于系统实验性能力，可能随系统更新失效，可随时关闭")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                .padding(9)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                                HStack(spacing: 8) {
+                                    Button {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(NativeDynamicIslandController.dynamicEnablerAgentPrompt, forType: .string)
+                                        copiedDynamicEnablerPrompt = true
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                                            copiedDynamicEnablerPrompt = false
+                                        }
+                                    } label: {
+                                        Label(copiedDynamicEnablerPrompt ? "已复制引导" : "复制配置指令", systemImage: copiedDynamicEnablerPrompt ? "checkmark" : "doc.on.doc")
+                                    }
+                                    .controlSize(.small)
+
+                                    Spacer()
+
+                                    Button("暂不开启") {
+                                        showNativeIslandDisclosure = false
+                                    }
+                                    .controlSize(.small)
+
+                                    Button("了解并开启") {
+                                        showNativeIslandDisclosure = false
+                                        if presentationMode != .floatingDock {
+                                            presentationMode = .floatingDock
+                                        }
+                                        nativeDynamicIslandEnabled = true
+                                        NativeDynamicIslandController.shared.setEnabled(true)
+                                    }
+                                    .buttonStyle(HarborSystemButtonStyle(.prominent))
+                                    .controlSize(.small)
+                                }
+                            }
+                            .padding(14)
+                            .frame(width: 318)
                         }
                     }
                 }
 
-                DisclosureGroup {
-                    Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(NativeDynamicIslandController.dynamicEnablerAgentPrompt, forType: .string)
-                        copiedDynamicEnablerPrompt = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                            copiedDynamicEnablerPrompt = false
+                if nativeDynamicIslandEnabled {
+                    if presentationMode == .notch {
+                        HStack(spacing: 8) {
+                            Image(systemName: "pause.circle")
+                                .foregroundStyle(.secondary)
+                            Text("刘海形态下已暂停")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("切至浮窗") { presentationMode = .floatingDock }
+                                .controlSize(.small)
                         }
-                    } label: {
-                        Label(
-                            copiedDynamicEnablerPrompt ? "已复制" : "复制 DynamicEnabler 开启指令",
-                            systemImage: copiedDynamicEnablerPrompt ? "checkmark.circle.fill" : "doc.on.doc"
-                        )
+                    } else {
+                        Toggle(isOn: $nativeDynamicIslandAgentAlerts) {
+                            Label("Agent 审批与完成通知", systemImage: "bell.badge")
+                        }
+
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(nativeIsland.isActivityActive ? Color.green : Color.orange)
+                                .frame(width: 7, height: 7)
+                            Text(nativeIsland.statusDescription)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer()
+                            Button("测试") { NativeDynamicIslandController.shared.sendTestAgentNotification() }
+                                .controlSize(.small)
+                            Button("重连") { NativeDynamicIslandController.shared.restartIsland() }
+                                .controlSize(.small)
+                            if nativeIsland.isActivityActive {
+                                Button {
+                                    NativeDynamicIslandController.shared.dismissCurrentTransient()
+                                } label: {
+                                    Image(systemName: "xmark")
+                                }
+                                .controlSize(.small)
+                                .help("收起当前灵动岛")
+                            }
+                        }
                     }
-                    .controlSize(.small)
-                } label: {
-                    Label("DynamicEnabler 引导", systemImage: "wand.and.stars")
                 }
             }
 

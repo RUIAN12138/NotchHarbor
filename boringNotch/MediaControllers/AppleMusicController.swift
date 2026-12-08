@@ -89,7 +89,13 @@ class AppleMusicController: MediaControllerProtocol {
         try? await Task.sleep(for: .milliseconds(150))
         await updatePlaybackInfo()
     }
-    
+
+    func setShuffle(_ enabled: Bool) async {
+        await executeCommand("set shuffle enabled to \(enabled ? "true" : "false")")
+        try? await Task.sleep(for: .milliseconds(150))
+        await updatePlaybackInfo()
+    }
+
     func toggleRepeat() async {
         await executeCommand("""
             if song repeat is off then
@@ -103,7 +109,18 @@ class AppleMusicController: MediaControllerProtocol {
         try? await Task.sleep(for: .milliseconds(150))
         await updatePlaybackInfo()
     }
-    
+
+    func setRepeatMode(_ mode: RepeatMode) async {
+        let target: String = switch mode {
+        case .off: "off"
+        case .one: "one"
+        case .all: "all"
+        }
+        await executeCommand("set song repeat to \(target)")
+        try? await Task.sleep(for: .milliseconds(150))
+        await updatePlaybackInfo()
+    }
+
     func setVolume(_ level: Double) async {
         let clampedLevel = max(0.0, min(1.0, level))
         let volumePercentage = Int(clampedLevel * 100)
@@ -111,17 +128,22 @@ class AppleMusicController: MediaControllerProtocol {
         try? await Task.sleep(for: .milliseconds(150))
         await updatePlaybackInfo()
     }
-    
+
     func isActive() -> Bool {
         let runningApps = NSWorkspace.shared.runningApplications
         return runningApps.contains { $0.bundleIdentifier == "com.apple.Music" }
     }
 
     func setFavorite(_ favorite: Bool) async {
+        let flag = favorite ? "true" : "false"
         let script = """
-        tell application \"Music\"
+        tell application "Music"
             try
-                set favorited of current track to " + (favorite ? "true" : "false") + "
+                set favorited of current track to \(flag)
+            on error
+                try
+                    set loved of current track to \(flag)
+                end try
             end try
         end tell
         """

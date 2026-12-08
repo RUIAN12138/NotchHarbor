@@ -892,6 +892,45 @@ class MusicManager: ObservableObject {
     func pause() { sendMediaCommand { await $0.pause() } }
     func toggleShuffle() { sendMediaCommand { await $0.toggleShuffle() } }
     func toggleRepeat() { sendMediaCommand { await $0.toggleRepeat() } }
+
+    /// 单键循环切换播放模式：列表循环 → 单曲循环 → 随机播放 → 顺序播放
+    func cyclePlaybackMode() {
+        let nextShuffle: Bool
+        let nextRepeat: RepeatMode
+        if isShuffled {
+            // 随机播放 → 顺序播放
+            nextShuffle = false
+            nextRepeat = .off
+        } else {
+            switch repeatMode {
+            case .off:
+                // 顺序播放 → 列表循环
+                nextShuffle = false
+                nextRepeat = .all
+            case .all:
+                // 列表循环 → 单曲循环
+                nextShuffle = false
+                nextRepeat = .one
+            case .one:
+                // 单曲循环 → 随机播放
+                nextShuffle = true
+                nextRepeat = .off
+            }
+        }
+        let prevShuffle = isShuffled
+        let prevRepeat = repeatMode
+        isShuffled = nextShuffle
+        repeatMode = nextRepeat
+        sendMediaCommand { controller in
+            if prevShuffle != nextShuffle {
+                await controller.setShuffle(nextShuffle)
+            }
+            if prevRepeat != nextRepeat {
+                await controller.setRepeatMode(nextRepeat)
+            }
+        }
+    }
+
     func togglePlay() { sendMediaCommand { await $0.togglePlay() } }
     func nextTrack() { sendMediaCommand { await $0.nextTrack() } }
     func previousTrack() { sendMediaCommand { await $0.previousTrack() } }

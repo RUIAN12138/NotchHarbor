@@ -1,6 +1,6 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {useMotionValue, MotionConfig} from 'framer-motion';
+import {useMotionValue, MotionConfig, motion, AnimatePresence} from 'framer-motion';
 import MonetLyricsRail from 'folia/MonetLyricsRail';
 import {buildMonetVisibleLineEntries} from 'folia/monetLyricsModel';
 import {estimateLrcLineEndTime} from 'foliaUtils/lyrics/estimatedLineTiming';
@@ -36,6 +36,7 @@ type Snapshot = {
     lineCount: number;
     desktop?: boolean;
     horizontal?: boolean;
+    wordPop?: boolean;
     desktopFont?: number;
     fontFamily?: string;
 };
@@ -87,6 +88,167 @@ function estimateElapsed(anchor: PlaybackAnchor, nowPerf: number): number {
             ? elapsed % anchor.duration : Math.min(anchor.duration, elapsed);
     }
     return Math.max(0, elapsed);
+}
+
+type PopToken = {
+    text: string;
+    startTime: number;
+    endTime: number;
+};
+
+function tokenizeForPop(line: {startTime: number; endTime: number; fullText: string; words: SnapshotWord[]}): PopToken[] {
+    const out: PopToken[] = [];
+    const hasWordLevel = line.words.length > 1;
+    if (hasWordLevel) {
+        for (const w of line.words) {
+            if (!w.text) continue;
+            const chars = Array.from(w.text);
+            const hasCJK = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(w.text);
+            if (hasCJK && chars.length > 1) {
+                const span = Math.max(0.06, w.endTime - w.startTime);
+                const step = span / chars.length;
+                chars.forEach((ch, idx) => {
+                    out.push({text: ch, startTime: w.startTime + idx * step, endTime: w.startTime + (idx + 1) * step});
+                });
+            } else {
+                out.push({text: w.text, startTime: w.startTime, endTime: w.endTime});
+            }
+        }
+        if (out.length > 0) return out;
+    }
+    const rawTokens = line.fullText.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]|[^\s\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+\s*|\s+/g) ?? [line.fullText];
+    const tokens = rawTokens.filter(t => t.length > 0);
+    const totalWeight = tokens.reduce((sum, t) => sum + (t.trim().length === 0 ? 0.25 : Math.min(2.2, 0.7 + t.trim().length * 0.25)), 0) || 1;
+    const span = Math.max(0.25, (line.endTime - line.startTime) * 0.90);
+    let cursor = line.startTime;
+    for (const t of tokens) {
+        const w = t.trim().length === 0 ? 0.25 : Math.min(2.2, 0.7 + t.trim().length * 0.25);
+        const dur = (w / totalWeight) * span;
+        out.push({text: t, startTime: cursor, endTime: cursor + dur});
+        cursor += dur;
+    }
+    return out;
+}
+
+function WordPopLyrics({
+    lines,
+    currentIndex,
+    clock,
+    fontPx,
+    fontStack,
+    color,
+    reduced,
+    onSeek,
+}: {
+    lines: {startTime: number; endTime: number; fullText: string; words: SnapshotWord[]}[];
+    currentIndex: number;
+    clock: ReturnType<typeof useMotionValue<number>>;
+    fontPx: number;
+    fontStack: string;
+    color: string;
+    reduced: boolean;
+    onSeek: (time: number) => void;
+}) {
+    const activeLine = lines[currentIndex] ?? null;
+    const tokens = useMemo(() => (activeLine ? tokenizeForPop(activeLine) : []), [activeLine]);
+    const [revealedCount, setRevealedCount] = useState(0);
+
+    useEffect(() => {
+        if (!tokens.length) {
+            setRevealedCount(0);
+            return;
+        }
+        const computeCount = (time: number) => {
+            let count = 0;
+            for (let i = 0; i < tokens.length; i++) {
+                if (time + 0.04 >= tokens[i].startTime) count = i + 1;
+                else break;
+            }
+            return Math.max(1, count);
+        };
+        setRevealedCount(computeCount(clock.get()));
+        return clock.on('change', time => {
+            const next = computeCount(time);
+            setRevealedCount(prev => (prev === next ? prev : next));
+        });
+    }, [tokens, clock]);
+
+    return (
+        <div className="word-pop-stage" style={{fontFamily: fontStack, color}}>
+            <AnimatePresence mode="wait">
+                {activeLine ? (
+                    <motion.div
+                        key={`pop-line-${currentIndex}-${activeLine.startTime}`}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => onSeek(activeLine.startTime)}
+                        onKeyDown={e => { if (e.key === 'Enter') onSeek(activeLine.startTime); }}
+                        initial={reduced ? {opacity: 1} : {opacity: 0, y: 10}}
+                        animate={{opacity: 1, y: 0}}
+                        exit={reduced ? {opacity: 0} : {opacity: 0, y: -10, filter: 'blur(4px)'}}
+                        transition={{duration: 0.22, ease: [0.22, 1, 0.36, 1]}}
+                        style={{
+                            fontSize: fontPx,
+                            fontWeight: 700,
+                            lineHeight: 1.32,
+                            cursor: 'pointer',
+                            maxWidth: '100%',
+                            wordBreak: 'break-word',
+                            whiteSpace: 'pre-wrap',
+                        }}
+                    >
+                        {tokens.map((tok, idx) => {
+                            const visible = idx < revealedCount;
+                            const isNewest = idx === revealedCount - 1;
+                            return (
+                                <motion.span
+                                    key={`${currentIndex}-${idx}`}
+                                    initial={false}
+                                    animate={visible ? {
+                                        opacity: 1,
+                                        y: 0,
+                                        scale: isNewest && !reduced ? 1.08 : 1,
+                                        filter: 'blur(0px)',
+                                    } : {
+                                        opacity: 0,
+                                        y: reduced ? 0 : 14,
+                                        scale: reduced ? 1 : 0.62,
+                                        filter: reduced ? 'blur(0px)' : 'blur(4px)',
+                                    }}
+                                    transition={reduced ? {duration: 0.08} : {
+                                        type: 'spring',
+                                        stiffness: 460,
+                                        damping: 24,
+                                        mass: 0.68,
+                                    }}
+                                    style={{
+                                        display: 'inline-block',
+                                        whiteSpace: 'pre',
+                                        transformOrigin: 'center bottom',
+                                        textShadow: isNewest
+                                            ? '0 0 14px rgba(255,255,255,0.68), 0 2px 6px rgba(0,0,0,0.65)'
+                                            : '0 1px 4px rgba(0,0,0,0.55)',
+                                    }}
+                                >
+                                    {tok.text}
+                                </motion.span>
+                            );
+                        })}
+                    </motion.div>
+                ) : (
+                    <motion.div
+                        key="pop-prelude"
+                        initial={{opacity: 0}}
+                        animate={{opacity: 0.72}}
+                        exit={{opacity: 0}}
+                        style={{fontSize: Math.max(16, fontPx * 0.78), fontWeight: 600}}
+                    >
+                        •••
+                    </motion.div>
+                )}
+            </AnimatePresence>
+        </div>
+    );
 }
 
 function Rail() {
@@ -144,15 +306,18 @@ function Rail() {
             anchorRef.current = anchor;
             const initialElapsed = estimateElapsed(anchor, nowPerf);
             clock.set(initialElapsed);
-            setSnapshot(previous => previous?.key === data.key && previous.reduced === data.reduced
-                && previous.desktopFont === data.desktopFont && previous.albumInk === data.albumInk
+            setSnapshot(previous => previous?.key === data.key
+                && previous.reduced === data.reduced
+                && previous.desktopFont === data.desktopFont
+                && previous.albumInk === data.albumInk
                 && previous.lightSurface === data.lightSurface
-                && previous.strongContrast === data.strongContrast ? previous : data);
+                && previous.strongContrast === data.strongContrast
+                && previous.lineCount === data.lineCount
+                && previous.horizontal === data.horizontal
+                && previous.wordPop === data.wordPop ? previous : data);
             const nextIndex = findLineIndex(data.lines, initialElapsed);
             setCurrent(prev => (prev === nextIndex ? prev : nextIndex));
             if (anchor.playing && anchor.rate > 0 && !document.hidden) {
-                // New playback samples update the anchor without interrupting an
-                // already scheduled frame, avoiding visible pauses on each sync.
                 if (rafRef.current === null) rafRef.current = requestAnimationFrame(step);
             } else {
                 stopLoop();
@@ -197,10 +362,9 @@ function Rail() {
     }), [snapshot?.albumInk]);
 
     const singleLine = snapshot?.lineCount === 1;
+    const isWordPop = Boolean(snapshot?.desktop && snapshot?.wordPop);
     const fonts = snapshot?.desktop && snapshot.fontFamily === 'noto-sans' ? '"Noto Sans SC", ' + defaultFonts
         : snapshot?.desktop && snapshot.fontFamily === 'noto-serif' ? '"Noto Serif SC", ' + defaultFonts : defaultFonts;
-    // Desktop text can be much longer than a compact island line. Fit the current
-    // and next line to the actual window rather than clipping them at its edge.
     const [viewport, setViewport] = useState(() => [window.innerWidth, window.innerHeight]);
     useEffect(() => {
         const resize = () => setViewport([window.innerWidth, window.innerHeight]);
@@ -211,7 +375,7 @@ function Rail() {
         if (!snapshot) return 16;
         const requestedDesktopFont = Math.max(12, Math.min(64, snapshot.desktopFont ?? 27));
         if (snapshot.desktop) {
-            const maxForViewport = Math.max(24, Math.floor(viewport[1] * (singleLine || snapshot.horizontal ? 0.62 : 0.46)));
+            const maxForViewport = Math.max(24, Math.floor(viewport[1] * (singleLine || snapshot.horizontal || isWordPop ? 0.62 : 0.46)));
             return Math.min(requestedDesktopFont, maxForViewport);
         }
         const canvas = document.createElement('canvas');
@@ -234,7 +398,7 @@ function Rail() {
             if (used <= height) return font;
         }
         return 0;
-    }, [snapshot?.desktop, snapshot?.desktopFont, snapshot?.horizontal, lines, current, singleLine, viewport, fonts]);
+    }, [snapshot?.desktop, snapshot?.desktopFont, snapshot?.horizontal, isWordPop, lines, current, singleLine, viewport, fonts]);
     const entries = useMemo(() => buildMonetVisibleLineEntries({
         lines,
         currentLineIndex: current,
@@ -253,13 +417,14 @@ function Rail() {
         const check = () => {
             frame = null;
             if (document.hidden) return;
-            const rail = document.querySelector('#rail .lyrics-layout>.relative, #rail .compact-overflow');
+            const rail = document.querySelector('#rail .word-pop-stage, #rail .lyrics-layout .relative, #rail .compact-overflow');
             const bounds = rail?.getBoundingClientRect();
-            const visible = bounds && [...rail!.querySelectorAll('[role=button]')].some(row => {
-                const rect = row.getBoundingClientRect();
-                return rect.height > 0 && rect.bottom > bounds.top && rect.top < bounds.bottom
-                    && Number(getComputedStyle(row).opacity) > 0.2;
-            });
+            const visible = bounds && (rail!.classList.contains('word-pop-stage')
+                || [...rail!.querySelectorAll('[role=button]')].some(row => {
+                    const rect = row.getBoundingClientRect();
+                    return rect.height > 0 && rect.bottom > bounds.top && rect.top < bounds.bottom
+                        && Number(getComputedStyle(row).opacity) > 0.2;
+                }));
             if (visible) {
                 (window as any).webkit.messageHandlers.foliaRendered?.postMessage(null);
             } else if (++attempts < 120) {
@@ -270,7 +435,7 @@ function Rail() {
         return () => {
             if (frame !== null) cancelAnimationFrame(frame);
         };
-    }, [lines]);
+    }, [lines, isWordPop, snapshot?.horizontal, snapshot?.lineCount]);
 
     const overflowRow = useRef<HTMLDivElement>(null);
     useEffect(() => {
@@ -288,8 +453,23 @@ function Rail() {
     }, [desktopFont, current, lines, clock]);
     if (!snapshot || !lines.length) return null;
     const layoutClass = snapshot.strongContrast ? 'lyrics-layout bright-glass-lyrics' : 'lyrics-layout';
+    if (isWordPop) {
+        return <MotionConfig reducedMotion={snapshot.reduced ? 'always' : 'never'}>
+            <div className={layoutClass}>
+                <WordPopLyrics
+                    lines={lines}
+                    currentIndex={current}
+                    clock={clock}
+                    fontPx={desktopFont}
+                    fontStack={fonts}
+                    color={theme.primaryColor}
+                    reduced={snapshot.reduced}
+                    onSeek={elapsed => (window as any).webkit.messageHandlers.foliaSeek.postMessage(elapsed)}
+                />
+            </div>
+        </MotionConfig>;
+    }
     if (!snapshot.desktop && desktopFont === 0) {
-        // Keep very long lines readable even in the smallest island viewport.
         const index = Math.max(current, 0);
         return <div className={layoutClass + ' compact-overflow'} style={{color: theme.primaryColor}}>
             {lines.slice(index, index + (singleLine ? 1 : 2)).map((line, slot) =>
@@ -315,7 +495,7 @@ function Rail() {
         >
         {(snapshot.horizontal ? [0, 1] : [-1]).map(slot => {
             const rail = <MonetLyricsRail
-                key={`${snapshot.trackKey ?? ''}|${slot}|${snapshot.desktop ? desktopFont : 0}|${snapshot.fontFamily ?? ''}`}
+                key={`${snapshot.trackKey ?? ''}|${slot}|${snapshot.lineCount}|${snapshot.horizontal ? 1 : 0}|${snapshot.desktop ? desktopFont : 0}|${snapshot.fontFamily ?? ''}`}
                 entries={slot < 0 ? entries : entries.filter(entry => entry.index % 2 === slot)}
                 lines={lines}
                 currentLineIndex={current}
@@ -333,9 +513,8 @@ function Rail() {
             if (!isAsymmetricDesktop) return rail;
             return <div
                 key={`slot-wrap-${slot}`}
+                className="slot-wrap"
                 style={{
-                    width: '100%',
-                    height: '100%',
                     display: 'flex',
                     alignItems: slot === 0 ? 'flex-start' : 'flex-end',
                     justifyContent: slot === 0 ? 'flex-start' : 'flex-end',

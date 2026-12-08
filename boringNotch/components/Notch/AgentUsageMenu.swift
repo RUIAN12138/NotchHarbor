@@ -1672,11 +1672,11 @@ struct AgentUsagePopover: View {
                 triggerCardCeremony(ceremony)
             }
         } label: {
-            HoloFloatAccountCard(tier: cardTier) {
-                HStack(spacing: 11) {
+            HoloFloatAccountCard(brandID: provider.id, tier: cardTier) {
+                HStack(spacing: 10) {
                     QuotaMetallicMiniCard(id: provider.id, tier: cardTier)
 
-                    VStack(alignment: .leading, spacing: 1.5) {
+                    VStack(alignment: .leading, spacing: 2.5) {
                         HStack(spacing: 5) {
                             Text("账户方案")
                                 .harborFont(8.5, weight: .semibold)
@@ -1685,6 +1685,14 @@ struct AgentUsagePopover: View {
                             if let pendingBadge {
                                 Text(pendingBadge)
                                     .harborFont(7.5, weight: .bold)
+                                    .foregroundStyle(cardTier.badgeInkColor)
+                                    .padding(.horizontal, 5.5)
+                                    .padding(.vertical, 1)
+                                    .background(cardTier.badgeAccentGradient, in: Capsule())
+                            } else if cardTier != .locked {
+                                Text(cardTier.editionTag)
+                                    .harborFont(7.0, weight: .bold, design: .rounded)
+                                    .tracking(0.5)
                                     .foregroundStyle(cardTier.badgeInkColor)
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1)
@@ -1698,14 +1706,14 @@ struct AgentUsagePopover: View {
                                     .foregroundStyle(palette.tertiary)
                             }
                             Text(tierLabel)
-                                .harborFont(15, weight: .bold, design: .rounded)
+                                .harborFont(15.5, weight: .bold, design: .rounded)
                                 .foregroundStyle(cardTier == .locked ? palette.secondary : palette.primary)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)
                         }
                     }
 
-                    Spacer(minLength: 6)
+                    Spacer(minLength: 4)
 
                     if let creditsText {
                         VStack(alignment: .trailing, spacing: 1.5) {
@@ -1730,6 +1738,13 @@ struct AgentUsagePopover: View {
                                 .monospacedDigit()
                         }
                     }
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(cardTier.accentTextColor(isDark: resolvedScheme == .dark).opacity(0.82))
+                        .frame(width: 18, height: 18)
+                        .background(Color.primary.opacity(resolvedScheme == .dark ? 0.08 : 0.05), in: Circle())
+                        .overlay(Circle().strokeBorder(cardTier.accentGlow.opacity(0.28), lineWidth: 0.65))
                 }
             }
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -3473,84 +3488,182 @@ private struct HoloCardCeremonyBanner: View {
     }
 }
 
-/// 严格与卡片共面的 3D 表面礼遇光效：双道金属扫光 + 沿卡面圆角边界流动的环绕高光，
-/// 完全绘制在卡片内部并与卡片共享同一 3D 透视变换，绝不会脱离卡片平面。
+/// 严格与卡片共面的 3D 表面礼遇光效 + 星芒粒子：
+/// 使用 GeometryReader + Canvas 严格锁定在卡片实际尺寸内（绝不撑大卡片或错位），
+/// 在卡片 3D 透视平面内绘制双道金属扫光、贴边流光与星芒粒子爆发。
 private struct HoloCardInSurfaceSheen: View {
     let tier: AIAccountCardTier
     let token: Int
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var startedAt = Date.distantPast
 
+    private struct SparkSeed {
+        let u: CGFloat
+        let v: CGFloat
+        let vx: CGFloat
+        let vy: CGFloat
+        let radius: CGFloat
+        let delay: Double
+        let isStar: Bool
+        let phase: Double
+    }
+
+    private static let sparks: [SparkSeed] = [
+        SparkSeed(u: 0.12, v: 0.24, vx: 14, vy: -10, radius: 4.8, delay: 0.04, isStar: true,  phase: 0.2),
+        SparkSeed(u: 0.18, v: 0.68, vx: 10, vy: -14, radius: 2.2, delay: 0.08, isStar: false, phase: 1.1),
+        SparkSeed(u: 0.24, v: 0.40, vx: 18, vy: -8,  radius: 5.4, delay: 0.12, isStar: true,  phase: 2.3),
+        SparkSeed(u: 0.28, v: 0.80, vx: 12, vy: -16, radius: 2.0, delay: 0.15, isStar: false, phase: 3.4),
+        SparkSeed(u: 0.34, v: 0.18, vx: 16, vy: 8,   radius: 4.2, delay: 0.18, isStar: true,  phase: 0.9),
+        SparkSeed(u: 0.38, v: 0.56, vx: 20, vy: -12, radius: 2.6, delay: 0.22, isStar: false, phase: 4.1),
+        SparkSeed(u: 0.44, v: 0.32, vx: 15, vy: -15, radius: 5.8, delay: 0.26, isStar: true,  phase: 1.8),
+        SparkSeed(u: 0.48, v: 0.74, vx: 18, vy: -9,  radius: 2.4, delay: 0.30, isStar: false, phase: 5.0),
+        SparkSeed(u: 0.54, v: 0.20, vx: 12, vy: 10,  radius: 4.6, delay: 0.34, isStar: true,  phase: 2.7),
+        SparkSeed(u: 0.58, v: 0.48, vx: 22, vy: -11, radius: 2.8, delay: 0.38, isStar: false, phase: 0.5),
+        SparkSeed(u: 0.62, v: 0.82, vx: 14, vy: -18, radius: 4.4, delay: 0.42, isStar: true,  phase: 3.9),
+        SparkSeed(u: 0.68, v: 0.28, vx: 19, vy: -10, radius: 2.2, delay: 0.46, isStar: false, phase: 1.4),
+        SparkSeed(u: 0.72, v: 0.62, vx: 16, vy: -14, radius: 5.6, delay: 0.50, isStar: true,  phase: 4.6),
+        SparkSeed(u: 0.78, v: 0.16, vx: 10, vy: 12,  radius: 2.1, delay: 0.54, isStar: false, phase: 2.1),
+        SparkSeed(u: 0.82, v: 0.44, vx: 14, vy: -12, radius: 5.0, delay: 0.58, isStar: true,  phase: 5.4),
+        SparkSeed(u: 0.86, v: 0.76, vx: 8,  vy: -16, radius: 2.5, delay: 0.62, isStar: false, phase: 0.8),
+        SparkSeed(u: 0.90, v: 0.30, vx: 6,  vy: -10, radius: 4.2, delay: 0.66, isStar: true,  phase: 3.2),
+        SparkSeed(u: 0.16, v: 0.50, vx: 16, vy: 6,   radius: 1.9, delay: 0.10, isStar: false, phase: 4.8),
+        SparkSeed(u: 0.32, v: 0.66, vx: 14, vy: -6,  radius: 3.8, delay: 0.24, isStar: true,  phase: 1.6),
+        SparkSeed(u: 0.50, v: 0.38, vx: 20, vy: 8,   radius: 2.3, delay: 0.36, isStar: false, phase: 2.9),
+        SparkSeed(u: 0.66, v: 0.52, vx: 15, vy: -8,  radius: 4.0, delay: 0.48, isStar: true,  phase: 5.1),
+        SparkSeed(u: 0.80, v: 0.60, vx: 11, vy: 7,   radius: 2.0, delay: 0.60, isStar: false, phase: 0.4),
+        SparkSeed(u: 0.22, v: 0.14, vx: 15, vy: 10,  radius: 2.1, delay: 0.14, isStar: false, phase: 3.7),
+        SparkSeed(u: 0.74, v: 0.86, vx: 12, vy: -14, radius: 3.6, delay: 0.52, isStar: true,  phase: 2.0),
+    ]
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion || token == 0)) { timeline in
-            let elapsed = timeline.date.timeIntervalSince(startedAt)
-            if token > 0, elapsed >= 0, elapsed < 1.65 {
-                let sweepP = min(1.0, elapsed / 1.15)
-                let easedSweep = sweepP < 0.5 ? 2 * sweepP * sweepP : 1 - pow(-2 * sweepP + 2, 2) / 2
-                let xOffset = -240 + CGFloat(easedSweep) * 480
-                let rimP = min(1.0, elapsed / 1.65)
-                let rimAngle = -110.0 + rimP * 420.0
-                let rimAlpha = sin(rimP * .pi)
+        GeometryReader { geo in
+            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion || token == 0)) { timeline in
+                let elapsed = timeline.date.timeIntervalSince(startedAt)
+                if token > 0, elapsed >= 0, elapsed < 1.85 {
+                    let sweepP = min(1.0, elapsed / 1.15)
+                    let easedSweep = sweepP < 0.5 ? 2 * sweepP * sweepP : 1 - pow(-2 * sweepP + 2, 2) / 2
+                    let rimP = min(1.0, elapsed / 1.75)
+                    let rimAngle = -110.0 + rimP * 420.0
+                    let rimAlpha = sin(rimP * .pi)
 
-                ZStack {
-                    // 1. 主金属镜面扫光（严格贴合卡面）
-                    if sweepP < 1.0 {
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0.0),
-                                .init(color: tier.accentGlow.opacity(0.24), location: 0.34),
-                                .init(color: Color.white.opacity(0.48), location: 0.50),
-                                .init(color: tier.accentGlow.opacity(0.24), location: 0.66),
-                                .init(color: .clear, location: 1.0),
-                            ],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                        .frame(width: 92, height: 320)
-                        .rotationEffect(.degrees(22))
-                        .offset(x: xOffset)
-                        .blendMode(.plusLighter)
-                        .opacity(sin(sweepP * .pi))
+                    ZStack {
+                        Canvas { context, size in
+                            let cardRect = CGRect(origin: .zero, size: size)
+                            let cardPath = Path(roundedRect: cardRect, cornerRadius: 20, style: .continuous)
+                            context.clip(to: cardPath)
+                            context.blendMode = .plusLighter
 
-                        // 2. 细腻伴随副光带
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0.0),
-                                .init(color: Color.white.opacity(0.22), location: 0.50),
-                                .init(color: .clear, location: 1.0),
-                            ],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                        .frame(width: 28, height: 320)
-                        .rotationEffect(.degrees(22))
-                        .offset(x: xOffset - 56)
-                        .blendMode(.plusLighter)
-                        .opacity(sin(sweepP * .pi) * 0.85)
+                            // 1. 严格贴合卡面尺寸的双道斜向金属扫光
+                            if sweepP < 1.0 {
+                                let sweepAlpha = sin(sweepP * .pi)
+                                let travel = size.width + size.height * 0.75 + 140
+                                let centerX = -70 - size.height * 0.35 + CGFloat(easedSweep) * travel
+                                let bandDiag = hypot(size.width, size.height) + 40
+
+                                var mainCtx = context
+                                mainCtx.translateBy(x: centerX, y: size.height * 0.5)
+                                mainCtx.rotate(by: .degrees(22))
+                                let mainRect = CGRect(x: -44, y: -bandDiag * 0.5, width: 88, height: bandDiag)
+                                mainCtx.fill(
+                                    Path(mainRect),
+                                    with: .linearGradient(
+                                        Gradient(stops: [
+                                            .init(color: .clear, location: 0.0),
+                                            .init(color: tier.accentGlow.opacity(0.24 * sweepAlpha), location: 0.32),
+                                            .init(color: Color.white.opacity(0.46 * sweepAlpha), location: 0.50),
+                                            .init(color: tier.accentGlow.opacity(0.24 * sweepAlpha), location: 0.68),
+                                            .init(color: .clear, location: 1.0),
+                                        ]),
+                                        startPoint: CGPoint(x: mainRect.minX, y: 0),
+                                        endPoint: CGPoint(x: mainRect.maxX, y: 0)
+                                    )
+                                )
+
+                                var trailCtx = context
+                                trailCtx.translateBy(x: centerX - 54, y: size.height * 0.5)
+                                trailCtx.rotate(by: .degrees(22))
+                                let trailRect = CGRect(x: -13, y: -bandDiag * 0.5, width: 26, height: bandDiag)
+                                trailCtx.fill(
+                                    Path(trailRect),
+                                    with: .linearGradient(
+                                        Gradient(stops: [
+                                            .init(color: .clear, location: 0.0),
+                                            .init(color: Color.white.opacity(0.22 * sweepAlpha), location: 0.50),
+                                            .init(color: .clear, location: 1.0),
+                                        ]),
+                                        startPoint: CGPoint(x: trailRect.minX, y: 0),
+                                        endPoint: CGPoint(x: trailRect.maxX, y: 0)
+                                    )
+                                )
+                            }
+
+                            // 2. 共面礼遇粒子爆发（沿扫光波前绽放四芒星与星尘，严格裁切在卡面内）
+                            for (idx, seed) in Self.sparks.enumerated() {
+                                let localT = elapsed - seed.delay
+                                guard localT > 0, localT < 1.15 else { continue }
+                                let p = localT / 1.15
+                                let easeOut = 1.0 - pow(1.0 - p, 2.6)
+                                let fade = sin(min(1.0, p) * .pi)
+                                let twinkle = 0.68 + 0.32 * sin(localT * 11.0 + seed.phase)
+                                let alpha = fade * twinkle
+                                let x = seed.u * size.width + seed.vx * CGFloat(easeOut)
+                                let y = seed.v * size.height + seed.vy * CGFloat(easeOut)
+                                let tint: Color = idx % 3 == 0 ? .white : tier.accentGlow
+
+                                if seed.isStar {
+                                    let r = seed.radius * CGFloat(0.45 + 0.70 * sin(min(1.0, p) * .pi))
+                                    let haloR = r * 1.9
+                                    context.fill(
+                                        Path(ellipseIn: CGRect(x: x - haloR, y: y - haloR, width: haloR * 2, height: haloR * 2)),
+                                        with: .color(tier.accentGlow.opacity(0.24 * alpha))
+                                    )
+                                    var star = Path()
+                                    star.move(to: CGPoint(x: x, y: y - r))
+                                    star.addQuadCurve(to: CGPoint(x: x + r, y: y), control: CGPoint(x: x + r * 0.16, y: y - r * 0.16))
+                                    star.addQuadCurve(to: CGPoint(x: x, y: y + r), control: CGPoint(x: x + r * 0.16, y: y + r * 0.16))
+                                    star.addQuadCurve(to: CGPoint(x: x - r, y: y), control: CGPoint(x: x - r * 0.16, y: y + r * 0.16))
+                                    star.addQuadCurve(to: CGPoint(x: x, y: y - r), control: CGPoint(x: x - r * 0.16, y: y - r * 0.16))
+                                    star.closeSubpath()
+                                    context.fill(star, with: .color(tint.opacity(0.95 * alpha)))
+                                } else {
+                                    let d = seed.radius * CGFloat(0.7 + 0.5 * fade)
+                                    let glowD = d * 3.0
+                                    context.fill(
+                                        Path(ellipseIn: CGRect(x: x - glowD * 0.5, y: y - glowD * 0.5, width: glowD, height: glowD)),
+                                        with: .color(tier.accentGlow.opacity(0.22 * alpha))
+                                    )
+                                    context.fill(
+                                        Path(ellipseIn: CGRect(x: x - d * 0.5, y: y - d * 0.5, width: d, height: d)),
+                                        with: .color(tint.opacity(0.92 * alpha))
+                                    )
+                                }
+                            }
+                        }
+
+                        // 3. 共面流光描边：尺寸与卡片完全一致
+                        shape
+                            .strokeBorder(
+                                AngularGradient(
+                                    stops: [
+                                        .init(color: .clear, location: 0.0),
+                                        .init(color: tier.accentGlow.opacity(0.65 * rimAlpha), location: 0.14),
+                                        .init(color: Color.white.opacity(0.92 * rimAlpha), location: 0.22),
+                                        .init(color: tier.accentGlow.opacity(0.50 * rimAlpha), location: 0.30),
+                                        .init(color: .clear, location: 0.44),
+                                        .init(color: .clear, location: 1.0),
+                                    ],
+                                    center: .center,
+                                    startAngle: .degrees(rimAngle),
+                                    endAngle: .degrees(rimAngle + 360)
+                                ),
+                                lineWidth: 1.8
+                            )
+                            .blendMode(.plusLighter)
                     }
-
-                    // 3. 共面流光描边：沿卡片 3D 轮廓流动的高光边缘
-                    shape
-                        .strokeBorder(
-                            AngularGradient(
-                                stops: [
-                                    .init(color: .clear, location: 0.0),
-                                    .init(color: tier.accentGlow.opacity(0.65 * rimAlpha), location: 0.14),
-                                    .init(color: Color.white.opacity(0.92 * rimAlpha), location: 0.22),
-                                    .init(color: tier.accentGlow.opacity(0.50 * rimAlpha), location: 0.30),
-                                    .init(color: .clear, location: 0.44),
-                                    .init(color: .clear, location: 1.0),
-                                ],
-                                center: .center,
-                                startAngle: .degrees(rimAngle),
-                                endAngle: .degrees(rimAngle + 360)
-                            ),
-                            lineWidth: 2.0
-                        )
-                        .blendMode(.plusLighter)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipShape(shape)
                 }
-                .clipShape(shape)
             }
         }
         .allowsHitTesting(false)
@@ -3575,11 +3688,13 @@ private struct HoloFloatAccountCard<Content: View>: View {
     @State private var cardSize = CGSize(width: 300, height: 45)
     @State private var hovered = false
     @State private var idleFloat = false
+    private let brandID: String
     private let tier: AIAccountCardTier
     private let onTap: (() -> Void)?
     private let content: Content
 
-    init(tier: AIAccountCardTier = .plus, onTap: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
+    init(brandID: String = "", tier: AIAccountCardTier = .plus, onTap: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
+        self.brandID = brandID
         self.tier = tier
         self.onTap = onTap
         self.content = content()
@@ -3594,7 +3709,7 @@ private struct HoloFloatAccountCard<Content: View>: View {
         let heat = hovered ? 1.0 : 0.52
 
         let card = content
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 11)
             .padding(.vertical, 10)
             .background {
                 ZStack {
@@ -3608,12 +3723,27 @@ private struct HoloFloatAccountCard<Content: View>: View {
                     LinearGradient(
                         stops: [
                             .init(color: Color.white.opacity(isDark ? 0.13 : 0.36), location: 0.0),
-                            .init(color: Color.clear, location: 0.34),
-                            .init(color: Color.white.opacity(isDark ? 0.03 : 0.10), location: 1.0),
+                            .init(color: Color.clear, location: 0.36),
+                            .init(color: tier.accentGlow.opacity(isDark ? 0.08 : 0.10), location: 1.0),
                         ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
+                    if !brandID.isEmpty && tier != .locked {
+                        let isMonoDarkGlyph = isDark && ["codex", "openai", "gpt"].contains(brandID.lowercased())
+                        QuotaBrandGlyph(
+                            id: brandID,
+                            size: 52,
+                            tint: tier == .flagship
+                                ? Color(red: 1.0, green: 0.86, blue: 0.50)
+                                : (isDark ? Color.white : Color.black)
+                        )
+                        .modifier(ConditionalColorInvert(enabled: isMonoDarkGlyph && tier != .flagship))
+                        .saturation(brandID.lowercased() == "deepseek" ? 0 : 1)
+                        .opacity(isDark ? 0.09 : 0.07)
+                        .offset(x: 92 + CGFloat(unit.x - 0.5) * -8, y: 12 + CGFloat(unit.y - 0.5) * -5)
+                        .allowsHitTesting(false)
+                    }
                 }
             }
             .clipShape(shape)
@@ -3827,40 +3957,88 @@ private struct QuotaMetallicMiniCard: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let isDark = colorScheme == .dark
         let isLocked = tier == .locked
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        let isMonoDarkGlyph = isDark && ["codex", "openai", "gpt"].contains(id.lowercased())
+
         ZStack {
-            RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        stops: tier.chipStops(isDark: colorScheme == .dark),
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
+            shape.fill(
+                LinearGradient(
+                    stops: tier.surfaceStops(isDark: isDark),
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
                 )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                        .strokeBorder(
-                            tier == .flagship
-                                ? Color(red: 1.0, green: 0.92, blue: 0.64).opacity(0.82)
-                                : Color.white.opacity(isLocked ? 0.24 : 0.65),
-                            lineWidth: 0.75
-                        )
-                )
+            )
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.0),
+                    .init(color: Color.white.opacity(isDark ? 0.24 : 0.48), location: 0.44),
+                    .init(color: tier.accentGlow.opacity(isDark ? 0.28 : 0.22), location: 0.62),
+                    .init(color: .clear, location: 1.0),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .clipShape(shape)
 
             if isLocked {
                 Image(systemName: "lock.fill")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.55) : Color.black.opacity(0.45))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(isDark ? Color.white.opacity(0.56) : Color.black.opacity(0.48))
             } else {
-                QuotaBrandGlyph(
-                    id: id,
-                    size: 13,
-                    tint: tier == .flagship ? Color(red: 0.22, green: 0.14, blue: 0.02).opacity(0.55) : Color.black.opacity(0.32)
-                )
+                VStack(spacing: 0) {
+                    HStack {
+                        RoundedRectangle(cornerRadius: 1.8, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    stops: tier.chipStops(isDark: isDark),
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 1.8, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(isDark ? 0.45 : 0.72), lineWidth: 0.45)
+                            )
+                            .frame(width: 11, height: 7.5)
+                        Spacer(minLength: 0)
+                        Circle()
+                            .fill(tier.accentGlow.opacity(0.85))
+                            .frame(width: 3.2, height: 3.2)
+                    }
+                    Spacer(minLength: 0)
+                    HStack(alignment: .bottom) {
+                        RoundedRectangle(cornerRadius: 0.8)
+                            .fill(Color.white.opacity(isDark ? 0.28 : 0.45))
+                            .frame(width: 14, height: 1.6)
+                        Spacer(minLength: 0)
+                        QuotaBrandGlyph(
+                            id: id,
+                            size: 12.5,
+                            tint: tier == .flagship
+                                ? Color(red: 1.0, green: 0.88, blue: 0.56)
+                                : (isDark ? Color.white.opacity(0.92) : Color.black.opacity(0.72))
+                        )
+                        .modifier(ConditionalColorInvert(enabled: isMonoDarkGlyph && tier != .flagship))
+                    }
+                }
+                .padding(.horizontal, 5.5)
+                .padding(.vertical, 4.5)
             }
         }
-        .frame(width: 44, height: 27)
-        .shadow(color: tier.accentGlow.opacity(isLocked ? 0.12 : 0.28), radius: 3, x: 0, y: 1)
+        .overlay(
+            shape.strokeBorder(
+                AngularGradient(
+                    colors: tier.rimColors(isDark: isDark),
+                    center: .center
+                ),
+                lineWidth: tier == .flagship ? 1.0 : 0.8
+            )
+        )
+        .frame(width: 50, height: 32)
+        .shadow(color: Color.black.opacity(isDark ? 0.36 : 0.14), radius: 3.5, x: 0, y: 1.5)
+        .shadow(color: tier.accentGlow.opacity(isLocked ? 0.08 : 0.26), radius: 4, x: 0, y: 1)
         .accessibilityHidden(true)
     }
 }
@@ -4245,11 +4423,11 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                     .clipShape(shape)
                     .allowsHitTesting(false)
             }
-            // 3. Ultra-fine ambient stardust (omitted on locked frosted cards)
+            // 3. Coplanar 3D sparkle & stardust particles (omitted on locked frosted cards)
             .overlay {
                 if tier != .locked {
-                    HoloCardStarDust(unit: unit, hovered: hovered)
-                        .opacity(tier == .standard ? 0.22 : 0.36)
+                    HoloExpandedParticles(unit: unit, hovered: hovered || isCeremonyActive)
+                        .opacity(tier == .standard ? 0.38 : (isCeremonyActive ? 0.88 : 0.62))
                         .clipShape(shape)
                         .allowsHitTesting(false)
                 }
