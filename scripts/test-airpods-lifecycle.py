@@ -8,7 +8,7 @@ model = (root / 'boringNotch/components/Notch/UnifiedActivities.swift').read_tex
 # Compile the production dependency without pulling in the menu's SwiftUI views.
 balance = (root / 'boringNotch/components/Notch/AgentUsageMenu.swift').read_text()
 model += '\nimport Security\n' + balance[balance.index('@MainActor'):balance.index('enum AgentQuotaRings')]
-device = (root / 'boringNotch/components/Notch/DeviceActivity.swift').read_text()
+device = (root / 'boringNotch/components/Notch/DeviceActivity.swift').read_text().split('private final class AirPodsBottomSheetPanel:')[0].replace('import Defaults\n', '')
 model += '\n' + device[:device.index('struct DeviceArt:')]
 model += device[device.index('struct AirPodsProximity'):device.index('enum NotchTextContrast')]
 test = r'''

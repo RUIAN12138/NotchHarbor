@@ -75,8 +75,11 @@ let metadata = PlaybackPositionClock.merge(previous: previous, elapsed: nil, sta
     now: now, sameTrack: true, playing: true, rate: 1)
 assert(metadata.elapsed == 30 && metadata.anchor == previous.lastUpdated)
 let duplicate = PlaybackPositionClock.merge(previous: previous, elapsed: 30, stamp: nil,
-    now: now, sameTrack: true, playing: true, rate: 1)
+    now: previous.lastUpdated.addingTimeInterval(0.5), sameTrack: true, playing: true, rate: 1)
 assert(duplicate.elapsed == 30 && duplicate.anchor == previous.lastUpdated)
+let loopJump = PlaybackPositionClock.merge(previous: previous, elapsed: 30, stamp: nil,
+    now: now, sameTrack: true, playing: true, rate: 1)
+assert(loopJump.elapsed == 30 && loopJump.anchor == now)
 let paused = PlaybackPositionClock.merge(previous: previous, elapsed: nil, stamp: previous.lastUpdated,
     now: now, sameTrack: true, playing: false, rate: 0)
 assert(paused.elapsed == 40 && paused.anchor == now)

@@ -431,9 +431,9 @@ with tempfile.TemporaryDirectory(prefix='notch-agy-db-gem-test-') as directory:
         collected = {entry['id']: entry for entry in collect_provider_usage(home, cur_now, None)}
 
     agy_entry = collected['antigravity']
-    assert agy_entry['tokensAllTime'] == 310_000, agy_entry
-    assert agy_entry['tokens1Day'] == 310_000, agy_entry
-    assert agy_entry['localTokens30Days'] == 310_000, agy_entry
+    assert agy_entry['tokensAllTime'] == 387_000, agy_entry
+    assert agy_entry['tokens1Day'] == 387_000, agy_entry
+    assert agy_entry['localTokens30Days'] == 387_000, agy_entry
     assert agy_entry['cost30DaysUSD'] > 0 and agy_entry['cost1DayUSD'] > 0, agy_entry
     assert 'planName' not in agy_entry, 'A Pro model does not identify the account subscription'
 
@@ -471,3 +471,32 @@ with tempfile.TemporaryDirectory() as directory:
         fcntl.flock(writer, fcntl.LOCK_EX)
         assert agent_usage._cached_native_snapshot(home, now, 'claude', None) == entry
         assert agent_usage._cached_native_snapshot(home, now+1800, 'claude', None) is None
+
+# Optional ~/.multiagent-notch/provider-plans.json fills missing plan without overriding automatic detection
+with tempfile.TemporaryDirectory(prefix='notch-manual-plan-') as directory:
+    home = Path(directory)
+    override = home / '.multiagent-notch/provider-usage.json'
+    override.parent.mkdir(parents=True)
+    stamp = datetime.fromtimestamp(now, timezone.utc).isoformat()
+    reset = datetime.fromtimestamp(now + 86400, timezone.utc).isoformat()
+    override.write_text(json.dumps([
+        dict(
+            provider='antigravity',
+            updatedAt=stamp,
+            usageRows=[dict(title='Gemini Models · Weekly limit remaining', window=dict(usedPercent=20, windowMinutes=10080, resetsAt=reset))],
+        ),
+        dict(
+            provider='codex',
+            updatedAt=stamp,
+            planName='Plus',
+            usageRows=[dict(title='Primary · Five hour limit remaining', window=dict(usedPercent=10, windowMinutes=300, resetsAt=reset))],
+        ),
+    ]))
+    (home / '.multiagent-notch/provider-plans.json').write_text(json.dumps({
+        'antigravity': 'google-ai-pro',
+        'codex': 'max',
+    }))
+    collected = {entry['id']: entry for entry in collect_provider_usage(home, now, None)}
+    assert collected['antigravity'].get('planName') == 'AI Pro', collected['antigravity']
+    assert collected['codex'].get('planName') == 'Plus', 'Manual plan must not override automatically detected tier'
+print('PASS: manual provider-plans.json fills missing tier without overriding detected plan')

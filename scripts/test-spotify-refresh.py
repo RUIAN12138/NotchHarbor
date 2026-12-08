@@ -9,6 +9,11 @@ import AppKit
 import Combine
 
 @MainActor
+enum ThirdPartyMusicFavoriteHelper {
+    static func toggleFavorite(bundleIdentifier: String, desiredFavorite: Bool) async -> Bool { false }
+}
+
+@MainActor
 enum AppleScriptHelper {
     static var reads: [CheckedContinuation<NSAppleEventDescriptor?, Never>] = []
 

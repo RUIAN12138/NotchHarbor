@@ -15,7 +15,7 @@ assert 'Defaults[.harborPresentationMode] = .notch' in text
 assert 'cancelDragAndRestore()' in text
 assert 'HarborNotchIconConvergence.offset(' in text
 assert 'HarborDockGeometry.clampedCenter(' in text
-assert 'HarborNotchDropPreviewView(stage: stage, pages: availablePages)' in text
+assert 'HarborNotchDropPreviewView(state: state)' in text
 
 APPROACH = 96.0
 COMMIT = 40.0

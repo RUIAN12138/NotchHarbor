@@ -1728,7 +1728,7 @@ final class UnifiedActivities: ObservableObject {
     /// Update the existing card without changing its UUID or extending its lifetime.
     func updateLid(_ packet: AirPodsProximity, identity: UUID) {
         guard proximityIdentity == identity, var alert = headphoneAlert, alert.approximateBattery else { return }
-        if alert.isWearing { return }
+        guard alert.isBanner, !alert.isWearing else { return }
         if packet.lidOpen == false { dismiss("headphones"); return }
         guard packet.lidOpen == true else { return }
         alert.leftBattery = packet.left
@@ -1774,7 +1774,7 @@ final class UnifiedActivities: ObservableObject {
         audioDeviceSnapshot = alert
         audioCueID = nil
         if showCue {
-            if previous == nil { proximityIdentity = nil }
+            if previous == nil || previous?.isBanner == true { proximityIdentity = nil }
             publish(activities.filter { $0.id != "headphones" } + [IslandActivity(
                 id: "headphones", kind: "headphones", title: title, detail: "已连接 · 正在用于音频输出",
                 symbol: alert.symbol, priority: 75, expires: Date().timeIntervalSince1970 + 6)])

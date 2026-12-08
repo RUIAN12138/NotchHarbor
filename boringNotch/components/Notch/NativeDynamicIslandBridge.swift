@@ -1436,7 +1436,7 @@ final class NativeDynamicIslandController: ObservableObject {
                 if !toolText.isEmpty {
                     return "正在执行 \(toolText)"
                 }
-                return "正在思考与规划下一步"
+                return "正在分析上下文，等待模型输出…"
             }()
 
             if activeChildren > 0 {

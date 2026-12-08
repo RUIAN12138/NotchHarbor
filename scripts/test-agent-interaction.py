@@ -5,7 +5,7 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 activity_source = (root / 'boringNotch/components/Notch/UnifiedActivities.swift').read_text()
 model = activity_source.split('private enum AgentActivityFilter:')[0]
-device = (root / 'boringNotch/components/Notch/DeviceActivity.swift').read_text()
+device = (root / 'boringNotch/components/Notch/DeviceActivity.swift').read_text().split('private final class AirPodsBottomSheetPanel:')[0].replace('import Defaults\n', '')
 model += '\n' + device[:device.index('struct DeviceArt:')]
 model += device[device.index('struct AirPodsProximity'):device.index('enum NotchTextContrast')]
 metrics = activity_source[activity_source.index('enum AgentSessionListMetrics {'):activity_source.index('private struct AgentSessionsPage:')]
