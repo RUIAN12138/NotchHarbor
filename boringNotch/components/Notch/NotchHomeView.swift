@@ -345,12 +345,11 @@ private struct DesktopLyricsView: View {
         if lyricsGlassPreset == .pureBlack {
             shape.fill(Color.black.opacity(0.92))
         } else if #available(macOS 26.0, *) {
-            let tintColor: NSColor? = (clearness >= 0.94 || borderless)
-                ? nil
-                : NSColor(srgbRed: 0.02, green: 0.03, blue: 0.05, alpha: min(0.26, max(0.03, 0.04 + 0.22 * pow(density, 1.25))))
+            let glassTint = min(0.32, max(0.04, 0.05 + 0.27 * pow(density, 1.20)))
             let topA = lyricsGlassPreset == .siriFade ? 0.84 : min(0.64, 0.04 + 0.56 * pow(density, 1.05))
             let bottomA = lyricsGlassPreset == .siriFade ? 0.0 : min(0.38, 0.0 + 0.36 * pow(density, 1.20))
-            HarborAlwaysActiveGlassBacking(cornerRadius: radius, tintColor: tintColor, isDark: true)
+            Color.clear
+                .glassEffect((clearness >= 0.94 || borderless) ? .clear : .clear.tint(.black.opacity(glassTint)), in: shape)
                 .overlay {
                     shape.fill(
                         LinearGradient(
@@ -387,30 +386,27 @@ private struct DesktopLyricsView: View {
     private var toolbarGlassSurface: some View {
         let shape = Capsule()
         if #available(macOS 26.0, *) {
-            HarborAlwaysActiveGlassBacking(
-                cornerRadius: 18,
-                tintColor: NSColor(srgbRed: 0.02, green: 0.03, blue: 0.05, alpha: 0.20),
-                isDark: true
-            )
-            .overlay {
-                shape.fill(
-                    LinearGradient(
-                        colors: [.black.opacity(0.24), .black.opacity(0.08)],
-                        startPoint: .top,
-                        endPoint: .bottom
+            Color.clear
+                .glassEffect(.clear.tint(.black.opacity(0.24)), in: shape)
+                .overlay {
+                    shape.fill(
+                        LinearGradient(
+                            colors: [.black.opacity(0.24), .black.opacity(0.08)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
                     )
-                )
-            }
-            .overlay {
-                shape.strokeBorder(
-                    LinearGradient(
-                        colors: [.white.opacity(0.36), .white.opacity(0.10)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.75
-                )
-            }
+                }
+                .overlay {
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [.white.opacity(0.36), .white.opacity(0.10)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.75
+                    )
+                }
         } else {
             shape.fill(.regularMaterial)
                 .overlay { shape.strokeBorder(.white.opacity(0.16), lineWidth: 0.6) }

@@ -1675,18 +1675,15 @@ private struct FloatingDockGlassSurface: View {
                 shape.fill(Color.black.opacity(0.94))
             } else {
                 if #available(macOS 26.0, *) {
-                    let glassTint: NSColor? = {
-                        if clearness >= 0.94 || borderless { return nil }
-                        let alpha = min(0.28, max(0.03, 0.04 + 0.24 * pow(density, 1.25)))
-                        return isDark
-                            ? NSColor(srgbRed: 0.02, green: 0.03, blue: 0.05, alpha: alpha)
-                            : NSColor(srgbRed: 1, green: 1, blue: 1, alpha: min(0.24, alpha))
-                    }()
-                    HarborAlwaysActiveGlassBacking(
-                        cornerRadius: cornerRadius,
-                        tintColor: glassTint,
-                        isDark: isDark
-                    )
+                    if clearness >= 0.94 || borderless {
+                        Color.clear
+                            .glassEffect(.clear, in: shape)
+                    } else {
+                        let tintAlpha = min(0.34, max(0.04, 0.06 + 0.28 * pow(density, 1.20)))
+                        let glassTintColor = isDark ? Color.black.opacity(tintAlpha) : Color.white.opacity(min(0.28, tintAlpha))
+                        Color.clear
+                            .glassEffect(.clear.tint(glassTintColor), in: shape)
+                    }
                 } else {
                     shape.fill(isDark ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.regularMaterial))
                 }

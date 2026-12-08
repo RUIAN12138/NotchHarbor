@@ -2770,11 +2770,7 @@ private struct ShelfDropGlassCue: View {
         if reduceTransparency {
             shape.fill(Color(white: 0.16))
         } else if #available(macOS 26, *) {
-            HarborAlwaysActiveGlassBacking(
-                cornerRadius: 15,
-                tintColor: NSColor(srgbRed: 0.02, green: 0.03, blue: 0.05, alpha: 0.24),
-                isDark: true
-            )
+            Color.clear.glassEffect(.clear.tint(.black.opacity(0.28)), in: shape)
         } else {
             shape.fill(.ultraThinMaterial)
                 .overlay { shape.fill(.black.opacity(0.34)) }

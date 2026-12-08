@@ -577,131 +577,25 @@ struct NotchGlassBackground: View, Animatable {
 
     @ViewBuilder
     private var baseSurface: some View {
-        let radius = max(12, shape.panelCornerRadius)
+        let glassShape = RoundedRectangle(cornerRadius: max(12, shape.panelCornerRadius), style: .continuous)
         if !effectiveGlassEnabled {
             shape.fill(.black)
         } else if reduceTransparency {
             shape.fill(Color(nsColor: .windowBackgroundColor))
         } else if #available(macOS 26.0, *) {
-            // 使用常亮硬件 NSGlassEffectView（禁用失焦 _subduedState 灰底降级），
-            // 确保刘海悬停展开、置顶或点击其他应用时始终保持正宗光学液态玻璃折射。
-            let effectiveTint: NSColor? = {
-                if transmission >= 0.94 || glassBorderless {
-                    return nil
-                }
-                let alpha = min(0.28, max(0.03, 0.04 + 0.24 * pow(1.0 - transmission, 1.25)))
-                return NSColor(srgbRed: 0.02, green: 0.03, blue: 0.05, alpha: alpha)
-            }()
-            HarborAlwaysActiveGlassBacking(
-                cornerRadius: radius,
-                tintColor: effectiveTint,
-                isDark: true
-            )
+            // 使用原生 SwiftUI .glassEffect(.clear, in: RoundedRectangle) 获取真正的光学折射液态玻璃，
+            // 配合窗口层 _hasKeyAppearance = true，在非激活或置顶失焦时也不会退化为灰底。
+            if transmission >= 0.94 || glassBorderless {
+                Color.clear
+                    .glassEffect(.clear, in: glassShape)
+            } else {
+                let effectiveTint = min(0.32, max(0.04, 0.05 + 0.27 * pow(1.0 - transmission, 1.20)))
+                Color.clear
+                    .glassEffect(.clear.tint(Color.black.opacity(effectiveTint)), in: glassShape)
+            }
         } else {
             shape.fill(.ultraThinMaterial)
         }
-    }
-}
-
-/// 常亮原生 macOS 26+ 硬件液态玻璃视图：强制锁定 `_subduedState = 0` 与 `_scrimState = 0`，
-/// 彻底解决置顶或点击桌面/其他应用后液态玻璃退化成不透明灰底的问题。
-@available(macOS 26.0, *)
-final class HarborAlwaysActiveGlassView: NSGlassEffectView {
-    private var appObserver: NSObjectProtocol?
-    private var windowObserver: NSObjectProtocol?
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        commonInit()
-    }
-
-    required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        commonInit()
-    }
-
-    private func commonInit() {
-        style = .clear
-        wantsLayer = true
-        forceActiveGlassState()
-        appObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didResignActiveNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.forceActiveGlassState()
-        }
-    }
-
-    deinit {
-        if let appObserver { NotificationCenter.default.removeObserver(appObserver) }
-        if let windowObserver { NotificationCenter.default.removeObserver(windowObserver) }
-    }
-
-    func forceActiveGlassState() {
-        if responds(to: Selector(("set_subduedState:"))) {
-            setValue(0, forKey: "_subduedState")
-        }
-        if responds(to: Selector(("set_scrimState:"))) {
-            setValue(0, forKey: "_scrimState")
-        }
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if let windowObserver {
-            NotificationCenter.default.removeObserver(windowObserver)
-            self.windowObserver = nil
-        }
-        if let window {
-            windowObserver = NotificationCenter.default.addObserver(
-                forName: NSWindow.didResignKeyNotification,
-                object: window,
-                queue: .main
-            ) { [weak self] _ in
-                self?.forceActiveGlassState()
-            }
-        }
-        forceActiveGlassState()
-    }
-
-    override func viewDidUnhide() {
-        super.viewDidUnhide()
-        forceActiveGlassState()
-    }
-
-    @objc func _windowChangedKeyState() {
-        forceActiveGlassState()
-    }
-}
-
-@available(macOS 26.0, *)
-struct HarborAlwaysActiveGlassBacking: NSViewRepresentable {
-    var cornerRadius: CGFloat
-    var tintColor: NSColor?
-    var isDark: Bool = true
-
-    func makeNSView(context: Context) -> HarborAlwaysActiveGlassView {
-        let view = HarborAlwaysActiveGlassView(frame: .zero)
-        view.style = .clear
-        view.cornerRadius = cornerRadius
-        view.tintColor = tintColor
-        view.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
-        view.forceActiveGlassState()
-        return view
-    }
-
-    func updateNSView(_ view: HarborAlwaysActiveGlassView, context: Context) {
-        if view.style != .clear { view.style = .clear }
-        if abs(view.cornerRadius - cornerRadius) > 0.25 {
-            view.cornerRadius = cornerRadius
-        }
-        view.tintColor = tintColor
-        let targetAppearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
-        if view.appearance?.name != targetAppearance?.name {
-            view.appearance = targetAppearance
-        }
-        view.forceActiveGlassState()
     }
 }
 
