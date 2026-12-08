@@ -882,7 +882,9 @@ struct AgentUsagePopover: View {
                 ForEach(HarborPresentationMode.allCases, id: \.rawValue) { mode in
                     let isSelected = presentationMode == mode
                     Button {
-                        presentationMode = mode
+                        withAnimation(reduceMotion ? nil : HarborMotion.snappy) {
+                            presentationMode = mode
+                        }
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: mode == .notch ? "dock.rectangle" : "sidebar.left")

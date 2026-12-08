@@ -353,8 +353,8 @@ private struct DesktopLyricsView: View {
             shape.fill(Color.black.opacity(0.90))
         } else if #available(macOS 26.0, *) {
             let glassTint = min(0.22, max(0.02, 0.02 + 0.20 * pow(density, 1.25)))
-            let topA = lyricsGlassPreset == .siriFade ? 0.78 : min(0.46, 0.02 + 0.42 * pow(density, 1.15))
-            let bottomA = lyricsGlassPreset == .siriFade ? 0.0 : min(0.26, 0.0 + 0.24 * pow(density, 1.25))
+            let topA = borderless ? 0.0 : (lyricsGlassPreset == .siriFade ? 0.78 : min(0.46, 0.02 + 0.42 * pow(density, 1.15)))
+            let bottomA = borderless ? 0.0 : (lyricsGlassPreset == .siriFade ? 0.0 : min(0.26, 0.0 + 0.24 * pow(density, 1.25)))
             Color.clear
                 .glassEffect((clearness >= 0.88 || borderless) ? .clear : .clear.tint(.black.opacity(glassTint)), in: shape)
                 .background { HarborGlassRimController(borderless: borderless) }
@@ -1690,7 +1690,8 @@ private struct MusicLyricsFocusView: View {
     @State private var lineHeights: [Int: CGFloat] = [:]
     @State private var foliaRendered = false
     @State private var foliaFailed = false
-    private var usesLightInkSurface: Bool { !desktop && colorScheme == .light }
+    /// 音乐歌词统一采用高通透白字配柔和光晕（日间模式启用强对比柔和投影，避免黑色歌词显脏）
+    private var usesLightInkSurface: Bool { false }
 
     private var plainLyricLines: [String] {
         music.currentLyrics
@@ -1762,7 +1763,7 @@ private struct MusicLyricsFocusView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
         } else {
-            let syncTrigger = "\(music.lyricsTimingRevision)|\(music.elapsedTime)|\(music.timestampDate.timeIntervalSinceReferenceDate)|\(music.isPlaying)|\(music.playbackRate)|\(music.repeatMode.rawValue)|\(lineCount)|\(desktop ? desktopFont : 0)|\(usesLightInkSurface)"
+            let syncTrigger = "\(music.lyricsTimingRevision)|\(music.elapsedTime)|\(music.timestampDate.timeIntervalSinceReferenceDate)|\(music.isPlaying)|\(music.playbackRate)|\(music.repeatMode.rawValue)|\(lineCount)|\(desktop ? desktopFont : 0)|\(colorScheme == .light)"
             ZStack {
                 if !foliaRendered || foliaFailed { nativeRail }
                 if !foliaFailed, let url = Bundle.main.url(forResource: "FoliaRail", withExtension: "html") {
@@ -1772,8 +1773,8 @@ private struct MusicLyricsFocusView: View {
                         music: music,
                         reduceMotion: reduceMotion,
                         lineCount: lineCount,
-                        strongContrast: !desktop && !usesLightInkSurface && contrast != .standard,
-                        lightSurface: usesLightInkSurface,
+                        strongContrast: !desktop && (colorScheme == .light || contrast != .standard),
+                        lightSurface: false,
                         syncTrigger: syncTrigger
                     ) { rendered in
                         foliaRendered = rendered

@@ -263,17 +263,17 @@ final class HarborFloatingDockController: NSObject {
             if animated {
                 let targetFrame = panel.frame
                 let entryOffset: NSPoint = switch state.edge {
-                case .left: NSPoint(x: -14, y: 0)
-                case .right: NSPoint(x: 14, y: 0)
-                case .top: NSPoint(x: 0, y: 14)
-                case .bottom: NSPoint(x: 0, y: -14)
+                case .left: NSPoint(x: -52, y: 36)
+                case .right: NSPoint(x: 52, y: 36)
+                case .top: NSPoint(x: 0, y: 42)
+                case .bottom: NSPoint(x: 0, y: -42)
                 }
                 panel.setFrameOrigin(NSPoint(x: targetFrame.origin.x + entryOffset.x, y: targetFrame.origin.y + entryOffset.y))
                 panel.alphaValue = 0
                 panel.orderFrontRegardless()
                 NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = 0.30
-                    ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    ctx.duration = 0.38
+                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                     panel.animator().alphaValue = 1
                     panel.animator().setFrame(targetFrame, display: true)
                 }
@@ -312,15 +312,13 @@ final class HarborFloatingDockController: NSObject {
                     floatingVM.close(allowDuringGuide: true)
                 }
             }
-            let targetOrigin: NSPoint = switch state.edge {
-            case .left: NSPoint(x: activePanel.frame.origin.x - 14, y: activePanel.frame.origin.y)
-            case .right: NSPoint(x: activePanel.frame.origin.x + 14, y: activePanel.frame.origin.y)
-            case .top: NSPoint(x: activePanel.frame.origin.x, y: activePanel.frame.origin.y + 14)
-            case .bottom: NSPoint(x: activePanel.frame.origin.x, y: activePanel.frame.origin.y - 14)
-            }
+            let screen = activePanel.screen ?? targetScreen()
+            let notchPullX = (screen.frame.midX - activePanel.frame.midX) * 0.42
+            let notchPullY = min(140, max(48, screen.frame.maxY - activePanel.frame.maxY + 48))
+            let targetOrigin = NSPoint(x: activePanel.frame.origin.x + notchPullX, y: activePanel.frame.origin.y + notchPullY)
             NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.22
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                ctx.duration = 0.28
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0.0, 0.2, 1.0)
                 activePanel.animator().alphaValue = 0
                 activePanel.animator().setFrameOrigin(targetOrigin)
             }, completionHandler: { [weak self] in
@@ -875,7 +873,21 @@ final class HarborFloatingDockController: NSObject {
             }
             panel.ignoresMouseEvents = false
         }
-        panel.setFrameOrigin(origin)
+        // 限制拖动时可见侧边栏始终停留在屏幕边界内，不被屏幕截断
+        let activeScreen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? targetScreen()
+        let bounds = activeScreen.visibleFrame
+        let rail = railScreenRect()
+        let dx = rail.minX - panel.frame.minX
+        let dy = rail.minY - panel.frame.minY
+        let minOriginX = bounds.minX - dx + 4
+        let maxOriginX = bounds.maxX - (dx + rail.width) - 4
+        let minOriginY = bounds.minY - dy + 4
+        let maxOriginY = activeScreen.frame.maxY - (dy + rail.height) - 4
+        let clamped = NSPoint(
+            x: minOriginX <= maxOriginX ? min(max(origin.x, minOriginX), maxOriginX) : origin.x,
+            y: minOriginY <= maxOriginY ? min(max(origin.y, minOriginY), maxOriginY) : origin.y
+        )
+        panel.setFrameOrigin(clamped)
         updateNotchDragPreview()
     }
 
@@ -1269,6 +1281,12 @@ final class HarborFloatingDockController: NSObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.dragPasteboardChangeCountAtMouseDown = self.dragPasteboard.changeCount
+                let point = NSEvent.mouseLocation
+                if self.state.isExpanded && !self.state.isPinned && !self.expandedScreenRect().contains(point) {
+                    self.collapseToRail(force: false)
+                } else if self.state.isPreviewing && !self.previewScreenRect().contains(point) {
+                    self.collapsePreviewToRail()
+                }
             }
             return event
         }
@@ -1423,8 +1441,19 @@ final class HarborFloatingDockController: NSObject {
             }
 
         case .expanded:
-            // 点击展开后保持稳定，直到点击外部 / 点击同一图标 / 点击顶部空白或按 Esc；不会因光标短暂离界误关
-            break
+            guard !state.isPinned else { break }
+            if expandedScreenRect().insetBy(dx: -18, dy: -18).contains(point) {
+                cancelLeaveAndTuckTimers()
+            } else if hoverLeaveTask == nil {
+                hoverLeaveTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(0.42))
+                    guard !Task.isCancelled, let self, self.state.phase == .expanded, !self.state.isPinned else { return }
+                    self.hoverLeaveTask = nil
+                    let pt = NSEvent.mouseLocation
+                    if self.expandedScreenRect().insetBy(dx: -18, dy: -18).contains(pt) { return }
+                    self.collapseToRail(force: false)
+                }
+            }
         }
     }
 
@@ -1748,7 +1777,7 @@ private struct FloatingDockGlassSurface: View {
                             endPoint: .bottom
                         )
                     )
-                } else {
+                } else if !borderless {
                     let topDarkA = min(0.68, max(0.0, 0.04 + 0.62 * pow(density, 1.05)))
                     let midDarkA = min(0.56, max(0.0, 0.02 + 0.52 * pow(density, 1.12)))
                     let topLightA = min(0.66, max(0.06, 0.12 + 0.52 * density))
@@ -2682,15 +2711,18 @@ private struct HarborFloatingDockView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     if musicManager.songDuration > 1 {
-                        let progress = min(1, max(0, musicManager.elapsedTime / musicManager.songDuration))
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(Color.primary.opacity(0.14))
-                                Capsule().fill(Color.primary.opacity(0.75))
-                                    .frame(width: max(4, geo.size.width * progress))
+                        TimelineView(.animation(minimumInterval: 0.4, paused: !musicManager.isPlaying)) { timeline in
+                            let liveElapsed = musicManager.estimatedPlaybackPosition(at: timeline.date)
+                            let progress = min(1, max(0, liveElapsed / musicManager.songDuration))
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(Color.primary.opacity(0.14))
+                                    Capsule().fill(Color.primary.opacity(0.78))
+                                        .frame(width: max(4, geo.size.width * progress))
+                                }
                             }
+                            .frame(height: 3)
                         }
-                        .frame(height: 3)
                         .padding(.top, 2)
                     }
                 }

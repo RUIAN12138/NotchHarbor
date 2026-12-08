@@ -285,7 +285,7 @@ struct NotchGlassBackground: View, Animatable {
                         .transition(.identity)
                 }
 
-                if isGlassVisible && effectiveGlassEnabled {
+                if isGlassVisible && effectiveGlassEnabled && !glassBorderless && glassPreset != .borderless {
                     let conversation = min(1, max(0, agentConversationContrast))
                     NotchGlassBacking(
                         darkAppearance: usesDarkGlassAppearance,

@@ -80,6 +80,8 @@ struct ClipboardHistoryView: View {
     @State private var previewID: UUID?
     @State private var showPreviewTask: Task<Void, Never>?
     @State private var hidePreviewTask: Task<Void, Never>?
+    @State private var showExpandedBrowser = false
+    @State private var expandedSearchText = ""
 
     @MainActor
     init(store: ClipboardHistoryStore? = nil, viewportHeight: CGFloat? = nil, previewColorScheme: ColorScheme? = nil,
@@ -178,9 +180,148 @@ struct ClipboardHistoryView: View {
 
             Spacer(minLength: 6)
 
+            Button {
+                showExpandedBrowser.toggle()
+            } label: {
+                menuCapsule("arrow.up.left.and.arrow.down.right")
+            }
+            .buttonStyle(NotchControlStyle())
+            .help("展开大屏剪贴板查找")
+            .accessibilityLabel("展开大屏剪贴板查找")
+            .popover(isPresented: $showExpandedBrowser, arrowEdge: .bottom) {
+                expandedClipboardBrowser
+            }
+
             clipboardMenu
         }
         .frame(height: 21)
+    }
+
+    private var expandedFilteredItems: [ClipboardHistoryEntry] {
+        let query = expandedSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return store.items.filter { entry in
+            guard filter.includes(entry) else { return false }
+            guard !query.isEmpty else { return true }
+            let title = entry.title.lowercased()
+            let extra = (entry.selectableText ?? "").lowercased()
+            let kind = entry.kindLabel.lowercased()
+            return title.contains(query) || extra.contains(query) || kind.contains(query)
+        }
+    }
+
+    private var expandedClipboardBrowser: some View {
+        let items = expandedFilteredItems
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    HarborIcon(systemName: "magnifyingglass")
+                        .harborFont(12, weight: .medium)
+                        .foregroundStyle(.secondary)
+                    TextField("搜索剪贴板历史、文本或文件名…", text: $expandedSearchText)
+                        .textFieldStyle(.plain)
+                        .harborFont(12.5)
+                    if !expandedSearchText.isEmpty {
+                        Button { expandedSearchText = "" } label: {
+                            HarborIcon(systemName: "xmark.circle.fill")
+                                .harborFont(11)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                Text("\(items.count) 条")
+                    .harborFont(11, weight: .medium)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+
+            HStack(spacing: 6) {
+                ForEach(ClipboardFilter.allCases) { option in
+                    let selected = filter == option
+                    Button {
+                        filter = option
+                    } label: {
+                        HStack(spacing: 4) {
+                            HarborIcon(systemName: option.systemImage).harborFont(10.5, weight: .semibold)
+                            Text(option.title).harborFont(11, weight: selected ? .semibold : .medium)
+                        }
+                        .foregroundStyle(selected ? Color.primary : Color.secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(
+                            Capsule().fill(selected ? Color.primary.opacity(0.16) : Color.primary.opacity(0.06))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer(minLength: 0)
+            }
+
+            if items.isEmpty {
+                VStack(spacing: 8) {
+                    HarborIcon(systemName: "doc.on.clipboard")
+                        .harborFont(24, weight: .light)
+                        .foregroundStyle(.secondary)
+                    Text(expandedSearchText.isEmpty ? "暂无剪贴板记录" : "未找到匹配的剪贴板条目")
+                        .harborFont(12.5, weight: .medium)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView(.vertical) {
+                    LazyVStack(spacing: 6) {
+                        ForEach(items) { entry in
+                            Button {
+                                _ = copy(entry)
+                                showExpandedBrowser = false
+                            } label: {
+                                HStack(alignment: .top, spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(entry.title)
+                                            .harborFont(12.5, weight: .medium)
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(2)
+                                            .multilineTextAlignment(.leading)
+                                        HStack(spacing: 6) {
+                                            if entry.isPinned {
+                                                HarborIcon(systemName: "pin.fill")
+                                                    .harborFont(9)
+                                                    .foregroundStyle(Color.accentColor)
+                                            }
+                                            Text(entry.kindLabel)
+                                                .harborFont(10.5)
+                                                .foregroundStyle(.secondary)
+                                            Text(entry.capturedAt, style: .relative)
+                                                .harborFont(10.5)
+                                                .foregroundStyle(.tertiary)
+                                        }
+                                    }
+                                    Spacer(minLength: 6)
+                                    HarborIcon(systemName: "doc.on.doc")
+                                        .harborFont(11, weight: .medium)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .scrollIndicators(.automatic)
+            }
+        }
+        .padding(14)
+        .frame(width: 500, height: 360)
+        .harborPopoverChrome(fillsSurface: true)
     }
 
     private var clipboardMenu: some View {
@@ -292,7 +433,7 @@ struct ClipboardHistoryView: View {
                     ))
                     .background { clearSelectionSurface }
                 }
-                .scrollIndicators(.never)
+                .scrollIndicators(.automatic)
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .frame(height: resolvedCardHeight)
                 .reservesHorizontalNotchScrolling()
@@ -1199,7 +1340,7 @@ private struct ClipboardExpandedPreview: View {
                         }
                     }
                 }
-                .scrollIndicators(.never)
+                .scrollIndicators(.automatic)
                 .frame(height: layout.bodyHeight, alignment: .topLeading)
             }
         }

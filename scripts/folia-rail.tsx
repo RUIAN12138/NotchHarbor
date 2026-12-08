@@ -191,10 +191,10 @@ function Rail() {
 
     const theme = useMemo(() => ({
         ...baseTheme,
-        primaryColor: snapshot?.albumInk ?? (snapshot?.lightSurface ? '#14171f' : baseTheme.primaryColor),
-        accentColor: snapshot?.albumInk ?? (snapshot?.lightSurface ? '#14171f' : baseTheme.accentColor),
-        secondaryColor: snapshot?.lightSurface ? '#475569' : baseTheme.secondaryColor,
-    }), [snapshot?.albumInk, snapshot?.lightSurface]);
+        primaryColor: snapshot?.albumInk ?? baseTheme.primaryColor,
+        accentColor: snapshot?.albumInk ?? baseTheme.accentColor,
+        secondaryColor: baseTheme.secondaryColor,
+    }), [snapshot?.albumInk]);
 
     const singleLine = snapshot?.lineCount === 1;
     const fonts = snapshot?.desktop && snapshot.fontFamily === 'noto-sans' ? '"Noto Sans SC", ' + defaultFonts
@@ -209,29 +209,15 @@ function Rail() {
     }, []);
     const desktopFont = useMemo(() => {
         if (!snapshot) return 16;
+        const requestedDesktopFont = Math.max(14, Math.min(64, snapshot.desktopFont ?? 27));
+        if (snapshot.desktop) {
+            const maxForViewport = Math.max(24, Math.floor(viewport[1] * (singleLine || snapshot.horizontal ? 0.62 : 0.46)));
+            return Math.min(requestedDesktopFont, maxForViewport);
+        }
         const canvas = document.createElement('canvas');
         const ctx = canvas.getContext('2d');
-        if (!ctx) return 20;
+        if (!ctx) return 15;
         const start = snapshot.horizontal ? 2 * Math.floor(Math.max(0, current) / 2) : Math.max(0, current);
-        const requestedDesktopFont = snapshot.desktopFont ?? 27;
-        if (snapshot.desktop) {
-            const width = Math.max(140, viewport[0] * (snapshot.horizontal ? 0.46 : 0.94));
-            const height = Math.max(48, viewport[1] * 0.96);
-            const candidates = [lines[start]?.fullText ?? '',
-                ...(singleLine ? [] : [lines[start + 1]?.fullText ?? ''])];
-            for (let font = requestedDesktopFont; font >= 12; font--) {
-                let used = 0;
-                candidates.forEach((line, index) => {
-                    const size = snapshot.horizontal || index === 0 ? font : font * 0.74;
-                    ctx.font = `700 ${size}px ${fonts}`;
-                    const wraps = line.split('\n').reduce((sum, part) => sum + Math.max(1, Math.ceil(ctx.measureText(part).width / width)), 0);
-                    const lineHeight = wraps * size * 1.24 + 4;
-                    used = snapshot.horizontal ? Math.max(used, lineHeight) : used + lineHeight;
-                });
-                if (used <= height) return font;
-            }
-            return 12;
-        }
         const candidates = [lines[start]?.fullText ?? '',
             ...(singleLine ? [] : [lines[start + 1]?.fullText ?? ''])];
         const width = Math.max(100, viewport[0] * (snapshot.horizontal ? 0.44 : 0.92));
@@ -316,24 +302,48 @@ function Rail() {
                 </div>)}
         </div>;
     }
+    const isAsymmetricDesktop = Boolean(snapshot.desktop && snapshot.horizontal);
     return <MotionConfig reducedMotion={snapshot.reduced ? 'always' : 'never'}>
-        <div className={layoutClass} style={snapshot.horizontal ? {display:"grid", gridTemplateColumns:"minmax(0, 1fr) minmax(0, 1fr)", gap:16, alignItems:"center"} : undefined}>
-        {(snapshot.horizontal ? [0, 1] : [-1]).map(slot => <MonetLyricsRail
-            key={String(snapshot.trackKey) + slot}
-            entries={slot < 0 ? entries : entries.filter(entry => entry.index % 2 === slot)}
-            lines={lines}
-            currentLineIndex={current}
-            currentTime={clock}
-            theme={theme}
-            lyricFontPx={desktopFont}
-            inactiveFontPx={desktopFont * 0.78}
-            translationFontPx={snapshot.desktop ? 17 : 11}
-            fontStack={fonts}
-            keywordColoringEnabled={false}
-            freezeCompletedLines={Boolean(snapshot.desktop && snapshot.horizontal)}
-            emptyText=""
-            onLyricLineSeek={elapsed => (window as any).webkit.messageHandlers.foliaSeek.postMessage(elapsed)}
-        />)}
+        <div
+            className={layoutClass}
+            style={snapshot.horizontal ? {
+                display: 'grid',
+                gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
+                gap: isAsymmetricDesktop ? 28 : 16,
+                alignItems: isAsymmetricDesktop ? 'stretch' : 'center',
+            } : undefined}
+        >
+        {(snapshot.horizontal ? [0, 1] : [-1]).map(slot => {
+            const rail = <MonetLyricsRail
+                key={`${snapshot.trackKey ?? ''}|${slot}|${snapshot.desktop ? desktopFont : 0}|${snapshot.fontFamily ?? ''}`}
+                entries={slot < 0 ? entries : entries.filter(entry => entry.index % 2 === slot)}
+                lines={lines}
+                currentLineIndex={current}
+                currentTime={clock}
+                theme={theme}
+                lyricFontPx={desktopFont}
+                inactiveFontPx={desktopFont * 0.78}
+                translationFontPx={snapshot.desktop ? 17 : 11}
+                fontStack={fonts}
+                keywordColoringEnabled={false}
+                freezeCompletedLines={Boolean(snapshot.desktop && snapshot.horizontal)}
+                emptyText=""
+                onLyricLineSeek={elapsed => (window as any).webkit.messageHandlers.foliaSeek.postMessage(elapsed)}
+            />;
+            if (!isAsymmetricDesktop) return rail;
+            return <div
+                key={`slot-wrap-${slot}`}
+                style={{
+                    width: '100%',
+                    height: '100%',
+                    display: 'flex',
+                    alignItems: slot === 0 ? 'flex-start' : 'flex-end',
+                    justifyContent: slot === 0 ? 'flex-start' : 'flex-end',
+                    textAlign: slot === 0 ? 'left' : 'right',
+                    transform: slot === 0 ? 'translateY(-10%)' : 'translateY(10%)',
+                }}
+            >{rail}</div>;
+        })}
         </div>
     </MotionConfig>;
 }

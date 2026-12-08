@@ -2157,17 +2157,22 @@ private struct AgentSessionsPage: View {
                     // back the other way when you leave.
                     .transition(detailEnterTransition)
             } else if sessions.isEmpty {
-                VStack(spacing: 8) {
+                VStack(spacing: 6) {
                     HarborIcon(systemName: "text.bubble")
-                        .harborFont(22, weight: .light).foregroundStyle(.secondary)
+                        .harborFont(20, weight: .light).foregroundStyle(.secondary)
                         .accessibilityHidden(true)
-                    Text("任务会在这里出现").harborFont(14, weight: .semibold)
+                    Text("任务会在这里出现").harborFont(13.5, weight: .semibold)
                     Text("在已连接的 Agent 中开始一段会话。")
-                        .harborFont(12).foregroundStyle(.secondary)
+                        .harborFont(11.5).foregroundStyle(.secondary)
                 }
-                .frame(maxWidth: .infinity).frame(height: 66)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, minHeight: 88, maxHeight: .infinity)
                 .transition(listReturnTransition)
-                .overlay(alignment: .topTrailing) { AgentUsageSummary(hub: hub).padding(.trailing, 12) }
+                .overlay(alignment: .topTrailing) {
+                    AgentUsageSummary(hub: hub)
+                        .padding(.top, 4)
+                        .padding(.trailing, 12)
+                }
             } else {
                 VStack(spacing: 0) {
                     HStack(spacing: 7) {

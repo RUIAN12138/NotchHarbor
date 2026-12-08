@@ -418,6 +418,19 @@ struct BoringHeader: View {
         return HStack(spacing: 5) {
             if showsPin && !showsTools {
                 Button {
+                    withAnimation(reduceMotion ? nil : HarborMotion.snappy) {
+                        Defaults[.harborPresentationMode] = .floatingDock
+                    }
+                } label: {
+                    controlLabel("sidebar.right")
+                        .foregroundStyle(Color.primary)
+                }
+                .buttonStyle(NotchControlStyle())
+                .help("切换为边缘浮窗")
+                .accessibilityLabel("切换为边缘浮窗")
+                .layoutPriority(1)
+
+                Button {
                     vm.isPanelPinned.toggle()
                 } label: {
                     controlLabel(vm.isPanelPinned ? "pin.fill" : "pin")

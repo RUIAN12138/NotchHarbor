@@ -311,7 +311,7 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
         titleVisibility = .hidden
         titlebarAppearsTransparent = true
         backgroundColor = .clear
-        appearance = NSAppearance(named: .darkAqua)
+        applyGlobalAppearance()
         isMovable = false
         ignoresMouseEvents = true
         level = .mainMenu + 3
@@ -328,12 +328,45 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
         // Apply initial sharing type setting
         updateSharingType()
     }
+
+    func applyGlobalAppearance() {
+        switch Defaults[.notchGlassPreset] {
+        case .pureBlack, .obsidian, .siriFade:
+            appearance = NSAppearance(named: .darkAqua)
+            return
+        case .clearFlow, .borderless:
+            break
+        }
+        switch Defaults[.appAppearance] {
+        case .dark: appearance = NSAppearance(named: .darkAqua)
+        case .light: appearance = NSAppearance(named: .aqua)
+        case .system: appearance = nil
+        }
+    }
     
     private func setupObservers() {
         // Listen for changes to the hideFromScreenRecording setting
         Defaults.publisher(.hideFromScreenRecording)
             .sink { [weak self] _ in
-                self?.updateSharingType()
+                Task { @MainActor [weak self] in
+                    self?.updateSharingType()
+                }
+            }
+            .store(in: &observers)
+
+        Defaults.publisher(.appAppearance)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.applyGlobalAppearance()
+                }
+            }
+            .store(in: &observers)
+
+        Defaults.publisher(.notchGlassPreset)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.applyGlobalAppearance()
+                }
             }
             .store(in: &observers)
     }
