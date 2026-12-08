@@ -1,4 +1,5 @@
 import ActivityKit
+import AppIntents
 import AppKit
 import SwiftUI
 import WidgetKit
@@ -356,10 +357,10 @@ struct NotchHarborLiveActivityWidget: Widget {
 
                 // 下半区：极简可视化进度 + 高可读单行信息（彻底去重）
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 9) {
                         if s.kind == .agent {
                             HStack(alignment: .center, spacing: 10) {
-                                Text(s.title)
+                                Text(s.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "\(s.brand.shortBrandTitle) 实时会话" : s.title)
                                     .font(.system(size: 15.5, weight: .bold))
                                     .foregroundStyle(.white)
                                     .lineLimit(1)
@@ -376,6 +377,10 @@ struct NotchHarborLiveActivityWidget: Widget {
                                 approvalActionRow(reqID: reqID, sesID: sesID, state: s)
                             } else {
                                 agentLiveActionRow(s)
+                                if s.urgency.isBusy && s.secondaryChips.isEmpty {
+                                    agentProgressStepper(s)
+                                        .padding(.top, 2)
+                                }
                             }
 
                             if !s.secondaryChips.isEmpty {
@@ -455,8 +460,8 @@ struct NotchHarborLiveActivityWidget: Widget {
                             }
                         }
                     }
-                    .frame(minWidth: 360, maxWidth: .infinity, alignment: .topLeading)
-                    .padding(.horizontal, 14)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .padding(.horizontal, 16)
                     .padding(.top, 6)
                     .padding(.bottom, 10)
                 }
@@ -594,9 +599,7 @@ struct NotchHarborLiveActivityWidget: Widget {
                 let focusedIndex = (switchers.firstIndex(where: { $0.isFocused }) ?? 0) + 1
                 HStack(spacing: 6) {
                     ForEach(switchers) { item in
-                        let encID = item.id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-                        let dest = URL(string: "notchharbor://island?focus=\(encID)")!
-                        Link(destination: dest) {
+                        Button(intent: FocusIslandAgentIntent(agentID: item.id)) {
                             if item.isFocused {
                                 HStack(spacing: 5.5) {
                                     AgentHUDQuotaAvatar(
@@ -649,6 +652,7 @@ struct NotchHarborLiveActivityWidget: Widget {
                                 }
                             }
                         }
+                        .buttonStyle(.plain)
                     }
                 }
             } else {
@@ -821,12 +825,17 @@ struct NotchHarborLiveActivityWidget: Widget {
 
     @ViewBuilder
     private func agentLiveActionRow(_ s: NotchHarborIslandContentState) -> some View {
+        let trimmedSub = s.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTitle = s.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let lineText: String = {
-            if !s.subtitle.isEmpty && s.subtitle != s.title {
-                return s.subtitle
+            if !trimmedSub.isEmpty && trimmedSub != trimmedTitle {
+                return trimmedSub
             }
             if !s.currentToolName.isEmpty {
-                return "正在调用 \(s.currentToolName)"
+                return "正在执行 \(s.currentToolName)…"
+            }
+            if s.urgency.isBusy {
+                return "正在同步会话进度…"
             }
             return s.statusSummaryLabel.isEmpty ? s.urgency.fullLabel : s.statusSummaryLabel
         }()
@@ -890,9 +899,7 @@ struct NotchHarborLiveActivityWidget: Widget {
                 .frame(height: 0.6)
             HStack(spacing: 6) {
                 ForEach(s.secondaryChips.prefix(3)) { chip in
-                    let encID = chip.id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-                    let dest = URL(string: "notchharbor://island?focus=\(encID)")!
-                    Link(destination: dest) {
+                    Button(intent: FocusIslandAgentIntent(agentID: chip.id)) {
                         HStack(spacing: 5) {
                             AgentHUDQuotaAvatar(
                                 brand: chip.brand,
@@ -940,6 +947,7 @@ struct NotchHarborLiveActivityWidget: Widget {
                                 .stroke(Color.white.opacity(chip.isAlert ? 0.40 : 0.15), lineWidth: 0.65)
                         )
                     }
+                    .buttonStyle(.plain)
                 }
                 Spacer(minLength: 0)
             }

@@ -68,7 +68,7 @@ if [[ "$native_island_requested" == "1" ]] \
 SWIFT_INCLUDE_PATHS = \$(inherited) $shim_dir
 SWIFT_ACTIVE_COMPILATION_CONDITIONS = \$(inherited) ENABLE_MACOS_NATIVE_ISLAND
 OTHER_SWIFT_FLAGS = \$(inherited) -Xfrontend -disable-availability-checking
-OTHER_LDFLAGS = \$(inherited) -weak_framework ActivityKit
+OTHER_LDFLAGS = \$(inherited) -weak_framework ActivityKit -weak_framework AppIntents
 EOF
   xcconfig_args=(-xcconfig "$native_xcconfig")
   native_island_ready=1
@@ -190,7 +190,7 @@ if (( native_island_ready )); then
     "$repo_dir/boringNotch/components/Notch/NativeIslandAttributes.swift" \
     "$repo_dir/NotchHarborIslandWidget/NotchHarborIslandWidget.swift" \
     "$repo_dir/NotchHarborIslandWidget/main.swift" \
-    -framework SwiftUI -framework WidgetKit -framework ActivityKit -framework AppKit \
+    -framework SwiftUI -framework WidgetKit -framework ActivityKit -framework AppIntents -framework AppKit \
     -Xlinker -e -Xlinker _NSExtensionMain \
     -o "$widget_appex/Contents/MacOS/NotchHarborIslandWidget"
 

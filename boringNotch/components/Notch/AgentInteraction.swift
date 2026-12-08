@@ -134,7 +134,7 @@ final class AgentInteraction: ObservableObject {
     func doubaoHistory(_ id: UUID, before: UInt64? = nil, refresh: Bool = false) async throws -> AgentConversationPage {
         let cached = doubaoTranscripts[id]
         if before != nil, let cached { return doubaoPage(cached.messages, before: before) }
-        if !refresh, let cached, Date().timeIntervalSince(cached.loadedAt) < 60 {
+        if !refresh, let cached, Date().timeIntervalSince(cached.loadedAt) < 8 {
             return doubaoPage(cached.messages, before: before)
         }
         if let pending = doubaoLoads[id] {

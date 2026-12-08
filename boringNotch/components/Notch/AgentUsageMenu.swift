@@ -178,8 +178,8 @@ enum AgentQuotaRings {
         if let cached = images.object(forKey: key) { return cached }
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
             let center = NSPoint(x: rect.midX, y: rect.midY)
-            drawRing(center: center, radius: 7, remaining: levels.outer)
-            drawRing(center: center, radius: 3.75, remaining: levels.inner)
+            drawRing(center: center, radius: 7.2, remaining: levels.outer)
+            drawRing(center: center, radius: 3.85, remaining: levels.inner)
             return true
         }
         image.isTemplate = true
@@ -282,8 +282,8 @@ enum AgentQuotaRings {
     private static func drawRing(center: NSPoint, radius: CGFloat, remaining: Double?) {
         let bounds = NSRect(x: center.x - radius, y: center.y - radius, width: 2 * radius, height: 2 * radius)
         let track = NSBezierPath(ovalIn: bounds)
-        track.lineWidth = 1.4
-        NSColor.black.withAlphaComponent(remaining == nil ? 0.17 : 0.32).setStroke()
+        track.lineWidth = 1.55
+        NSColor.black.withAlphaComponent(remaining == nil ? 0.18 : 0.26).setStroke()
         track.stroke()
 
         guard let remaining, remaining > 0 else { return }
@@ -429,9 +429,13 @@ enum HarborMenuMetric: String, CaseIterable {
         button.toolTip = label
     }
 
-    private static let cpuIcon = NSImage(
-        systemSymbolName: "cpu", accessibilityDescription: "CPU"
-    )
+    private static let cpuIcon: NSImage? = {
+        let base = NSImage(systemSymbolName: "cpu", accessibilityDescription: "CPU")
+        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+        let configured = base?.withSymbolConfiguration(config) ?? base
+        configured?.isTemplate = true
+        return configured
+    }()
 }
 
 @MainActor

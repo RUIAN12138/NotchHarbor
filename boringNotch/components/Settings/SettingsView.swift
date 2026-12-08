@@ -388,6 +388,8 @@ struct GeneralSettings: View {
     @Default(.showIslandSideActivities) private var showIslandSideActivities
     @Default(.expandNotchForAlerts) private var expandNotchForAlerts
     @State private var weatherCityInput = ""
+    @State private var weatherCitySaved = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Default(.gestureSensitivity) var gestureSensitivity
     @Default(.nonNotchHeight) var nonNotchHeight
     @Default(.nonNotchHeightMode) var nonNotchHeightMode
@@ -465,12 +467,11 @@ struct GeneralSettings: View {
                     Image(systemName: "cloud.sun")
                         .foregroundStyle(.secondary)
                     TextField("天气城市（例如：北京）", text: $weatherCityInput)
-                        .onSubmit { notchWeatherCity = weatherCityInput.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    Button {
-                        notchWeatherCity = weatherCityInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                    } label: {
-                        Label("保存", systemImage: "checkmark")
+                        .onSubmit(saveWeatherCity)
+                    Button(action: saveWeatherCity) {
+                        Label(weatherCitySaved ? "已保存" : "保存", systemImage: weatherCitySaved ? "checkmark.circle.fill" : "checkmark")
                     }
+                    .disabled(weatherCityInput.trimmingCharacters(in: .whitespacesAndNewlines) == notchWeatherCity && !weatherCitySaved)
                 }
                 .onAppear { weatherCityInput = notchWeatherCity }
                 Defaults.Toggle(key: .clipboardHistoryEnabled) {
@@ -533,9 +534,27 @@ struct GeneralSettings: View {
         }
         .accentColor(.effectiveAccent)
         .navigationTitle("General")
+        .animation(reduceMotion ? nil : HarborMotion.snappy, value: menuMetric)
+        .animation(reduceMotion ? nil : HarborMotion.snappy, value: notchHeightMode)
+        .animation(reduceMotion ? nil : HarborMotion.snappy, value: nonNotchHeightMode)
+        .animation(reduceMotion ? nil : HarborMotion.snappy, value: openNotchOnHover)
+        .animation(reduceMotion ? nil : HarborMotion.snappy, value: enableGestures)
         .onChange(of: openNotchOnHover) {
             if !openNotchOnHover {
                 enableGestures = true
+            }
+        }
+    }
+
+    private func saveWeatherCity() {
+        notchWeatherCity = weatherCityInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        withAnimation(reduceMotion ? nil : HarborMotion.quick) {
+            weatherCitySaved = true
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.5))
+            withAnimation(reduceMotion ? nil : HarborMotion.quick) {
+                weatherCitySaved = false
             }
         }
     }
@@ -2041,10 +2060,18 @@ private struct ModulesSettingsView: View {
         }
     }
     @State private var selected: ModuleTab = .media
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("功能模块", selection: $selected) {
+            Picker("功能模块", selection: Binding(
+                get: { selected },
+                set: { next in
+                    withAnimation(reduceMotion ? nil : HarborMotion.snappy) {
+                        selected = next
+                    }
+                }
+            )) {
                 ForEach(ModuleTab.allCases, id: \.self) { tab in
                     Label(tab.rawValue, systemImage: tab.symbol).tag(tab)
                 }
@@ -2055,27 +2082,32 @@ private struct ModulesSettingsView: View {
             .padding(.top, 4)
             .padding(.bottom, 8)
 
-            Group {
-                switch selected {
-                case .media: Media()
-                case .shelf: Shelf()
-                case .calendar: CalendarSettings()
-                case .device:
-                    Form {
-                        Section("电池指示") {
-                            Defaults.Toggle(key: .showBatteryIndicator) { Text("Show battery indicator") }
-                            Defaults.Toggle(key: .showBatteryPercentage) { Text("Show battery percentage") }
-                                .disabled(!Defaults[.showBatteryIndicator])
-                            Defaults.Toggle(key: .showPowerStatusIcons) { Text("Show power status icons") }
-                                .disabled(!Defaults[.showBatteryIndicator])
-                        }
-                        Section("AirPods 开盖提示") {
-                            AirPodsLidToggleRow()
+            ZStack {
+                Group {
+                    switch selected {
+                    case .media: Media()
+                    case .shelf: Shelf()
+                    case .calendar: CalendarSettings()
+                    case .device:
+                        Form {
+                            Section("电池指示") {
+                                Defaults.Toggle(key: .showBatteryIndicator) { Text("Show battery indicator") }
+                                Defaults.Toggle(key: .showBatteryPercentage) { Text("Show battery percentage") }
+                                    .disabled(!Defaults[.showBatteryIndicator])
+                                Defaults.Toggle(key: .showPowerStatusIcons) { Text("Show power status icons") }
+                                    .disabled(!Defaults[.showBatteryIndicator])
+                            }
+                            Section("AirPods 开盖提示") {
+                                AirPodsLidToggleRow()
+                            }
                         }
                     }
                 }
+                .id(selected)
+                .transition(.opacity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(reduceMotion ? nil : HarborMotion.snappy, value: selected)
         }
     }
 }
@@ -2255,15 +2287,7 @@ struct Appearance: View {
     var body: some View {
         Form {
             Section("Color theme") { themeOptions }
-            Section("形态与停靠") {
-                Picker("主界面形态", selection: $presentationMode) {
-                    ForEach(HarborPresentationMode.allCases, id: \.rawValue) { mode in
-                        Label(mode.displayName, systemImage: mode == .notch ? "dock.rectangle" : "sidebar.left")
-                            .tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-
+            Section(presentationMode == .floatingDock ? "边缘浮窗" : "刘海形态") {
                 if presentationMode == .floatingDock {
                     Picker("停靠边缘", selection: $floatingDockEdge) {
                         ForEach(HarborFloatingDockEdge.allCases, id: \.rawValue) { edge in
@@ -2560,6 +2584,9 @@ struct Appearance: View {
         }
         .tint(.primary)
         .navigationTitle("Appearance")
+        .animation(reduceMotion ? nil : HarborMotion.snappy, value: presentationMode)
+        .animation(reduceMotion ? nil : HarborMotion.snappy, value: collapsedStyle)
+        .animation(reduceMotion ? nil : HarborMotion.snappy, value: glassTargetRaw)
     }
 
     private func activePreset(for target: HarborGlassTarget) -> NotchGlassPreset {

@@ -2358,7 +2358,9 @@ private struct AgentSessionsPage: View {
             if let source = AgentConversationSource.resolved(from: item.source),
                let id = (item.conversationID ?? item.sessionID).flatMap(UUID.init(uuidString:)) {
                 AgentConversationSection(source: source, sessionID: id, updatedAt: item.progress?.observedAt,
-                                         viewportHeight: viewportHeight, waitingForApproval: item.hasPendingAgentApproval) {
+                                         viewportHeight: viewportHeight, waitingForApproval: item.hasPendingAgentApproval,
+                                         isLiveSession: item.progress?.islandPhase?.isTerminal == false,
+                                         liveActionText: item.progress?.islandPhase?.isTerminal == false ? item.agentCurrentAction : nil) {
                     detailHeader(item)
                 }
                 .id(item.id)
@@ -3418,6 +3420,8 @@ private struct AgentConversationSection<Header: View>: View {
 
     var viewportHeight: CGFloat
     var waitingForApproval = false
+    var isLiveSession = false
+    var liveActionText: String? = nil
     @ViewBuilder var header: () -> Header
 
     var body: some View {
@@ -3429,6 +3433,22 @@ private struct AgentConversationSection<Header: View>: View {
                     conversationContent
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.top, 4)
+                    if isLiveSession, let action = liveActionText?.trimmingCharacters(in: .whitespacesAndNewlines), !action.isEmpty {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.mini)
+                            Text(action)
+                                .harborFont(11, weight: .medium)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5.5)
+                        .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .padding(.top, 4)
+                        .transition(.opacity.combined(with: .offset(y: 4)))
+                    }
                     Color.clear.frame(height: 4).id("agent-conversation-end")
                 }
                 .scrollIndicators(.never)
@@ -3437,6 +3457,10 @@ private struct AgentConversationSection<Header: View>: View {
                 .modifier(AgentTranscriptEdgeFade(length: 6, onBottomEdgeChange: { hasMoreBelow = $0 }))
                 .onChange(of: messages.last?.id) { previous, next in
                     guard next != nil, !showingOlder, previous == nil || !hasMoreBelow else { return }
+                    proxy.scrollTo("agent-conversation-end", anchor: .bottom)
+                }
+                .onChange(of: messages.last?.text.count) { _, _ in
+                    guard !showingOlder, !hasMoreBelow else { return }
                     proxy.scrollTo("agent-conversation-end", anchor: .bottom)
                 }
                 .onChange(of: messages.first?.id) { previous, _ in
@@ -3454,12 +3478,22 @@ private struct AgentConversationSection<Header: View>: View {
         .task(id: Refresh(bookmark: bookmark, updatedAt: updatedAt,
                           deliveredAt: interaction.state(sessionID).deliveredAt)) {
             guard !showingOlder else { return }
-            if !messages.isEmpty { try? await Task.sleep(for: .milliseconds(200)) }
+            if !messages.isEmpty { try? await Task.sleep(for: .milliseconds(60)) }
             guard !Task.isCancelled else { return }
             let delivered = interaction.state(sessionID).deliveredAt
-            let refresh = source == .doubao && delivered != lastLoadedDelivery
+            let refresh = source == .doubao && (isLiveSession || delivered != lastLoadedDelivery)
             await load(before: nil, refresh: refresh)
             if !Task.isCancelled { lastLoadedDelivery = delivered }
+        }
+        .task(id: isLiveSession && !showingOlder) {
+            guard isLiveSession, !showingOlder else { return }
+            let interval: Duration = source == .doubao ? .milliseconds(2200) : .milliseconds(1200)
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: interval) }
+                catch { return }
+                guard !Task.isCancelled, !showingOlder, !isLoading else { continue }
+                await load(before: nil, refresh: source == .doubao)
+            }
         }
     }
 

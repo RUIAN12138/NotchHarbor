@@ -258,6 +258,23 @@ final class NativeDynamicIslandController: ObservableObject {
                 }
             }
         )
+        #if ENABLE_MACOS_NATIVE_ISLAND && canImport(AppIntents)
+        notificationObservers.append(
+            distCenter.addObserver(forName: NativeIslandDistributedNotification.focusAgent, object: nil, queue: .main) { [weak self] note in
+                guard let agentID = note.object as? String, !agentID.isEmpty else { return }
+                Task { @MainActor [weak self] in
+                    self?.focusAgent(id: agentID)
+                }
+            }
+        )
+        notificationObservers.append(
+            distCenter.addObserver(forName: NativeIslandDistributedNotification.dismissTransient, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.dismissCurrentTransient()
+                }
+            }
+        )
+        #endif
     }
 
     // MARK: - 全模块数据源绑定（排除播放页）
@@ -279,7 +296,7 @@ final class NativeDynamicIslandController: ObservableObject {
             calendar.$events.map { _ in () }.eraseToAnyPublisher(),
             Defaults.publisher(.nativeDynamicIslandEnabled).map { _ in () }.eraseToAnyPublisher(),
         ])
-        .debounce(for: .milliseconds(140), scheduler: RunLoop.main)
+        .debounce(for: .milliseconds(60), scheduler: RunLoop.main)
         .sink { [weak self] _ in
             self?.syncDemand(allowStart: true, force: false)
         }
@@ -1383,6 +1400,7 @@ final class NativeDynamicIslandController: ObservableObject {
             "正在处理", "正在思考", "正在调用工具", "正在整理上下文",
             "等待审批", "等待输入", "已完成", "本轮已完成", "本轮回复结束"
         ]
+        let genericTitles = Set(["cli", "agent", "session", "本地会话", "最近会话", "新会话", "default"])
         for raw in candidates {
             var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleaned.isEmpty else { continue }
@@ -1391,12 +1409,19 @@ final class NativeDynamicIslandController: ObservableObject {
             }
             cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: " ·-—:\n\t"))
             if !cleaned.isEmpty,
+               !genericTitles.contains(cleaned.lowercased()),
                cleaned.caseInsensitiveCompare(brand.shortBrandTitle) != .orderedSame,
                cleaned.caseInsensitiveCompare(brand.displayName) != .orderedSame {
                 return cleaned
             }
         }
-        return "\(brand.shortBrandTitle) 会话"
+        let projectHint = item.detail
+            .components(separatedBy: " · ").first?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !projectHint.isEmpty, !genericTitles.contains(projectHint.lowercased()), projectHint != "本轮回复结束" {
+            return projectHint
+        }
+        return "\(brand.shortBrandTitle) 实时会话"
     }
 
     private func formattedToolSummary(for item: IslandActivity) -> String {

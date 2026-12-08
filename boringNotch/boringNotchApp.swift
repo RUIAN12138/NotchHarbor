@@ -156,6 +156,7 @@ private final class HarborStatusPopover: NSObject {
     private var openedAt: Date = .distantPast
     private var closedAt: Date = .distantPast
     private var presentationID: UUID?
+    private var isClosing = false
     private var cpuObservation: AnyCancellable?
     private var waveObservation: AnyCancellable?
     private var waveSamplingHeld = false
@@ -436,8 +437,11 @@ private final class HarborStatusPopover: NSObject {
         let x = min(max(visible.minX + margin, rawX), visible.maxX - size.width - margin)
         let y = max(visible.minY + margin, buttonFrame.minY - size.height - 6)
 
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let targetFrame = NSRect(origin: NSPoint(x: x, y: y), size: size)
+        let startFrame = reduceMotion ? targetFrame : NSRect(origin: NSPoint(x: x, y: y + 10), size: size)
         let panel = HarborStatusPanel(
-            contentRect: NSRect(origin: NSPoint(x: x, y: y), size: size),
+            contentRect: startFrame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -452,10 +456,20 @@ private final class HarborStatusPopover: NSObject {
         applyPanelAppearance(to: panel)
         panel.contentViewController = host
         panel.setContentSize(size)
+        panel.alphaValue = reduceMotion ? 1.0 : 0.0
         openedAt = Date()
+        isClosing = false
         self.panel = panel
         panel.orderFrontRegardless()
         panel.makeKey()
+        if !reduceMotion {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.22
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.3, 1.0)
+                panel.animator().alphaValue = 1.0
+                panel.animator().setFrame(targetFrame, display: true)
+            }
+        }
 
         appearanceObserver = Defaults.publisher(.appAppearance)
             .map(\.newValue)
@@ -537,22 +551,56 @@ private final class HarborStatusPopover: NSObject {
     }
 
     private func closePanel() {
+        guard !isClosing, let closingPanel = panel else {
+            panel?.orderOut(nil)
+            panel = nil
+            return
+        }
+        isClosing = true
         closedAt = Date()
+        let closingToken = presentationID
         presentationID = nil
         appearanceObserver = nil
         if let resignKeyObserver { NotificationCenter.default.removeObserver(resignKeyObserver) }
         if let resignActiveObserver { NotificationCenter.default.removeObserver(resignActiveObserver) }
         resignKeyObserver = nil
         resignActiveObserver = nil
-        panel?.orderOut(nil)
-        panel?.contentViewController = nil
-        panel = nil
         if let localClickMonitor { NSEvent.removeMonitor(localClickMonitor) }
         if let globalClickMonitor { NSEvent.removeMonitor(globalClickMonitor) }
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         localClickMonitor = nil
         globalClickMonitor = nil
         keyMonitor = nil
+
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if reduceMotion {
+            closingPanel.orderOut(nil)
+            closingPanel.contentViewController = nil
+            if self.panel === closingPanel { self.panel = nil }
+            isClosing = false
+            return
+        }
+
+        var endFrame = closingPanel.frame
+        endFrame.origin.y += 8
+        NSAnimationContext.runAnimationGroup({
+            $0.duration = 0.16
+            $0.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0.0, 0.2, 1.0)
+            closingPanel.animator().alphaValue = 0.0
+            closingPanel.animator().setFrame(endFrame, display: true)
+        }, completionHandler: { [weak self] in
+            Task { @MainActor [weak self] in
+                closingPanel.orderOut(nil)
+                closingPanel.contentViewController = nil
+                guard let self else { return }
+                if self.panel === closingPanel {
+                    self.panel = nil
+                }
+                if self.presentationID == nil || self.presentationID == closingToken {
+                    self.isClosing = false
+                }
+            }
+        })
     }
 }
 

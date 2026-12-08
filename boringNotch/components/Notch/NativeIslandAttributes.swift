@@ -383,3 +383,58 @@ struct NotchHarborIslandAttributes: ActivityAttributes {
     var hubName: String
 }
 #endif
+
+#if ENABLE_MACOS_NATIVE_ISLAND && canImport(AppIntents)
+import AppIntents
+
+enum NativeIslandDistributedNotification {
+    static let focusAgent = Notification.Name("com.notchharbor.island.focus-agent")
+    static let dismissTransient = Notification.Name("com.notchharbor.island.dismiss")
+}
+
+struct FocusIslandAgentIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "切换灵动岛 Agent"
+    static var openAppWhenRun: Bool { false }
+    static var isDiscoverable: Bool { false }
+
+    @Parameter(title: "Agent ID")
+    var agentID: String
+
+    init() {
+        self.agentID = ""
+    }
+
+    init(agentID: String) {
+        self.agentID = agentID
+    }
+
+    func perform() async throws -> some IntentResult {
+        guard !agentID.isEmpty else { return .result() }
+        DistributedNotificationCenter.default().postNotificationName(
+            NativeIslandDistributedNotification.focusAgent,
+            object: agentID,
+            userInfo: nil,
+            deliverImmediately: true
+        )
+        return .result()
+    }
+}
+
+struct DismissIslandTransientIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "收起灵动岛提醒"
+    static var openAppWhenRun: Bool { false }
+    static var isDiscoverable: Bool { false }
+
+    init() {}
+
+    func perform() async throws -> some IntentResult {
+        DistributedNotificationCenter.default().postNotificationName(
+            NativeIslandDistributedNotification.dismissTransient,
+            object: nil,
+            userInfo: nil,
+            deliverImmediately: true
+        )
+        return .result()
+    }
+}
+#endif
