@@ -1316,7 +1316,7 @@ def _load_local_history_cache(home, now):
             if info.st_uid == os.getuid() and info.st_size <= 262_144:
                 cached = json.loads(cache_path.read_text())
                 stamp = number(cached.get('checkedAt'))
-                if isinstance(cached, dict) and cached.get('version') == 6 and stamp is not None and 0 <= now - stamp < HISTORY_CACHE_SECONDS:
+                if isinstance(cached, dict) and cached.get('version') == 7 and stamp is not None and 0 <= now - stamp < HISTORY_CACHE_SECONDS:
                     data = cached.get('data')
                     if isinstance(data, dict):
                         return data
@@ -1344,84 +1344,74 @@ def _load_local_history_cache(home, now):
     except (OSError, sqlite3.Error, ValueError, TypeError):
         pass
 
-    # Recover a plan label from recent Codex session records.
-    sessions_root = home / '.codex/sessions'
-    if not sessions_root.is_symlink() and sessions_root.is_dir():
-        try:
-            deadline = time.monotonic() + 0.12
-            files = []
-            for dpath, dirs, fnames in os.walk(sessions_root, followlinks=False):
-                dirs[:] = sorted((d for d in dirs if not d.startswith('.')), reverse=True)
-                for fn in fnames:
-                    if fn.endswith('.jsonl'):
-                        p = Path(dpath) / fn
-                        try:
-                            st = p.lstat()
-                            if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid():
-                                files.append((st.st_mtime, p))
-                        except OSError:
-                            pass
-                if time.monotonic() > deadline or len(files) >= 64:
-                    break
-            latest_plan = None
-            for _, p in sorted(files, reverse=True)[:24]:
-                if time.monotonic() > deadline:
-                    break
-                try:
-                    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                    with os.fdopen(fd, 'rb') as stream:
-                        chunk = stream.read(524_288)
-                    for line in reversed(chunk.splitlines()):
-                        if b'"rate_limits"' not in line:
-                            continue
-                        rec = json.loads(line)
-                        rl = (rec.get('payload') or {}).get('rate_limits') or {}
-                        if latest_plan is None:
-                            candidate_plan = _normalize_plan_name(rl.get('plan_type'))
-                            if candidate_plan is not None:
-                                latest_plan = candidate_plan
-                except (OSError, ValueError, TypeError):
-                    continue
-            if latest_plan is not None:
-                data.setdefault('codex', {})['planName'] = latest_plan
-        except OSError:
-            pass
+    def _merge_daily_hist(base, extra):
+        if not extra:
+            return base
+        if not base:
+            return dict(extra)
+        merged = dict(base)
+        merged_days = {pt['dayKey']: dict(pt) for pt in merged.get('daily') or []}
+        for pt in extra.get('daily') or []:
+            dk = pt['dayKey']
+            if dk not in merged_days or pt.get('tokens', 0) > merged_days[dk].get('tokens', 0):
+                merged_days[dk] = dict(pt)
+            elif pt.get('costUSD') and not merged_days[dk].get('costUSD'):
+                merged_days[dk]['costUSD'] = pt['costUSD']
+        if merged_days:
+            merged['daily'] = [merged_days[k] for k in sorted(merged_days.keys())[-220:]]
+        for k in ('tokensAllTime', 'tokens1Day', 'tokens30Days'):
+            if k in extra:
+                merged[k] = max(int(merged.get(k) or 0), int(extra.get(k) or 0))
+        if extra.get('planName') and not merged.get('planName'):
+            merged['planName'] = extra['planName']
+        return merged
 
-    # 2. Claude CodexBar cost-usage report memo + local ~/.claude/projects jsonl rollup
-    claude_hist = None
-    memo_path = home / 'Library/Caches/CodexBar/cost-usage/claude-v6.report-memo.json'
-    try:
-        if not memo_path.is_symlink() and memo_path.is_file():
-            m_info = memo_path.lstat()
-            if stat.S_ISREG(m_info.st_mode) and m_info.st_uid == os.getuid() and m_info.st_size <= 2_097_152:
-                memo = json.loads(memo_path.read_text())
-                rep = memo.get('report') if isinstance(memo, dict) else None
-                if isinstance(rep, dict):
-                    summary = rep.get('summary') if isinstance(rep.get('summary'), dict) else {}
-                    daily = _parse_daily_usage(rep.get('data'))
-                    t_all = summary.get('totalTokens')
-                    c_all = number(summary.get('totalCostUSD'))
-                    claude_hist = dict(daily=daily)
-                    if type(t_all) is int and 0 < t_all <= 10**15:
-                        claude_hist['tokensAllTime'] = t_all
-                    if c_all is not None and 0 <= c_all <= 1e9:
-                        claude_hist['totalCostUSD'] = round(float(c_all), 4)
-    except (OSError, ValueError, TypeError):
-        pass
+    def _read_codexbar_memo(prefix):
+        memo_dir = home / 'Library/Caches/CodexBar/cost-usage'
+        if memo_dir.is_symlink() or not memo_dir.is_dir():
+            return None
+        try:
+            candidates = sorted(
+                (p for p in memo_dir.iterdir() if p.name.startswith(prefix) and p.name.endswith('.report-memo.json') and not p.is_symlink()),
+                key=lambda p: p.lstat().st_mtime,
+                reverse=True,
+            )
+        except OSError:
+            return None
+        for memo_path in candidates[:2]:
+            try:
+                m_info = memo_path.lstat()
+                if stat.S_ISREG(m_info.st_mode) and m_info.st_uid == os.getuid() and m_info.st_size <= 4_194_304:
+                    memo = json.loads(memo_path.read_text())
+                    rep = memo.get('report') if isinstance(memo, dict) else None
+                    if isinstance(rep, dict):
+                        summary = rep.get('summary') if isinstance(rep.get('summary'), dict) else {}
+                        daily = _parse_daily_usage(rep.get('data'))
+                        res = dict(daily=daily)
+                        t_all = summary.get('totalTokens')
+                        c_all = number(summary.get('totalCostUSD'))
+                        if type(t_all) is int and 0 < t_all <= 10**15:
+                            res['tokensAllTime'] = t_all
+                        if c_all is not None and 0 <= c_all <= 1e9:
+                            res['totalCostUSD'] = round(float(c_all), 4)
+                        if daily or 'tokensAllTime' in res:
+                            return res
+            except (OSError, ValueError, TypeError):
+                continue
+        return None
+
+    # 1b. Codex local ~/.codex/sessions + archived_sessions daily token & cost rollup + CodexBar memo
+    codex_memo = _read_codexbar_memo('codex-')
+    codex_sessions = _scan_codex_history(home, now)
+    codex_merged = _merge_daily_hist(data.get('codex'), codex_memo)
+    codex_merged = _merge_daily_hist(codex_merged, codex_sessions)
+    if codex_merged:
+        data['codex'] = codex_merged
+
+    # 2. Claude CodexBar cost-usage report memo + local ~/.claude/projects jsonl & stats-cache rollup
+    claude_hist = _read_codexbar_memo('claude-')
     local_claude_hist, local_deepseek_hist = _scan_claude_history(home, now)
-    if local_claude_hist:
-        if claude_hist is None:
-            claude_hist = local_claude_hist
-        else:
-            merged_days = {pt['dayKey']: dict(pt) for pt in claude_hist.get('daily') or []}
-            for pt in local_claude_hist.get('daily') or []:
-                dk = pt['dayKey']
-                if dk not in merged_days or pt.get('tokens', 0) > merged_days[dk].get('tokens', 0):
-                    merged_days[dk] = dict(pt)
-            claude_hist['daily'] = [merged_days[k] for k in sorted(merged_days.keys())[-220:]]
-            claude_hist['tokensAllTime'] = max(claude_hist.get('tokensAllTime', 0), local_claude_hist.get('tokensAllTime', 0))
-            claude_hist['tokens1Day'] = max(claude_hist.get('tokens1Day', 0), local_claude_hist.get('tokens1Day', 0))
-            claude_hist['tokens30Days'] = max(claude_hist.get('tokens30Days', 0), local_claude_hist.get('tokens30Days', 0))
+    claude_hist = _merge_daily_hist(claude_hist, local_claude_hist)
     if claude_hist:
         data['claude'] = claude_hist
     if local_deepseek_hist:
@@ -1429,13 +1419,28 @@ def _load_local_history_cache(home, now):
 
     # 3. Antigravity (agy) local brain transcript & session activity rollup (numeric only)
     agy_hist = _scan_antigravity_history(home, now)
-    if agy_hist:
-        data['antigravity'] = agy_hist
 
     # 4. Gemini CLI local session activity rollup (numeric only)
     gem_hist = _scan_gemini_history(home, now)
     if gem_hist:
         data['gemini'] = gem_hist
+        # 将 Gemini CLI 历史按天合并到 Antigravity（统一 Google/AGY 标签页）热力图，避免历史缺失
+        if agy_hist:
+            merged_days = {pt['dayKey']: dict(pt) for pt in agy_hist.get('daily') or []}
+            for pt in gem_hist.get('daily') or []:
+                dk = pt['dayKey']
+                if dk in merged_days:
+                    merged_days[dk]['tokens'] = min(10**14, merged_days[dk].get('tokens', 0) + pt.get('tokens', 0))
+                    if pt.get('costUSD'):
+                        merged_days[dk]['costUSD'] = round((merged_days[dk].get('costUSD') or 0.0) + pt['costUSD'], 4)
+                else:
+                    merged_days[dk] = dict(pt)
+            agy_hist = dict(agy_hist)
+            agy_hist['daily'] = [merged_days[k] for k in sorted(merged_days.keys())[-220:]]
+        else:
+            agy_hist = dict(gem_hist)
+    if agy_hist:
+        data['antigravity'] = agy_hist
 
     if data:
         try:
@@ -1443,7 +1448,7 @@ def _load_local_history_cache(home, now):
             tmp = cache_path.with_name(cache_path.name + '.' + uuid.uuid4().hex + '.tmp')
             fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             with os.fdopen(fd, 'w') as stream:
-                json.dump({'version': 6, 'checkedAt': now, 'data': data}, stream)
+                json.dump({'version': 7, 'checkedAt': now, 'data': data}, stream)
             tmp.replace(cache_path)
         except OSError:
             pass
@@ -1679,8 +1684,8 @@ def _scan_antigravity_history(home, now):
                 except (ValueError, TypeError):
                     pass
 
-    parse_deadline = time.monotonic() + 2.5
-    for mtime_ns, fsize, dbp in db_paths[:256]:
+    parse_deadline = time.monotonic() + 4.0
+    for mtime_ns, fsize, dbp in db_paths[:1024]:
         key = str(dbp)
         try:
             wal = dbp.with_name(dbp.name + '-wal').stat()
@@ -1832,7 +1837,7 @@ def _scan_antigravity_history(home, now):
 
     # 2) Secondary fallback: transcript.jsonl under brain directories (kept for tests & lightweight sessions)
     roots = [home / '.gemini/antigravity/brain', home / '.gemini/antigravity-cli/brain']
-    deadline = time.monotonic() + 0.18
+    deadline = time.monotonic() + 2.0
     visited_dirs = 0
     for root in roots:
         if time.monotonic() > deadline or root.is_symlink() or not root.is_dir():
@@ -1841,8 +1846,8 @@ def _scan_antigravity_history(home, now):
             children = sorted(root.iterdir(), key=lambda p: p.lstat().st_mtime if not p.is_symlink() else 0, reverse=True)
         except OSError:
             continue
-        for session_dir in children[:256]:
-            if time.monotonic() > deadline or visited_dirs >= 256:
+        for session_dir in children[:1024]:
+            if time.monotonic() > deadline or visited_dirs >= 1024:
                 break
             try:
                 st = session_dir.lstat()
@@ -1856,11 +1861,10 @@ def _scan_antigravity_history(home, now):
                 if not transcript.is_symlink() and transcript.is_file():
                     t_st = transcript.lstat()
                     if stat.S_ISREG(t_st.st_mode) and t_st.st_uid == os.getuid() and t_st.st_mtime >= cutoff:
-                        if t_st.st_size <= 2_097_152:
+                        if t_st.st_size <= 33_554_432:
                             fd = os.open(transcript, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                             with os.fdopen(fd, 'rb') as stream:
-                                raw_lines = stream.read(2_097_153).splitlines()
-                            for line in raw_lines[:4000]:
+                              for line in stream:
                                 if not line:
                                     continue
                                 try:
@@ -1967,15 +1971,16 @@ def _scan_gemini_history(home, now):
         )
         record(dk, int(tot), est_cost)
 
+    deadline = time.monotonic() + 2.0
     try:
         for dpath, dirs, fnames in os.walk(root, followlinks=False):
-            if time.monotonic() > deadline or scanned >= 256:
+            if time.monotonic() > deadline or scanned >= 1024:
                 break
             dirs[:] = [d for d in dirs if not (Path(dpath) / d).is_symlink()]
             if Path(dpath).name != 'chats':
                 continue
             for fn in fnames:
-                if time.monotonic() > deadline or scanned >= 256:
+                if time.monotonic() > deadline or scanned >= 1024:
                     break
                 if not (fn.startswith('session-') and (fn.endswith('.json') or fn.endswith('.jsonl'))):
                     continue
@@ -1987,10 +1992,10 @@ def _scan_gemini_history(home, now):
                     scanned += 1
                     fallback_dk = stamp_to_day(st.st_mtime)
                     seen_ids = set()
-                    if st.st_size <= 4_194_304:
+                    if st.st_size <= 33_554_432:
                         fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                         with os.fdopen(fd, 'rb') as stream:
-                            raw = stream.read(4_194_305)
+                            raw = stream.read(33_554_433)
                         if fn.endswith('.json'):
                             obj = json.loads(raw)
                             if isinstance(obj, dict) and isinstance(obj.get('messages'), list):
@@ -2035,86 +2040,231 @@ def _scan_gemini_history(home, now):
     )
 
 
+def _scan_codex_history(home, now):
+    """Scan ~/.codex/sessions & archived_sessions jsonl for full daily token/cost history and planName."""
+    roots = [home / '.codex/sessions', home / '.codex/archived_sessions']
+    cutoff = now - 366 * 86400
+    deadline = time.monotonic() + 3.0
+    files = []
+    for root in roots:
+        if root.is_symlink() or not root.is_dir():
+            continue
+        try:
+            for dpath, dirs, fnames in os.walk(root, followlinks=False):
+                if time.monotonic() > deadline or len(files) >= 2000:
+                    break
+                dirs[:] = sorted((d for d in dirs if not d.startswith('.') and not (Path(dpath) / d).is_symlink()), reverse=True)
+                for fn in fnames:
+                    if not fn.endswith('.jsonl'):
+                        continue
+                    p = Path(dpath) / fn
+                    try:
+                        st = p.lstat()
+                        if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_mtime >= cutoff and st.st_size <= 67_108_864:
+                            files.append((st.st_mtime, p))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    if not files:
+        return None
+    files.sort(key=lambda item: item[0], reverse=True)
+    day_tokens = {}
+    day_costs = {}
+    latest_plan = None
+
+    for mtime, p in files[:1500]:
+        if time.monotonic() > deadline:
+            break
+        session_model = 'gpt-5-codex'
+        prev_total = 0
+        try:
+            fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'rb') as stream:
+                for line in stream:
+                    if b'"token_count"' not in line and b'"rate_limits"' not in line and b'"model"' not in line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except (ValueError, UnicodeError):
+                        continue
+                    if not isinstance(rec, dict):
+                        continue
+                    payload = rec.get('payload') if isinstance(rec.get('payload'), dict) else {}
+                    m = payload.get('model') or rec.get('model')
+                    if isinstance(m, str) and m.strip():
+                        session_model = m.strip()
+                    rl = payload.get('rate_limits')
+                    if latest_plan is None and isinstance(rl, dict):
+                        cand = _normalize_plan_name(rl.get('plan_type'))
+                        if cand is not None:
+                            latest_plan = cand
+                    if payload.get('type') != 'token_count':
+                        continue
+                    info = payload.get('info')
+                    if not isinstance(info, dict):
+                        continue
+                    last_u = info.get('last_token_usage') if isinstance(info.get('last_token_usage'), dict) else None
+                    tot_u = info.get('total_token_usage') if isinstance(info.get('total_token_usage'), dict) else None
+                    inp = out = cached = 0
+                    delta = 0
+                    if last_u:
+                        inp = int(number(last_u.get('input_tokens')) or 0)
+                        cached = int(number(last_u.get('cached_input_tokens')) or 0)
+                        out = int(number(last_u.get('output_tokens')) or 0) + int(number(last_u.get('reasoning_output_tokens')) or 0)
+                        delta = int(number(last_u.get('total_tokens')) or (inp + out))
+                    elif tot_u:
+                        cur_tot = int(number(tot_u.get('total_tokens')) or 0)
+                        if cur_tot > prev_total:
+                            delta = cur_tot - prev_total
+                            inp = delta
+                        prev_total = max(prev_total, cur_tot)
+                    if tot_u:
+                        cur_tot = int(number(tot_u.get('total_tokens')) or 0)
+                        prev_total = max(prev_total, cur_tot)
+                    if delta <= 0 or delta > 10**12:
+                        continue
+                    ts = snapshot_time(rec.get('timestamp')) or mtime
+                    if not cutoff <= ts <= now + 86400:
+                        continue
+                    dk = datetime.fromtimestamp(ts).astimezone().strftime('%Y-%m-%d')
+                    day_tokens[dk] = min(10**14, day_tokens.get(dk, 0) + delta)
+                    cost = _estimate_model_cost_usd(session_model, max(0, inp - cached), out, cache_read_tokens=cached)
+                    if cost is not None and cost >= 0:
+                        day_costs[dk] = min(1e9, day_costs.get(dk, 0.0) + cost)
+        except OSError:
+            continue
+
+    if not day_tokens and latest_plan is None:
+        return None
+    today_dt = datetime.fromtimestamp(now).astimezone()
+    today_key = today_dt.strftime('%Y-%m-%d')
+    cutoff_30d = (today_dt - timedelta(days=29)).strftime('%Y-%m-%d')
+    daily = []
+    for k in sorted(day_tokens.keys())[-220:]:
+        pt = dict(dayKey=k, tokens=day_tokens[k])
+        if k in day_costs and day_costs[k] > 0:
+            pt['costUSD'] = round(day_costs[k], 4)
+        daily.append(pt)
+    res = {}
+    if daily:
+        res['daily'] = daily
+        res['tokensAllTime'] = sum(day_tokens.values())
+        res['tokens1Day'] = day_tokens.get(today_key, 0)
+        res['tokens30Days'] = sum(v for k, v in day_tokens.items() if k >= cutoff_30d)
+    if latest_plan is not None:
+        res['planName'] = latest_plan
+    return res or None
+
+
 def _scan_claude_history(home, now):
-    """Scan local ~/.claude/projects/**/*.jsonl for numeric token & estimated cost rollup.
+    """Scan local ~/.claude/projects/**/*.jsonl and ~/.claude/stats-cache.json for full daily token & cost rollup.
 
     Splits records by model so deepseek* calls routed through Claude Code are attributed
     to 'deepseek' while pure Claude models stay in 'claude' without double counting.
     """
-    root = home / '.claude/projects'
-    if root.is_symlink() or not root.is_dir():
-        return None, None
     cutoff = now - 366 * 86400
-    deadline = time.monotonic() + 0.25
-    candidates = []
-    try:
-        for dpath, dirs, fnames in os.walk(root, followlinks=False):
-            if time.monotonic() > deadline or len(candidates) >= 512:
-                break
-            dirs[:] = [d for d in dirs if not (Path(dpath) / d).is_symlink()]
-            for fn in fnames:
-                if not fn.endswith('.jsonl'):
-                    continue
-                p = Path(dpath) / fn
-                try:
-                    st = p.lstat()
-                    if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_mtime >= cutoff and st.st_size <= 8_388_608:
-                        candidates.append((st.st_mtime, p))
-                except OSError:
-                    continue
-    except OSError:
-        return None, None
-    if not candidates:
-        return None, None
-    candidates.sort(key=lambda item: item[0], reverse=True)
     buckets = {'claude': ({}, {}), 'deepseek': ({}, {})}
-    seen_ids = set()
-    for mtime, p in candidates[:128]:
-        if time.monotonic() > deadline:
-            break
+    root = home / '.claude/projects'
+    if not root.is_symlink() and root.is_dir():
+        deadline = time.monotonic() + 3.0
+        candidates = []
         try:
-            fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(fd, 'rb') as stream:
-                raw_lines = stream.read(4_194_304).splitlines()
+            for dpath, dirs, fnames in os.walk(root, followlinks=False):
+                if time.monotonic() > deadline or len(candidates) >= 2000:
+                    break
+                dirs[:] = [d for d in dirs if not (Path(dpath) / d).is_symlink()]
+                for fn in fnames:
+                    if not fn.endswith('.jsonl'):
+                        continue
+                    p = Path(dpath) / fn
+                    try:
+                        st = p.lstat()
+                        if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_mtime >= cutoff and st.st_size <= 67_108_864:
+                            candidates.append((st.st_mtime, p))
+                    except OSError:
+                        continue
         except OSError:
-            continue
-        for line in raw_lines[:4000]:
-            if b'"usage"' not in line:
-                continue
+            pass
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        seen_ids = set()
+        for mtime, p in candidates[:1500]:
+            if time.monotonic() > deadline:
+                break
             try:
-                row = json.loads(line)
-            except (ValueError, UnicodeError):
+                fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, 'rb') as stream:
+                    for line in stream:
+                        if b'"usage"' not in line:
+                            continue
+                        try:
+                            row = json.loads(line)
+                        except (ValueError, UnicodeError):
+                            continue
+                        if not isinstance(row, dict):
+                            continue
+                        msg = row.get('message') if isinstance(row.get('message'), dict) else row
+                        usage = msg.get('usage') if isinstance(msg, dict) else None
+                        if not isinstance(usage, dict):
+                            continue
+                        rid = row.get('requestId') or (msg.get('id') if isinstance(msg, dict) else None)
+                        if isinstance(rid, str) and rid:
+                            if rid in seen_ids:
+                                continue
+                            seen_ids.add(rid)
+                        inp = int(number(usage.get('input_tokens')) or 0)
+                        out = int(number(usage.get('output_tokens')) or 0)
+                        cr = int(number(usage.get('cache_read_input_tokens')) or 0)
+                        cw = int(number(usage.get('cache_creation_input_tokens')) or 0)
+                        tot = inp + out + cr + cw
+                        if tot <= 0 or tot > 10**12:
+                            continue
+                        ts = snapshot_time(row.get('timestamp')) or mtime
+                        if not cutoff <= ts <= now + 86400:
+                            continue
+                        dk = datetime.fromtimestamp(ts).astimezone().strftime('%Y-%m-%d')
+                        model = msg.get('model') if isinstance(msg, dict) else None
+                        model_lower = model.strip().lower() if isinstance(model, str) else ''
+                        target = 'deepseek' if 'deepseek' in model_lower else 'claude'
+                        day_tokens, day_costs = buckets[target]
+                        day_tokens[dk] = min(10**14, day_tokens.get(dk, 0) + tot)
+                        cost = _estimate_model_cost_usd(model if target == 'deepseek' else (model or 'claude-sonnet'), inp, out, cache_read_tokens=cr, cache_write_tokens=cw)
+                        if cost is not None and cost >= 0:
+                            day_costs[dk] = min(1e9, day_costs.get(dk, 0.0) + cost)
+            except OSError:
                 continue
-            if not isinstance(row, dict):
-                continue
-            msg = row.get('message') if isinstance(row.get('message'), dict) else row
-            usage = msg.get('usage') if isinstance(msg, dict) else None
-            if not isinstance(usage, dict):
-                continue
-            rid = row.get('requestId') or (msg.get('id') if isinstance(msg, dict) else None)
-            if isinstance(rid, str) and rid:
-                if rid in seen_ids:
-                    continue
-                seen_ids.add(rid)
-            inp = int(number(usage.get('input_tokens')) or 0)
-            out = int(number(usage.get('output_tokens')) or 0)
-            cr = int(number(usage.get('cache_read_input_tokens')) or 0)
-            cw = int(number(usage.get('cache_creation_input_tokens')) or 0)
-            tot = inp + out + cr + cw
-            if tot <= 0 or tot > 10**12:
-                continue
-            ts = snapshot_time(row.get('timestamp')) or mtime
-            if not cutoff <= ts <= now + 86400:
-                continue
-            dk = datetime.fromtimestamp(ts).astimezone().strftime('%Y-%m-%d')
-            model = msg.get('model') if isinstance(msg, dict) else None
-            model_lower = model.strip().lower() if isinstance(model, str) else ''
-            target = 'deepseek' if 'deepseek' in model_lower else 'claude'
-            day_tokens, day_costs = buckets[target]
-            day_tokens[dk] = min(10**14, day_tokens.get(dk, 0) + tot)
-            cost = _estimate_model_cost_usd(model if target == 'deepseek' else (model or 'claude-sonnet'), inp, out, cache_read_tokens=cr, cache_write_tokens=cw)
-            if cost is not None and cost >= 0:
-                day_costs[dk] = min(1e9, day_costs.get(dk, 0.0) + cost)
+
+    # 补充读取 ~/.claude/stats-cache.json 中的历史每日模型用量（补齐已被清理的旧 JSONL 日期）
+    stats_path = home / '.claude/stats-cache.json'
+    try:
+        if not stats_path.is_symlink() and stats_path.is_file():
+            s_st = stats_path.lstat()
+            if stat.S_ISREG(s_st.st_mode) and s_st.st_uid == os.getuid() and s_st.st_size <= 8_388_608:
+                sc = json.loads(stats_path.read_text())
+                rows = sc.get('dailyModelTokens') if isinstance(sc, dict) else None
+                if isinstance(rows, list):
+                    for item in rows:
+                        if not isinstance(item, dict):
+                            continue
+                        dk = item.get('date')
+                        by_model = item.get('tokensByModel')
+                        if not isinstance(dk, str) or len(dk) != 10 or not isinstance(by_model, dict):
+                            continue
+                        c_sum = d_sum = 0
+                        for mname, val in by_model.items():
+                            v = int(number(val) or 0)
+                            if v <= 0:
+                                continue
+                            if 'deepseek' in str(mname).lower():
+                                d_sum += v
+                            else:
+                                c_sum += v
+                        if c_sum > 0:
+                            buckets['claude'][0][dk] = max(buckets['claude'][0].get(dk, 0), c_sum)
+                        if d_sum > 0:
+                            buckets['deepseek'][0][dk] = max(buckets['deepseek'][0].get(dk, 0), d_sum)
+    except (OSError, ValueError, TypeError):
+        pass
 
     today_dt = datetime.fromtimestamp(now).astimezone()
     today_key = today_dt.strftime('%Y-%m-%d')
@@ -2245,7 +2395,37 @@ def _enrich_local_history(home, now, entries):
         if not web_selected and isinstance(gem, dict):
             _merge_profile(agy, gem)
             _merge_profile(gem, agy)
+    manual_plans = _read_manual_provider_plans(home)
+    if manual_plans:
+        for pid, entry in entries.items():
+            if isinstance(entry, dict) and not entry.get('planName'):
+                manual = manual_plans.get(pid) or manual_plans.get(pid.lower())
+                if manual:
+                    entry['planName'] = manual
     _enrich_local_profiles(home, entries)
+
+
+def _read_manual_provider_plans(home):
+    """Read optional user-configured provider membership tiers (~/.multiagent-notch/provider-plans.json)."""
+    path = home / '.multiagent-notch/provider-plans.json'
+    try:
+        if path.is_symlink() or not path.is_file():
+            return {}
+        st = path.lstat()
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_size > 8192:
+            return {}
+        raw = json.loads(path.read_text(errors='ignore'))
+        if not isinstance(raw, dict):
+            return {}
+        out = {}
+        for k, v in raw.items():
+            if isinstance(k, str) and isinstance(v, str):
+                norm = _normalize_plan_name(v)
+                if norm:
+                    out[k.strip().lower()] = norm
+        return out
+    except (OSError, ValueError, TypeError):
+        return {}
 
 
 def _extract_google_plan_from_text(text):
@@ -2370,6 +2550,35 @@ def _detect_google_ai_plan(home):
                 finally:
                     con.close()
     except (OSError, sqlite3.Error, ValueError, TypeError):
+        pass
+
+    # Check cached Antigravity /usage output items for any detected planName
+    agy_cache = home / '.multiagent-notch/antigravity-usage-cache.json'
+    try:
+        if not agy_cache.is_symlink() and agy_cache.is_file():
+            st = agy_cache.lstat()
+            if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_size <= 65536:
+                obj = json.loads(agy_cache.read_text(errors='ignore'))
+                items = obj.get('items') if isinstance(obj, dict) else None
+                if isinstance(items, list):
+                    for item in items[:8]:
+                        if isinstance(item, dict) and isinstance(item.get('planName'), str):
+                            found = _normalize_plan_name(item['planName'])
+                            if found:
+                                return found
+    except (OSError, ValueError, TypeError):
+        pass
+
+    # Fallback: ~/.gemini/antigravity-cli/cache/onboarding.json enterprise flag
+    onboarding = home / '.gemini/antigravity-cli/cache/onboarding.json'
+    try:
+        if not onboarding.is_symlink() and onboarding.is_file():
+            st = onboarding.lstat()
+            if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_size <= 16384:
+                obj = json.loads(onboarding.read_text(errors='ignore'))
+                if isinstance(obj, dict) and obj.get('enterpriseOnboardingComplete') is True:
+                    return 'Enterprise'
+    except (OSError, ValueError, TypeError):
         pass
     return None
 
