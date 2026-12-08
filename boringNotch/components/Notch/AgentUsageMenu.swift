@@ -4421,28 +4421,25 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                             .offset(x: parallax.width * -0.35, y: 12 + parallax.height * -0.35)
                             .allowsHitTesting(false)
                     }
-                    // 背面展示对应 Agent 的二创人物线稿水印（AGY 用 Gemini 形象），不喧宾夺主；正面保留品牌大号水印
+                    // 背面展示对应 Agent 的二创人物插画水印（AGY 用 Gemini 形象），保留精致层次且不喧宾夺主；正面保留品牌大号水印
                     if isBackFace, let mascotAsset = Self.backMascotAssetName(for: brandID), NSImage(named: mascotAsset) != nil {
                         Image(mascotAsset)
-                            .renderingMode(.template)
                             .resizable()
-                            .scaledToFit()
-                            .frame(width: 172, height: 172)
-                            .foregroundStyle(
-                                tier == .flagship
-                                    ? Color(red: 1.0, green: 0.88, blue: 0.58)
-                                    : (isDark ? Color.white : Color.black)
-                            )
-                            .opacity(isDark ? 0.16 : 0.13)
+                            .scaledToFill()
+                            .frame(width: 152, height: 196, alignment: .top)
+                            .saturation(0.26)
+                            .contrast(1.06)
+                            .opacity(isDark ? 0.24 : 0.18)
+                            .blendMode(isDark ? .screen : .multiply)
                             .mask(
                                 RadialGradient(
-                                    colors: [.white, .white.opacity(0.86), .clear],
-                                    center: UnitPoint(x: 0.54, y: 0.44),
-                                    startRadius: 26,
-                                    endRadius: 90
+                                    colors: [.white, .white.opacity(0.88), .clear],
+                                    center: UnitPoint(x: 0.56, y: 0.42),
+                                    startRadius: 28,
+                                    endRadius: 96
                                 )
                             )
-                            .offset(x: 72 + parallax.width * -0.7, y: 12 + parallax.height * -0.7)
+                            .offset(x: 78 + parallax.width * -0.7, y: 10 + parallax.height * -0.7)
                             .allowsHitTesting(false)
                     } else {
                         let isMonoDarkGlyph = isDark && ["codex", "openai", "gpt"].contains(brandID.lowercased())

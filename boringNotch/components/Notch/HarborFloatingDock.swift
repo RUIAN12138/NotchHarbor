@@ -77,6 +77,7 @@ final class HarborFloatingDockState: ObservableObject {
     @Published var clipboardJustCopied: Bool = false
     @Published fileprivate var anchors = HarborFloatingDockAnchors()
     @Published var notchDragStage: HarborNotchDragStage = .inactive
+    @Published var notchPreviewSize: CGSize = CGSize(width: 200, height: 32)
     @Published var isExternalFileDragging: Bool = false
 
     var isExpanded: Bool { phase == .expanded }
@@ -98,6 +99,11 @@ private final class HarborFloatingDockPanel: NSPanel, NSWindowDelegate, NSDraggi
     @objc var _hasActiveAppearanceIgnoringKeyFocus: Bool { true }
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    /// 允许拖拽期间突破菜单栏顶部默认约束，松手后再用弹性动画柔和回落到菜单栏下方
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
 
     private var mouseDownScreen: NSPoint?
     private var panelStartOrigin: NSPoint = .zero
@@ -670,9 +676,11 @@ final class HarborFloatingDockController: NSObject {
         case .top:
             let minX = visible.minX + edgeInset - shadowMargin
             let maxX = max(minX, visible.maxX - size.width + shadowMargin - edgeInset)
+            // 顶部停靠在菜单栏下方一点，避免与系统菜单栏冲突
+            let topClearance: CGFloat = max(edgeInset, 12)
             origin = NSPoint(
                 x: minX + (maxX - minX) * ratio,
-                y: visible.maxY - size.height + shadowMargin - edgeInset
+                y: visible.maxY - size.height + shadowMargin - topClearance
             )
         case .bottom:
             let minX = visible.minX + edgeInset - shadowMargin
@@ -686,8 +694,9 @@ final class HarborFloatingDockController: NSObject {
         let targetFrame = NSRect(origin: origin, size: size)
         if animated {
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.28
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                ctx.duration = 0.36
+                // 带轻微液态玻璃过冲回弹的丝滑过渡曲线
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.14, 0.36, 1.0)
                 panel.animator().setFrame(targetFrame, display: true)
             }
         } else {
@@ -1048,9 +1057,13 @@ final class HarborFloatingDockController: NSObject {
     }
 
     private func showNotchDropPreview(_ stage: HarborNotchDragStage, on screen: NSScreen, notchRect: CGRect) {
-        let panelSize = CGSize(width: max(420, notchRect.width + 210), height: max(96, notchRect.height + 58))
+        let panelSize = CGSize(width: max(420, notchRect.width + 210), height: max(84, notchRect.height + 44))
         let panelX = min(screen.frame.maxX - panelSize.width, max(screen.frame.minX, notchRect.midX - panelSize.width / 2))
         let panelFrame = CGRect(x: panelX, y: screen.frame.maxY - panelSize.height, width: panelSize.width, height: panelSize.height)
+
+        if state.notchPreviewSize != notchRect.size {
+            state.notchPreviewSize = notchRect.size
+        }
 
         if notchPreviewPanel == nil {
             let preview = NSPanel(
@@ -1067,11 +1080,7 @@ final class HarborFloatingDockController: NSObject {
             preview.ignoresMouseEvents = true
             preview.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
             let host = NSHostingController(rootView: AnyView(
-                HarborNotchDropPreviewView(
-                    stage: stage,
-                    notchWidth: notchRect.width,
-                    notchHeight: notchRect.height
-                )
+                HarborNotchDropPreviewView(state: state)
             ))
             host.sizingOptions = []
             host.view.wantsLayer = true
@@ -1080,15 +1089,12 @@ final class HarborFloatingDockController: NSObject {
             notchPreviewPanel = preview
             notchPreviewHost = host
         }
-        notchPreviewHost?.rootView = AnyView(
-            HarborNotchDropPreviewView(
-                stage: stage,
-                notchWidth: notchRect.width,
-                notchHeight: notchRect.height
-            )
-        )
-        notchPreviewPanel?.setFrame(panelFrame, display: true)
-        notchPreviewPanel?.orderFrontRegardless()
+        if notchPreviewPanel?.frame != panelFrame {
+            notchPreviewPanel?.setFrame(panelFrame, display: false)
+        }
+        if notchPreviewPanel?.isVisible != true {
+            notchPreviewPanel?.orderFrontRegardless()
+        }
     }
 
     fileprivate func cancelDragAndRestore() {
@@ -1712,132 +1718,65 @@ private struct HarborNotchPreviewSilhouetteShape: Shape {
     }
 }
 
-/// 纯粹的液态玻璃微发光灵动岛预览：离得越近越清晰通透，无杂乱图标与多余文字胶囊。
+/// 纯粹、高帧率（零动态模糊开销）的原生液态玻璃灵动岛转换预览：带液态弹性，越近越饱满清晰。
 private struct HarborNotchDropPreviewView: View {
-    let stage: HarborNotchDragStage
-    var notchWidth: CGFloat = 200
-    var notchHeight: CGFloat = 32
+    @ObservedObject var state: HarborFloatingDockState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let rawP = CGFloat(reduceMotion ? (stage.isPrimed ? 1.0 : 0.65) : max(0.0, min(1.0, stage.progress)))
-        let clarity = pow(rawP, 0.82)
-        let clampedNotchW = max(172, min(228, notchWidth))
-        let wingWidth = 14 + 62 * clarity
+        let stage = state.notchDragStage
+        let p = CGFloat(reduceMotion ? (stage.isPrimed ? 1.0 : 0.65) : max(0.0, min(1.0, stage.progress)))
+        let clampedNotchW = max(172, min(228, state.notchPreviewSize.width))
+        let wingWidth = 12 + 60 * p
         let islandWidth = clampedNotchW + wingWidth * 2
-        let islandHeight = max(32, notchHeight + 2) + 14 * clarity
+        let islandHeight = max(32, state.notchPreviewSize.height + 2) + 12 * p
         let silhouette = HarborNotchPreviewSilhouetteShape(
-            topRadius: 9 + 4 * clarity,
-            bottomRadius: 15 + 7 * clarity
+            topRadius: 9 + 3 * p,
+            bottomRadius: 15 + 6 * p
         )
 
         ZStack(alignment: .top) {
-            // 外围柔和的液态玻璃极光晕染（随距离变近由淡变清晰）
-            silhouette
-                .fill(
-                    RadialGradient(
-                        colors: [
-                            Color(red: 0.62, green: 0.86, blue: 1.0).opacity(Double(0.18 + 0.30 * clarity)),
-                            Color(red: 0.78, green: 0.72, blue: 1.0).opacity(Double(0.10 + 0.16 * clarity)),
-                            Color.clear,
-                        ],
-                        center: UnitPoint(x: 0.5, y: 0.95),
-                        startRadius: 6,
-                        endRadius: 95
-                    )
-                )
-                .frame(width: islandWidth + 24, height: islandHeight + 14)
-                .blur(radius: 18 - 5 * clarity)
-                .opacity(Double(0.25 + 0.75 * clarity))
-
-            // 主体液态玻璃灵动岛预览
             ZStack {
                 if #available(macOS 26.0, *) {
                     Color.clear
-                        .glassEffect(.clear, in: silhouette)
+                        .glassEffect(.regular, in: silhouette)
+                } else {
+                    silhouette
+                        .fill(.ultraThinMaterial)
                 }
-                // 通透暗色折射底层
                 silhouette
                     .fill(
                         LinearGradient(
                             colors: [
-                                Color.black.opacity(Double(0.36 + 0.42 * clarity)),
-                                Color(red: 0.06, green: 0.08, blue: 0.12).opacity(Double(0.28 + 0.34 * clarity)),
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                // 顶部液面折射高光
-                silhouette
-                    .fill(
-                        LinearGradient(
-                            stops: [
-                                .init(color: Color.white.opacity(Double(0.08 + 0.14 * clarity)), location: 0.0),
-                                .init(color: Color.clear, location: 0.42),
-                                .init(color: Color(red: 0.68, green: 0.90, blue: 1.0).opacity(Double(0.05 + 0.14 * clarity)), location: 1.0),
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                // 底部中心水滴吸引微光（示意水珠将从此处融入）
-                Ellipse()
-                    .fill(
-                        RadialGradient(
-                            colors: [
-                                Color.white.opacity(stage.isPrimed ? 0.55 : Double(0.22 * clarity)),
-                                Color(red: 0.58, green: 0.86, blue: 1.0).opacity(stage.isPrimed ? 0.30 : Double(0.10 * clarity)),
+                                Color.white.opacity(Double(0.12 + 0.10 * p)),
                                 Color.clear,
+                                Color.white.opacity(Double(0.06 + 0.08 * p)),
                             ],
-                            center: .center,
-                            startRadius: 1,
-                            endRadius: 34
+                            startPoint: .top,
+                            endPoint: .bottom
                         )
                     )
-                    .frame(width: 72, height: 14)
-                    .offset(y: islandHeight * 0.42)
-                    .blur(radius: 4)
             }
             .clipShape(silhouette)
             .overlay {
-                // 液态玻璃折射发光边缘
                 silhouette
                     .stroke(
                         LinearGradient(
                             colors: stage.isPrimed
-                                ? [
-                                    Color.white.opacity(0.26),
-                                    Color(red: 0.66, green: 0.90, blue: 1.0).opacity(0.88),
-                                    Color.white.opacity(0.95),
-                                    Color(red: 0.66, green: 0.90, blue: 1.0).opacity(0.88),
-                                    Color.white.opacity(0.26),
-                                ]
-                                : [
-                                    Color.white.opacity(Double(0.08 * clarity)),
-                                    Color.white.opacity(Double(0.42 * clarity)),
-                                    Color(red: 0.70, green: 0.90, blue: 1.0).opacity(Double(0.54 * clarity)),
-                                    Color.white.opacity(Double(0.42 * clarity)),
-                                    Color.white.opacity(Double(0.08 * clarity)),
-                                ],
+                                ? [Color.white.opacity(0.32), Color.white.opacity(0.86), Color.white.opacity(0.32)]
+                                : [Color.white.opacity(Double(0.12 * p)), Color.white.opacity(Double(0.46 * p)), Color.white.opacity(Double(0.12 * p))],
                             startPoint: .leading,
                             endPoint: .trailing
                         ),
-                        lineWidth: stage.isPrimed ? 1.35 : 0.95
+                        lineWidth: stage.isPrimed ? 1.25 : 0.85
                     )
             }
             .frame(width: islandWidth, height: islandHeight)
-            .shadow(
-                color: Color(red: 0.56, green: 0.84, blue: 1.0).opacity(stage.isPrimed ? 0.32 : Double(0.14 * clarity)),
-                radius: stage.isPrimed ? 16 : 10,
-                y: 4
-            )
-            // 离得越远越朦胧，离得越近越清晰锐利
-            .blur(radius: reduceMotion ? 0 : (1.0 - clarity) * 5.0)
-            .opacity(Double(0.12 + 0.88 * clarity))
+            .scaleEffect(x: 0.94 + 0.06 * p, y: 0.90 + 0.10 * p, anchor: .top)
+            .opacity(Double(0.16 + 0.84 * p))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86), value: stage)
+        .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.70), value: stage)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(stage.isPrimed ? "松开融入灵动岛" : "靠近顶部刘海")
     }
@@ -2478,11 +2417,10 @@ private struct HarborFloatingDockView: View {
     private var iconRail: some View {
         let layoutPaddingH: CGFloat = isVerticalRail ? 5 : 8
         let layoutPaddingV: CGFloat = isVerticalRail ? 8 : 5
-        let dropProgress = CGFloat(reduceMotion ? 0 : state.notchDragStage.progress)
-        let dropletPhase = pow(dropProgress, 0.85)
-        let iconsFade = max(0.0, 1.0 - Double(dropProgress) * 1.55)
-        let scaleX: CGFloat = isVerticalRail ? (1.0 - 0.22 * dropletPhase) : (1.0 - 0.72 * dropletPhase)
-        let scaleY: CGFloat = isVerticalRail ? (1.0 - 0.72 * dropletPhase) : (1.0 - 0.22 * dropletPhase)
+        let p = CGFloat(reduceMotion ? 0 : state.notchDragStage.progress)
+        let iconsFade = max(0.0, 1.0 - Double(p) * 1.4)
+        let scaleX: CGFloat = isVerticalRail ? (1.0 - 0.12 * p) : (1.0 - 0.42 * p)
+        let scaleY: CGFloat = isVerticalRail ? (1.0 - 0.42 * p) : (1.0 - 0.12 * p)
 
         let content = Group {
             if isVerticalRail {
@@ -2500,84 +2438,28 @@ private struct HarborFloatingDockView: View {
             }
         }
         .opacity(iconsFade)
-        .scaleEffect(1.0 - 0.18 * dropletPhase)
         .padding(.horizontal, layoutPaddingH)
         .padding(.vertical, layoutPaddingV)
-        .background(FloatingDockGlassSurface(cornerRadius: 20 + 18 * dropletPhase, scheme: resolvedScheme))
+        .background(FloatingDockGlassSurface(cornerRadius: 20 + 14 * p, scheme: resolvedScheme))
         .overlay {
-            FloatingDockCompletionPrismGlow(cornerRadius: 20 + 18 * dropletPhase, active: agentCompletionGlow && dropProgress < 0.15)
+            FloatingDockCompletionPrismGlow(cornerRadius: 20 + 14 * p, active: agentCompletionGlow && p < 0.15)
         }
-        .shadow(color: Color.black.opacity(isDockBorderless ? 0 : (resolvedScheme == .dark ? 0.36 : 0.14) * (1.0 - Double(dropletPhase) * 0.6)), radius: 14, x: 0, y: 4)
+        .shadow(color: Color.black.opacity(isDockBorderless ? 0 : (resolvedScheme == .dark ? 0.36 : 0.14) * (1.0 - Double(p) * 0.5)), radius: 14, x: 0, y: 4)
         .scaleEffect(x: scaleX, y: scaleY, anchor: .center)
-        .opacity(1.0 - Double(dropletPhase) * 0.88)
+        .opacity(1.0 - Double(p) * 0.35)
+        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.70), value: state.notchDragStage)
 
-        return ZStack {
-            content
-                .background(
-                    GeometryReader { proxy in
-                        Color.clear.preference(
-                            key: HarborFloatingDockAnchorsPreferenceKey.self,
-                            value: HarborFloatingDockAnchors(
-                                rail: proxy.frame(in: .named(HarborFloatingDockCoordinateSpace.name))
-                            )
+        return content
+            .background(
+                GeometryReader { proxy in
+                    Color.clear.preference(
+                        key: HarborFloatingDockAnchorsPreferenceKey.self,
+                        value: HarborFloatingDockAnchors(
+                            rail: proxy.frame(in: .named(HarborFloatingDockCoordinateSpace.name))
                         )
-                    }
-                )
-
-            // 靠近顶部刘海时，浮窗栏慢慢融缩为一颗晶莹微发光的液态玻璃水珠
-            if dropProgress > 0.04 {
-                let dropScale = 0.62 + 0.42 * dropletPhase
-                let isPrimed = state.notchDragStage.isPrimed
-                ZStack {
-                    if #available(macOS 26.0, *) {
-                        Color.clear
-                            .glassEffect(.clear, in: Capsule(style: .continuous))
-                    }
-                    Capsule(style: .continuous)
-                        .fill(
-                            RadialGradient(
-                                colors: [
-                                    Color.white.opacity(isPrimed ? 0.56 : 0.38),
-                                    Color(red: 0.64, green: 0.88, blue: 1.0).opacity(isPrimed ? 0.36 : 0.22),
-                                    Color.black.opacity(0.28),
-                                ],
-                                center: UnitPoint(x: 0.38, y: 0.28),
-                                startRadius: 2,
-                                endRadius: 24
-                            )
-                        )
-                    // 水珠表面镜面高光点
-                    Ellipse()
-                        .fill(Color.white.opacity(isPrimed ? 0.82 : 0.58))
-                        .frame(width: 10, height: 5.5)
-                        .offset(x: -5, y: -7)
-                        .blur(radius: 1.0)
+                    )
                 }
-                .frame(width: 30 - 4 * dropletPhase, height: 32 + 6 * dropletPhase)
-                .clipShape(Capsule(style: .continuous))
-                .overlay {
-                    Capsule(style: .continuous)
-                        .stroke(
-                            LinearGradient(
-                                colors: [
-                                    Color.white.opacity(isPrimed ? 0.92 : 0.65),
-                                    Color(red: 0.62, green: 0.88, blue: 1.0).opacity(isPrimed ? 0.72 : 0.42),
-                                    Color.white.opacity(0.18),
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: isPrimed ? 1.25 : 0.95
-                        )
-                }
-                .shadow(color: Color(red: 0.58, green: 0.86, blue: 1.0).opacity(isPrimed ? 0.52 : 0.28 * Double(dropletPhase)), radius: isPrimed ? 14 : 9)
-                .scaleEffect(dropScale)
-                .offset(y: -4 * dropletPhase)
-                .opacity(Double(min(1.0, max(0.0, (dropletPhase - 0.14) / 0.86))))
-                .allowsHitTesting(false)
-            }
-        }
-        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.84), value: state.notchDragStage)
+            )
     }
 
     private var utilityButtonsVertical: some View {
