@@ -196,7 +196,7 @@ final class DesktopLyricsController: NSObject, ObservableObject, NSWindowDelegat
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
         let frame = Self.availableFrame(screen)
         let width = min(900, max(300, frame.width - 80))
-        var bounds = NSRect(x: frame.midX - width / 2, y: frame.minY + 52, width: width, height: 268)
+        var bounds = NSRect(x: frame.midX - width / 2, y: frame.minY + 42, width: width, height: 316)
         if let saved = UserDefaults.standard.string(forKey: "desktopLyricsWindowOrigin") {
             let point = NSPointFromString(saved)
             let candidate = NSRect(origin: point, size: bounds.size)
@@ -350,37 +350,40 @@ private struct DesktopLyricsView: View {
         let density = 1.0 - clearness
         let borderless = lyricsGlassBorderless || lyricsGlassPreset == .borderless
         if lyricsGlassPreset == .pureBlack {
-            shape.fill(Color.black.opacity(0.92))
+            shape.fill(Color.black.opacity(0.90))
         } else if #available(macOS 26.0, *) {
-            let glassTint = min(0.32, max(0.04, 0.05 + 0.27 * pow(density, 1.20)))
-            let topA = lyricsGlassPreset == .siriFade ? 0.84 : min(0.64, 0.04 + 0.56 * pow(density, 1.05))
-            let bottomA = lyricsGlassPreset == .siriFade ? 0.0 : min(0.38, 0.0 + 0.36 * pow(density, 1.20))
+            let glassTint = min(0.22, max(0.02, 0.02 + 0.20 * pow(density, 1.25)))
+            let topA = lyricsGlassPreset == .siriFade ? 0.78 : min(0.46, 0.02 + 0.42 * pow(density, 1.15))
+            let bottomA = lyricsGlassPreset == .siriFade ? 0.0 : min(0.26, 0.0 + 0.24 * pow(density, 1.25))
             Color.clear
-                .glassEffect((clearness >= 0.94 || borderless) ? .clear : .clear.tint(.black.opacity(glassTint)), in: shape)
+                .glassEffect((clearness >= 0.88 || borderless) ? .clear : .clear.tint(.black.opacity(glassTint)), in: shape)
+                .background { HarborGlassRimController(borderless: borderless) }
                 .overlay {
-                    shape.fill(
-                        LinearGradient(
-                            colors: [.black.opacity(topA), .black.opacity(bottomA)],
-                            startPoint: .top,
-                            endPoint: .bottom
+                    if topA > 0.005 || bottomA > 0.005 {
+                        shape.fill(
+                            LinearGradient(
+                                colors: [.black.opacity(topA), .black.opacity(bottomA)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
                         )
-                    )
+                    }
                 }
                 .overlay {
                     if !borderless {
                         shape.strokeBorder(
                             LinearGradient(
-                                colors: [.white.opacity(0.34), .white.opacity(0.10), .white.opacity(0.18)],
+                                colors: [.white.opacity(0.32), .white.opacity(0.08), .white.opacity(0.16)],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             ),
-                            lineWidth: 0.85
+                            lineWidth: 0.8
                         )
                     }
                 }
         } else {
             shape.fill(.ultraThinMaterial)
-                .overlay { shape.fill(.black.opacity(0.28)) }
+                .overlay { shape.fill(.black.opacity(0.22)) }
                 .overlay {
                     if !borderless {
                         shape.strokeBorder(.white.opacity(0.18), lineWidth: 0.75)
@@ -424,13 +427,14 @@ private struct DesktopLyricsView: View {
         GeometryReader { geometry in
           // Keep the lyric viewport stable when the controls are hidden so locking
           // does not shift the chosen lyric position or restart its animation.
-          let toolbarHeight: CGFloat = min(80, geometry.size.height / 3)
+          let toolbarHeight: CGFloat = min(58, geometry.size.height / 4)
           let lyricHeight = max(0, geometry.size.height - 2 * toolbarHeight)
           let auraColor = Color(nsColor: musicManager.avgColor)
+          let isBorderless = lyricsGlassBorderless || lyricsGlassPreset == .borderless
           // 未锁定时默认显示液态玻璃托盘，扩大可点击和拖动区域，避免误点到桌面
           let showsGlassTray = controller.isEditing || glassBackdrop
           let showsDisc = showAlbumDisc && (musicManager.hasPanelMedia || controller.isEditing)
-          let discDiameter = min(68, max(44, lyricHeight - 28))
+          let discDiameter = min(74, max(48, lyricHeight - 40))
           ZStack(alignment: .top) {
             HStack(spacing: showsDisc ? 14 : 0) {
                 if showsDisc {
@@ -453,6 +457,8 @@ private struct DesktopLyricsView: View {
                         MusicLyricsFocusView(desktop: true)
                     }
                 }
+                .shadow(color: .black.opacity(0.72), radius: 2.5, y: 1)
+                .shadow(color: auraColor.opacity(0.38), radius: 10, y: 0)
             }
                 .padding(.horizontal, 24)
                 .padding(.vertical, showsGlassTray ? 10 : 0)
@@ -461,14 +467,12 @@ private struct DesktopLyricsView: View {
                     if showsGlassTray {
                         lyricGlassPill
                             .padding(.horizontal, 12)
-                            .shadow(color: .black.opacity(lyricsGlassBorderless || lyricsGlassPreset == .borderless ? 0.14 : 0.24), radius: 14, y: 4)
+                            .shadow(color: isBorderless ? .clear : .black.opacity(0.20), radius: isBorderless ? 0 : 12, y: isBorderless ? 0 : 4)
                             .transition(.opacity.combined(with: .scale(scale: 0.97)))
                     }
                 }
                 .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .opacity(lyricOpacity)
-                .shadow(color: .black.opacity(0.78), radius: 2.5, y: 1)
-                .shadow(color: auraColor.opacity(0.42), radius: 12, y: 0)
                 .overlay { if controller.isEditing { LyricsDragArea(onDragBegin: { controller.trackDragUntilRelease() }).help("拖动歌词调整位置") } }
                 .offset(y: toolbarHeight)
             if controller.isEditing {
@@ -492,18 +496,18 @@ private struct DesktopLyricsView: View {
                     }
                     Divider().frame(height: 14)
                     HStack(spacing: 3) {
-                        Button { font = max(14, font - 1) } label: {
+                        Button { font = max(14, font - 2) } label: {
                             HarborIcon(systemName: "minus").frame(width: 20, height: 22)
                         }
                         .disabled(font <= 14)
                         .help("缩小歌词字号").accessibilityLabel("缩小歌词字号")
-                        Text("\(font)").monospacedDigit().frame(width: 20)
+                        Text("\(font)").monospacedDigit().frame(width: 22)
                             .contentTransition(.numericText())
                             .accessibilityLabel("歌词字号 \(font)")
-                        Button { font = min(42, font + 1) } label: {
+                        Button { font = min(60, font + 2) } label: {
                             HarborIcon(systemName: "plus").frame(width: 20, height: 22)
                         }
-                        .disabled(font >= 42)
+                        .disabled(font >= 60)
                         .help("放大歌词字号").accessibilityLabel("放大歌词字号")
                     }
                     Divider().frame(height: 14)
@@ -563,6 +567,7 @@ struct MusicPlayerView: View {
     @ObservedObject private var music = MusicManager.shared
     @ObservedObject private var desktopLyrics = DesktopLyricsController.shared
     @Default(.playerColorTinting) private var playerColorTinting
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.notchTextContrast) private var contrast
@@ -571,6 +576,7 @@ struct MusicPlayerView: View {
     let viewportHeight: CGFloat
     var hasUnidentifiedAudio = false
     var body: some View {
+        let isLight = colorScheme == .light
         Group {
             if music.hasPanelMedia {
                 MusicControlsView(albumArtNamespace: albumArtNamespace, viewportHeight: max(1, viewportHeight - 4))
@@ -587,15 +593,15 @@ struct MusicPlayerView: View {
                 Button(action: { desktopLyrics.subtitleButtonPressed() }) {
                     HarborIcon(systemName: "captions.bubble.fill")
                         .harborFont(11.5, weight: .semibold)
-                        .foregroundStyle(desktopLyrics.isVisible ? .white : .white.opacity(0.82))
+                        .foregroundStyle(desktopLyrics.isVisible ? .white : (isLight ? Color.primary.opacity(0.84) : .white.opacity(0.84)))
                         .frame(width: 26, height: 26)
                         .background {
                             Circle()
                                 .fill(
                                     LinearGradient(
                                         colors: desktopLyrics.isVisible
-                                            ? [Color.accentColor.opacity(0.45), Color.accentColor.opacity(0.22)]
-                                            : [.white.opacity(0.14), .white.opacity(0.05)],
+                                            ? [Color.accentColor.opacity(0.85), Color.accentColor.opacity(0.62)]
+                                            : (isLight ? [.black.opacity(0.10), .black.opacity(0.05)] : [.white.opacity(0.14), .white.opacity(0.05)]),
                                         startPoint: .top,
                                         endPoint: .bottom
                                     )
@@ -603,7 +609,9 @@ struct MusicPlayerView: View {
                                 .overlay {
                                     Circle().strokeBorder(
                                         LinearGradient(
-                                            colors: [.white.opacity(desktopLyrics.isVisible ? 0.45 : 0.24), .white.opacity(0.06)],
+                                            colors: isLight
+                                                ? [.black.opacity(desktopLyrics.isVisible ? 0.16 : 0.14), .black.opacity(0.04)]
+                                                : [.white.opacity(desktopLyrics.isVisible ? 0.45 : 0.24), .white.opacity(0.06)],
                                             startPoint: .top,
                                             endPoint: .bottom
                                         ),
@@ -1653,7 +1661,13 @@ private struct WeatherWarningsButton: View {
     }
 }
 
-private func albumLyricInk(_ color: NSColor) -> NSColor {
+private func albumLyricInk(_ color: NSColor, lightSurface: Bool = false) -> NSColor {
+    if lightSurface {
+        let darkBase = NSColor(srgbRed: 0.08, green: 0.09, blue: 0.13, alpha: 1)
+        guard let rgb = color.usingColorSpace(.sRGB),
+              let mixed = darkBase.blended(withFraction: 0.14, of: rgb.withAlphaComponent(1)) else { return darkBase }
+        return mixed
+    }
     guard let rgb = color.usingColorSpace(.sRGB),
           let mixed = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
             .blended(withFraction: 0.08, of: rgb.withAlphaComponent(1)) else { return .white }
@@ -1670,11 +1684,13 @@ private struct MusicLyricsFocusView: View {
     @AppStorage(DesktopLyricsController.lineCountKey) private var desktopLineCount = 2
     private var lineCount: Int { desktop ? min(2, max(1, desktopLineCount)) : notchLineCount }
     @ObservedObject private var music = MusicManager.shared
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.notchTextContrast) private var contrast
     @State private var lineHeights: [Int: CGFloat] = [:]
     @State private var foliaRendered = false
     @State private var foliaFailed = false
+    private var usesLightInkSurface: Bool { !desktop && colorScheme == .light }
 
     private var plainLyricLines: [String] {
         music.currentLyrics
@@ -1712,7 +1728,7 @@ private struct MusicLyricsFocusView: View {
                 Text("正在匹配同步歌词…")
                     .notchReadableText()
                     .harborFont(13, weight: .medium)
-                    .foregroundStyle(.white.opacity(0.78))
+                    .foregroundStyle(usesLightInkSurface ? Color.primary.opacity(0.72) : .white.opacity(0.78))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             } else if !plainLyricLines.isEmpty {
                 ScrollView(.vertical, showsIndicators: false) {
@@ -1721,7 +1737,7 @@ private struct MusicLyricsFocusView: View {
                             Text(line)
                                 .notchReadableText()
                                 .harborFont(desktop ? CGFloat(desktopFont) : 14.5, weight: .semibold)
-                                .foregroundStyle(.white.opacity(0.88))
+                                .foregroundStyle(usesLightInkSurface ? Color.primary.opacity(0.88) : .white.opacity(0.88))
                                 .fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -1742,11 +1758,11 @@ private struct MusicLyricsFocusView: View {
                 Text("暂无带时间轴的歌词")
                     .notchReadableText()
                     .harborFont(13, weight: .medium)
-                    .foregroundStyle(.white.opacity(0.72))
+                    .foregroundStyle(usesLightInkSurface ? Color.primary.opacity(0.66) : .white.opacity(0.72))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
         } else {
-            let syncTrigger = "\(music.lyricsTimingRevision)|\(music.elapsedTime)|\(music.timestampDate.timeIntervalSinceReferenceDate)|\(music.isPlaying)|\(music.playbackRate)|\(music.repeatMode.rawValue)|\(lineCount)"
+            let syncTrigger = "\(music.lyricsTimingRevision)|\(music.elapsedTime)|\(music.timestampDate.timeIntervalSinceReferenceDate)|\(music.isPlaying)|\(music.playbackRate)|\(music.repeatMode.rawValue)|\(lineCount)|\(desktop ? desktopFont : 0)|\(usesLightInkSurface)"
             ZStack {
                 if !foliaRendered || foliaFailed { nativeRail }
                 if !foliaFailed, let url = Bundle.main.url(forResource: "FoliaRail", withExtension: "html") {
@@ -1756,7 +1772,8 @@ private struct MusicLyricsFocusView: View {
                         music: music,
                         reduceMotion: reduceMotion,
                         lineCount: lineCount,
-                        strongContrast: !desktop && contrast != .standard,
+                        strongContrast: !desktop && !usesLightInkSurface && contrast != .standard,
+                        lightSurface: usesLightInkSurface,
                         syncTrigger: syncTrigger
                     ) { rendered in
                         foliaRendered = rendered
@@ -1800,8 +1817,8 @@ private struct MusicLyricsFocusView: View {
                             } label: {
                                 lyricText(label, active: active, progress: fraction)
                                     .harborFont(desktop ? CGFloat(desktopFont) * (active ? 1 : 0.78) : (active ? (isCredit ? 12.5 : 15.5) : 12.5), weight: active ? .bold : .semibold)
-                                    .shadow(color: Color(red: 0.08, green: 0.10, blue: 0.16).opacity(0.72), radius: 1.8, y: 1)
-                                    .shadow(color: active ? Color(nsColor: music.avgColor).opacity(0.50) : .clear, radius: 6, y: 0)
+                                    .shadow(color: usesLightInkSurface ? .clear : Color(red: 0.08, green: 0.10, blue: 0.16).opacity(0.72), radius: usesLightInkSurface ? 0 : 1.8, y: usesLightInkSurface ? 0 : 1)
+                                    .shadow(color: (active && !usesLightInkSurface) ? Color(nsColor: music.avgColor).opacity(0.50) : .clear, radius: 6, y: 0)
                                     .lineLimit(active ? nil : 3)
                                     .multilineTextAlignment(.leading)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -1853,7 +1870,7 @@ private struct MusicLyricsFocusView: View {
                 return Color(.sRGB, red: Double((rgb >> 16) & 255) / 255,
                              green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
             }
-            return Color(nsColor: albumLyricInk(music.avgColor))
+            return Color(nsColor: albumLyricInk(music.avgColor, lightSurface: usesLightInkSurface))
         }()
         if #available(macOS 15.0, *), active, !reduceMotion {
             Text(label).notchReadableText().foregroundStyle(color)
@@ -1861,7 +1878,7 @@ private struct MusicLyricsFocusView: View {
         } else if active {
             Text(label).notchReadableText().foregroundStyle(color)
         } else {
-            Text(label).notchReadableText().foregroundStyle(desktop ? color : .white)
+            Text(label).notchReadableText().foregroundStyle(desktop ? color : (usesLightInkSurface ? Color.primary.opacity(0.76) : .white))
         }
     }
 }
@@ -1935,6 +1952,7 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
     private var lineCount = 2
     private var reduced = false
     private var strongContrast = false
+    private var lightSurface = false
     private var lastKey: String?
     private var lastRawElapsed: Double?
     private var lastTimestampDate: Date?
@@ -1943,6 +1961,7 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
     private var lastReduced: Bool?
     private var lastAlbumInk: String?
     private var lastStrongContrast: Bool?
+    private var lastLightSurface: Bool?
     private var renderedTrackKey: String?
     private var selectedSourceID: String?
 
@@ -1994,10 +2013,11 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
         renderedTrackKey = nil
     }
 
-    func update(lineCount: Int, reduced: Bool, strongContrast: Bool, reportRender: @escaping (Bool) -> Void) {
+    func update(lineCount: Int, reduced: Bool, strongContrast: Bool, lightSurface: Bool, reportRender: @escaping (Bool) -> Void) {
         self.lineCount = lineCount
         self.reduced = reduced
         self.strongContrast = strongContrast
+        self.lightSurface = lightSurface
         self.reportRender = reportRender
         if hasRenderedOnce {
             reportRender(true)
@@ -2066,9 +2086,10 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
         let desktopFont = UserDefaults.standard.object(forKey: "desktopLyricsFont") as? Int ?? 27
         let fontFamily = isDesktop ? UserDefaults.standard.string(forKey: "desktopLyricsFontFamily") ?? "system" : "system"
         let horizontal = isDesktop && UserDefaults.standard.bool(forKey: "desktopLyricsHorizontal") && lineCount == 2
-        let key = "\(isDesktop ? desktopFont : 0)|\(fontFamily)|\(horizontal)|\(trackKey)|\(music.lyricsTimingRevision)|\(music.songDuration)|\(music.repeatMode.rawValue)|\(lineCount)"
+        let sentLightSurface = !isDesktop && lightSurface
+        let key = "\(isDesktop ? desktopFont : 0)|\(fontFamily)|\(horizontal)|\(sentLightSurface)|\(trackKey)|\(music.lyricsTimingRevision)|\(music.songDuration)|\(music.repeatMode.rawValue)|\(lineCount)"
         let changed = force || lastKey != key
-        let rgb = albumLyricInk(music.avgColor).usingColorSpace(.sRGB)
+        let rgb = albumLyricInk(music.avgColor, lightSurface: sentLightSurface).usingColorSpace(.sRGB)
         let channels = [rgb?.redComponent, rgb?.greenComponent, rgb?.blueComponent].map {
             Int((min(1, max(0, $0 ?? 1)) * 255).rounded())
         }
@@ -2077,7 +2098,7 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
         let anchorChanged = lastRawElapsed != rawElapsed || lastTimestampDate != timestampDate
             || lastPlaying != playing || lastRate != rate
         guard changed || anchorChanged || lastReduced != reduced || lastAlbumInk != albumInk
-            || lastStrongContrast != strongContrast else { return }
+            || lastStrongContrast != strongContrast || lastLightSurface != sentLightSurface else { return }
         let sentContrast = strongContrast
 
         var payload: [String: Any] = [
@@ -2092,6 +2113,7 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
             "reduced": reduced,
             "albumInk": albumInk,
             "strongContrast": sentContrast,
+            "lightSurface": sentLightSurface,
             "lineCount": lineCount,
             "desktop": isDesktop,
             "desktopFont": desktopFont,
@@ -2136,6 +2158,7 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
                 self.lastReduced = payload["reduced"] as? Bool
                 self.lastAlbumInk = albumInk
                 self.lastStrongContrast = sentContrast
+                self.lastLightSurface = sentLightSurface
                 if sentLines { self.renderedTrackKey = sentTrackKey }
             }
             if self.pendingSync {
@@ -2154,6 +2177,7 @@ private struct FoliaLyricsRail: NSViewRepresentable {
     let reduceMotion: Bool
     let lineCount: Int
     let strongContrast: Bool
+    let lightSurface: Bool
     let syncTrigger: String
     let reportRender: (Bool) -> Void
 
@@ -2173,7 +2197,7 @@ private struct FoliaLyricsRail: NSViewRepresentable {
         web.frame = container.bounds
         web.autoresizingMask = [.width, .height]
         container.addSubview(web)
-        host.update(lineCount: lineCount, reduced: reduceMotion, strongContrast: strongContrast, reportRender: reportRender)
+        host.update(lineCount: lineCount, reduced: reduceMotion, strongContrast: strongContrast, lightSurface: lightSurface, reportRender: reportRender)
         host.forceSyncOnAttach()
         return container
     }
@@ -2186,7 +2210,7 @@ private struct FoliaLyricsRail: NSViewRepresentable {
             container.addSubview(web)
         }
         _ = syncTrigger
-        host.update(lineCount: lineCount, reduced: reduceMotion, strongContrast: strongContrast, reportRender: reportRender)
+        host.update(lineCount: lineCount, reduced: reduceMotion, strongContrast: strongContrast, lightSurface: lightSurface, reportRender: reportRender)
     }
 
     static func dismantleNSView(_ container: ContainerView, coordinator: ()) {
@@ -2278,12 +2302,11 @@ struct MusicSliderView: View {
 
     private func timeLabel(_ seconds: Double) -> some View {
         Text(timeString(from: seconds)).notchReadableText()
-            .foregroundStyle(.white.opacity(0.90))
+            .foregroundStyle(Color.primary.opacity(0.86))
             .harborFont(10, weight: .semibold).monospacedDigit()
             .contentTransition(.numericText())
             .lineLimit(1)
             .fixedSize()
-            .shadow(color: .black.opacity(0.70), radius: 2)
             .accessibilityHidden(true)
     }
 

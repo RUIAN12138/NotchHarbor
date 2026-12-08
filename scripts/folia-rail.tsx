@@ -31,6 +31,7 @@ type Snapshot = {
     repeatOne?: boolean;
     reduced: boolean;
     albumInk?: string;
+    lightSurface?: boolean;
     strongContrast?: boolean;
     lineCount: number;
     desktop?: boolean;
@@ -145,6 +146,7 @@ function Rail() {
             clock.set(initialElapsed);
             setSnapshot(previous => previous?.key === data.key && previous.reduced === data.reduced
                 && previous.desktopFont === data.desktopFont && previous.albumInk === data.albumInk
+                && previous.lightSurface === data.lightSurface
                 && previous.strongContrast === data.strongContrast ? previous : data);
             const nextIndex = findLineIndex(data.lines, initialElapsed);
             setCurrent(prev => (prev === nextIndex ? prev : nextIndex));
@@ -189,8 +191,10 @@ function Rail() {
 
     const theme = useMemo(() => ({
         ...baseTheme,
-        primaryColor: snapshot?.albumInk ?? baseTheme.primaryColor,
-    }), [snapshot?.albumInk]);
+        primaryColor: snapshot?.albumInk ?? (snapshot?.lightSurface ? '#14171f' : baseTheme.primaryColor),
+        accentColor: snapshot?.albumInk ?? (snapshot?.lightSurface ? '#14171f' : baseTheme.accentColor),
+        secondaryColor: snapshot?.lightSurface ? '#475569' : baseTheme.secondaryColor,
+    }), [snapshot?.albumInk, snapshot?.lightSurface]);
 
     const singleLine = snapshot?.lineCount === 1;
     const fonts = snapshot?.desktop && snapshot.fontFamily === 'noto-sans' ? '"Noto Sans SC", ' + defaultFonts
@@ -209,23 +213,41 @@ function Rail() {
         const ctx = canvas.getContext('2d');
         if (!ctx) return 20;
         const start = snapshot.horizontal ? 2 * Math.floor(Math.max(0, current) / 2) : Math.max(0, current);
+        const requestedDesktopFont = snapshot.desktopFont ?? 27;
+        if (snapshot.desktop) {
+            const width = Math.max(140, viewport[0] * (snapshot.horizontal ? 0.46 : 0.94));
+            const height = Math.max(48, viewport[1] * 0.96);
+            const candidates = [lines[start]?.fullText ?? '',
+                ...(singleLine ? [] : [lines[start + 1]?.fullText ?? ''])];
+            for (let font = requestedDesktopFont; font >= 12; font--) {
+                let used = 0;
+                candidates.forEach((line, index) => {
+                    const size = snapshot.horizontal || index === 0 ? font : font * 0.74;
+                    ctx.font = `700 ${size}px ${fonts}`;
+                    const wraps = line.split('\n').reduce((sum, part) => sum + Math.max(1, Math.ceil(ctx.measureText(part).width / width)), 0);
+                    const lineHeight = wraps * size * 1.24 + 4;
+                    used = snapshot.horizontal ? Math.max(used, lineHeight) : used + lineHeight;
+                });
+                if (used <= height) return font;
+            }
+            return 12;
+        }
         const candidates = [lines[start]?.fullText ?? '',
             ...(singleLine ? [] : [lines[start + 1]?.fullText ?? ''])];
         const width = Math.max(100, viewport[0] * (snapshot.horizontal ? 0.44 : 0.92));
         const height = Math.max(10, viewport[1] * 0.90);
-        for (let font = snapshot.desktop ? snapshot.desktopFont ?? 27 : singleLine ? 16 : 15; font >= 9; font--) {
+        for (let font = singleLine ? 16 : 15; font >= 9; font--) {
             let used = 0;
             candidates.forEach((line, index) => {
                 const size = snapshot.horizontal || index === 0 ? font : font * 0.74;
                 ctx.font = `700 ${size}px ${fonts}`;
                 const wraps = line.split('\n').reduce((sum, part) => sum + Math.max(1, Math.ceil(ctx.measureText(part).width / width)), 0);
                 const lineHeight = wraps * size * 1.36 + 6;
-                // Horizontal lines occupy separate columns, not stacked rows.
                 used = snapshot.horizontal ? Math.max(used, lineHeight) : used + lineHeight;
             });
             if (used <= height) return font;
         }
-        return snapshot.desktop ? 9 : 0;
+        return 0;
     }, [snapshot?.desktop, snapshot?.desktopFont, snapshot?.horizontal, lines, current, singleLine, viewport, fonts]);
     const entries = useMemo(() => buildMonetVisibleLineEntries({
         lines,

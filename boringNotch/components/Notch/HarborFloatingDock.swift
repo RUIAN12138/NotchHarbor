@@ -197,11 +197,14 @@ final class HarborFloatingDockController: NSObject {
     private var localPointerMonitor: Any?
     private var fileDragUpGlobalMonitor: Any?
     private var fileDragUpLocalMonitor: Any?
+    private var fileDragDownLocalMonitor: Any?
     private var clickOutsideMonitor: Any?
     private var keyDownMonitor: Any?
     private var screenObserver: NSObjectProtocol?
     private var defaultsCancellables: Set<AnyCancellable> = []
 
+    private let dragPasteboard = NSPasteboard(name: .drag)
+    private var dragPasteboardChangeCountAtMouseDown: Int?
     private var externalFileDragActive: Bool = false
     private var dragStartSnapshot: (frame: CGRect, edge: HarborFloatingDockEdge)?
     private var notchPreviewPanel: NSPanel?
@@ -1251,18 +1254,31 @@ final class HarborFloatingDockController: NSObject {
         }
         fileDragUpGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] _ in
             Task { @MainActor [weak self] in
+                self?.dragPasteboardChangeCountAtMouseDown = nil
                 self?.setGlobalExternalFileDragging(false)
             }
         }
         fileDragUpLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
             Task { @MainActor [weak self] in
+                self?.dragPasteboardChangeCountAtMouseDown = nil
                 self?.setGlobalExternalFileDragging(false)
             }
             return event
         }
-        clickOutsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+        fileDragDownLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                self.dragPasteboardChangeCountAtMouseDown = self.dragPasteboard.changeCount
+            }
+            return event
+        }
+        clickOutsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            let isLeftDown = event.type == .leftMouseDown
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if isLeftDown {
+                    self.dragPasteboardChangeCountAtMouseDown = self.dragPasteboard.changeCount
+                }
                 let point = NSEvent.mouseLocation
                 if self.state.isExpanded && !self.state.isPinned && !self.expandedScreenRect().contains(point) {
                     self.collapseToRail(force: false)
@@ -1304,7 +1320,15 @@ final class HarborFloatingDockController: NSObject {
             setGlobalExternalFileDragging(false)
             return
         }
-        let draggingFiles = ShelfFileDrag.containsFiles(NSPasteboard(name: .drag))
+        let currentCount = dragPasteboard.changeCount
+        guard let baseline = dragPasteboardChangeCountAtMouseDown else {
+            // 未捕获到本次按下时的基线，记录当前值避免把上次残留的拖放剪贴板误判为正在拖文件
+            dragPasteboardChangeCountAtMouseDown = currentCount
+            setGlobalExternalFileDragging(false)
+            return
+        }
+        let hasFreshDragSession = currentCount != baseline
+        let draggingFiles = hasFreshDragSession && ShelfFileDrag.containsFiles(dragPasteboard)
         setGlobalExternalFileDragging(draggingFiles)
     }
 
@@ -1338,6 +1362,7 @@ final class HarborFloatingDockController: NSObject {
         if let localPointerMonitor { NSEvent.removeMonitor(localPointerMonitor) }
         if let fileDragUpGlobalMonitor { NSEvent.removeMonitor(fileDragUpGlobalMonitor) }
         if let fileDragUpLocalMonitor { NSEvent.removeMonitor(fileDragUpLocalMonitor) }
+        if let fileDragDownLocalMonitor { NSEvent.removeMonitor(fileDragDownLocalMonitor) }
         if let clickOutsideMonitor { NSEvent.removeMonitor(clickOutsideMonitor) }
         if let keyDownMonitor { NSEvent.removeMonitor(keyDownMonitor) }
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
@@ -1345,9 +1370,11 @@ final class HarborFloatingDockController: NSObject {
         localPointerMonitor = nil
         fileDragUpGlobalMonitor = nil
         fileDragUpLocalMonitor = nil
+        fileDragDownLocalMonitor = nil
         clickOutsideMonitor = nil
         keyDownMonitor = nil
         screenObserver = nil
+        dragPasteboardChangeCountAtMouseDown = nil
         state.isExternalFileDragging = false
     }
 
@@ -1500,6 +1527,13 @@ final class HarborFloatingDockController: NSObject {
                 self.applyAppearance(to: panel)
             }
             .store(in: &defaultsCancellables)
+        Defaults.publisher(.dockGlassPreset)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self, let panel = self.panel else { return }
+                self.applyAppearance(to: panel)
+            }
+            .store(in: &defaultsCancellables)
         Defaults.publisher(.floatingDockEdge)
             .map(\.newValue)
             .removeDuplicates()
@@ -1540,6 +1574,13 @@ final class HarborFloatingDockController: NSObject {
     }
 
     private func applyAppearance(to p: NSPanel) {
+        switch Defaults[.dockGlassPreset] {
+        case .pureBlack, .obsidian, .siriFade:
+            p.appearance = NSAppearance(named: .darkAqua)
+            return
+        case .clearFlow, .borderless:
+            break
+        }
         switch Defaults[.appAppearance] {
         case .dark: p.appearance = NSAppearance(named: .darkAqua)
         case .light: p.appearance = NSAppearance(named: .aqua)
@@ -1678,15 +1719,18 @@ private struct FloatingDockGlassSurface: View {
                 shape.fill(Color.black.opacity(0.94))
             } else {
                 if #available(macOS 26.0, *) {
-                    if clearness >= 0.94 || borderless {
-                        Color.clear
-                            .glassEffect(.clear, in: shape)
-                    } else {
-                        let tintAlpha = min(0.34, max(0.04, 0.06 + 0.28 * pow(density, 1.20)))
-                        let glassTintColor = isDark ? Color.black.opacity(tintAlpha) : Color.white.opacity(min(0.28, tintAlpha))
-                        Color.clear
-                            .glassEffect(.clear.tint(glassTintColor), in: shape)
+                    Group {
+                        if clearness >= 0.94 || borderless {
+                            Color.clear
+                                .glassEffect(.clear, in: shape)
+                        } else {
+                            let tintAlpha = min(0.34, max(0.04, 0.06 + 0.28 * pow(density, 1.20)))
+                            let glassTintColor = isDark ? Color.black.opacity(tintAlpha) : Color.white.opacity(min(0.28, tintAlpha))
+                            Color.clear
+                                .glassEffect(.clear.tint(glassTintColor), in: shape)
+                        }
                     }
+                    .background(HarborGlassRimController(borderless: borderless))
                 } else {
                     shape.fill(isDark ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.regularMaterial))
                 }
@@ -1797,7 +1841,7 @@ private struct FloatingDockShelfDropCue: View {
             .padding(.horizontal, 12)
             .frame(height: 34)
             .background(FloatingDockGlassSurface(cornerRadius: 17, scheme: scheme))
-            .shadow(color: Color.black.opacity(scheme == .dark ? 0.34 : 0.14), radius: 12, x: 0, y: 4)
+            .shadow(color: Color.black.opacity((Defaults[.dockGlassBorderless] || Defaults[.dockGlassPreset] == .borderless) ? 0 : (scheme == .dark ? 0.34 : 0.14)), radius: 12, x: 0, y: 4)
             .scaleEffect(pulse)
         }
         .transition(
@@ -1984,6 +2028,8 @@ private struct HarborFloatingDockView: View {
     @Default(.boringShelf) private var shelfEnabled
     @Default(.appAppearance) private var appAppearance
     @Default(.notchWeatherCity) private var notchWeatherCity
+    @Default(.dockGlassPreset) private var dockGlassPreset
+    @Default(.dockGlassBorderless) private var dockGlassBorderless
     @Default(.dockGlassCornerRadius) private var dockGlassCornerRadius
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1999,7 +2045,16 @@ private struct HarborFloatingDockView: View {
     let onClickPreview: () -> Void
     let onClipboardCopy: () -> Void
 
-    private var resolvedScheme: ColorScheme { appAppearance.colorScheme ?? colorScheme }
+    private var isDockBorderless: Bool { dockGlassBorderless || dockGlassPreset == .borderless }
+    /// 深色玻璃/经典纯黑预设下强制使用深色前景（白字白图标），彻底杜绝浅色系统下黑底黑字卡黑问题
+    private var resolvedScheme: ColorScheme {
+        switch dockGlassPreset {
+        case .pureBlack, .obsidian, .siriFade:
+            return .dark
+        case .clearFlow, .borderless:
+            return appAppearance.colorScheme ?? colorScheme
+        }
+    }
     private var pages: [NotchPage] { NotchPage.available(shelfEnabled: shelfEnabled) }
     private var isVerticalRail: Bool { state.edge == .left || state.edge == .right }
 
@@ -2031,7 +2086,7 @@ private struct HarborFloatingDockView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: anchor)
         .environment(\.colorScheme, resolvedScheme)
         .environment(\.usesSharedGlassShell, false)
-        .preferredColorScheme(appAppearance.colorScheme)
+        .preferredColorScheme(resolvedScheme)
         .coordinateSpace(name: HarborFloatingDockCoordinateSpace.name)
         .onPreferenceChange(HarborFloatingDockAnchorsPreferenceKey.self) { anchors in
             guard state.anchors != anchors else { return }
@@ -2144,7 +2199,7 @@ private struct HarborFloatingDockView: View {
             }
         }
         .frame(width: w, height: h)
-        .shadow(color: Color.black.opacity(0.22), radius: 5, x: 0, y: 1)
+        .shadow(color: Color.black.opacity(isDockBorderless ? 0 : 0.22), radius: 5, x: 0, y: 1)
     }
 
     // MARK: - 图标栏（除 Agent 图标外全黑白极简图标）
@@ -2171,7 +2226,7 @@ private struct HarborFloatingDockView: View {
         .padding(.horizontal, layoutPaddingH)
         .padding(.vertical, layoutPaddingV)
         .background(FloatingDockGlassSurface(cornerRadius: 20, scheme: resolvedScheme))
-        .shadow(color: Color.black.opacity(resolvedScheme == .dark ? 0.36 : 0.14), radius: 14, x: 0, y: 4)
+        .shadow(color: Color.black.opacity(isDockBorderless ? 0 : (resolvedScheme == .dark ? 0.36 : 0.14)), radius: 14, x: 0, y: 4)
 
         return content
             .background(
@@ -2411,7 +2466,7 @@ private struct HarborFloatingDockView: View {
                 .clipped()
                 .background(FloatingDockGlassSurface(cornerRadius: corner, scheme: resolvedScheme))
                 .contentShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
-                .shadow(color: Color.black.opacity(resolvedScheme == .dark ? 0.34 : 0.14), radius: 14, x: 0, y: 4)
+                .shadow(color: Color.black.opacity(isDockBorderless ? 0 : (resolvedScheme == .dark ? 0.34 : 0.14)), radius: 14, x: 0, y: 4)
         }
         .buttonStyle(.plain)
         .frame(width: pillSize.width, height: pillSize.height)
@@ -2923,7 +2978,7 @@ private struct HarborFloatingDockView: View {
         .padding(.bottom, 10)
         .frame(width: cardSize.width, height: cardSize.height, alignment: .top)
         .background(FloatingDockGlassSurface(cornerRadius: CGFloat(dockGlassCornerRadius), scheme: resolvedScheme))
-        .shadow(color: Color.black.opacity(resolvedScheme == .dark ? 0.38 : 0.16), radius: 18, x: 0, y: 8)
+        .shadow(color: Color.black.opacity(isDockBorderless ? 0 : (resolvedScheme == .dark ? 0.38 : 0.16)), radius: 18, x: 0, y: 8)
         .animation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.presentation(), value: cardSize)
         .animation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.presentation(compact: true), value: state.activePage)
         .transition(

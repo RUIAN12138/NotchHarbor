@@ -578,23 +578,98 @@ struct NotchGlassBackground: View, Animatable {
     @ViewBuilder
     private var baseSurface: some View {
         let glassShape = RoundedRectangle(cornerRadius: max(12, shape.panelCornerRadius), style: .continuous)
+        let isBorderless = glassBorderless || glassPreset == .borderless
         if !effectiveGlassEnabled {
             shape.fill(.black)
         } else if reduceTransparency {
             shape.fill(Color(nsColor: .windowBackgroundColor))
         } else if #available(macOS 26.0, *) {
             // 使用原生 SwiftUI .glassEffect(.clear, in: RoundedRectangle) 获取真正的光学折射液态玻璃，
-            // 配合窗口层 _hasKeyAppearance = true，在非激活或置顶失焦时也不会退化为灰底。
-            if transmission >= 0.94 || glassBorderless {
-                Color.clear
-                    .glassEffect(.clear, in: glassShape)
-            } else {
-                let effectiveTint = min(0.32, max(0.04, 0.05 + 0.27 * pow(1.0 - transmission, 1.20)))
-                Color.clear
-                    .glassEffect(.clear.tint(Color.black.opacity(effectiveTint)), in: glassShape)
+            // 配合窗口层完整活跃外观覆写，在非激活或置顶失焦时也不会退化为灰底。
+            // 无框融屏模式下同时通过 HarborGlassRimController 关闭底层 glassBackground 的高光轮廓。
+            Group {
+                if transmission >= 0.94 || isBorderless {
+                    Color.clear
+                        .glassEffect(.clear, in: glassShape)
+                } else {
+                    let effectiveTint = min(0.32, max(0.04, 0.05 + 0.27 * pow(1.0 - transmission, 1.20)))
+                    Color.clear
+                        .glassEffect(.clear.tint(Color.black.opacity(effectiveTint)), in: glassShape)
+                }
             }
+            .background(HarborGlassRimController(borderless: isBorderless))
         } else {
             shape.fill(.ultraThinMaterial)
+        }
+    }
+}
+
+/// 动态调整底层 CoreAnimation `glassBackground` 滤镜的边缘高光强度：
+/// 开启「无框融屏」时将 `inputKeyFillHighlightAmount` 归零，消除系统液态玻璃自带的白色边框高光环，
+/// 实现真正的无边框融屏效果。
+struct HarborGlassRimController: NSViewRepresentable {
+    let borderless: Bool
+
+    func makeNSView(context: Context) -> RimProbeView {
+        let view = RimProbeView()
+        view.borderless = borderless
+        return view
+    }
+
+    func updateNSView(_ nsView: RimProbeView, context: Context) {
+        nsView.borderless = borderless
+        nsView.scheduleApply()
+    }
+
+    final class RimProbeView: NSView {
+        var borderless: Bool = false {
+            didSet {
+                if oldValue != borderless { scheduleApply() }
+            }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            scheduleApply()
+        }
+
+        override func layout() {
+            super.layout()
+            applyIfPossible()
+        }
+
+        func scheduleApply() {
+            applyIfPossible()
+            DispatchQueue.main.async { [weak self] in
+                self?.applyIfPossible()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                self?.applyIfPossible()
+            }
+        }
+
+        private func applyIfPossible() {
+            guard let rootLayer = superview?.layer ?? window?.contentView?.layer else { return }
+            let targetHighlight: Double = borderless ? 0.0 : 0.4
+            Self.updateGlassFilters(in: rootLayer, highlight: targetHighlight)
+        }
+
+        private static func updateGlassFilters(in layer: CALayer, highlight: Double) {
+            if let filters = layer.filters {
+                for filter in filters {
+                    let obj = filter as AnyObject
+                    let name = (obj.value(forKey: "name") as? String) ?? ""
+                    let type = (obj.value(forKey: "type") as? String) ?? ""
+                    if name.contains("glass") || type.contains("glass") {
+                        obj.setValue(highlight, forKey: "inputKeyFillHighlightAmount")
+                    }
+                }
+            }
+            if let sublayers = layer.sublayers {
+                for sub in sublayers {
+                    updateGlassFilters(in: sub, highlight: highlight)
+                }
+            }
         }
     }
 }

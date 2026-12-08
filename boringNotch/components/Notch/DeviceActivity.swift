@@ -662,20 +662,50 @@ extension View {
 
 // MARK: - 悬浮窗模式 iOS 风格底部 AirPods 连接弹窗
 
+private final class AirPodsBottomSheetPanel: NSPanel {
+    @objc var hasKeyAppearance: Bool { true }
+    @objc var hasMainAppearance: Bool { true }
+    @objc var _hasKeyAppearance: Bool { true }
+    @objc var _hasActiveAppearance: Bool { true }
+    @objc var _hasMainAppearance: Bool { true }
+    @objc var _hasActiveControls: Bool { true }
+    @objc var _hasActiveAppearanceIgnoringKeyFocus: Bool { true }
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
 @MainActor
 final class AirPodsBottomSheetController: NSObject, ObservableObject {
     static let shared = AirPodsBottomSheetController()
 
     @Published private(set) var currentAlert: DeviceAlert?
     @Published private(set) var isPresented = false
+    @Published private(set) var sheetVisible = false
 
-    private var panel: NSPanel?
+    private struct CachedDeviceVisual {
+        var symbol: String
+        var productID: Int?
+        var spin: URL?
+        var caseSpin: URL?
+        var battery: Int?
+        var leftBattery: Int?
+        var rightBattery: Int?
+        var caseBattery: Int?
+        var leftCharging: Bool?
+        var rightCharging: Bool?
+        var caseCharging: Bool?
+        var updatedAt: Date
+    }
+
+    private var panel: AirPodsBottomSheetPanel?
     private var cancellables: Set<AnyCancellable> = []
     private var dismissTask: Task<Void, Never>?
     private var hidePanelTask: Task<Void, Never>?
     private var started = false
+    private var visualCache: [String: CachedDeviceVisual] = [:]
 
-    private let sheetSize = CGSize(width: 332, height: 296)
+    private let cardSize = CGSize(width: 344, height: 304)
+    private let panelSize = CGSize(width: 384, height: 372)
 
     func start() {
         guard !started else { return }
@@ -698,6 +728,15 @@ final class AirPodsBottomSheetController: NSObject, ObservableObject {
                 }
             }
             .store(in: &cancellables)
+
+        Defaults.publisher(.appAppearance)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                if let panel = self?.panel {
+                    self?.applyAppearance(to: panel)
+                }
+            }
+            .store(in: &cancellables)
     }
 
     private func handleHeadphoneAlert(_ alert: DeviceAlert?) {
@@ -709,7 +748,64 @@ final class AirPodsBottomSheetController: NSObject, ObservableObject {
             if isPresented { dismiss(animated: true) }
             return
         }
-        present(alert)
+        present(mergedAlert(alert))
+    }
+
+    /// 合并同一设备在「开盖 → 佩戴 → 已连接」阶段上报的 3D 素材与电量，防止状态切换时退化成通用图标或丢电量
+    private func mergedAlert(_ incoming: DeviceAlert) -> DeviceAlert {
+        let now = Date()
+        visualCache = visualCache.filter { now.timeIntervalSince($0.value.updatedAt) < 120 }
+        let key = incoming.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var merged = incoming
+
+        if let cached = visualCache[key] {
+            if merged.symbol == "headphones" && cached.symbol != "headphones" {
+                merged.symbol = cached.symbol
+            }
+            if merged.productID == nil { merged.productID = cached.productID }
+            if merged.spin == nil { merged.spin = cached.spin }
+            if merged.caseSpin == nil { merged.caseSpin = cached.caseSpin }
+            if merged.leftBattery == nil { merged.leftBattery = cached.leftBattery }
+            if merged.rightBattery == nil { merged.rightBattery = cached.rightBattery }
+            if merged.caseBattery == nil { merged.caseBattery = cached.caseBattery }
+            if merged.battery == nil {
+                merged.battery = cached.battery ?? [merged.leftBattery, merged.rightBattery].compactMap { $0 }.min()
+            }
+            if merged.leftCharging == nil { merged.leftCharging = cached.leftCharging }
+            if merged.rightCharging == nil { merged.rightCharging = cached.rightCharging }
+            if merged.caseCharging == nil { merged.caseCharging = cached.caseCharging }
+        }
+
+        if let pid = merged.productID {
+            if merged.spin == nil { merged.spin = ProductSpin.url(productID: pid) }
+            if merged.caseSpin == nil, ["airpods", "airpodspro"].contains(merged.symbol) {
+                merged.caseSpin = ProductSpin.url(productID: pid, caseArtwork: true)
+            }
+        }
+
+        visualCache[key] = CachedDeviceVisual(
+            symbol: merged.symbol,
+            productID: merged.productID,
+            spin: merged.spin,
+            caseSpin: merged.caseSpin,
+            battery: merged.battery,
+            leftBattery: merged.leftBattery,
+            rightBattery: merged.rightBattery,
+            caseBattery: merged.caseBattery,
+            leftCharging: merged.leftCharging,
+            rightCharging: merged.rightCharging,
+            caseCharging: merged.caseCharging,
+            updatedAt: now
+        )
+        return merged
+    }
+
+    private func applyAppearance(to p: NSPanel) {
+        switch Defaults[.appAppearance] {
+        case .dark: p.appearance = NSAppearance(named: .darkAqua)
+        case .light: p.appearance = NSAppearance(named: .aqua)
+        case .system: p.appearance = nil
+        }
     }
 
     func present(_ alert: DeviceAlert) {
@@ -717,7 +813,7 @@ final class AirPodsBottomSheetController: NSObject, ObservableObject {
         hidePanelTask = nil
         dismissTask?.cancel()
 
-        let isNew = currentAlert?.id != alert.id || !isPresented
+        let isNew = !isPresented
         currentAlert = alert
 
         let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
@@ -727,17 +823,16 @@ final class AirPodsBottomSheetController: NSObject, ObservableObject {
 
         let visible = screen.visibleFrame
         let targetOrigin = NSPoint(
-            x: round(visible.midX - sheetSize.width / 2),
-            y: round(visible.minY + 18)
+            x: round(visible.midX - panelSize.width / 2),
+            y: round(visible.minY + 10)
         )
-        let hiddenOrigin = NSPoint(x: targetOrigin.x, y: visible.minY - sheetSize.height - 20)
 
-        let activePanel: NSPanel
+        let activePanel: AirPodsBottomSheetPanel
         if let existing = panel {
             activePanel = existing
         } else {
-            let created = NSPanel(
-                contentRect: NSRect(origin: hiddenOrigin, size: sheetSize),
+            let created = AirPodsBottomSheetPanel(
+                contentRect: NSRect(origin: targetOrigin, size: panelSize),
                 styleMask: [.borderless, .nonactivatingPanel],
                 backing: .buffered,
                 defer: false
@@ -749,7 +844,8 @@ final class AirPodsBottomSheetController: NSObject, ObservableObject {
             created.hidesOnDeactivate = false
             created.isMovable = false
             created.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-            let host = NSHostingController(rootView: AirPodsBottomSheetView(controller: self))
+            applyAppearance(to: created)
+            let host = NSHostingController(rootView: AirPodsBottomSheetView(controller: self, cardSize: cardSize))
             host.sizingOptions = []
             host.view.wantsLayer = true
             host.view.layer?.backgroundColor = NSColor.clear.cgColor
@@ -758,19 +854,25 @@ final class AirPodsBottomSheetController: NSObject, ObservableObject {
             activePanel = created
         }
 
+        applyAppearance(to: activePanel)
+        activePanel.setFrame(NSRect(origin: targetOrigin, size: panelSize), display: true)
+        activePanel.alphaValue = 1
+        activePanel.orderFrontRegardless()
+
         if isNew {
-            activePanel.setFrame(NSRect(origin: hiddenOrigin, size: sheetSize), display: false)
-            activePanel.alphaValue = 0
-            activePanel.orderFrontRegardless()
             isPresented = true
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.42
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-                activePanel.animator().setFrame(NSRect(origin: targetOrigin, size: sheetSize), display: true)
-                activePanel.animator().alphaValue = 1
+            sheetVisible = false
+            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.isPresented else { return }
+                withAnimation(reduceMotion ? .easeOut(duration: 0.18) : .spring(response: 0.44, dampingFraction: 0.78, blendDuration: 0.06)) {
+                    self.sheetVisible = true
+                }
             }
         } else {
-            activePanel.orderFrontRegardless()
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                sheetVisible = true
+            }
         }
 
         let timeout: TimeInterval = alert.isPreview ? 7.5 : 6.2
@@ -786,26 +888,24 @@ final class AirPodsBottomSheetController: NSObject, ObservableObject {
         dismissTask = nil
         guard let activePanel = panel else {
             isPresented = false
+            sheetVisible = false
             currentAlert = nil
             return
         }
         isPresented = false
         if !animated {
+            sheetVisible = false
             activePanel.orderOut(nil)
             currentAlert = nil
             return
         }
-        let currentOrigin = activePanel.frame.origin
-        let dropOrigin = NSPoint(x: currentOrigin.x, y: currentOrigin.y - sheetSize.height - 28)
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.30
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0.0, 1.0, 1.0)
-            activePanel.animator().setFrame(NSRect(origin: dropOrigin, size: sheetSize), display: true)
-            activePanel.animator().alphaValue = 0
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        withAnimation(reduceMotion ? .easeIn(duration: 0.16) : .spring(response: 0.32, dampingFraction: 0.90)) {
+            sheetVisible = false
         }
         hidePanelTask?.cancel()
         hidePanelTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(320))
+            try? await Task.sleep(for: .milliseconds(340))
             guard !Task.isCancelled, let self, !self.isPresented else { return }
             self.panel?.orderOut(nil)
             self.currentAlert = nil
@@ -815,104 +915,124 @@ final class AirPodsBottomSheetController: NSObject, ObservableObject {
 
 private struct AirPodsBottomSheetView: View {
     @ObservedObject var controller: AirPodsBottomSheetController
+    let cardSize: CGSize
+    @Default(.appAppearance) private var appAppearance
+    @Environment(\.colorScheme) private var systemScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var resolvedScheme: ColorScheme { appAppearance.colorScheme ?? systemScheme }
 
     var body: some View {
-        if let alert = controller.currentAlert {
-            let shape = RoundedRectangle(cornerRadius: 34, style: .continuous)
-            let hasCase = ["airpods", "airpodspro"].contains(alert.symbol)
-            let hasSeparateBuds = alert.leftBattery != nil && alert.rightBattery != nil
-
-            VStack(spacing: 10) {
-                ZStack {
-                    VStack(spacing: 2) {
-                        Text(alert.name)
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                        Text(alert.status)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.62))
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 34)
-
-                    HStack {
-                        Spacer()
-                        Button {
-                            controller.dismiss(animated: true)
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(.white.opacity(0.78))
-                                .frame(width: 26, height: 26)
-                                .background(Color.white.opacity(0.14), in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("关闭耳机连接弹窗")
-                    }
-                }
-
-                HStack(spacing: hasCase ? 14 : 0) {
-                    DeviceArt(alert: alert, size: hasCase ? 106 : 122)
-                    if hasCase {
-                        DeviceArt(alert: alert, size: 96, caseArtwork: true)
-                    }
-                }
-                .frame(height: 118)
-
-                HStack(spacing: 22) {
-                    if hasSeparateBuds {
-                        ringColumn(label: "左耳", level: alert.leftBattery, approximate: alert.approximateBattery, charging: alert.leftCharging)
-                        ringColumn(label: "右耳", level: alert.rightBattery, approximate: alert.approximateBattery, charging: alert.rightCharging)
-                    } else {
-                        ringColumn(label: "耳机", level: alert.battery, approximate: alert.approximateBattery, charging: alert.leftCharging == true || alert.rightCharging == true)
-                    }
-                    if hasCase {
-                        ringColumn(label: "充电盒", level: alert.caseBattery, approximate: alert.approximateBattery, charging: alert.caseCharging)
-                    }
-                }
-                .padding(.top, 2)
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 18)
-            .padding(.bottom, 18)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background {
-                ZStack {
-                    if reduceTransparency {
-                        shape.fill(Color(red: 0.10, green: 0.11, blue: 0.13))
-                    } else if #available(macOS 26.0, *) {
-                        Color.clear
-                            .glassEffect(.clear.tint(.black.opacity(0.32)), in: shape)
-                        shape.fill(
-                            LinearGradient(
-                                colors: [Color.black.opacity(0.36), Color.black.opacity(0.22)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                    } else {
-                        shape.fill(.ultraThinMaterial)
-                        shape.fill(Color.black.opacity(0.45))
-                    }
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.34), Color.white.opacity(0.08), Color.white.opacity(0.18)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.85
-                    )
-                }
-            }
-            .clipShape(shape)
-            .shadow(color: .black.opacity(0.36), radius: 24, y: 10)
-            .padding(10)
-            .environment(\.colorScheme, .dark)
-        } else {
+        let isDark = resolvedScheme == .dark
+        ZStack(alignment: .bottom) {
             Color.clear
+            if let alert = controller.currentAlert {
+                let shape = RoundedRectangle(cornerRadius: 34, style: .continuous)
+                let hasCase = ["airpods", "airpodspro"].contains(alert.symbol)
+                let hasSeparateBuds = alert.leftBattery != nil && alert.rightBattery != nil
+
+                VStack(spacing: 10) {
+                    ZStack {
+                        VStack(spacing: 2) {
+                            Text(alert.name)
+                                .font(.system(size: 17.5, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.72)
+                            Text(alert.status)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .contentTransition(.opacity)
+                        }
+                        .padding(.horizontal, 36)
+
+                        HStack {
+                            Spacer()
+                            Button {
+                                controller.dismiss(animated: true)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 26, height: 26)
+                                    .background(Color.primary.opacity(isDark ? 0.14 : 0.08), in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("关闭耳机连接弹窗")
+                        }
+                    }
+
+                    HStack(spacing: hasCase ? 14 : 0) {
+                        DeviceArt(alert: alert, size: hasCase ? 108 : 124)
+                            .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                        if hasCase {
+                            DeviceArt(alert: alert, size: 98, caseArtwork: true)
+                                .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                        }
+                    }
+                    .frame(height: 120)
+                    .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.82), value: hasCase)
+
+                    HStack(spacing: 22) {
+                        if hasSeparateBuds {
+                            ringColumn(label: "左耳", level: alert.leftBattery, approximate: alert.approximateBattery, charging: alert.leftCharging)
+                            ringColumn(label: "右耳", level: alert.rightBattery, approximate: alert.approximateBattery, charging: alert.rightCharging)
+                        } else {
+                            ringColumn(label: "耳机", level: alert.battery, approximate: alert.approximateBattery, charging: alert.leftCharging == true || alert.rightCharging == true)
+                        }
+                        if hasCase {
+                            ringColumn(label: "充电盒", level: alert.caseBattery, approximate: alert.approximateBattery, charging: alert.caseCharging)
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 18)
+                .padding(.bottom, 18)
+                .frame(width: cardSize.width, height: cardSize.height)
+                .background {
+                    ZStack {
+                        if reduceTransparency {
+                            shape.fill(isDark ? Color(red: 0.12, green: 0.13, blue: 0.15) : Color(white: 0.95))
+                        } else if #available(macOS 26.0, *) {
+                            let tint = isDark ? Color.black.opacity(0.14) : Color.white.opacity(0.18)
+                            Color.clear
+                                .glassEffect(.clear.tint(tint), in: shape)
+                            shape.fill(
+                                LinearGradient(
+                                    colors: isDark
+                                        ? [Color.black.opacity(0.22), Color.black.opacity(0.06)]
+                                        : [Color.white.opacity(0.32), Color.white.opacity(0.10)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                        } else {
+                            shape.fill(isDark ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.regularMaterial))
+                        }
+                        shape.strokeBorder(
+                            LinearGradient(
+                                colors: isDark
+                                    ? [Color.white.opacity(0.38), Color.white.opacity(0.10), Color.white.opacity(0.22)]
+                                    : [Color.white.opacity(0.92), Color.white.opacity(0.42), Color.black.opacity(0.08)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 0.85
+                        )
+                    }
+                }
+                .shadow(color: .black.opacity(isDark ? 0.34 : 0.16), radius: 22, y: 10)
+                .offset(y: controller.sheetVisible ? 0 : 120)
+                .scaleEffect(controller.sheetVisible ? 1.0 : 0.90, anchor: .bottom)
+                .opacity(controller.sheetVisible ? 1.0 : 0.0)
+                .padding(.bottom, 14)
+                .environment(\.colorScheme, resolvedScheme)
+            }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
 
     private func ringColumn(label: String, level: Int?, approximate: Bool, charging: Bool?) -> some View {
@@ -920,7 +1040,7 @@ private struct AirPodsBottomSheetView: View {
             HeadphoneBatteryRing(level: level, approximate: approximate, size: 32, label: label, showsValue: true, charging: charging)
             Text(label)
                 .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(.white.opacity(0.62))
+                .foregroundStyle(.secondary)
         }
         .frame(minWidth: 52)
     }

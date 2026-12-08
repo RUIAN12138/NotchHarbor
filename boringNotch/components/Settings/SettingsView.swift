@@ -1681,6 +1681,7 @@ private struct HarborNotchPreview: View {
 
 private struct HarborAppearancePreviewStage: View {
     let liveModel: BoringViewModel?
+    @AppStorage("harborSettingsGlassTarget") private var glassTargetRaw: String = HarborGlassTarget.notch.rawValue
     @Default(.harborPresentationMode) private var presentationMode
     @Default(.floatingDockEdge) private var floatingDockEdge
     @Default(.floatingDockAutoHide) private var floatingDockAutoHide
@@ -1689,17 +1690,136 @@ private struct HarborAppearancePreviewStage: View {
     @Default(.dockGlassTransparency) private var dockGlassTransparency
     @Default(.dockGlassBorderless) private var dockGlassBorderless
     @Default(.dockGlassCornerRadius) private var dockGlassCornerRadius
+    @Default(.lyricsGlassPreset) private var lyricsGlassPreset
+    @Default(.lyricsGlassTransparency) private var lyricsGlassTransparency
+    @Default(.lyricsGlassBorderless) private var lyricsGlassBorderless
+    @Default(.lyricsGlassCornerRadius) private var lyricsGlassCornerRadius
+    @Default(.desktopLyricsShowAlbumDisc) private var desktopLyricsShowAlbumDisc
+    @ObservedObject private var music = MusicManager.shared
     @Environment(\.colorScheme) private var colorScheme
     @State private var dockPreviewExpanded = true
     @State private var dockPreviewPage: NotchPage = .agent
 
+    private var activeGlassTarget: HarborGlassTarget {
+        HarborGlassTarget(rawValue: glassTargetRaw) ?? (presentationMode == .notch ? .notch : .floatingDock)
+    }
     private var resolvedScheme: ColorScheme { appAppearance.colorScheme ?? colorScheme }
+    private var effectiveDockScheme: ColorScheme {
+        switch dockGlassPreset {
+        case .pureBlack, .obsidian, .siriFade: return .dark
+        case .clearFlow, .borderless: return resolvedScheme
+        }
+    }
 
     var body: some View {
-        if presentationMode == .notch, let liveModel {
-            HarborNotchPreview(liveModel: liveModel)
-        } else {
-            floatingDockPreviewCard
+        Group {
+            if activeGlassTarget == .desktopLyrics {
+                desktopLyricsPreviewCard
+            } else if activeGlassTarget == .notch, let liveModel {
+                HarborNotchPreview(liveModel: liveModel)
+            } else {
+                floatingDockPreviewCard
+            }
+        }
+        .onChange(of: presentationMode) { _, mode in
+            glassTargetRaw = (mode == .notch ? HarborGlassTarget.notch : .floatingDock).rawValue
+        }
+    }
+
+    private var desktopLyricsPreviewCard: some View {
+        let radius = CGFloat(min(26, max(12, lyricsGlassCornerRadius * 0.82)))
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let clearness = min(1.0, max(0.0, lyricsGlassTransparency))
+        let density = 1.0 - clearness
+        let borderless = lyricsGlassBorderless || lyricsGlassPreset == .borderless
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                HarborLabel("悬浮歌词实时预览", systemImage: "captions.bubble")
+                    .harborFont(13, weight: .semibold)
+                Text("· \(lyricsGlassPreset.title)\(borderless ? " · 无框融屏" : "")")
+                    .harborFont(11, weight: .medium)
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+
+            ZStack {
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.14, green: 0.17, blue: 0.26),
+                        Color(red: 0.25, green: 0.28, blue: 0.39),
+                        Color(red: 0.50, green: 0.56, blue: 0.68),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                RadialGradient(
+                    colors: [Color(red: 0.34, green: 0.68, blue: 1.0).opacity(0.42), .clear],
+                    center: UnitPoint(x: 0.22, y: 0.80),
+                    startRadius: 10,
+                    endRadius: 210
+                )
+
+                HStack(spacing: 14) {
+                    if desktopLyricsShowAlbumDisc {
+                        RotatingAlbumDisc(image: music.albumArt, isPlaying: true, showSpindle: true)
+                            .frame(width: 52, height: 52)
+                            .overlay(Circle().strokeBorder(.white.opacity(0.30), lineWidth: 0.8))
+                            .transition(.scale(scale: 0.85).combined(with: .opacity))
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(music.songTitle.isEmpty ? "Let me sing a lullaby, love" : music.songTitle)
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text(music.artistName.isEmpty ? "I'll be seeing you, baby" : music.artistName)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.76))
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
+                .frame(maxWidth: 440)
+                .background {
+                    if lyricsGlassPreset == .pureBlack {
+                        shape.fill(Color.black.opacity(0.92))
+                    } else {
+                        ZStack {
+                            if lyricsGlassPreset == .siriFade {
+                                shape.fill(
+                                    LinearGradient(
+                                        colors: [Color.black.opacity(0.84), Color.black.opacity(0.06)],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                )
+                            } else {
+                                shape.fill(Color.black.opacity(0.06 + 0.54 * density))
+                            }
+                            if !borderless {
+                                shape.strokeBorder(
+                                    LinearGradient(
+                                        colors: [.white.opacity(0.38), .white.opacity(0.10), .white.opacity(0.20)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    ),
+                                    lineWidth: 0.85
+                                )
+                            }
+                        }
+                    }
+                }
+                .shadow(color: .black.opacity(borderless ? 0 : 0.24), radius: 12, y: 4)
+                .padding(.horizontal, 20)
+            }
+            .frame(height: 168)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(.primary.opacity(0.11), lineWidth: 1)
+            )
         }
     }
 
@@ -1744,7 +1864,7 @@ private struct HarborAppearancePreviewStage: View {
 
                 dockMockLayout
                     .padding(14)
-                    .environment(\.colorScheme, resolvedScheme)
+                    .environment(\.colorScheme, effectiveDockScheme)
             }
             .frame(height: 168)
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -1821,10 +1941,10 @@ private struct HarborAppearancePreviewStage: View {
         } label: {
             Image(systemName: p.symbolName)
                 .font(.system(size: 11, weight: active ? .semibold : .medium))
-                .foregroundStyle(active ? Color.primary : Color.primary.opacity(0.68))
+                .foregroundStyle(active ? Color.primary : Color.primary.opacity(0.72))
                 .frame(width: 24, height: 22)
                 .background(
-                    active ? Color.primary.opacity(resolvedScheme == .dark ? 0.22 : 0.12) : Color.clear,
+                    active ? Color.primary.opacity(effectiveDockScheme == .dark ? 0.22 : 0.12) : Color.clear,
                     in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                 )
         }
@@ -1839,6 +1959,7 @@ private struct HarborAppearancePreviewStage: View {
                     .foregroundStyle(.secondary)
                 Text(dockPreviewPage.title)
                     .harborFont(11.5, weight: .semibold)
+                    .foregroundStyle(.primary)
                 Spacer()
                 HStack(spacing: 6) {
                     Image(systemName: "pin")
@@ -1855,6 +1976,7 @@ private struct HarborAppearancePreviewStage: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(dockPreviewPage == .agent ? "Codex · 正在运行" : "实时内容自适应窗口")
                                 .harborFont(11, weight: .semibold)
+                                .foregroundStyle(.primary)
                             Text("点击左侧图标可实时切换预览分页 · 当前风格：\(dockGlassPreset.title)")
                                 .harborFont(9.5, weight: .medium)
                                 .foregroundStyle(.secondary)
@@ -1873,7 +1995,7 @@ private struct HarborAppearancePreviewStage: View {
 
     @ViewBuilder
     private func mockGlassFill(cornerRadius: CGFloat) -> some View {
-        let isDark = resolvedScheme == .dark
+        let isDark = effectiveDockScheme == .dark
         let clearness = min(1.0, max(0.0, dockGlassTransparency))
         let density = 1.0 - clearness
         let borderless = dockGlassBorderless || dockGlassPreset == .borderless
@@ -1885,18 +2007,19 @@ private struct HarborAppearancePreviewStage: View {
                 if dockGlassPreset == .siriFade {
                     shape.fill(
                         LinearGradient(
-                            colors: [Color.black.opacity(0.88), Color.black.opacity(0.12)],
+                            colors: [Color.black.opacity(0.88), Color.black.opacity(0.08)],
                             startPoint: .top,
                             endPoint: .bottom
                         )
                     )
                 } else {
-                    shape.fill(isDark ? Color.black.opacity(0.14 + 0.56 * density) : Color.white.opacity(0.24 + 0.54 * density))
+                    shape.fill(isDark ? Color.black.opacity(0.06 + 0.58 * density) : Color.white.opacity(0.10 + 0.56 * density))
                 }
                 if !borderless {
-                    shape.strokeBorder(Color.white.opacity(isDark ? 0.30 : 0.76), lineWidth: 0.8)
+                    shape.strokeBorder(Color.white.opacity(isDark ? 0.32 : 0.76), lineWidth: 0.8)
                 }
             }
+            .shadow(color: .black.opacity(borderless ? 0 : 0.22), radius: 10, y: 4)
         }
     }
 }
@@ -2044,7 +2167,16 @@ struct Appearance: View {
     @State private var copiedDynamicEnablerPrompt = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Default(.appAppearance) private var appearance
-    @State private var glassTarget: HarborGlassTarget = .notch
+    @AppStorage("harborSettingsGlassTarget") private var glassTargetRaw: String = HarborGlassTarget.notch.rawValue
+    private var glassTarget: HarborGlassTarget {
+        HarborGlassTarget(rawValue: glassTargetRaw) ?? .notch
+    }
+    private var glassTargetBinding: Binding<HarborGlassTarget> {
+        Binding(
+            get: { glassTarget },
+            set: { glassTargetRaw = $0.rawValue }
+        )
+    }
     @Default(.notchGlassPreset) private var glassPreset
     @Default(.notchTopDarkness) private var topDarkness
     @Default(.notchBlackCoverage) private var blackCoverage
@@ -2250,7 +2382,7 @@ struct Appearance: View {
 
             Section {
                 // 分界面独立调节：刘海 / 侧边浮窗 / 悬浮歌词
-                Picker("调节对象", selection: $glassTarget) {
+                Picker("调节对象", selection: glassTargetBinding) {
                     ForEach(HarborGlassTarget.allCases) { target in
                         Label(target.title, systemImage: target.symbol).tag(target)
                     }

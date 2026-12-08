@@ -466,6 +466,9 @@ struct ContentView: View {
 
     private var shellShadowOpacity: Double {
         guard enableShadow else { return 0 }
+        if Defaults[.notchGlassBorderless] || Defaults[.notchGlassPreset] == .borderless {
+            return 0
+        }
         if vm.notchState == .open {
             // A shadow blurred from the entire translucent view darkens its
             // inside as well as its outside.
