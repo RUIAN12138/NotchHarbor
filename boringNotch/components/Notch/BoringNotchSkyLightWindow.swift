@@ -164,17 +164,16 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
                 let dy = start.y - cur.y // 向下拖拽距离
                 let dist = hypot(dx, dy)
                 if model.notchState == .open {
-                    // 展开刘海时：拖出顶部标题栏一定距离即丝滑脱离转为悬浮窗模式
-                    if dist > 22 && (dy > 10 || abs(dx) > 24) {
+                    // 展开刘海时：顶部区域轻拖超过 14pt 即刻丝滑脱离转为悬浮窗模式
+                    if dist > 14 && (dy > 6 || abs(dx) > 16) {
                         triggerNotchDetach(at: cur)
                         return
                     }
-                } else if dy > 26 || dist > 34 {
-                    // 收起态刘海：直接向下拖出也立即脱离为悬浮窗
+                } else if dy > 14 || dist > 18 {
+                    // 收起态刘海：向下轻拉即可立刻脱离为悬浮窗，无需用力猛拖
                     triggerNotchDetach(at: cur)
                     return
-                } else if dist > 10 {
-                    // 小幅抖动时仅取消长按定时器，仍保留拖出判定起点
+                } else if dist > 8 {
                     notchDetachTask?.cancel()
                     notchDetachTask = nil
                 }
@@ -213,7 +212,8 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
                 return model.acceptsWindowPointer(at: pt)
             }
             if let screen = self.screen ?? NSScreen.main {
-                return pt.y >= screen.frame.maxY - max(model.expandedHeaderSize.height + 14, 48)
+                // 扩大展开刘海顶部的可拖拽抓手高度，方便直接顺手拖出
+                return pt.y >= screen.frame.maxY - max(model.expandedHeaderSize.height + 36, 72)
             }
             return false
         }()

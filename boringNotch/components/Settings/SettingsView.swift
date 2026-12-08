@@ -2455,11 +2455,10 @@ struct Appearance: View {
             }
 
             Section {
-                // 分界面独立调节：刘海 / 侧边浮窗 / 悬浮歌词
+                // 统一液态玻璃（同时作用于刘海、侧边栏、菜单栏）与悬浮歌词切换
                 Picker("调节对象", selection: glassTargetBinding) {
-                    ForEach(HarborGlassTarget.allCases) { target in
-                        Label(target.title, systemImage: target.symbol).tag(target)
-                    }
+                    Label("全局玻璃（刘海 · 侧边栏 · 菜单栏）", systemImage: "sparkles.rectangle.stack").tag(HarborGlassTarget.notch)
+                    Label("悬浮歌词", systemImage: "quote.bubble").tag(HarborGlassTarget.desktopLyrics)
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
@@ -2532,7 +2531,10 @@ struct Appearance: View {
                                         .monospacedDigit().foregroundStyle(.secondary)
                                 }
                             }
-                            Slider(value: $liquidCornerRadius, in: 16...32, step: 1) {
+                            Slider(value: Binding(get: { liquidCornerRadius }, set: { newValue in
+                                liquidCornerRadius = newValue
+                                dockGlassCornerRadius = newValue
+                            }), in: 16...32, step: 1) {
                                 HStack {
                                     Label("圆角", systemImage: "square.dashed")
                                     Spacer()
@@ -2641,97 +2643,101 @@ struct Appearance: View {
 
     private func activePreset(for target: HarborGlassTarget) -> NotchGlassPreset {
         switch target {
-        case .notch: return glassPreset
-        case .floatingDock: return dockGlassPreset
+        case .notch, .floatingDock: return glassPreset
         case .desktopLyrics: return lyricsGlassPreset
         }
     }
 
     private func activeTransparencyBinding(for target: HarborGlassTarget) -> Binding<Double> {
         switch target {
-        case .notch: return $transparency
-        case .floatingDock: return $dockGlassTransparency
+        case .notch, .floatingDock:
+            return Binding(
+                get: { transparency },
+                set: { newValue in
+                    transparency = newValue
+                    dockGlassTransparency = newValue
+                }
+            )
         case .desktopLyrics: return $lyricsGlassTransparency
         }
     }
 
     private func activeBorderlessBinding(for target: HarborGlassTarget) -> Binding<Bool> {
         switch target {
-        case .notch: return $notchGlassBorderless
-        case .floatingDock: return $dockGlassBorderless
+        case .notch, .floatingDock:
+            return Binding(
+                get: { notchGlassBorderless },
+                set: { newValue in
+                    notchGlassBorderless = newValue
+                    dockGlassBorderless = newValue
+                }
+            )
         case .desktopLyrics: return $lyricsGlassBorderless
         }
     }
 
     private func applyGlassPreset(_ preset: NotchGlassPreset, to target: HarborGlassTarget) {
         switch target {
-        case .notch:
+        case .notch, .floatingDock:
+            // 统一同步刘海、侧边栏与菜单栏的液态玻璃风格
             glassPreset = preset
+            dockGlassPreset = preset
             switch preset {
             case .siriFade:
                 siriGlassEnabled = true
                 transparency = 0.86
+                dockGlassTransparency = 0.86
                 topDarkness = 0.96
                 blackCoverage = 0.40
                 edgeHighlight = 0.72
                 bottomCaustics = 0.12
                 notchGlassBorderless = false
+                dockGlassBorderless = false
                 siriGlassIntensity = 0.35
             case .clearFlow:
                 siriGlassEnabled = true
                 transparency = 0.80
+                dockGlassTransparency = 0.80
                 topDarkness = 0.22
                 blackCoverage = 0.14
                 edgeHighlight = 0.85
                 bottomCaustics = 0.14
                 notchGlassBorderless = false
+                dockGlassBorderless = false
                 siriGlassIntensity = 0.45
             case .borderless:
                 siriGlassEnabled = true
                 transparency = 0.86
+                dockGlassTransparency = 0.86
                 topDarkness = 0.16
                 blackCoverage = 0.10
                 edgeHighlight = 0.0
                 bottomCaustics = 0.0
                 notchGlassBorderless = true
+                dockGlassBorderless = true
                 siriGlassIntensity = 0.0
             case .obsidian:
                 siriGlassEnabled = true
                 transparency = 0.52
+                dockGlassTransparency = 0.52
                 topDarkness = 0.60
                 blackCoverage = 0.24
                 edgeHighlight = 0.72
                 bottomCaustics = 0.16
                 notchGlassBorderless = false
+                dockGlassBorderless = false
                 siriGlassIntensity = 0.35
             case .pureBlack:
                 siriGlassEnabled = false
                 transparency = 0.0
+                dockGlassTransparency = 0.0
                 topDarkness = 1.0
                 blackCoverage = 1.0
                 edgeHighlight = 0.0
                 bottomCaustics = 0.0
                 notchGlassBorderless = true
+                dockGlassBorderless = true
                 siriGlassIntensity = 0.0
-            }
-        case .floatingDock:
-            dockGlassPreset = preset
-            switch preset {
-            case .siriFade:
-                dockGlassTransparency = 0.84
-                dockGlassBorderless = false
-            case .clearFlow:
-                dockGlassTransparency = 0.78
-                dockGlassBorderless = false
-            case .borderless:
-                dockGlassTransparency = 0.86
-                dockGlassBorderless = true
-            case .obsidian:
-                dockGlassTransparency = 0.50
-                dockGlassBorderless = false
-            case .pureBlack:
-                dockGlassTransparency = 0.0
-                dockGlassBorderless = true
             }
         case .desktopLyrics:
             lyricsGlassPreset = preset

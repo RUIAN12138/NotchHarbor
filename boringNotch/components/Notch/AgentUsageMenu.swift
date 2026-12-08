@@ -13,6 +13,7 @@ final class DeepSeekBalanceStore: ObservableObject {
     @Published private(set) var snapshot: AgentProviderUsage?
     @Published private(set) var status = "请在设置 → Agent 中添加 DeepSeek API 密钥"
     @Published private(set) var hasKey = false
+    @Published private(set) var isLoading = false
     private var poll: Task<Void, Never>?
     private let service = "com.notchharbor.deepseek.balance"
     private let account = "api-key"
@@ -79,9 +80,11 @@ final class DeepSeekBalanceStore: ObservableObject {
         snapshot = nil
         hasKey = keyExists()
         guard hasKey else {
+            isLoading = false
             status = "请在设置 → Agent 中添加 DeepSeek API 密钥"
             return
         }
+        isLoading = true
         status = "正在查询 DeepSeek 余额…"
         poll = Task {
             while !Task.isCancelled {
@@ -110,6 +113,8 @@ final class DeepSeekBalanceStore: ObservableObject {
     }
 
     private func refresh() async {
+        isLoading = true
+        defer { isLoading = false }
         guard let key = readKey(), let url = URL(string: "https://api.deepseek.com/user/balance") else {
             snapshot = nil
             status = "无法读取 DeepSeek 密钥"
@@ -1509,34 +1514,54 @@ struct AgentUsagePopover: View {
                     HStack(spacing: 7) {
                         HarborAnimatedSignalBadge(
                             glyph: provider.id == "deepseek" ? .keyRound : .circleDashed,
-                            tint: palette.secondary,
+                            tint: provider.id == "deepseek" && deepSeek.isLoading ? palette.blue : palette.secondary,
                             size: 24,
-                            isSearching: false
+                            isSearching: provider.id == "deepseek" && deepSeek.isLoading
                         )
                         VStack(alignment: .leading, spacing: 1) {
                             Text(provider.id == "deepseek"
-                                 ? (deepSeek.hasKey ? "API 余额待查询" : "未配置 API 密钥")
+                                 ? (deepSeek.isLoading ? "正在查询余额…" : (deepSeek.hasKey ? "API 余额待查询" : "未配置 API 密钥"))
                                  : "暂未读取到实时额度")
                                 .harborFont(11.5, weight: .semibold)
                                 .foregroundStyle(palette.primary)
+                                .contentTransition(.opacity)
                             Text(provider.id == "deepseek"
-                                 ? (deepSeek.hasKey ? "点击右侧立即拉取" : "添加密钥后自动同步")
+                                 ? (deepSeek.hasKey ? deepSeek.status : "添加密钥后自动同步")
                                  : "可授权读取或稍后重试")
                                 .harborFont(9, weight: .medium)
                                 .foregroundStyle(palette.tertiary)
+                                .lineLimit(1)
+                                .contentTransition(.opacity)
                         }
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: deepSeek.isLoading)
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: deepSeek.status)
                         Spacer(minLength: 4)
                         if provider.id == "deepseek" {
                             HStack(spacing: 5) {
                                 if deepSeek.hasKey {
-                                    Button("查询余额") { deepSeek.restart() }
-                                        .buttonStyle(HarborJellyButtonStyle())
-                                        .harborFont(9.5, weight: .semibold)
+                                    Button {
+                                        if Defaults[.enableHaptics] {
+                                            NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+                                        }
+                                        deepSeek.restart()
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            if deepSeek.isLoading {
+                                                ProgressView()
+                                                    .controlSize(.mini)
+                                                    .scaleEffect(0.75)
+                                            }
+                                            Text(deepSeek.isLoading ? "查询中" : "查询余额")
+                                                .harborFont(9.5, weight: .semibold)
+                                        }
                                         .foregroundStyle(palette.primary)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3.5)
                                         .background(palette.activeFill, in: Capsule())
                                         .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.7))
+                                    }
+                                    .buttonStyle(HarborJellyButtonStyle())
+                                    .disabled(deepSeek.isLoading)
                                     Button("设置", action: openSettings)
                                         .buttonStyle(HarborJellyButtonStyle())
                                         .harborFont(9.5, weight: .medium)
@@ -2326,13 +2351,28 @@ struct AgentUsagePopover: View {
                         .padding(.vertical, 5)
                         .background(palette.activeFill, in: Capsule())
                     if deepSeek.hasKey {
-                        Button("重新查询") { deepSeek.restart() }
-                            .buttonStyle(HarborJellyButtonStyle())
-                            .harborFont(11, weight: .medium)
+                        Button {
+                            if Defaults[.enableHaptics] {
+                                NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+                            }
+                            deepSeek.restart()
+                        } label: {
+                            HStack(spacing: 5) {
+                                if deepSeek.isLoading {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                        .scaleEffect(0.8)
+                                }
+                                Text(deepSeek.isLoading ? "查询中…" : "重新查询")
+                                    .harborFont(11, weight: .medium)
+                            }
                             .foregroundStyle(palette.secondary)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
                             .background(palette.subtleFill, in: Capsule())
+                        }
+                        .buttonStyle(HarborJellyButtonStyle())
+                        .disabled(deepSeek.isLoading)
                     }
                 }
             } else if id == "doubao" {

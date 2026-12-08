@@ -839,19 +839,24 @@ final class HarborFloatingDockController: NSObject {
         }
 
         let dragMask: NSEvent.EventTypeMask = [.leftMouseDragged, .mouseMoved, .leftMouseUp]
-        let handleEvent: (NSEvent) -> Void = { [weak self] event in
-            Task { @MainActor [weak self] in
-                guard let self, self.isDetachingFromNotch, let panel = self.panel else { return }
-                let pt = NSEvent.mouseLocation
-                if event.type == .leftMouseUp || (NSEvent.pressedMouseButtons & 1) == 0 {
-                    self.isDetachingFromNotch = false
-                    self.suppressNotchPreviewUntilMovedAway = false
-                    self.stopExternalNotchDragMonitors()
-                    self.finishDragAndSnap()
-                } else {
-                    let origin = self.panelOriginForRailCenter(at: pt, panelSize: panel.frame.size)
-                    self.updateDragPosition(origin: origin)
-                }
+        let processDragEvent: @MainActor (NSEvent) -> Void = { [weak self] event in
+            guard let self, self.isDetachingFromNotch, let panel = self.panel else { return }
+            let pt = NSEvent.mouseLocation
+            if event.type == .leftMouseUp || (NSEvent.pressedMouseButtons & 1) == 0 {
+                self.isDetachingFromNotch = false
+                self.suppressNotchPreviewUntilMovedAway = false
+                self.stopExternalNotchDragMonitors()
+                self.finishDragAndSnap()
+            } else {
+                let origin = self.panelOriginForRailCenter(at: pt, panelSize: panel.frame.size)
+                self.updateDragPosition(origin: origin)
+            }
+        }
+        let handleEvent: (NSEvent) -> Void = { event in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { processDragEvent(event) }
+            } else {
+                DispatchQueue.main.async { processDragEvent(event) }
             }
         }
         externalDragGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: dragMask, handler: handleEvent)
@@ -1016,8 +1021,10 @@ final class HarborFloatingDockController: NSObject {
         if distance <= notchCommitDistance { return .primed }
         if distance <= notchApproachDistance ||
             (state.notchDragStage != .inactive && distance <= notchApproachDistance + notchExitHysteresis) {
-            let progress = min(1, max(0, (notchApproachDistance - distance) / (notchApproachDistance - notchCommitDistance)))
-            return .approaching(progress: progress)
+            let raw = min(1, max(0, (notchApproachDistance - distance) / (notchApproachDistance - notchCommitDistance)))
+            // 量化为 2.5% 步进，避免拖拽时每像素重启 SwiftUI 动画造成卡顿
+            let quantized = (raw * 40).rounded() / 40
+            return .approaching(progress: quantized)
         }
         return .inactive
     }
@@ -1776,7 +1783,7 @@ private struct HarborNotchDropPreviewView: View {
             .opacity(Double(0.16 + 0.84 * p))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.70), value: stage)
+        .animation(reduceMotion ? nil : .interactiveSpring(response: 0.22, dampingFraction: 0.76), value: stage)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(stage.isPrimed ? "松开融入灵动岛" : "靠近顶部刘海")
     }
