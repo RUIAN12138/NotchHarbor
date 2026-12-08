@@ -1634,138 +1634,44 @@ struct AgentUsagePopover: View {
                 .transition(.opacity)
             }
 
-            // 2×3 完整多维 Token 用量矩阵（覆盖所有 Agent：近1天 / 近7天 / 30天 / 累计 / 活跃日均 / 单日峰值）
-            let stats = computeProviderAnalytics(for: provider, now: now)
-            let hasTokenData = stats.hasTokenData
+            // 3-Column Token Readout
+            let hasTokenData = (provider.tokensAllTime ?? 0) > 0
+                || (provider.localTokens30Days ?? 0) > 0
+                || (provider.tokens1Day ?? 0) > 0
+                || !(provider.dailyActivity ?? []).isEmpty
             if provider.isAwaitingSync && !hasTokenData && provider.id != "deepseek" {
-                VStack(spacing: 6) {
-                    ForEach(0..<2, id: \.self) { _ in
-                        HStack(alignment: .top, spacing: 8) {
-                            ForEach(0..<3, id: \.self) { _ in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HarborShimmerBlock(cornerRadius: 3)
-                                        .frame(width: 48, height: 8)
-                                    HarborShimmerBlock(cornerRadius: 4)
-                                        .frame(width: 42, height: 13)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            }
+                HStack(alignment: .top, spacing: 8) {
+                    ForEach(0..<3, id: \.self) { _ in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HarborShimmerBlock(cornerRadius: 3)
+                                .frame(width: 52, height: 9)
+                            HarborShimmerBlock(cornerRadius: 4)
+                                .frame(width: 44, height: 14)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .padding(.top, 2)
+                .padding(.top, 3)
             } else {
-                VStack(spacing: 6) {
-                    HStack(alignment: .top, spacing: 8) {
-                        tokenMetricColumn(title: "近 1 天", value: hasTokenData ? compactTokens(provider.tokens1Day ?? stats.tokens1Day) : "—")
-                        tokenMetricColumn(title: "近 7 天", value: hasTokenData ? compactTokens(stats.tokens7Days) : "—")
-                        tokenMetricColumn(title: "30 天", value: hasTokenData ? compactTokens(provider.localTokens30Days ?? stats.tokens30Days) : "—")
-                    }
-                    HStack(alignment: .top, spacing: 8) {
-                        tokenMetricColumn(title: "累计总量", value: hasTokenData ? compactTokens(provider.tokensAllTime ?? provider.localTokens30Days ?? stats.totalTokens) : "—")
-                        tokenMetricColumn(title: "活跃日均", value: stats.avgActiveDayTokens > 0 ? compactTokens(stats.avgActiveDayTokens) : "—")
-                        tokenMetricColumn(title: "单日峰值", value: stats.peakDayTokens > 0 ? compactTokens(stats.peakDayTokens) : "—")
-                    }
+                HStack(alignment: .top, spacing: 8) {
+                    tokenMetricColumn(title: "近 1 天 Tokens", value: hasTokenData ? compactTokens(provider.tokens1Day) : "暂无数据")
+                    tokenMetricColumn(title: "30 天 Tokens", value: hasTokenData ? compactTokens(provider.localTokens30Days) : "暂无数据")
+                    tokenMetricColumn(title: "累计 Tokens", value: hasTokenData ? compactTokens(provider.tokensAllTime ?? provider.localTokens30Days) : "暂无数据")
                 }
-                .padding(.top, 2)
+                .padding(.top, 3)
             }
         }
-    }
-
-    private struct ProviderAnalytics {
-        let hasTokenData: Bool
-        let tokens1Day: Int
-        let tokens7Days: Int
-        let tokens30Days: Int
-        let totalTokens: Int
-        let activeDays: Int
-        let streakDays: Int
-        let avgActiveDayTokens: Int
-        let peakDayTokens: Int
-        let peakDayLabel: String?
-        let cost7DaysUSD: Double?
-        let avgActiveDayCostUSD: Double?
-        let costPerMillionUSD: Double?
-    }
-
-    private func computeProviderAnalytics(for provider: AgentProviderUsage, now: Double) -> ProviderAnalytics {
-        let points = provider.dailyActivity ?? []
-        let cal = Calendar.current
-        let today = cal.startOfDay(for: Date(timeIntervalSince1970: now))
-        let fmt = DateFormatter()
-        fmt.calendar = cal
-        fmt.locale = Locale(identifier: "en_US_POSIX")
-        fmt.dateFormat = "yyyy-MM-dd"
-
-        var map: [String: AgentDailyUsagePoint] = [:]
-        for p in points { map[p.dayKey] = p }
-
-        func sumDays(_ count: Int) -> (tokens: Int, cost: Double, hasCost: Bool, active: Int) {
-            var t = 0, c = 0.0, hc = false, act = 0
-            for offset in 0..<count {
-                if let d = cal.date(byAdding: .day, value: -offset, to: today),
-                   let p = map[fmt.string(from: d)] {
-                    t += p.tokens
-                    if let pc = p.costUSD { c += pc; hc = true }
-                    if p.tokens > 0 || (p.costUSD ?? 0) > 0 { act += 1 }
-                }
-            }
-            return (t, c, hc, act)
-        }
-
-        let d1 = sumDays(1)
-        let d7 = sumDays(7)
-        let d30 = sumDays(30)
-        let activePoints = points.filter { $0.tokens > 0 || ($0.costUSD ?? 0) > 0 }
-        let totalFromDaily = activePoints.reduce(0) { $0 + $1.tokens }
-        let effectiveTotal = max(totalFromDaily, provider.tokensAllTime ?? 0, provider.localTokens30Days ?? 0)
-        let avgActive = activePoints.isEmpty ? 0 : Int(Double(max(totalFromDaily, provider.localTokens30Days ?? 0)) / Double(activePoints.count))
-        let peak = activePoints.max(by: { $0.tokens < $1.tokens })
-        let peakLabel: String? = peak.map { p in
-            let parts = p.dayKey.split(separator: "-")
-            return parts.count == 3 ? "\(parts[1])/\(parts[2])" : p.dayKey
-        }
-
-        var streak = 0
-        let startOffset = (map[fmt.string(from: today)]?.tokens ?? 0) > 0 ? 0 : 1
-        for offset in startOffset..<180 {
-            guard let d = cal.date(byAdding: .day, value: -offset, to: today),
-                  let p = map[fmt.string(from: d)], p.tokens > 0 || (p.costUSD ?? 0) > 0 else { break }
-            streak += 1
-        }
-
-        let cost30 = provider.cost30DaysUSD ?? (d30.hasCost ? d30.cost : nil)
-        let avgCost: Double? = cost30.flatMap { c in d30.active > 0 ? c / Double(d30.active) : nil }
-        let tok30 = provider.localTokens30Days ?? d30.tokens
-        let cpm: Double? = (cost30 != nil && tok30 >= 100_000) ? (cost30! / (Double(tok30) / 1_000_000.0)) : nil
-        let hasTokens = effectiveTotal > 0 || (provider.tokens1Day ?? 0) > 0 || !activePoints.isEmpty
-
-        return ProviderAnalytics(
-            hasTokenData: hasTokens,
-            tokens1Day: d1.tokens,
-            tokens7Days: max(d7.tokens, provider.tokens1Day ?? 0),
-            tokens30Days: d30.tokens,
-            totalTokens: effectiveTotal,
-            activeDays: activePoints.count,
-            streakDays: streak,
-            avgActiveDayTokens: avgActive,
-            peakDayTokens: peak?.tokens ?? 0,
-            peakDayLabel: peakLabel,
-            cost7DaysUSD: d7.hasCost ? d7.cost : nil,
-            avgActiveDayCostUSD: avgCost,
-            costPerMillionUSD: cpm
-        )
     }
 
     private func tokenMetricColumn(title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 1.5) {
+        VStack(alignment: .leading, spacing: 2) {
             Text(title)
-                .harborFont(9, weight: .medium)
+                .harborFont(9.5, weight: .medium)
                 .foregroundStyle(palette.tertiary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
             Text(value)
-                .harborFont(13, weight: .bold, design: .rounded)
+                .harborFont(14, weight: .bold, design: .rounded)
                 .foregroundStyle(palette.primary)
                 .monospacedDigit()
                 .lineLimit(1)
@@ -2394,29 +2300,13 @@ struct AgentUsagePopover: View {
             }
 
             QuotaCostSparkBars(points: provider.dailyActivity ?? [], now: now)
-                .frame(height: 34)
+                .frame(height: 36)
                 .frame(maxWidth: .infinity)
-
-            let stats = computeProviderAnalytics(for: provider, now: now)
-            HStack(spacing: 8) {
-                Text("7天 " + (stats.cost7DaysUSD.map { formatUSD($0, compact: false) } ?? "—"))
-                Text("·").foregroundStyle(palette.hairline)
-                Text("日均 " + (stats.avgActiveDayCostUSD.map { formatUSD($0, compact: false) } ?? "—"))
-                Spacer(minLength: 4)
-                if let cpm = stats.costPerMillionUSD {
-                    Text("均价 \(formatUSD(cpm, compact: false))/1M")
-                }
-            }
-            .harborFont(9, weight: .medium)
-            .foregroundStyle(palette.tertiary)
-            .monospacedDigit()
-            .lineLimit(1)
         }
     }
 
     private func tokenActivitySection(for provider: AgentProviderUsage) -> some View {
-        let stats = computeProviderAnalytics(for: provider, now: Date().timeIntervalSince1970)
-        return VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 Text("Token 活动")
                     .harborFont(11.5, weight: .semibold)
@@ -2446,20 +2336,6 @@ struct AgentUsagePopover: View {
             }
 
             QuotaTokenHeatmap(points: provider.dailyActivity ?? [], mode: heatmapMode)
-
-            HStack(spacing: 6) {
-                Text("活跃 \(stats.activeDays) 天")
-                Text("·").foregroundStyle(palette.hairline)
-                Text("连续 \(stats.streakDays) 天")
-                Spacer(minLength: 4)
-                if let peakDate = stats.peakDayLabel, stats.peakDayTokens > 0 {
-                    Text("峰值 \(peakDate) · \(compactTokens(stats.peakDayTokens))")
-                }
-            }
-            .harborFont(9, weight: .medium)
-            .foregroundStyle(palette.tertiary)
-            .monospacedDigit()
-            .lineLimit(1)
         }
     }
 
