@@ -1974,6 +1974,7 @@ private struct HarborFloatingDockView: View {
     @Default(.boringShelf) private var shelfEnabled
     @Default(.appAppearance) private var appAppearance
     @Default(.notchWeatherCity) private var notchWeatherCity
+    @Default(.dockGlassCornerRadius) private var dockGlassCornerRadius
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var albumArtNamespace
@@ -2911,7 +2912,7 @@ private struct HarborFloatingDockView: View {
         .padding(.top, 8)
         .padding(.bottom, 10)
         .frame(width: cardSize.width, height: cardSize.height, alignment: .top)
-        .background(FloatingDockGlassSurface(cornerRadius: 22, scheme: resolvedScheme))
+        .background(FloatingDockGlassSurface(cornerRadius: CGFloat(dockGlassCornerRadius), scheme: resolvedScheme))
         .shadow(color: Color.black.opacity(resolvedScheme == .dark ? 0.38 : 0.16), radius: 18, x: 0, y: 8)
         .animation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.presentation(), value: cardSize)
         .animation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.presentation(compact: true), value: state.activePage)
