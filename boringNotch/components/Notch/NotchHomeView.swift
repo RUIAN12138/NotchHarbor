@@ -43,6 +43,7 @@ private struct LyricsDragArea: NSViewRepresentable {
 }
 
 private final class DesktopLyricsPanel: NSPanel {
+    @objc var _hasKeyAppearance: Bool { true }
     override var canBecomeKey: Bool { true }
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown {
@@ -344,11 +345,12 @@ private struct DesktopLyricsView: View {
         if lyricsGlassPreset == .pureBlack {
             shape.fill(Color.black.opacity(0.92))
         } else if #available(macOS 26.0, *) {
-            let glassTint = min(0.38, max(0.06, 0.08 + 0.30 * pow(density, 1.15)))
-            let topA = lyricsGlassPreset == .siriFade ? 0.86 : min(0.70, 0.12 + 0.58 * pow(density, 0.90))
-            let bottomA = lyricsGlassPreset == .siriFade ? 0.04 : min(0.45, 0.04 + 0.42 * pow(density, 1.15))
-            Color.clear
-                .glassEffect(clearness >= 0.96 ? .clear : .clear.tint(.black.opacity(glassTint)), in: shape)
+            let tintColor: NSColor? = (clearness >= 0.94 || borderless)
+                ? nil
+                : NSColor(srgbRed: 0.02, green: 0.03, blue: 0.05, alpha: min(0.26, max(0.03, 0.04 + 0.22 * pow(density, 1.25))))
+            let topA = lyricsGlassPreset == .siriFade ? 0.84 : min(0.64, 0.04 + 0.56 * pow(density, 1.05))
+            let bottomA = lyricsGlassPreset == .siriFade ? 0.0 : min(0.38, 0.0 + 0.36 * pow(density, 1.20))
+            HarborAlwaysActiveGlassBacking(cornerRadius: radius, tintColor: tintColor, isDark: true)
                 .overlay {
                     shape.fill(
                         LinearGradient(
@@ -385,27 +387,30 @@ private struct DesktopLyricsView: View {
     private var toolbarGlassSurface: some View {
         let shape = Capsule()
         if #available(macOS 26.0, *) {
-            Color.clear
-                .glassEffect(.clear.tint(.black.opacity(0.28)), in: shape)
-                .overlay {
-                    shape.fill(
-                        LinearGradient(
-                            colors: [.black.opacity(0.32), .black.opacity(0.12)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
+            HarborAlwaysActiveGlassBacking(
+                cornerRadius: 18,
+                tintColor: NSColor(srgbRed: 0.02, green: 0.03, blue: 0.05, alpha: 0.20),
+                isDark: true
+            )
+            .overlay {
+                shape.fill(
+                    LinearGradient(
+                        colors: [.black.opacity(0.24), .black.opacity(0.08)],
+                        startPoint: .top,
+                        endPoint: .bottom
                     )
-                }
-                .overlay {
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: [.white.opacity(0.36), .white.opacity(0.10)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.75
-                    )
-                }
+                )
+            }
+            .overlay {
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [.white.opacity(0.36), .white.opacity(0.10)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.75
+                )
+            }
         } else {
             shape.fill(.regularMaterial)
                 .overlay { shape.strokeBorder(.white.opacity(0.16), lineWidth: 0.6) }
@@ -731,14 +736,14 @@ struct RotatingAlbumDisc: View {
                                 ),
                                 lineWidth: 0.75
                             )
-                        if diameter >= 24 {
-                            let hole = max(4.5, diameter * 0.16)
+                        if diameter >= 18 {
+                            let hole = max(4.0, diameter * 0.18)
                             Circle()
-                                .fill(.black.opacity(0.62))
+                                .fill(.black.opacity(0.68))
                                 .frame(width: hole, height: hole)
                                 .overlay {
                                     Circle()
-                                        .strokeBorder(.white.opacity(0.36), lineWidth: 0.6)
+                                        .strokeBorder(.white.opacity(0.42), lineWidth: 0.6)
                                 }
                         }
                     }

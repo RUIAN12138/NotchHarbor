@@ -6,6 +6,7 @@
 // Original source: https://github.com/MrKai77/DynamicNotchKit
 // Modified by Alexander on 2025-05-18.
 
+import AppKit
 import Defaults
 import SwiftUI
 
@@ -576,25 +577,131 @@ struct NotchGlassBackground: View, Animatable {
 
     @ViewBuilder
     private var baseSurface: some View {
-        let glassShape = RoundedRectangle(cornerRadius: shape.panelCornerRadius, style: .continuous)
+        let radius = max(12, shape.panelCornerRadius)
         if !effectiveGlassEnabled {
             shape.fill(.black)
         } else if reduceTransparency {
             shape.fill(Color(nsColor: .windowBackgroundColor))
         } else if #available(macOS 26.0, *) {
-            // 必须传入标准 RoundedRectangle(style: .continuous)，macOS 26+ 才会激活真正的硬件光学液态玻璃折射透镜；
-            // 传入自定义 Shape(NotchShape) 会被系统降级为平面毛玻璃模糊！
-            if transmission >= 0.96 {
-                Color.clear
-                    .glassEffect(.clear, in: glassShape)
-            } else {
-                let effectiveTint = min(0.38, max(0.06, 0.08 + 0.30 * pow(1.0 - transmission, 1.15)))
-                Color.clear
-                    .glassEffect(.clear.tint(Color.black.opacity(effectiveTint)), in: glassShape)
-            }
+            // 使用常亮硬件 NSGlassEffectView（禁用失焦 _subduedState 灰底降级），
+            // 确保刘海悬停展开、置顶或点击其他应用时始终保持正宗光学液态玻璃折射。
+            let effectiveTint: NSColor? = {
+                if transmission >= 0.94 || glassBorderless {
+                    return nil
+                }
+                let alpha = min(0.28, max(0.03, 0.04 + 0.24 * pow(1.0 - transmission, 1.25)))
+                return NSColor(srgbRed: 0.02, green: 0.03, blue: 0.05, alpha: alpha)
+            }()
+            HarborAlwaysActiveGlassBacking(
+                cornerRadius: radius,
+                tintColor: effectiveTint,
+                isDark: true
+            )
         } else {
             shape.fill(.ultraThinMaterial)
         }
+    }
+}
+
+/// 常亮原生 macOS 26+ 硬件液态玻璃视图：强制锁定 `_subduedState = 0` 与 `_scrimState = 0`，
+/// 彻底解决置顶或点击桌面/其他应用后液态玻璃退化成不透明灰底的问题。
+@available(macOS 26.0, *)
+final class HarborAlwaysActiveGlassView: NSGlassEffectView {
+    private var appObserver: NSObjectProtocol?
+    private var windowObserver: NSObjectProtocol?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        commonInit()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        commonInit()
+    }
+
+    private func commonInit() {
+        style = .clear
+        wantsLayer = true
+        forceActiveGlassState()
+        appObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.forceActiveGlassState()
+        }
+    }
+
+    deinit {
+        if let appObserver { NotificationCenter.default.removeObserver(appObserver) }
+        if let windowObserver { NotificationCenter.default.removeObserver(windowObserver) }
+    }
+
+    func forceActiveGlassState() {
+        if responds(to: Selector(("set_subduedState:"))) {
+            setValue(0, forKey: "_subduedState")
+        }
+        if responds(to: Selector(("set_scrimState:"))) {
+            setValue(0, forKey: "_scrimState")
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let windowObserver {
+            NotificationCenter.default.removeObserver(windowObserver)
+            self.windowObserver = nil
+        }
+        if let window {
+            windowObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                self?.forceActiveGlassState()
+            }
+        }
+        forceActiveGlassState()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        forceActiveGlassState()
+    }
+
+    @objc func _windowChangedKeyState() {
+        forceActiveGlassState()
+    }
+}
+
+@available(macOS 26.0, *)
+struct HarborAlwaysActiveGlassBacking: NSViewRepresentable {
+    var cornerRadius: CGFloat
+    var tintColor: NSColor?
+    var isDark: Bool = true
+
+    func makeNSView(context: Context) -> HarborAlwaysActiveGlassView {
+        let view = HarborAlwaysActiveGlassView(frame: .zero)
+        view.style = .clear
+        view.cornerRadius = cornerRadius
+        view.tintColor = tintColor
+        view.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        view.forceActiveGlassState()
+        return view
+    }
+
+    func updateNSView(_ view: HarborAlwaysActiveGlassView, context: Context) {
+        if view.style != .clear { view.style = .clear }
+        if abs(view.cornerRadius - cornerRadius) > 0.25 {
+            view.cornerRadius = cornerRadius
+        }
+        view.tintColor = tintColor
+        let targetAppearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        if view.appearance?.name != targetAppearance?.name {
+            view.appearance = targetAppearance
+        }
+        view.forceActiveGlassState()
     }
 }
 
@@ -621,62 +728,49 @@ private struct NotchGlassBacking: View {
 
             let density = 1.0 - clearness
             let isSiriFade = dark >= 0.65 && cov >= 0.28
-            let midTint = Color(red: 0.06, green: 0.07, blue: 0.10)
+            let midTint = Color(red: 0.05, green: 0.06, blue: 0.09)
 
             ZStack {
                 if isSiriFade {
                     // Siri AI 风格「上黑下透」：顶部衔接物理刘海顺滑压黑，下半部渐变转为纯透液态玻璃
-                    let shoulderStop = max(0.14, min(0.45, cov * 0.62))
-                    let fadeEnd = max(shoulderStop + 0.22, min(0.86, cov + 0.30))
-                    let lowerTint = min(0.42, max(0.02, 0.34 * pow(density, 1.25) + 0.06 * emphasis))
+                    let shoulderStop = max(0.14, min(0.45, cov * 0.60))
+                    let fadeEnd = max(shoulderStop + 0.22, min(0.84, cov + 0.28))
+                    let lowerTint = min(0.32, max(0.0, 0.26 * pow(density, 1.30) + 0.05 * emphasis))
                     LinearGradient(
                         stops: [
                             .init(color: Color.black.opacity(min(0.98, 0.72 + 0.26 * dark)), location: 0.0),
-                            .init(color: Color.black.opacity(min(0.92, 0.56 + 0.34 * dark)), location: shoulderStop),
-                            .init(color: midTint.opacity(max(lowerTint, 0.24 * dark)), location: (shoulderStop + fadeEnd) * 0.52),
+                            .init(color: Color.black.opacity(min(0.90, 0.52 + 0.36 * dark)), location: shoulderStop),
+                            .init(color: midTint.opacity(max(lowerTint, 0.20 * dark)), location: (shoulderStop + fadeEnd) * 0.52),
                             .init(color: midTint.opacity(lowerTint), location: fadeEnd),
-                            .init(color: Color.white.opacity(0.03 * clearness), location: 1.0),
+                            .init(color: Color.clear, location: 1.0),
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
                 } else {
-                    // 基准通透度严格对齐浮窗 Liquid Glass（清晰折射桌面与窗口）
-                    let baseTop = min(0.74, max(0.03, 0.10 + 0.66 * pow(density, 0.88) + 0.10 * emphasis))
-                    let baseMid = min(0.64, max(0.02, 0.05 + 0.58 * pow(density, 0.95) + 0.08 * emphasis))
-                    let baseBottom = min(0.52, max(0.0, 0.44 * pow(density, 1.25)))
+                    // 通透液态玻璃仅叠加极轻暗度，不遮盖底层硬件光学折射
+                    let baseTop = min(0.66, max(0.0, 0.04 + 0.60 * pow(density, 1.05) + 0.08 * emphasis))
+                    let baseMid = min(0.56, max(0.0, 0.02 + 0.50 * pow(density, 1.12) + 0.06 * emphasis))
                     let extraTopDark = dark * 0.14 * (1.0 - clearness * 0.55)
-                    let topA = min(0.80, baseTop + extraTopDark)
+                    let topA = min(0.74, baseTop + extraTopDark)
                     let midLocation = max(0.32, min(0.68, 0.42 + cov * 0.24))
 
                     LinearGradient(
                         stops: [
                             .init(color: Color.black.opacity(topA), location: 0.0),
                             .init(color: midTint.opacity(baseMid), location: midLocation),
-                            .init(color: Color.white.opacity(0.04 * clearness), location: 1.0),
+                            .init(color: Color.clear, location: 1.0),
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
-
-                    if baseBottom > 0.04 {
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0.55),
-                                .init(color: Color.black.opacity(baseBottom), location: 1.0),
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    }
                 }
 
-                // 仅在最底缘保留极细光学折射线，绝不铺设白色雾面
                 if bottomCaustics > 0.01 {
                     LinearGradient(
                         stops: [
-                            .init(color: .clear, location: 0.92),
-                            .init(color: (tint ?? Color.white).opacity(0.07 * bottomCaustics), location: 1.0),
+                            .init(color: .clear, location: 0.93),
+                            .init(color: (tint ?? Color.white).opacity(0.06 * bottomCaustics), location: 1.0),
                         ],
                         startPoint: .top,
                         endPoint: .bottom

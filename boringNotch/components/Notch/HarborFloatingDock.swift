@@ -88,6 +88,8 @@ final class HarborFloatingDockState: ObservableObject {
 private final class HarborFloatingDockPanel: NSPanel, NSWindowDelegate, NSDraggingDestination {
     weak var controller: HarborFloatingDockController?
 
+    /// 置顶且点击其他应用时依然保持活跃液态玻璃光学折射，不退化成不透明灰底
+    @objc var _hasKeyAppearance: Bool { true }
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
@@ -1673,10 +1675,18 @@ private struct FloatingDockGlassSurface: View {
                 shape.fill(Color.black.opacity(0.94))
             } else {
                 if #available(macOS 26.0, *) {
-                    let tintAlpha = min(0.40, max(0.05, 0.08 + 0.30 * pow(density, 1.15)))
-                    let glassTintColor = isDark ? Color.black.opacity(tintAlpha) : Color.white.opacity(min(0.34, tintAlpha))
-                    Color.clear
-                        .glassEffect(clearness >= 0.96 ? .clear : .clear.tint(glassTintColor), in: shape)
+                    let glassTint: NSColor? = {
+                        if clearness >= 0.94 || borderless { return nil }
+                        let alpha = min(0.28, max(0.03, 0.04 + 0.24 * pow(density, 1.25)))
+                        return isDark
+                            ? NSColor(srgbRed: 0.02, green: 0.03, blue: 0.05, alpha: alpha)
+                            : NSColor(srgbRed: 1, green: 1, blue: 1, alpha: min(0.24, alpha))
+                    }()
+                    HarborAlwaysActiveGlassBacking(
+                        cornerRadius: cornerRadius,
+                        tintColor: glassTint,
+                        isDark: isDark
+                    )
                 } else {
                     shape.fill(isDark ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.regularMaterial))
                 }
@@ -1686,31 +1696,31 @@ private struct FloatingDockGlassSurface: View {
                         LinearGradient(
                             stops: [
                                 .init(color: Color.black.opacity(0.90), location: 0.0),
-                                .init(color: Color.black.opacity(0.68), location: 0.26),
-                                .init(color: Color(red: 0.06, green: 0.07, blue: 0.10).opacity(0.22), location: 0.56),
-                                .init(color: Color.white.opacity(0.03 * clearness), location: 1.0),
+                                .init(color: Color.black.opacity(0.62), location: 0.26),
+                                .init(color: Color(red: 0.05, green: 0.06, blue: 0.09).opacity(0.18), location: 0.56),
+                                .init(color: Color.clear, location: 1.0),
                             ],
                             startPoint: .top,
                             endPoint: .bottom
                         )
                     )
                 } else {
-                    let topDarkA = min(0.76, max(0.04, 0.12 + 0.64 * pow(density, 0.88)))
-                    let midDarkA = min(0.64, max(0.02, 0.06 + 0.56 * pow(density, 0.95)))
-                    let topLightA = min(0.74, max(0.18, 0.26 + 0.48 * density))
-                    let midLightA = min(0.56, max(0.10, 0.16 + 0.38 * density))
+                    let topDarkA = min(0.68, max(0.0, 0.04 + 0.62 * pow(density, 1.05)))
+                    let midDarkA = min(0.56, max(0.0, 0.02 + 0.52 * pow(density, 1.12)))
+                    let topLightA = min(0.66, max(0.06, 0.12 + 0.52 * density))
+                    let midLightA = min(0.48, max(0.03, 0.08 + 0.38 * density))
                     shape.fill(
                         LinearGradient(
                             stops: isDark
                                 ? [
                                     .init(color: Color.black.opacity(topDarkA), location: 0.0),
-                                    .init(color: Color(red: 0.06, green: 0.07, blue: 0.10).opacity(midDarkA), location: 0.52),
-                                    .init(color: Color.white.opacity(0.04 * clearness), location: 1.0),
+                                    .init(color: Color(red: 0.05, green: 0.06, blue: 0.09).opacity(midDarkA), location: 0.52),
+                                    .init(color: Color.clear, location: 1.0),
                                 ]
                                 : [
                                     .init(color: Color.white.opacity(topLightA), location: 0.0),
                                     .init(color: Color.white.opacity(midLightA), location: 0.55),
-                                    .init(color: Color.white.opacity(0.14 * (1.0 - clearness * 0.4)), location: 1.0),
+                                    .init(color: Color.clear, location: 1.0),
                                 ],
                             startPoint: .top,
                             endPoint: .bottom

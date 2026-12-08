@@ -1871,7 +1871,7 @@ struct NotchWingActivityView: View {
             Button(action: open) {
                 Group {
                     if activity.kind == "music" {
-                        RotatingAlbumDisc(image: music.albumArt, isPlaying: forcePreviewSpin || music.isPlaying, showSpindle: false)
+                        RotatingAlbumDisc(image: music.albumArt, isPlaying: forcePreviewSpin || music.isPlaying, showSpindle: true)
                             .frame(width: 22, height: 22)
                             .overlay(
                                 Circle()
@@ -2050,7 +2050,7 @@ struct NotchSatelliteIsland: View {
     @ViewBuilder
     private var emblem: some View {
         if activity.kind == "music" {
-            RotatingAlbumDisc(image: music.albumArt, isPlaying: music.isPlaying, showSpindle: false)
+            RotatingAlbumDisc(image: music.albumArt, isPlaying: music.isPlaying, showSpindle: true)
         } else if activity.kind == "clipboard-copy" {
             HarborIcon(systemName: "clipboard").harborFont(11, weight: .medium)
         } else if activity.kind == "headphones" {

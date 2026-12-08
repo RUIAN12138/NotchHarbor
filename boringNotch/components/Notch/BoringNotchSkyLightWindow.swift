@@ -424,8 +424,11 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
         clearPanelTextEditing()
     }
 
+    /// 始终向 macOS 报告活跃焦点外观，避免非激活或置顶失焦时液态玻璃被系统降级为不透明灰底。
+    @objc var _hasKeyAppearance: Bool { true }
+
     override var canBecomeKey: Bool {
-        // 仅在主动输入文字时才获取 key 焦点，防止点击置顶/按钮后失焦导致 macOS 将液态玻璃降级为灰底
+        // 仅在主动输入文字时才获取 key 焦点，防止点击置顶/按钮抢占其他应用输入焦点
         panelTextInput != nil && shelfViewModel?.notchState == .open && !isSkyLightEnabled
             && shelfViewModel?.systemIslandPresentationActive != true
     }

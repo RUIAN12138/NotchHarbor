@@ -1412,13 +1412,14 @@ private struct HarborNotchPreview: View {
                 .accessibilityIdentifier("harbor-preview-expand")
             }
             GeometryReader { proxy in
-                let scale = min(0.72, max(0.1, (proxy.size.width - 32) / model.expandedPanelWidth))
+                let baseScale = min(0.72, max(0.1, (proxy.size.width - 32) / model.expandedPanelWidth))
+                let scale = isIslandPreview ? min(1.0, max(baseScale, (proxy.size.width - 32) / max(1, shellWidth))) : baseScale
                 ZStack(alignment: .top) {
                     previewBackdrop
                     panel
                         .scaleEffect(scale, anchor: .top)
                         .frame(width: proxy.size.width, alignment: .top)
-                        .padding(.top, panelTopPadding)
+                        .padding(.top, isIslandPreview ? 24 : panelTopPadding)
                 }
             }
             .frame(height: max(108, round(viewportShellHeight * 0.72) + 20))
@@ -1684,7 +1685,10 @@ private struct HarborAppearancePreviewStage: View {
     @Default(.floatingDockEdge) private var floatingDockEdge
     @Default(.floatingDockAutoHide) private var floatingDockAutoHide
     @Default(.appAppearance) private var appAppearance
-    @Default(.notchGlassPreset) private var glassPreset
+    @Default(.dockGlassPreset) private var dockGlassPreset
+    @Default(.dockGlassTransparency) private var dockGlassTransparency
+    @Default(.dockGlassBorderless) private var dockGlassBorderless
+    @Default(.dockGlassCornerRadius) private var dockGlassCornerRadius
     @Environment(\.colorScheme) private var colorScheme
     @State private var dockPreviewExpanded = true
     @State private var dockPreviewPage: NotchPage = .agent
@@ -1851,7 +1855,7 @@ private struct HarborAppearancePreviewStage: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(dockPreviewPage == .agent ? "Codex · 正在运行" : "实时内容自适应窗口")
                                 .harborFont(11, weight: .semibold)
-                            Text("点击左侧图标可实时切换预览分页 · 当前风格：\(glassPreset.title)")
+                            Text("点击左侧图标可实时切换预览分页 · 当前风格：\(dockGlassPreset.title)")
                                 .harborFont(9.5, weight: .medium)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
@@ -1863,18 +1867,37 @@ private struct HarborAppearancePreviewStage: View {
         }
         .padding(11)
         .frame(maxWidth: 320, maxHeight: 110)
-        .background(mockGlassFill(cornerRadius: 16))
+        .background(mockGlassFill(cornerRadius: CGFloat(min(22, max(12, dockGlassCornerRadius * 0.75)))))
         .transition(.opacity.combined(with: .scale(scale: 0.95)))
     }
 
+    @ViewBuilder
     private func mockGlassFill(cornerRadius: CGFloat) -> some View {
         let isDark = resolvedScheme == .dark
-        return RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .fill(isDark ? Color.black.opacity(0.58) : Color.white.opacity(0.76))
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(Color.white.opacity(isDark ? 0.24 : 0.72), lineWidth: 0.8)
-            )
+        let clearness = min(1.0, max(0.0, dockGlassTransparency))
+        let density = 1.0 - clearness
+        let borderless = dockGlassBorderless || dockGlassPreset == .borderless
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if dockGlassPreset == .pureBlack {
+            shape.fill(Color.black.opacity(0.94))
+        } else {
+            ZStack {
+                if dockGlassPreset == .siriFade {
+                    shape.fill(
+                        LinearGradient(
+                            colors: [Color.black.opacity(0.88), Color.black.opacity(0.12)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                } else {
+                    shape.fill(isDark ? Color.black.opacity(0.14 + 0.56 * density) : Color.white.opacity(0.24 + 0.54 * density))
+                }
+                if !borderless {
+                    shape.strokeBorder(Color.white.opacity(isDark ? 0.30 : 0.76), lineWidth: 0.8)
+                }
+            }
+        }
     }
 }
 
