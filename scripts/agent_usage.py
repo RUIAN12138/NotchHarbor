@@ -199,6 +199,59 @@ def clean_label(value, limit):
     return None
 
 
+def _clean_email(value):
+    cleaned = clean_label(value, 160)
+    if cleaned and '@' in cleaned and ' ' not in cleaned and 3 <= len(cleaned) <= 160:
+        return cleaned
+    return None
+
+
+def _clean_avatar_url(value):
+    cleaned = clean_label(value, 512)
+    if cleaned and (cleaned.startswith('https://') or cleaned.startswith('http://')) and ' ' not in cleaned:
+        return cleaned
+    return None
+
+
+def _decode_jwt_profile(token):
+    """Extract non-secret display profile (name, email, picture) from a local OIDC id_token JWT."""
+    if not isinstance(token, str):
+        return {}
+    parts = token.split('.')
+    if len(parts) < 2:
+        return {}
+    payload_b64 = parts[1]
+    if not payload_b64 or len(payload_b64) > 32768:
+        return {}
+    pad = (-len(payload_b64)) % 4
+    try:
+        raw = base64.urlsafe_b64decode(payload_b64 + ('=' * pad))
+        claims = json.loads(raw.decode('utf-8', errors='ignore'))
+    except (ValueError, TypeError):
+        return {}
+    if not isinstance(claims, dict):
+        return {}
+    out = {}
+    name = clean_label(claims.get('name') or claims.get('given_name') or claims.get('nickname'), 120)
+    email = _clean_email(claims.get('email'))
+    avatar = _clean_avatar_url(claims.get('picture') or claims.get('avatar_url'))
+    if name:
+        out['accountName'] = name
+    if email:
+        out['accountEmail'] = email
+    if avatar:
+        out['accountAvatarURL'] = avatar
+    return out
+
+
+def _merge_profile(target, source):
+    if not isinstance(target, dict) or not isinstance(source, dict):
+        return
+    for key in ('accountName', 'accountEmail', 'accountAvatarURL'):
+        if not target.get(key) and source.get(key):
+            target[key] = source[key]
+
+
 def widget_window(raw, now, label=None):
     if not isinstance(raw, dict):
         return None
@@ -753,13 +806,34 @@ def _probe_antigravity_local_server(home, now):
                 user_tier = user_status.get('userTier') if isinstance(user_status.get('userTier'), dict) else {}
                 plan_name = next(
                     (p for raw_plan in (
+                        plan_info.get('planDisplayName'),
+                        plan_info.get('displayName'),
                         plan_info.get('planName'),
                         plan_info.get('teamsTier'),
+                        user_tier.get('displayName'),
                         user_tier.get('name'),
                         user_tier.get('id'),
+                        plan_status.get('planName'),
+                        user_status.get('subscriptionTier'),
+                        user_status.get('tierName'),
                         user_status.get('planName'),
                     ) if (p := _normalize_plan_name(raw_plan)) is not None),
                     None
+                )
+                if plan_name is None:
+                    for sub in (plan_status, user_tier):
+                        if sub:
+                            plan_name = _extract_google_plan_from_text(json.dumps(sub, ensure_ascii=False))
+                            if plan_name:
+                                break
+
+                # Extract non-secret user display profile (name, email, avatar)
+                user_info = user_status.get('userInfo') if isinstance(user_status.get('userInfo'), dict) else {}
+                acc_name = clean_label(user_status.get('name') or user_info.get('name') or user_info.get('displayName'), 120)
+                acc_email = _clean_email(user_status.get('email') or user_info.get('email'))
+                acc_avatar = _clean_avatar_url(
+                    user_status.get('profilePictureUrl') or user_status.get('avatarUrl')
+                    or user_info.get('profilePictureUrl') or user_info.get('picture') or user_info.get('avatarUrl')
                 )
 
                 # Extract model quotas (Gemini vs Claude/GPT pools)
@@ -806,6 +880,12 @@ def _probe_antigravity_local_server(home, now):
                     result = dict(id='antigravity', updatedAt=now, windows=windows)
                     if plan_name:
                         result['planName'] = plan_name
+                    if acc_name:
+                        result['accountName'] = acc_name
+                    if acc_email:
+                        result['accountEmail'] = acc_email
+                    if acc_avatar:
+                        result['accountAvatarURL'] = acc_avatar
                     return [result]
     return []
 
@@ -965,6 +1045,7 @@ def _poll_gemini_oauth_quota(home, now):
         entry = dict(id='gemini', updatedAt=now, windows=windows)
         if plan_name:
             entry['planName'] = plan_name
+        _merge_profile(entry, _decode_jwt_profile(creds.get('id_token') if isinstance(creds, dict) else None))
 
     try:
         cache_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1029,6 +1110,7 @@ def _codex_account_snapshot(home, now):
         if auth_path.is_file() and not auth_path.is_symlink():
             auth = json.loads(auth_path.read_bytes())
             tokens = auth.get('tokens') or {}
+            jwt_profile = _decode_jwt_profile(tokens.get('id_token'))
             account = tokens.get('account_id') or ''
             account_header = 'ChatGPT-Account-Id: ' + account if re.fullmatch(r'[A-Za-z0-9_-]{1,128}', account) else None
             body = _quota_json('https://chatgpt.com/backend-api/wham/usage',
@@ -1036,6 +1118,11 @@ def _codex_account_snapshot(home, now):
             if isinstance(body, dict):
                 limits = body.get('rate_limit') or {}
                 result = dict(updatedAt=now, planType=body.get('plan_type'))
+                _merge_profile(result, jwt_profile)
+                if 'accountEmail' not in result:
+                    email = _clean_email(body.get('email'))
+                    if email:
+                        result['accountEmail'] = email
                 for name in ('primary', 'secondary'):
                     bucket = limits.get(name + '_window') or {}
                     seconds = number(bucket.get('limit_window_seconds'))
@@ -1149,6 +1236,7 @@ def collect_provider_usage(home, now, codex_snapshot):
                     existing['updatedAt'] = max(existing.get('updatedAt', 0), parsed['updatedAt'])
                 if parsed.get('planName') and not existing.get('planName'):
                     existing['planName'] = parsed['planName']
+                _merge_profile(existing, parsed)
 
     if 'antigravity' not in entries:
         for parsed in _poll_codexbar_gemini(home, now):
@@ -1193,6 +1281,7 @@ def collect_provider_usage(home, now, codex_snapshot):
         plan_from_snap = _normalize_plan_name(codex_snapshot.get('planType'))
         if plan_from_snap:
             merged_codex['planName'] = plan_from_snap
+        _merge_profile(merged_codex, codex_snapshot)
         entries['codex'] = merged_codex
 
     if web_selected:
@@ -2144,10 +2233,19 @@ def _enrich_local_history(home, now, entries):
             entry['planName'] = h['planName']
 
     agy = entries.get('antigravity')
-    if agy is not None and not agy.get('planName'):
-        plan = _detect_google_ai_plan(home)
-        if plan:
-            agy['planName'] = plan
+    gem = entries.get('gemini')
+    web_selected = (home / '.multiagent-notch/gemini-web.json').is_file()
+    if agy is not None:
+        if not agy.get('planName') and not web_selected and isinstance(gem, dict) and gem.get('planName'):
+            agy['planName'] = gem['planName']
+        if not agy.get('planName'):
+            plan = _detect_google_ai_plan(home)
+            if plan:
+                agy['planName'] = plan
+        if not web_selected and isinstance(gem, dict):
+            _merge_profile(agy, gem)
+            _merge_profile(gem, agy)
+    _enrich_local_profiles(home, entries)
 
 
 def _extract_google_plan_from_text(text):
@@ -2274,3 +2372,76 @@ def _detect_google_ai_plan(home):
     except (OSError, sqlite3.Error, ValueError, TypeError):
         pass
     return None
+
+
+def _enrich_local_profiles(home, entries):
+    """Attach non-secret local display profile (name, email, avatar URL) for membership cards."""
+    # 1. Codex (~/.codex/auth.json id_token JWT claims)
+    codex = entries.get('codex')
+    if isinstance(codex, dict) and not (codex.get('accountName') and codex.get('accountEmail')):
+        try:
+            p = home / '.codex/auth.json'
+            if not p.is_symlink() and p.is_file() and p.lstat().st_size <= 65536:
+                auth = json.loads(p.read_text(errors='ignore'))
+                tokens = auth.get('tokens') if isinstance(auth, dict) else None
+                if isinstance(tokens, dict):
+                    _merge_profile(codex, _decode_jwt_profile(tokens.get('id_token')))
+        except (OSError, ValueError, TypeError):
+            pass
+
+    # 2. Claude (~/.claude.json oauthAccount displayName / emailAddress)
+    claude = entries.get('claude')
+    if isinstance(claude, dict) and not (claude.get('accountName') and claude.get('accountEmail')):
+        try:
+            p = home / '.claude.json'
+            if not p.is_symlink() and p.is_file() and p.lstat().st_size <= 2_097_152:
+                obj = json.loads(p.read_text(errors='ignore'))
+                acc = obj.get('oauthAccount') if isinstance(obj, dict) else None
+                if isinstance(acc, dict):
+                    _merge_profile(claude, {
+                        'accountName': clean_label(acc.get('displayName') or acc.get('name'), 120),
+                        'accountEmail': _clean_email(acc.get('emailAddress') or acc.get('email')),
+                    })
+        except (OSError, ValueError, TypeError):
+            pass
+
+    # 3. Antigravity & Gemini (~/.gemini/oauth_creds.json id_token + Antigravity state.vscdb authStatus)
+    google_targets = [entries[k] for k in ('antigravity', 'gemini') if isinstance(entries.get(k), dict)]
+    if google_targets and any(not (t.get('accountName') and t.get('accountEmail')) for t in google_targets):
+        google_profile = {}
+        try:
+            p = home / '.gemini/oauth_creds.json'
+            if not p.is_symlink() and p.is_file() and p.lstat().st_size <= 65536:
+                creds = json.loads(p.read_text(errors='ignore'))
+                if isinstance(creds, dict):
+                    _merge_profile(google_profile, _decode_jwt_profile(creds.get('id_token')))
+        except (OSError, ValueError, TypeError):
+            pass
+        if not (google_profile.get('accountName') and google_profile.get('accountEmail')):
+            vscdb = home / 'Library/Application Support/Antigravity/User/globalStorage/state.vscdb'
+            try:
+                if not vscdb.is_symlink() and vscdb.is_file() and vscdb.lstat().st_size <= 268_435_456:
+                    con = sqlite3.connect(f'file:{vscdb}?mode=ro', uri=True, timeout=0.35)
+                    try:
+                        rows = con.execute(
+                            "SELECT value FROM ItemTable WHERE key LIKE '%authStatus%' OR key LIKE '%userStatus%' LIMIT 10"
+                        ).fetchall()
+                        for (val,) in rows:
+                            if not isinstance(val, str) or len(val) > 524_288:
+                                continue
+                            try:
+                                obj = json.loads(val)
+                            except ValueError:
+                                continue
+                            if isinstance(obj, dict):
+                                _merge_profile(google_profile, {
+                                    'accountName': clean_label(obj.get('name') or obj.get('displayName'), 120),
+                                    'accountEmail': _clean_email(obj.get('email')),
+                                    'accountAvatarURL': _clean_avatar_url(obj.get('profilePictureUrl') or obj.get('picture') or obj.get('avatarUrl')),
+                                })
+                    finally:
+                        con.close()
+            except (OSError, sqlite3.Error, ValueError, TypeError):
+                pass
+        for target in google_targets:
+            _merge_profile(target, google_profile)

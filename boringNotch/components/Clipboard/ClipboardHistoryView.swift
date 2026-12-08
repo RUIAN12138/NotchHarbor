@@ -284,7 +284,7 @@ struct ClipboardHistoryView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView(.vertical) {
+                ScrollView(.vertical, showsIndicators: false) {
                     LazyVStack(spacing: 5.5) {
                         ForEach(items) { entry in
                             Button {
@@ -361,8 +361,9 @@ struct ClipboardHistoryView: View {
                         }
                     }
                     .padding(.vertical, 1)
+                    .background(HarborHideNativeScrollbars())
                 }
-                .scrollIndicators(.hidden)
+                .scrollIndicators(.never)
                 .modifier(HarborTransientScrollbarModifier(axis: .vertical))
                 .frame(maxHeight: .infinity)
             }
@@ -453,7 +454,7 @@ struct ClipboardHistoryView: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.98)))
         } else {
             ScrollViewReader { proxy in
-                ScrollView(.horizontal) {
+                ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: cardSpacing) {
                         ForEach(Array(items.enumerated()), id: \.element.id) { index, entry in
                             card(for: entry)
@@ -479,7 +480,7 @@ struct ClipboardHistoryView: View {
                     ))
                     .background { clearSelectionSurface }
                 }
-                .scrollIndicators(.hidden)
+                .scrollIndicators(.never)
                 .modifier(HarborTransientScrollbarModifier(axis: .horizontal))
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .frame(height: resolvedCardHeight)
@@ -1893,7 +1894,16 @@ private struct ClipboardWheelScrollBridge: NSViewRepresentable {
         }
         override func layout() {
             super.layout()
+            suppressNativeScrollers()
             preparePositionTracking()
+        }
+
+        private func suppressNativeScrollers() {
+            guard let scroll = enclosingScrollView else { return }
+            if scroll.hasHorizontalScroller { scroll.hasHorizontalScroller = false }
+            if scroll.hasVerticalScroller { scroll.hasVerticalScroller = false }
+            scroll.scrollerStyle = .overlay
+            scroll.autohidesScrollers = true
         }
 
         // MARK: - Glide
@@ -1946,6 +1956,7 @@ private struct ClipboardWheelScrollBridge: NSViewRepresentable {
                 guard self.window != nil, self.observedClip == nil,
                       let scroll = self.enclosingScrollView, let document = scroll.documentView,
                       let savedOffset = self.savedOffset else { return }
+                self.suppressNativeScrollers()
                 let clip = scroll.contentView
                 guard clip.bounds.width > 0, document.bounds.width > 0 else { return }
                 let start = document.bounds.minX
@@ -2002,6 +2013,34 @@ private struct ClipboardWheelScrollBridge: NSViewRepresentable {
         }
 
         deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+    }
+}
+
+/// 彻底隐藏宿主 NSScrollView 的原生滚动条（避免与自定义浮层细滚动条重复出现）。
+private struct HarborHideNativeScrollbars: NSViewRepresentable {
+    func makeNSView(context: Context) -> ScrollerSuppressorView { ScrollerSuppressorView() }
+    func updateNSView(_ nsView: ScrollerSuppressorView, context: Context) {
+        nsView.suppress()
+    }
+
+    final class ScrollerSuppressorView: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            suppress()
+            DispatchQueue.main.async { [weak self] in self?.suppress() }
+        }
+        override func layout() {
+            super.layout()
+            suppress()
+        }
+        func suppress() {
+            guard let scroll = enclosingScrollView else { return }
+            if scroll.hasVerticalScroller { scroll.hasVerticalScroller = false }
+            if scroll.hasHorizontalScroller { scroll.hasHorizontalScroller = false }
+            scroll.scrollerStyle = .overlay
+            scroll.autohidesScrollers = true
+        }
     }
 }
 

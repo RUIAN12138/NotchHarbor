@@ -268,12 +268,16 @@ struct AgentProviderUsage: Codable, Equatable, Identifiable {
     var cost30DaysUSD: Double? = nil
     var resetCount: Int? = nil
     var dailyActivity: [AgentDailyUsagePoint]? = nil
+    var accountName: String? = nil
+    var accountEmail: String? = nil
+    var accountAvatarURL: String? = nil
     var isAwaitingSync: Bool = false
 
     enum CodingKeys: String, CodingKey {
         case id, updatedAt, windows, billing, localTokens30Days
         case planName, creditsRemaining, tokens1Day, tokensAllTime
         case cost1DayUSD, cost30DaysUSD, resetCount, dailyActivity
+        case accountName, accountEmail, accountAvatarURL
     }
 
     static func geminiAwaitingSync(at now: Double = Date().timeIntervalSince1970) -> Self {
@@ -298,6 +302,9 @@ struct AgentProviderUsage: Codable, Equatable, Identifiable {
             && (cost30DaysUSD.map { $0.isFinite && (0...1_000_000_000).contains($0) } ?? true)
             && (resetCount.map { (0...1_000_000).contains($0) } ?? true)
             && (dailyActivity.map { $0.count <= 260 && $0.allSatisfy(\.isValid) } ?? true)
+            && (accountName.map { (1...120).contains($0.count) } ?? true)
+            && (accountEmail.map { (3...160).contains($0.count) && $0.contains("@") } ?? true)
+            && (accountAvatarURL.map { $0.count <= 512 && ($0.hasPrefix("https://") || $0.hasPrefix("http://")) } ?? true)
             && (!windows.isEmpty || billing != nil || localTokens30Days != nil || tokensAllTime != nil || !(dailyActivity ?? []).isEmpty)
     }
 
@@ -1425,7 +1432,10 @@ final class UnifiedActivities: ObservableObject {
                 cost1DayUSD: local.cost1DayUSD,
                 cost30DaysUSD: local.cost30DaysUSD,
                 resetCount: nil,
-                dailyActivity: local.dailyActivity
+                dailyActivity: local.dailyActivity,
+                accountName: local.accountName,
+                accountEmail: local.accountEmail,
+                accountAvatarURL: local.accountAvatarURL
             )
             return sanitized.isValid ? sanitized : nil
         }
@@ -1443,7 +1453,10 @@ final class UnifiedActivities: ObservableObject {
             cost1DayUSD: local.cost1DayUSD ?? native.cost1DayUSD,
             cost30DaysUSD: local.cost30DaysUSD ?? native.cost30DaysUSD,
             resetCount: native.resetCount,
-            dailyActivity: local.dailyActivity?.isEmpty == false ? local.dailyActivity : native.dailyActivity
+            dailyActivity: local.dailyActivity?.isEmpty == false ? local.dailyActivity : native.dailyActivity,
+            accountName: native.accountName ?? local.accountName,
+            accountEmail: native.accountEmail ?? local.accountEmail,
+            accountAvatarURL: native.accountAvatarURL ?? local.accountAvatarURL
         )
         return merged.isValid ? merged : native
     }
