@@ -479,6 +479,9 @@ final class HarborFloatingDockController: NSObject {
         )
         p.controller = self
         p.delegate = p
+        p.isFloatingPanel = true
+        p.becomesKeyOnlyIfNeeded = true
+        p.worksWhenModal = true
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = false
@@ -1652,46 +1655,82 @@ private struct AppleMusicWaveformBars: View {
 // MARK: - 高对比通透玻璃表面
 
 private struct FloatingDockGlassSurface: View {
+    @Default(.dockGlassPreset) private var dockPreset
+    @Default(.dockGlassTransparency) private var dockTransparency
+    @Default(.dockGlassBorderless) private var dockBorderless
     var cornerRadius: CGFloat
     var scheme: ColorScheme
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let isDark = scheme == .dark
+        let clearness = min(1.0, max(0.0, dockTransparency))
+        let density = 1.0 - clearness
+        let borderless = dockBorderless || dockPreset == .borderless
+
         ZStack {
-            if #available(macOS 26.0, *) {
-                Color.clear
-                    .glassEffect(.clear.tint(isDark ? .black.opacity(0.22) : .white.opacity(0.16)), in: shape)
+            if dockPreset == .pureBlack {
+                shape.fill(Color.black.opacity(0.94))
             } else {
-                shape.fill(isDark ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.regularMaterial))
+                if #available(macOS 26.0, *) {
+                    let tintAlpha = min(0.40, max(0.05, 0.08 + 0.30 * pow(density, 1.15)))
+                    let glassTintColor = isDark ? Color.black.opacity(tintAlpha) : Color.white.opacity(min(0.34, tintAlpha))
+                    Color.clear
+                        .glassEffect(clearness >= 0.96 ? .clear : .clear.tint(glassTintColor), in: shape)
+                } else {
+                    shape.fill(isDark ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.regularMaterial))
+                }
+
+                if dockPreset == .siriFade {
+                    shape.fill(
+                        LinearGradient(
+                            stops: [
+                                .init(color: Color.black.opacity(0.90), location: 0.0),
+                                .init(color: Color.black.opacity(0.68), location: 0.26),
+                                .init(color: Color(red: 0.06, green: 0.07, blue: 0.10).opacity(0.22), location: 0.56),
+                                .init(color: Color.white.opacity(0.03 * clearness), location: 1.0),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                } else {
+                    let topDarkA = min(0.76, max(0.04, 0.12 + 0.64 * pow(density, 0.88)))
+                    let midDarkA = min(0.64, max(0.02, 0.06 + 0.56 * pow(density, 0.95)))
+                    let topLightA = min(0.74, max(0.18, 0.26 + 0.48 * density))
+                    let midLightA = min(0.56, max(0.10, 0.16 + 0.38 * density))
+                    shape.fill(
+                        LinearGradient(
+                            stops: isDark
+                                ? [
+                                    .init(color: Color.black.opacity(topDarkA), location: 0.0),
+                                    .init(color: Color(red: 0.06, green: 0.07, blue: 0.10).opacity(midDarkA), location: 0.52),
+                                    .init(color: Color.white.opacity(0.04 * clearness), location: 1.0),
+                                ]
+                                : [
+                                    .init(color: Color.white.opacity(topLightA), location: 0.0),
+                                    .init(color: Color.white.opacity(midLightA), location: 0.55),
+                                    .init(color: Color.white.opacity(0.14 * (1.0 - clearness * 0.4)), location: 1.0),
+                                ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                }
+
+                if !borderless {
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: isDark
+                                ? [Color.white.opacity(0.34), Color.white.opacity(0.10), Color.white.opacity(0.18)]
+                                : [Color.white.opacity(0.92), Color.white.opacity(0.38), Color.black.opacity(0.08)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.85
+                    )
+                }
             }
-            shape.fill(
-                LinearGradient(
-                    stops: isDark
-                        ? [
-                            .init(color: Color.black.opacity(0.36), location: 0.0),
-                            .init(color: Color(red: 0.06, green: 0.07, blue: 0.10).opacity(0.24), location: 0.52),
-                            .init(color: Color.white.opacity(0.04), location: 1.0),
-                        ]
-                        : [
-                            .init(color: Color.white.opacity(0.56), location: 0.0),
-                            .init(color: Color.white.opacity(0.36), location: 0.55),
-                            .init(color: Color.white.opacity(0.22), location: 1.0),
-                        ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
-            shape.strokeBorder(
-                LinearGradient(
-                    colors: isDark
-                        ? [Color.white.opacity(0.34), Color.white.opacity(0.10), Color.white.opacity(0.18)]
-                        : [Color.white.opacity(0.92), Color.white.opacity(0.38), Color.black.opacity(0.08)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                lineWidth: 0.85
-            )
         }
     }
 }

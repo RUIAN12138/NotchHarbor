@@ -1337,8 +1337,10 @@ private struct HarborNotchPreview: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    private enum PreviewStageMode: String, CaseIterable { case expanded, island, collapsed }
     @Namespace private var artwork
     @State private var expanded = true
+    @State private var previewStageMode: PreviewStageMode = .expanded
     @State private var page: NotchPage = .music
     @State private var hovering = false
     @State private var blocksHoverUntilExit = false
@@ -1357,24 +1359,31 @@ private struct HarborNotchPreview: View {
               systemCompanion: liveModel.usesSystemIslandTrigger, islandWidth: liveModel.systemIslandWidth)
     }
 
+    private var isIslandPreview: Bool { !expanded && previewStageMode == .island }
     private var usesGlass: Bool { glassEnabled && !reduceTransparency }
     private var inkScheme: ColorScheme {
         usesGlass || !glassEnabled ? .dark : colorScheme
     }
-    private var isCompletelyHiddenCollapsed: Bool { !expanded && collapsedStyle == .hidden }
+    private var isCompletelyHiddenCollapsed: Bool { !expanded && !isIslandPreview && collapsedStyle == .hidden }
     private var shellHeight: CGFloat {
-        expanded ? model.expandedNotchSize.height : (collapsedStyle == .hidden ? 0 : model.runningAgentHeight)
+        if expanded { return model.expandedNotchSize.height }
+        if isIslandPreview { return max(34, model.runningAgentHeight) }
+        return collapsedStyle == .hidden ? 0 : model.runningAgentHeight
     }
     private var viewportShellHeight: CGFloat {
-        (expanded || holdsHeightDuringCollapseDemo) ? model.expandedNotchSize.height : max(32, shellHeight)
+        (expanded || holdsHeightDuringCollapseDemo) ? model.expandedNotchSize.height : max(52, shellHeight + 14)
     }
-    private var shellWidth: CGFloat { expanded ? model.expandedPanelWidth : model.runningAgentCenterWidth + (collapsedStyle == .hidden ? 0 : 2 * restingExtension) }
+    private var shellWidth: CGFloat {
+        if expanded { return model.expandedPanelWidth }
+        if isIslandPreview { return model.runningAgentCenterWidth + 2 * SystemIslandHoverGeometry.agentWingWidth }
+        return model.runningAgentCenterWidth + (collapsedStyle == .hidden ? 0 : 2 * restingExtension)
+    }
     private var panelTopPadding: CGFloat {
-        if !expanded && collapsedStyle != .island { return 0 }
+        if !expanded && !isIslandPreview && collapsedStyle != .island { return 0 }
         return 10
     }
     private var musicLightActive: Bool {
-        musicLightEnabled && expanded && usesGlass && !reduceMotion && lightIntensity > 0 && music.isPlaying
+        musicLightEnabled && (expanded || isIslandPreview) && usesGlass && !reduceMotion && lightIntensity > 0 && music.isPlaying
     }
 
     var body: some View {
@@ -1383,19 +1392,23 @@ private struct HarborNotchPreview: View {
                 HarborLabel("Live notch preview", systemImage: "cursorarrow.rays")
                     .harborFont(13, weight: .semibold)
                 Spacer()
-                Button {
-                    collapseDemoTask?.cancel()
-                    holdsHeightDuringCollapseDemo = false
-                    setExpanded(!expanded)
-                } label: {
-                    HarborLabel(expanded ? "Collapsed" : "Expanded",
-                          systemImage: expanded ? "chevron.up" : "chevron.down")
-                        .harborFont(12, weight: .medium)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(.primary.opacity(0.075), in: Capsule())
+                Picker("预览形态", selection: Binding(
+                    get: { previewStageMode },
+                    set: { mode in
+                        collapseDemoTask?.cancel()
+                        holdsHeightDuringCollapseDemo = false
+                        previewStageMode = mode
+                        setExpanded(mode == .expanded)
+                    }
+                )) {
+                    Label("展开", systemImage: "rectangle.expand.vertical").tag(PreviewStageMode.expanded)
+                    Label("小岛", systemImage: "capsule.fill").tag(PreviewStageMode.island)
+                    Label("收起", systemImage: "minus").tag(PreviewStageMode.collapsed)
                 }
-                .buttonStyle(HarborSettingsPressStyle())
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .frame(width: 196)
                 .accessibilityIdentifier("harbor-preview-expand")
             }
             GeometryReader { proxy in
@@ -1541,30 +1554,64 @@ private struct HarborNotchPreview: View {
                                                                 identity: NotchContentReveal(progress: 1)))
             }
 
-            Button {
-                collapseDemoTask?.cancel()
-                holdsHeightDuringCollapseDemo = false
-                setExpanded(!expanded)
-            } label: {
-                Group {
-                    if isCompletelyHiddenCollapsed {
-                        Color.clear
-                    } else if !expanded && collapsedStyle == .island {
-                        NotchShape.panel(expanded: false)
-                            .fill(.black)
-                    } else {
-                        UnevenRoundedRectangle(bottomLeadingRadius: 10, bottomTrailingRadius: 10)
-                            .fill(.black)
-                    }
+            if isIslandPreview {
+                let previewMusicActivity = IslandActivity(
+                    id: "settings-preview-music",
+                    kind: "music",
+                    title: music.songTitle.isEmpty ? "旋转黑胶预览" : music.songTitle,
+                    detail: music.artistName,
+                    symbol: "music.note",
+                    priority: 0,
+                    expires: 0
+                )
+                ZStack {
+                    NotchShape.panel(expanded: false)
+                        .fill(.black)
+                        .frame(width: shellWidth, height: shellHeight)
+                    NotchWingActivityView(
+                        activity: previewMusicActivity,
+                        signal: musicSignal,
+                        headphone: nil,
+                        centerWidth: model.runningAgentCenterWidth,
+                        height: shellHeight,
+                        reveal: 1,
+                        forcePreviewSpin: true,
+                        open: {
+                            previewStageMode = .expanded
+                            setExpanded(true)
+                        }
+                    )
                 }
-                .frame(width: !expanded && collapsedStyle == .island ? shellWidth : hardware.width, height: hardware.height)
-                .scaleEffect(y: isCompletelyHiddenCollapsed ? 0.01 : 1, anchor: .top)
-                .opacity(isCompletelyHiddenCollapsed ? 0 : 1)
-                .contentShape(Rectangle())
+                .frame(width: shellWidth, height: shellHeight)
+                .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .top)))
+            } else {
+                Button {
+                    collapseDemoTask?.cancel()
+                    holdsHeightDuringCollapseDemo = false
+                    let next = !expanded
+                    previewStageMode = next ? .expanded : .collapsed
+                    setExpanded(next)
+                } label: {
+                    Group {
+                        if isCompletelyHiddenCollapsed {
+                            Color.clear
+                        } else if !expanded && collapsedStyle == .island {
+                            NotchShape.panel(expanded: false)
+                                .fill(.black)
+                        } else {
+                            UnevenRoundedRectangle(bottomLeadingRadius: 10, bottomTrailingRadius: 10)
+                                .fill(.black)
+                        }
+                    }
+                    .frame(width: !expanded && collapsedStyle == .island ? shellWidth : hardware.width, height: hardware.height)
+                    .scaleEffect(y: isCompletelyHiddenCollapsed ? 0.01 : 1, anchor: .top)
+                    .opacity(isCompletelyHiddenCollapsed ? 0 : 1)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(NotchControlStyle())
+                .accessibilityLabel(expanded ? "Collapsed" : "Expanded")
+                .accessibilityIdentifier("harbor-preview-notch")
             }
-            .buttonStyle(NotchControlStyle())
-            .accessibilityLabel(expanded ? "Collapsed" : "Expanded")
-            .accessibilityIdentifier("harbor-preview-notch")
         }
         .frame(width: max(hardware.width, shellWidth), height: max(isCompletelyHiddenCollapsed ? hardware.height : 1, shellHeight), alignment: .top)
         .notchPageSwipe(isEnabled: { expanded && gesturesEnabled && !model.isMusicScrubbing }, acceptsPoint: { point, bounds in
@@ -1585,6 +1632,7 @@ private struct HarborNotchPreview: View {
         let anim: Animation? = reduceMotion ? nil : (opening ? NotchPanelMotion.presentation() : NotchPanelMotion.close())
         withAnimation(anim) {
             expanded = opening
+            if opening { previewStageMode = .expanded }
             model.setSettingsPreviewExpanded(opening)
         }
     }
@@ -1973,15 +2021,26 @@ struct Appearance: View {
     @State private var copiedDynamicEnablerPrompt = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Default(.appAppearance) private var appearance
+    @State private var glassTarget: HarborGlassTarget = .notch
     @Default(.notchGlassPreset) private var glassPreset
     @Default(.notchTopDarkness) private var topDarkness
     @Default(.notchBlackCoverage) private var blackCoverage
     @Default(.notchEdgeHighlight) private var edgeHighlight
     @Default(.notchBottomCaustics) private var bottomCaustics
+    @Default(.notchGlassBorderless) private var notchGlassBorderless
     @Default(.liquidGlassCornerRadius) private var liquidCornerRadius
     @Default(.liquidGlassThickness) private var liquidThickness
     @Default(.liquidGlassIOR) private var liquidIOR
     @Default(.liquidGlassDispersion) private var liquidDispersion
+    @Default(.dockGlassPreset) private var dockGlassPreset
+    @Default(.dockGlassTransparency) private var dockGlassTransparency
+    @Default(.dockGlassBorderless) private var dockGlassBorderless
+    @Default(.dockGlassCornerRadius) private var dockGlassCornerRadius
+    @Default(.lyricsGlassPreset) private var lyricsGlassPreset
+    @Default(.lyricsGlassTransparency) private var lyricsGlassTransparency
+    @Default(.lyricsGlassBorderless) private var lyricsGlassBorderless
+    @Default(.lyricsGlassCornerRadius) private var lyricsGlassCornerRadius
+    @Default(.desktopLyricsShowAlbumDisc) private var desktopLyricsShowAlbumDisc
     @Default(.sliderColor) var sliderColor
     @Default(.siriGlassEnabled) var siriGlassEnabled
     @Default(.siriGlassIntensity) var siriGlassIntensity
@@ -2167,141 +2226,157 @@ struct Appearance: View {
             }
 
             Section {
-                Picker("材质风格", selection: Binding(
-                    get: { glassPreset },
-                    set: { applyGlassPreset($0) }
-                )) {
-                    ForEach(NotchGlassPreset.allCases) { preset in
-                        Text(preset.title).tag(preset)
+                // 分界面独立调节：刘海 / 侧边浮窗 / 悬浮歌词
+                Picker("调节对象", selection: $glassTarget) {
+                    ForEach(HarborGlassTarget.allCases) { target in
+                        Label(target.title, systemImage: target.symbol).tag(target)
                     }
                 }
+                .labelsHidden()
                 .pickerStyle(.segmented)
 
-                Toggle("启用液态玻璃材质", isOn: $siriGlassEnabled)
+                // 5 套一键图标预设：Siri 上黑下透 / 通透液态 / 无框融屏 / 深邃黑曜 / 经典纯黑
+                HStack(spacing: 6) {
+                    ForEach(NotchGlassPreset.allCases) { preset in
+                        let selected = activePreset(for: glassTarget) == preset
+                        Button {
+                            applyGlassPreset(preset, to: glassTarget)
+                        } label: {
+                            VStack(spacing: 4) {
+                                Image(systemName: preset.symbol)
+                                    .font(.system(size: 13, weight: .semibold))
+                                Text(preset.title)
+                                    .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(selected ? Color.primary.opacity(0.16) : Color.primary.opacity(0.045))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .strokeBorder(selected ? Color.primary.opacity(0.45) : Color.clear, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
 
                 Group {
-                    Slider(value: $transparency, in: 0.05...1.0, step: 0.02) {
+                    Slider(value: activeTransparencyBinding(for: glassTarget), in: 0.10...1.0, step: 0.02) {
                         HStack {
-                            Text("玻璃通透度")
+                            Label("通透度", systemImage: "drop.halffull")
                             Spacer()
-                            Text(transparency, format: .percent.precision(.fractionLength(0)))
+                            Text(activeTransparencyBinding(for: glassTarget).wrappedValue, format: .percent.precision(.fractionLength(0)))
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    DisclosureGroup("精细材质与动效调节", isExpanded: $showAdvancedOptics) {
-                        Slider(value: $topDarkness, in: 0.0...1.0, step: 0.02) {
-                            HStack {
-                                Text("顶部暗度")
-                                Spacer()
-                                Text(topDarkness, format: .percent.precision(.fractionLength(0)))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Slider(value: $blackCoverage, in: 0.0...0.90, step: 0.02) {
-                            HStack {
-                                Text("黑色覆盖范围")
-                                Spacer()
-                                Text(blackCoverage, format: .percent.precision(.fractionLength(0)))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Slider(value: $edgeHighlight, in: 0...1.0, step: 0.02) {
-                            HStack {
-                                Text("边缘高光")
-                                Spacer()
-                                Text(edgeHighlight, format: .percent.precision(.fractionLength(0)))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Slider(value: $bottomCaustics, in: 0...1.0, step: 0.02) {
-                            HStack {
-                                Text("底部微光")
-                                Spacer()
-                                Text(bottomCaustics, format: .percent.precision(.fractionLength(0)))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Slider(value: $liquidCornerRadius, in: 16...32, step: 1) {
-                            HStack {
-                                Text("展开圆角")
-                                Spacer()
-                                Text("\(Int(liquidCornerRadius)) pt")
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Slider(value: $siriGlassIntensity, in: 0...1, step: 0.05) {
-                            HStack {
-                                Text("光效强度")
-                                Spacer()
-                                Text(siriGlassIntensity, format: .percent.precision(.fractionLength(0)))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .disabled(!glassUsesLightIntensity)
-                        Slider(value: $notchOpenSpeed, in: 0.18...0.75, step: 0.02) {
-                            HStack {
-                                Text("展开速度")
-                                Spacer()
-                                Text("\(notchOpenSpeed, specifier: "%.2f")s")
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Slider(value: $notchCloseSpeed, in: 0.16...0.75, step: 0.02) {
-                            HStack {
-                                Text("收起速度")
-                                Spacer()
-                                Text("\(notchCloseSpeed, specifier: "%.2f")s")
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        if #available(macOS 14.0, *) {
-                            Toggle("实时背景折射与色散", isOn: Binding(
-                                get: { desktopRefractionEnabled || requestingRefractionAccess },
-                                set: { enabled in
-                                    refractionNeedsPermission = false
-                                    guard enabled else {
-                                        desktopRefractionEnabled = false
-                                        return
-                                    }
-                                    requestingRefractionAccess = true
-                                    Task { @MainActor in
-                                        let allowed = await Task.detached(priority: .userInitiated) {
-                                            CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
-                                        }.value
-                                        desktopRefractionEnabled = allowed
-                                        refractionNeedsPermission = !allowed
-                                        requestingRefractionAccess = false
-                                    }
-                                }
-                            ))
-                            .disabled(requestingRefractionAccess)
-                            if refractionNeedsPermission {
-                                Text("请在系统「屏幕与系统音频录制」权限中允许本应用。")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
+
+                    Toggle(isOn: activeBorderlessBinding(for: glassTarget)) {
+                        Label("无框融屏（去掉玻璃边框）", systemImage: "rectangle.dashed")
+                    }
+
+                    if glassTarget == .desktopLyrics {
+                        Toggle(isOn: $desktopLyricsShowAlbumDisc) {
+                            Label("悬浮歌词显示旋转专辑", systemImage: "opticaldisc")
                         }
                     }
+
+                    DisclosureGroup(isExpanded: $showAdvancedOptics) {
+                        if glassTarget == .notch {
+                            Slider(value: $topDarkness, in: 0.0...1.0, step: 0.02) {
+                                HStack {
+                                    Label("顶部压黑", systemImage: "rectangle.tophalf.filled")
+                                    Spacer()
+                                    Text(topDarkness, format: .percent.precision(.fractionLength(0)))
+                                        .monospacedDigit().foregroundStyle(.secondary)
+                                }
+                            }
+                            Slider(value: $blackCoverage, in: 0.0...0.85, step: 0.02) {
+                                HStack {
+                                    Label("过渡范围", systemImage: "arrow.down.to.line")
+                                    Spacer()
+                                    Text(blackCoverage, format: .percent.precision(.fractionLength(0)))
+                                        .monospacedDigit().foregroundStyle(.secondary)
+                                }
+                            }
+                            Slider(value: $liquidCornerRadius, in: 16...32, step: 1) {
+                                HStack {
+                                    Label("圆角", systemImage: "square.dashed")
+                                    Spacer()
+                                    Text("\(Int(liquidCornerRadius)) pt")
+                                        .monospacedDigit().foregroundStyle(.secondary)
+                                }
+                            }
+                            Slider(value: $notchOpenSpeed, in: 0.18...0.75, step: 0.02) {
+                                HStack {
+                                    Label("展开速度", systemImage: "gauge.with.needle")
+                                    Spacer()
+                                    Text("\(notchOpenSpeed, specifier: "%.2f")s")
+                                        .monospacedDigit().foregroundStyle(.secondary)
+                                }
+                            }
+                            if #available(macOS 14.0, *) {
+                                Toggle(isOn: Binding(
+                                    get: { desktopRefractionEnabled || requestingRefractionAccess },
+                                    set: { enabled in
+                                        refractionNeedsPermission = false
+                                        guard enabled else {
+                                            desktopRefractionEnabled = false
+                                            return
+                                        }
+                                        requestingRefractionAccess = true
+                                        Task { @MainActor in
+                                            let allowed = await Task.detached(priority: .userInitiated) {
+                                                CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
+                                            }.value
+                                            desktopRefractionEnabled = allowed
+                                            refractionNeedsPermission = !allowed
+                                            requestingRefractionAccess = false
+                                        }
+                                    }
+                                )) {
+                                    Label("实时背景折射与色散", systemImage: "sparkles.rectangle.stack")
+                                }
+                                .disabled(requestingRefractionAccess)
+                                if refractionNeedsPermission {
+                                    Text("请在系统「屏幕与系统音频录制」权限中允许本应用。")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        } else if glassTarget == .floatingDock {
+                            Slider(value: $dockGlassCornerRadius, in: 14...28, step: 1) {
+                                HStack {
+                                    Label("圆角", systemImage: "square.dashed")
+                                    Spacer()
+                                    Text("\(Int(dockGlassCornerRadius)) pt")
+                                        .monospacedDigit().foregroundStyle(.secondary)
+                                }
+                            }
+                        } else {
+                            Slider(value: $lyricsGlassCornerRadius, in: 12...30, step: 1) {
+                                HStack {
+                                    Label("托盘圆角", systemImage: "square.dashed")
+                                    Spacer()
+                                    Text("\(Int(lyricsGlassCornerRadius)) pt")
+                                        .monospacedDigit().foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    } label: {
+                        Label("进阶调节", systemImage: "slider.horizontal.3")
+                    }
                 }
-                .disabled(!siriGlassEnabled || glassPreset == .pureBlack)
+                .disabled(activePreset(for: glassTarget) == .pureBlack)
 
                 HStack {
                     Spacer()
                     Button {
-                        applyGlassPreset(.clearFlow)
-                        liquidCornerRadius = 24
-                        liquidThickness = 0.65
-                        liquidIOR = 1.52
-                        liquidDispersion = 0.62
+                        applyGlassPreset(glassTarget == .notch ? .siriFade : .clearFlow, to: glassTarget)
                     } label: {
                         Label("恢复默认", systemImage: "arrow.counterclockwise")
                     }
@@ -2332,41 +2407,119 @@ struct Appearance: View {
         .navigationTitle("Appearance")
     }
 
-    private func applyGlassPreset(_ preset: NotchGlassPreset) {
-        glassPreset = preset
-        switch preset {
-        case .clearFlow:
-            siriGlassEnabled = true
-            transparency = 0.78
-            topDarkness = 0.24
-            blackCoverage = 0.16
-            edgeHighlight = 0.85
-            bottomCaustics = 0.15
-            siriGlassIntensity = 0.45
-        case .crystalGlow:
-            siriGlassEnabled = true
-            transparency = 1.0
-            topDarkness = 0.0
-            blackCoverage = 0.0
-            edgeHighlight = 0.58
-            bottomCaustics = 0.12
-            siriGlassIntensity = 0.0
-        case .obsidian:
-            siriGlassEnabled = true
-            transparency = 0.72
-            topDarkness = 1.0
-            blackCoverage = 0.54
-            edgeHighlight = 0.72
-            bottomCaustics = 0.25
-            siriGlassIntensity = 0.45
-        case .pureBlack:
-            siriGlassEnabled = false
-            transparency = 0.0
-            topDarkness = 1.0
-            blackCoverage = 1.0
-            edgeHighlight = 0.0
-            bottomCaustics = 0.0
-            siriGlassIntensity = 0.0
+    private func activePreset(for target: HarborGlassTarget) -> NotchGlassPreset {
+        switch target {
+        case .notch: return glassPreset
+        case .floatingDock: return dockGlassPreset
+        case .desktopLyrics: return lyricsGlassPreset
+        }
+    }
+
+    private func activeTransparencyBinding(for target: HarborGlassTarget) -> Binding<Double> {
+        switch target {
+        case .notch: return $transparency
+        case .floatingDock: return $dockGlassTransparency
+        case .desktopLyrics: return $lyricsGlassTransparency
+        }
+    }
+
+    private func activeBorderlessBinding(for target: HarborGlassTarget) -> Binding<Bool> {
+        switch target {
+        case .notch: return $notchGlassBorderless
+        case .floatingDock: return $dockGlassBorderless
+        case .desktopLyrics: return $lyricsGlassBorderless
+        }
+    }
+
+    private func applyGlassPreset(_ preset: NotchGlassPreset, to target: HarborGlassTarget) {
+        switch target {
+        case .notch:
+            glassPreset = preset
+            switch preset {
+            case .siriFade:
+                siriGlassEnabled = true
+                transparency = 0.86
+                topDarkness = 0.96
+                blackCoverage = 0.40
+                edgeHighlight = 0.72
+                bottomCaustics = 0.12
+                notchGlassBorderless = false
+                siriGlassIntensity = 0.35
+            case .clearFlow:
+                siriGlassEnabled = true
+                transparency = 0.80
+                topDarkness = 0.22
+                blackCoverage = 0.14
+                edgeHighlight = 0.85
+                bottomCaustics = 0.14
+                notchGlassBorderless = false
+                siriGlassIntensity = 0.45
+            case .borderless:
+                siriGlassEnabled = true
+                transparency = 0.86
+                topDarkness = 0.16
+                blackCoverage = 0.10
+                edgeHighlight = 0.0
+                bottomCaustics = 0.0
+                notchGlassBorderless = true
+                siriGlassIntensity = 0.0
+            case .obsidian:
+                siriGlassEnabled = true
+                transparency = 0.52
+                topDarkness = 0.60
+                blackCoverage = 0.24
+                edgeHighlight = 0.72
+                bottomCaustics = 0.16
+                notchGlassBorderless = false
+                siriGlassIntensity = 0.35
+            case .pureBlack:
+                siriGlassEnabled = false
+                transparency = 0.0
+                topDarkness = 1.0
+                blackCoverage = 1.0
+                edgeHighlight = 0.0
+                bottomCaustics = 0.0
+                notchGlassBorderless = true
+                siriGlassIntensity = 0.0
+            }
+        case .floatingDock:
+            dockGlassPreset = preset
+            switch preset {
+            case .siriFade:
+                dockGlassTransparency = 0.84
+                dockGlassBorderless = false
+            case .clearFlow:
+                dockGlassTransparency = 0.78
+                dockGlassBorderless = false
+            case .borderless:
+                dockGlassTransparency = 0.86
+                dockGlassBorderless = true
+            case .obsidian:
+                dockGlassTransparency = 0.50
+                dockGlassBorderless = false
+            case .pureBlack:
+                dockGlassTransparency = 0.0
+                dockGlassBorderless = true
+            }
+        case .desktopLyrics:
+            lyricsGlassPreset = preset
+            switch preset {
+            case .siriFade:
+                lyricsGlassTransparency = 0.84
+                lyricsGlassBorderless = false
+            case .clearFlow:
+                lyricsGlassTransparency = 0.78
+                lyricsGlassBorderless = false
+            case .borderless:
+                lyricsGlassTransparency = 0.86
+                lyricsGlassBorderless = true
+            case .obsidian:
+                lyricsGlassTransparency = 0.50
+                lyricsGlassBorderless = false
+            case .pureBlack:
+                lyricsGlassTransparency = 0.0
+                lyricsGlassBorderless = true
+            }
         }
     }
 

@@ -208,7 +208,10 @@ final class DesktopLyricsController: NSObject, ObservableObject, NSWindowDelegat
             window.setFrame(bounds, display: true)
         } else {
             window = DesktopLyricsPanel(contentRect: bounds, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-            window.becomesKeyOnlyIfNeeded = false
+            window.isFloatingPanel = true
+            window.becomesKeyOnlyIfNeeded = true
+            window.worksWhenModal = true
+            window.hidesOnDeactivate = false
             window.delegate = self
             window.isOpaque = false
             window.backgroundColor = .clear
@@ -254,6 +257,11 @@ private struct DesktopLyricsView: View {
     @AppStorage("desktopLyricsOpacity") private var lyricOpacity = 1.0
     @AppStorage(DesktopLyricsController.lineCountKey) private var count = 2
     @AppStorage(DesktopLyricsController.autoOpenKey) private var automatic = false
+    @Default(.desktopLyricsShowAlbumDisc) private var showAlbumDisc
+    @Default(.lyricsGlassPreset) private var lyricsGlassPreset
+    @Default(.lyricsGlassTransparency) private var lyricsGlassTransparency
+    @Default(.lyricsGlassBorderless) private var lyricsGlassBorderless
+    @Default(.lyricsGlassCornerRadius) private var lyricsGlassCornerRadius
 
     @ObservedObject private var musicManager = MusicManager.shared
     @AppStorage("desktopLyricsInk") private var ink = ""
@@ -280,7 +288,8 @@ private struct DesktopLyricsView: View {
                 Button { fontFamily = "system" } label: { optionLabel("系统字体", selected: fontFamily == "system") }
                 Button { fontFamily = "noto-sans" } label: { optionLabel("思源黑体", selected: fontFamily == "noto-sans") }
                 Button { fontFamily = "noto-serif" } label: { optionLabel("思源宋体", selected: fontFamily == "noto-serif") }
-                Toggle("液态玻璃托底", isOn: $glassBackdrop)
+                Toggle("锁定时保留玻璃托盘", isOn: $glassBackdrop)
+                Toggle("显示旋转专辑", isOn: $showAlbumDisc)
                 Menu("歌词不透明度") {
                     Button { lyricOpacity = 1.0 } label: { optionLabel("100%", selected: lyricOpacity >= 0.95) }
                     Button { lyricOpacity = 0.85 } label: { optionLabel("85%", selected: lyricOpacity >= 0.78 && lyricOpacity < 0.95) }
@@ -327,33 +336,48 @@ private struct DesktopLyricsView: View {
 
     @ViewBuilder
     private var lyricGlassPill: some View {
-        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
-        if #available(macOS 26.0, *) {
+        let radius = CGFloat(min(32, max(12, lyricsGlassCornerRadius)))
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let clearness = min(1.0, max(0.0, lyricsGlassTransparency))
+        let density = 1.0 - clearness
+        let borderless = lyricsGlassBorderless || lyricsGlassPreset == .borderless
+        if lyricsGlassPreset == .pureBlack {
+            shape.fill(Color.black.opacity(0.92))
+        } else if #available(macOS 26.0, *) {
+            let glassTint = min(0.38, max(0.06, 0.08 + 0.30 * pow(density, 1.15)))
+            let topA = lyricsGlassPreset == .siriFade ? 0.86 : min(0.70, 0.12 + 0.58 * pow(density, 0.90))
+            let bottomA = lyricsGlassPreset == .siriFade ? 0.04 : min(0.45, 0.04 + 0.42 * pow(density, 1.15))
             Color.clear
-                .glassEffect(.clear.tint(.black.opacity(0.26)), in: shape)
+                .glassEffect(clearness >= 0.96 ? .clear : .clear.tint(.black.opacity(glassTint)), in: shape)
                 .overlay {
                     shape.fill(
                         LinearGradient(
-                            colors: [.black.opacity(0.30), .black.opacity(0.10)],
+                            colors: [.black.opacity(topA), .black.opacity(bottomA)],
                             startPoint: .top,
                             endPoint: .bottom
                         )
                     )
                 }
                 .overlay {
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: [.white.opacity(0.32), .white.opacity(0.08)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.75
-                    )
+                    if !borderless {
+                        shape.strokeBorder(
+                            LinearGradient(
+                                colors: [.white.opacity(0.34), .white.opacity(0.10), .white.opacity(0.18)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 0.85
+                        )
+                    }
                 }
         } else {
             shape.fill(.ultraThinMaterial)
                 .overlay { shape.fill(.black.opacity(0.28)) }
-                .overlay { shape.strokeBorder(.white.opacity(0.18), lineWidth: 0.75) }
+                .overlay {
+                    if !borderless {
+                        shape.strokeBorder(.white.opacity(0.18), lineWidth: 0.75)
+                    }
+                }
         }
     }
 
@@ -395,29 +419,45 @@ private struct DesktopLyricsView: View {
           let toolbarHeight: CGFloat = min(80, geometry.size.height / 3)
           let lyricHeight = max(0, geometry.size.height - 2 * toolbarHeight)
           let auraColor = Color(nsColor: musicManager.avgColor)
+          // 未锁定时默认显示液态玻璃托盘，扩大可点击和拖动区域，避免误点到桌面
+          let showsGlassTray = controller.isEditing || glassBackdrop
+          let showsDisc = showAlbumDisc && (musicManager.hasPanelMedia || controller.isEditing)
+          let discDiameter = min(68, max(44, lyricHeight - 28))
           ZStack(alignment: .top) {
-            Group {
-                if controller.isEditing && musicManager.syncedLyrics.isEmpty {
-                    Text(musicManager.isFetchingLyrics ? "正在匹配歌词…" : "桌面歌词预览")
-                        .font(fontFamily == "system" ? .system(size: CGFloat(font), weight: .semibold)
-                              : .custom(fontFamily == "noto-sans" ? "Noto Sans SC" : "Noto Serif SC", size: CGFloat(font)).weight(.semibold))
-                        .foregroundStyle(inkSelection.wrappedValue)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    MusicLyricsFocusView(desktop: true)
+            HStack(spacing: showsDisc ? 14 : 0) {
+                if showsDisc {
+                    RotatingAlbumDisc(image: musicManager.albumArt, isPlaying: musicManager.isPlaying, showSpindle: true)
+                        .frame(width: discDiameter, height: discDiameter)
+                        .overlay {
+                            Circle().strokeBorder(.white.opacity(0.28), lineWidth: 0.8)
+                        }
+                        .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+                        .transition(.scale(scale: 0.82).combined(with: .opacity))
+                }
+                Group {
+                    if controller.isEditing && musicManager.syncedLyrics.isEmpty {
+                        Text(musicManager.isFetchingLyrics ? "正在匹配歌词…" : "桌面歌词预览")
+                            .font(fontFamily == "system" ? .system(size: CGFloat(font), weight: .semibold)
+                                  : .custom(fontFamily == "noto-sans" ? "Noto Sans SC" : "Noto Serif SC", size: CGFloat(font)).weight(.semibold))
+                            .foregroundStyle(inkSelection.wrappedValue)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        MusicLyricsFocusView(desktop: true)
+                    }
                 }
             }
                 .padding(.horizontal, 24)
-                .padding(.vertical, glassBackdrop ? 8 : 0)
+                .padding(.vertical, showsGlassTray ? 10 : 0)
                 .frame(width: geometry.size.width, height: lyricHeight)
                 .background {
-                    if glassBackdrop {
+                    if showsGlassTray {
                         lyricGlassPill
                             .padding(.horizontal, 12)
-                            .shadow(color: .black.opacity(0.24), radius: 14, y: 4)
+                            .shadow(color: .black.opacity(lyricsGlassBorderless || lyricsGlassPreset == .borderless ? 0.14 : 0.24), radius: 14, y: 4)
                             .transition(.opacity.combined(with: .scale(scale: 0.97)))
                     }
                 }
+                .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .opacity(lyricOpacity)
                 .shadow(color: .black.opacity(0.78), radius: 2.5, y: 1)
                 .shadow(color: auraColor.opacity(0.42), radius: 12, y: 0)
@@ -461,12 +501,18 @@ private struct DesktopLyricsView: View {
                     Divider().frame(height: 14)
                     ColorPicker("歌词颜色", selection: inkSelection, supportsOpacity: false)
                         .labelsHidden().help("歌词颜色")
+                    Button { withAnimation(reduceMotion ? nil : HarborMotion.snappy) { showAlbumDisc.toggle() } } label: {
+                        HarborIcon(systemName: "opticaldisc")
+                            .foregroundStyle(showAlbumDisc ? Color.accentColor : .primary)
+                            .frame(width: 22, height: 22)
+                    }
+                    .help(showAlbumDisc ? "隐藏旋转专辑" : "显示旋转专辑").accessibilityLabel("切换旋转专辑")
                     Button { glassBackdrop.toggle() } label: {
                         HarborIcon(systemName: glassBackdrop ? "rectangle.fill" : "rectangle")
                             .foregroundStyle(glassBackdrop ? Color.accentColor : .primary)
                             .frame(width: 22, height: 22)
                     }
-                    .help("切换液态玻璃托底").accessibilityLabel("切换液态玻璃托底")
+                    .help("锁定时保留液态玻璃托盘").accessibilityLabel("切换锁定时液态玻璃托盘")
                     desktopOptions
                     Divider().frame(height: 14)
                     Button { controller.setEditing(false) } label: {

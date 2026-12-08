@@ -1856,6 +1856,7 @@ struct NotchWingActivityView: View {
     let centerWidth: CGFloat
     let height: CGFloat
     let reveal: CGFloat
+    var forcePreviewSpin: Bool = false
     let open: () -> Void
     private var action: String { activity.kind == "agent" ? activity.agentCurrentAction : activity.detail }
     private var name: String { activity.title.components(separatedBy: " · ").first ?? "Agent" }
@@ -1870,7 +1871,7 @@ struct NotchWingActivityView: View {
             Button(action: open) {
                 Group {
                     if activity.kind == "music" {
-                        RotatingAlbumDisc(image: music.albumArt, isPlaying: music.isPlaying, showSpindle: false)
+                        RotatingAlbumDisc(image: music.albumArt, isPlaying: forcePreviewSpin || music.isPlaying, showSpindle: false)
                             .frame(width: 22, height: 22)
                             .overlay(
                                 Circle()

@@ -305,6 +305,8 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
     private func configureWindow() {
         isFloatingPanel = true
         becomesKeyOnlyIfNeeded = true
+        worksWhenModal = true
+        hidesOnDeactivate = false
         isOpaque = false
         titleVisibility = .hidden
         titlebarAppearsTransparent = true
@@ -423,7 +425,8 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
     }
 
     override var canBecomeKey: Bool {
-        shelfViewModel?.notchState == .open && !isSkyLightEnabled
+        // 仅在主动输入文字时才获取 key 焦点，防止点击置顶/按钮后失焦导致 macOS 将液态玻璃降级为灰底
+        panelTextInput != nil && shelfViewModel?.notchState == .open && !isSkyLightEnabled
             && shelfViewModel?.systemIslandPresentationActive != true
     }
     override var canBecomeMain: Bool { false }

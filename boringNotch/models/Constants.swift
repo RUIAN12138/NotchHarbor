@@ -98,9 +98,34 @@ enum OptionKeyAction: String, CaseIterable, Identifiable, Defaults.Serializable 
 
 enum CollapsedShellStyle: String, Defaults.Serializable { case hidden, notch, island }
 
+enum HarborGlassTarget: String, CaseIterable, Identifiable {
+    case notch
+    case floatingDock
+    case desktopLyrics
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .notch: "刘海"
+        case .floatingDock: "侧边浮窗"
+        case .desktopLyrics: "悬浮歌词"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .notch: "dock.rectangle"
+        case .floatingDock: "sidebar.left"
+        case .desktopLyrics: "quote.bubble"
+        }
+    }
+}
+
 enum NotchGlassPreset: String, CaseIterable, Identifiable, Defaults.Serializable {
+    case siriFade
     case clearFlow
-    case crystalGlow
+    case borderless
     case obsidian
     case pureBlack
 
@@ -108,10 +133,21 @@ enum NotchGlassPreset: String, CaseIterable, Identifiable, Defaults.Serializable
 
     var title: String {
         switch self {
+        case .siriFade: "上黑下透"
         case .clearFlow: "通透液态"
-        case .crystalGlow: "晶透流光"
+        case .borderless: "无框融屏"
         case .obsidian: "深邃黑曜"
         case .pureBlack: "经典纯黑"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .siriFade: "sparkles"
+        case .clearFlow: "drop.fill"
+        case .borderless: "rectangle.dashed"
+        case .obsidian: "moon.fill"
+        case .pureBlack: "circle.fill"
         }
     }
 }
@@ -196,6 +232,7 @@ extension Defaults.Keys {
     static let notchBlackCoverage = Key<Double>("harborNotchBlackCoverage", default: 0.16)
     static let notchEdgeHighlight = Key<Double>("harborNotchEdgeHighlight", default: 0.85)
     static let notchBottomCaustics = Key<Double>("harborNotchBottomCaustics", default: 0.15)
+    static let notchGlassBorderless = Key<Bool>("harborNotchGlassBorderless", default: false)
     static let liquidGlassCornerRadius = Key<Double>("harborLiquidGlassCornerRadius", default: 24)
     static let liquidGlassThickness = Key<Double>("harborLiquidGlassThickness", default: 0.65)
     static let liquidGlassIOR = Key<Double>("harborLiquidGlassIOR", default: 1.52)
@@ -204,6 +241,19 @@ extension Defaults.Keys {
     static let siriGlassEnabled = Key<Bool>("siriGlassEnabled", default: true)
     static let siriGlassIntensity = Key<Double>("siriGlassIntensity", default: 0.45)
     static let siriGlassTransparency = Key<Double>("siriGlassTransparency", default: 0.78)
+
+    // MARK: Floating Dock Independent Liquid Glass
+    static let dockGlassPreset = Key<NotchGlassPreset>("harborDockGlassPreset", default: .clearFlow)
+    static let dockGlassTransparency = Key<Double>("harborDockGlassTransparency", default: 0.78)
+    static let dockGlassBorderless = Key<Bool>("harborDockGlassBorderless", default: false)
+    static let dockGlassCornerRadius = Key<Double>("harborDockGlassCornerRadius", default: 22)
+
+    // MARK: Desktop Lyrics Independent Liquid Glass & Album Disc
+    static let lyricsGlassPreset = Key<NotchGlassPreset>("harborLyricsGlassPreset", default: .clearFlow)
+    static let lyricsGlassTransparency = Key<Double>("harborLyricsGlassTransparency", default: 0.78)
+    static let lyricsGlassBorderless = Key<Bool>("harborLyricsGlassBorderless", default: false)
+    static let lyricsGlassCornerRadius = Key<Double>("harborLyricsGlassCornerRadius", default: 22)
+    static let desktopLyricsShowAlbumDisc = Key<Bool>("harborDesktopLyricsShowAlbumDisc", default: true)
     static let desktopRefractionEnabled = Key<Bool>("desktopRefractionEnabled", default: false)
     static let showEmojis = Key<Bool>("showEmojis", default: false)
     //static let alwaysShowTabs = Key<Bool>("alwaysShowTabs", default: true)

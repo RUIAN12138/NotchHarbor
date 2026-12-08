@@ -146,6 +146,7 @@ struct NotchGlassBackground: View, Animatable {
     @Default(.notchBlackCoverage) private var blackCoverage
     @Default(.notchEdgeHighlight) private var edgeHighlightStrength
     @Default(.notchBottomCaustics) private var bottomCausticsStrength
+    @Default(.notchGlassBorderless) private var glassBorderless
     var shape: NotchShape
     var isExpanded: Bool
     var reduceTransparency: Bool
@@ -351,24 +352,27 @@ struct NotchGlassBackground: View, Animatable {
         .accessibilityHidden(true)
     }
 
-    /// Exact Floating-Dock-matched Liquid Glass specular rim.
+    /// Exact Floating-Dock-matched Liquid Glass specular rim (hidden in borderless mode).
+    @ViewBuilder
     private var liquidGlassRimOverlay: some View {
-        let rim = min(1, max(0, edgeHighlightStrength)) * Double(clampedReveal)
-        let glassShape = RoundedRectangle(cornerRadius: shape.panelCornerRadius, style: .continuous)
-        return glassShape
-            .strokeBorder(
-                LinearGradient(
-                    colors: [
-                        Color.white.opacity(0.36 * rim),
-                        Color.white.opacity(0.11 * rim),
-                        Color.white.opacity(0.20 * rim),
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                lineWidth: 0.85
-            )
-            .allowsHitTesting(false)
+        if !glassBorderless && edgeHighlightStrength > 0.01 {
+            let rim = min(1, max(0, edgeHighlightStrength)) * Double(clampedReveal)
+            let glassShape = RoundedRectangle(cornerRadius: shape.panelCornerRadius, style: .continuous)
+            glassShape
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(0.36 * rim),
+                            Color.white.opacity(0.11 * rim),
+                            Color.white.opacity(0.20 * rim),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.85
+                )
+                .allowsHitTesting(false)
+        }
     }
 
     /// The closed black is a spatial veil rather than a uniform opacity. Its
@@ -615,38 +619,56 @@ private struct NotchGlassBacking: View {
             let cov = min(0.90, max(0.0, blackCoverage))
             let clearness = min(1.0, max(0.0, transparency))
 
-            // 基准通透度严格对齐浮窗 Liquid Glass（clearness=0.78 时约 0.32 -> 0.20 -> 0.04，清晰折射桌面与窗口）
             let density = 1.0 - clearness
-            let baseTop = min(0.74, max(0.03, 0.10 + 0.66 * pow(density, 0.88) + 0.10 * emphasis))
-            let baseMid = min(0.64, max(0.02, 0.05 + 0.58 * pow(density, 0.95) + 0.08 * emphasis))
-            let baseBottom = min(0.52, max(0.0, 0.44 * pow(density, 1.25)))
-
-            // 顶部暗度仅做柔和的刘海衔接压暗，绝不把整块玻璃涂成实心黑
-            let extraTopDark = dark * 0.14 * (1.0 - clearness * 0.55)
-            let topA = min(0.80, baseTop + extraTopDark)
-            let midLocation = max(0.32, min(0.68, 0.42 + cov * 0.24))
+            let isSiriFade = dark >= 0.65 && cov >= 0.28
             let midTint = Color(red: 0.06, green: 0.07, blue: 0.10)
 
             ZStack {
-                LinearGradient(
-                    stops: [
-                        .init(color: Color.black.opacity(topA), location: 0.0),
-                        .init(color: midTint.opacity(baseMid), location: midLocation),
-                        .init(color: Color.white.opacity(0.04 * clearness), location: 1.0),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-
-                if baseBottom > 0.04 {
+                if isSiriFade {
+                    // Siri AI 风格「上黑下透」：顶部衔接物理刘海顺滑压黑，下半部渐变转为纯透液态玻璃
+                    let shoulderStop = max(0.14, min(0.45, cov * 0.62))
+                    let fadeEnd = max(shoulderStop + 0.22, min(0.86, cov + 0.30))
+                    let lowerTint = min(0.42, max(0.02, 0.34 * pow(density, 1.25) + 0.06 * emphasis))
                     LinearGradient(
                         stops: [
-                            .init(color: .clear, location: 0.55),
-                            .init(color: Color.black.opacity(baseBottom), location: 1.0),
+                            .init(color: Color.black.opacity(min(0.98, 0.72 + 0.26 * dark)), location: 0.0),
+                            .init(color: Color.black.opacity(min(0.92, 0.56 + 0.34 * dark)), location: shoulderStop),
+                            .init(color: midTint.opacity(max(lowerTint, 0.24 * dark)), location: (shoulderStop + fadeEnd) * 0.52),
+                            .init(color: midTint.opacity(lowerTint), location: fadeEnd),
+                            .init(color: Color.white.opacity(0.03 * clearness), location: 1.0),
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
+                } else {
+                    // 基准通透度严格对齐浮窗 Liquid Glass（清晰折射桌面与窗口）
+                    let baseTop = min(0.74, max(0.03, 0.10 + 0.66 * pow(density, 0.88) + 0.10 * emphasis))
+                    let baseMid = min(0.64, max(0.02, 0.05 + 0.58 * pow(density, 0.95) + 0.08 * emphasis))
+                    let baseBottom = min(0.52, max(0.0, 0.44 * pow(density, 1.25)))
+                    let extraTopDark = dark * 0.14 * (1.0 - clearness * 0.55)
+                    let topA = min(0.80, baseTop + extraTopDark)
+                    let midLocation = max(0.32, min(0.68, 0.42 + cov * 0.24))
+
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.black.opacity(topA), location: 0.0),
+                            .init(color: midTint.opacity(baseMid), location: midLocation),
+                            .init(color: Color.white.opacity(0.04 * clearness), location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+
+                    if baseBottom > 0.04 {
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0.55),
+                                .init(color: Color.black.opacity(baseBottom), location: 1.0),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    }
                 }
 
                 // 仅在最底缘保留极细光学折射线，绝不铺设白色雾面
