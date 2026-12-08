@@ -334,6 +334,7 @@ struct HarborWaveChart: View {
     var showsPeak = false
     var showsEdgeFade = true
     var animates = true
+    var animatesEntrance = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -434,11 +435,11 @@ struct HarborWaveChart: View {
         .accessibilityHidden(true)
         .onAppear {
             shown = points
-            if reduceMotion {
+            if reduceMotion || !animatesEntrance {
                 revealProgress = 1
             } else {
                 revealProgress = 0
-                withAnimation(.easeOut(duration: 0.56)) {
+                withAnimation(.easeOut(duration: 0.54)) {
                     revealProgress = 1
                 }
             }

@@ -5,12 +5,12 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
     let sample: MenuPowerSample?
     let measured: Bool
     let readPowerApps: () async -> Data
-    @ViewBuilder let memoryDetail: () -> MemoryDetail
+    @ViewBuilder let memoryDetail: (_ animateEntrance: Bool) -> MemoryDetail
 
     init(sample: MenuPowerSample?,
          measured: Bool,
          readPowerApps: @escaping () async -> Data = { Data() },
-         @ViewBuilder memoryDetail: @escaping () -> MemoryDetail) {
+         @ViewBuilder memoryDetail: @escaping (_ animateEntrance: Bool) -> MemoryDetail) {
         self.sample = sample
         self.measured = measured
         self.readPowerApps = readPowerApps
@@ -34,6 +34,7 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
     @State private var powerApps = MenuPowerAppPayload.empty
     @State private var measuredPowerApps = false
     @State private var ringsRevealed = false
+    @State private var hasPlayedChartEntrance = false
 
     private let hardwareTabs: [HarborWaveMetric] = [.cpu, .gpu, .temperature, .memory]
     private var focused: HarborWaveMetric { highlighted ?? selected }
@@ -64,7 +65,7 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
             ZStack(alignment: .top) {
                 Group {
                     if focused == .memory {
-                        memoryDetail()
+                        memoryDetail(!hasPlayedChartEntrance)
                     } else {
                         detail(focused)
                             .harborLiquidGlassCard(radius: 15)
@@ -101,13 +102,27 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
         }
         .onAppear {
             history.activate()
-            if !ringsRevealed {
-                withAnimation(reduceMotion ? nil : .spring(response: 0.56, dampingFraction: 0.82).delay(0.06)) {
-                    ringsRevealed = true
+            if reduceMotion {
+                ringsRevealed = true
+                hasPlayedChartEntrance = true
+            } else {
+                ringsRevealed = false
+                hasPlayedChartEntrance = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+                    withAnimation(.spring(response: 0.64, dampingFraction: 0.82)) {
+                        ringsRevealed = true
+                    }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.60) {
+                    hasPlayedChartEntrance = true
                 }
             }
         }
-        .onDisappear { history.deactivate() }
+        .onDisappear {
+            history.deactivate()
+            ringsRevealed = false
+            hasPlayedChartEntrance = false
+        }
     }
 
     // MARK: - Hero (Streamlined Monochrome Overview)
@@ -227,19 +242,18 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
                         Circle()
                             .inset(by: 2)
                             .stroke(palette.trackFill, lineWidth: 3.2)
-                        let displayedFraction = ringsRevealed ? min(1, data.fraction) : 0
-                        if displayedFraction > 0.006 {
-                            Circle()
-                                .inset(by: 2)
-                                .trim(from: 0, to: displayedFraction)
-                                .stroke(
-                                    palette.primary.opacity(active ? 0.96 : 0.72),
-                                    style: StrokeStyle(lineWidth: 3.2, lineCap: .round)
-                                )
-                                .rotationEffect(.degrees(-90))
-                                .animation(reduceMotion ? nil : .spring(duration: 0.54, bounce: 0.10),
-                                           value: displayedFraction)
-                        }
+                        let displayedFraction = (ringsRevealed || reduceMotion) ? min(1, data.fraction) : 0
+                        Circle()
+                            .inset(by: 2)
+                            .trim(from: 0, to: displayedFraction)
+                            .stroke(
+                                palette.primary.opacity(active ? 0.96 : 0.72),
+                                style: StrokeStyle(lineWidth: 3.2, lineCap: .round)
+                            )
+                            .rotationEffect(.degrees(-90))
+                            .opacity(displayedFraction > 0.004 ? 1 : 0)
+                            .animation(reduceMotion ? nil : .spring(response: 0.64, dampingFraction: 0.82),
+                                       value: displayedFraction)
                         if metric == .system {
                             VStack(spacing: -1) {
                                 Text(data.text)
@@ -308,6 +322,12 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
                     )
             )
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .opacity(ringsRevealed || reduceMotion ? 1 : 0.25)
+            .offset(y: ringsRevealed || reduceMotion ? 0 : 4)
+            .animation(
+                reduceMotion ? nil : .spring(response: 0.50, dampingFraction: 0.84).delay(metric == .cpu ? 0 : (metric == .gpu ? 0.04 : 0.08)),
+                value: ringsRevealed
+            )
         }
         .buttonStyle(HarborJellyButtonStyle())
         .onHover { over in
@@ -458,7 +478,8 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
                     peak: enabled ? peak : nil,
                     ink: palette.primary,
                     secondaryInk: palette.secondary,
-                    compact: true
+                    compact: true,
+                    animatesEntrance: !hasPlayedChartEntrance
                 )
                 .id("system-trend")
                 .frame(height: 82)
@@ -526,7 +547,8 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
                     peak: enabled ? peak : nil,
                     ink: palette.primary,
                     secondaryInk: palette.secondary,
-                    compact: false
+                    compact: false,
+                    animatesEntrance: !hasPlayedChartEntrance
                 )
                 .id(metric)
                 .frame(maxHeight: .infinity)
@@ -852,8 +874,11 @@ private struct PowerTrendChart: View {
     let ink: Color
     let secondaryInk: Color
     var compact: Bool = false
+    var animatesEntrance: Bool = true
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hoverFraction: Double?
+    @State private var revealProgress: CGFloat = 0
 
     private var domain: ClosedRange<Double> {
         let minimumSpan: Double = metric.isPower ? 6 : metric == .temperature ? 10 : 20
@@ -875,6 +900,11 @@ private struct PowerTrendChart: View {
                 Canvas { context, size in
                     draw(context, size: size)
                 }
+                .mask(
+                    Rectangle()
+                        .scaleEffect(x: (reduceMotion || !animatesEntrance) ? 1 : max(0.001, revealProgress), y: 1, anchor: .leading)
+                )
+                .opacity((reduceMotion || !animatesEntrance) ? 1 : (0.18 + 0.82 * Double(revealProgress)))
                 .overlay {
                     if samples.isEmpty {
                         PowerWaitingWaveOverlay(ink: secondaryInk, compact: compact)
@@ -889,6 +919,16 @@ private struct PowerTrendChart: View {
                         hoverFraction = min(1, max(0, (point.x - 4) / max(1, geometry.size.width - 8)))
                     case .ended:
                         hoverFraction = nil
+                    }
+                }
+                .onAppear {
+                    if reduceMotion || !animatesEntrance {
+                        revealProgress = 1
+                    } else {
+                        revealProgress = 0
+                        withAnimation(.easeOut(duration: 0.54)) {
+                            revealProgress = 1
+                        }
                     }
                 }
                 .accessibilityLabel("最近 60 秒趋势")
