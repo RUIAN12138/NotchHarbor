@@ -40,8 +40,29 @@ let w = CGFloat(cgImg.width)
 let h = CGFloat(cgImg.height)
 let aspect = w / max(1, h)
 
-// 5列×2行（宽长比约 2.7~3.2，或高度接近单格×2）：使用下排纯线稿（列 0=GPT, 1=Claude, 2=Gemini, 4=DeepSeek）
-let isFiveByTwo = aspect < 2.85 && aspect > 2.1
+// 判定 5列×2行：看「下排区域是否为白底线稿」，而不是只看宽长比
+// （5x2 二创合图与 4x1 彩图宽长比都可能接近 3.0，单靠比例会误判成 4 列跨格裁切）
+func averageLuma(of image: CGImage) -> Double {
+    var pixel = [UInt8](repeating: 0, count: 4)
+    guard let ctx = CGContext(
+        data: &pixel,
+        width: 1, height: 1,
+        bitsPerComponent: 8, bytesPerRow: 4,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ) else { return 1.0 }
+    ctx.interpolationQuality = .medium
+    ctx.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+    return (0.299 * Double(pixel[0]) + 0.587 * Double(pixel[1]) + 0.114 * Double(pixel[2])) / 255.0
+}
+
+let bottomStripLuma: Double = {
+    let strip = CGRect(x: w * 0.1, y: h * 0.55, width: w * 0.8, height: h * 0.15).integral
+    guard let cropped = cgImg.cropping(to: strip) else { return 0.0 }
+    return averageLuma(of: cropped)
+}()
+
+let isFiveByTwo = bottomStripLuma > 0.88 && aspect > 1.8 && aspect < 3.6
 
 let jobs: [(name: String, rect: CGRect, convertLineArtToTemplate: Bool)]
 if isFiveByTwo {
@@ -54,12 +75,12 @@ if isFiveByTwo {
         ("CardMascotDeepSeek", 4),  // DeepSeek
     ]
     jobs = mapping.map { name, col in
-        // 裁切下排线稿，去掉四周花边装饰框
+        // 裁切下排线稿，去掉四周花边装饰框（内缩 10%，残余碎角由后面的连通块去噪清除）
         let rect = CGRect(
-            x: colW * CGFloat(col) + colW * 0.055,
-            y: rowH + rowH * 0.055,
-            width: colW * 0.89,
-            height: rowH * 0.89
+            x: colW * CGFloat(col) + colW * 0.11,
+            y: rowH + rowH * 0.13,
+            width: colW * 0.78,
+            height: rowH * 0.77
         ).integral
         return (name, rect, true)
     }
@@ -123,6 +144,40 @@ for job in jobs {
                 data[offset + 1] = 255
                 data[offset + 2] = 255
                 data[offset + 3] = alpha
+            }
+        }
+
+        // 连通块去噪：清除面积极小的孤立碎线（装饰框残渣、浮点噪斑）
+        let total = targetW * targetH
+        var solid = [Bool](repeating: false, count: total)
+        for i in 0..<total where data[i * 4 + 3] > 8 { solid[i] = true }
+        var visited = [Bool](repeating: false, count: total)
+        var stack: [Int] = []
+        var component: [Int] = []
+        for start in 0..<total where solid[start] && !visited[start] {
+            component.removeAll(keepingCapacity: true)
+            stack.removeAll(keepingCapacity: true)
+            stack.append(start)
+            visited[start] = true
+            while let idx = stack.popLast() {
+                component.append(idx)
+                let px = idx % targetW
+                let py = idx / targetW
+                for dy in -1...1 {
+                    for dx in -1...1 where !(dx == 0 && dy == 0) {
+                        let nx = px + dx
+                        let ny = py + dy
+                        guard nx >= 0, ny >= 0, nx < targetW, ny < targetH else { continue }
+                        let n = ny * targetW + nx
+                        if solid[n] && !visited[n] {
+                            visited[n] = true
+                            stack.append(n)
+                        }
+                    }
+                }
+            }
+            if component.count < 150 {
+                for idx in component { data[idx * 4 + 3] = 0 }
             }
         }
     }
