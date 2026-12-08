@@ -3724,6 +3724,7 @@ private struct HoloFloatAccountCard<Content: View>: View {
             .padding(.vertical, 10)
             .background {
                 ZStack {
+                    // 1. 钛金属/黑曜石材质基底
                     shape.fill(
                         LinearGradient(
                             stops: tier.surfaceStops(isDark: isDark),
@@ -3731,43 +3732,80 @@ private struct HoloFloatAccountCard<Content: View>: View {
                             endPoint: .bottomTrailing
                         )
                     )
-                    // 克制的拉丝金属表面柔光
-                    LinearGradient(
-                        stops: [
-                            .init(color: Color.white.opacity(isDark ? 0.07 : 0.24), location: 0.0),
-                            .init(color: Color.clear, location: 0.45),
-                            .init(color: tier.accentGlow.opacity((isDark ? 0.04 : 0.05) + 0.04 * hoverAmount), location: 1.0),
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                    // 悬停时才柔和浮现的极轻镜面反光
-                    RadialGradient(
-                        colors: [
-                            Color.white.opacity((isDark ? 0.09 : 0.16) * hoverAmount),
-                            Color.clear,
-                        ],
-                        center: UnitPoint(x: unit.x, y: unit.y),
-                        startRadius: 4,
-                        endRadius: 110
-                    )
+                    // 2. 精密 45° 建筑感微拉丝暗纹（克制高级，不花哨）
+                    Canvas { context, size in
+                        let step: CGFloat = 6.5
+                        let diag = size.width + size.height
+                        var x: CGFloat = -size.height
+                        let lineColor = (isDark ? Color.white : Color.black).opacity(isDark ? 0.028 : 0.024)
+                        while x < diag {
+                            var p = Path()
+                            p.move(to: CGPoint(x: x, y: 0))
+                            p.addLine(to: CGPoint(x: x + size.height, y: size.height))
+                            context.stroke(p, with: .color(lineColor), lineWidth: 0.5)
+                            x += step
+                        }
+                    }
                     .allowsHitTesting(false)
+                    // 3. 阳极氧化金属斜向绸缎光带（单色柔光，随鼠标轻盈流动且无抽动）
+                    HoloCompactSatinSheen(unit: unit, hoverAmount: hoverAmount, tier: tier, isDark: isDark)
+                        .allowsHitTesting(false)
+                    // 4. 右侧极克制的半隐品牌几何暗纹（留白构图，提升金融卡级精致度）
+                    if !brandID.isEmpty && tier != .locked {
+                        let isMonoDarkGlyph = isDark && ["codex", "openai", "gpt"].contains(brandID.lowercased())
+                        QuotaBrandGlyph(
+                            id: brandID,
+                            size: 64,
+                            tint: tier == .flagship
+                                ? Color(red: 1.0, green: 0.86, blue: 0.52)
+                                : (isDark ? Color.white : Color.black)
+                        )
+                        .modifier(ConditionalColorInvert(enabled: isMonoDarkGlyph && tier != .flagship))
+                        .saturation(0)
+                        .opacity(isDark ? 0.065 : 0.055)
+                        .offset(x: 82 - CGFloat(tiltY) * 0.55, y: 14 + CGFloat(tiltX) * 0.45)
+                        .mask(
+                            LinearGradient(
+                                colors: [.clear, .white.opacity(0.6), .white],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .allowsHitTesting(false)
+                    }
                 }
             }
             .clipShape(shape)
+            // 5. 顶部 1px CNC 金属倒角高光线
+            .overlay(alignment: .top) {
+                LinearGradient(
+                    colors: [
+                        .clear,
+                        Color.white.opacity((isDark ? 0.28 : 0.65) + 0.16 * hoverAmount),
+                        tier.accentGlow.opacity((isDark ? 0.22 : 0.26) + 0.18 * hoverAmount),
+                        .clear,
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(height: 0.85)
+                .padding(.horizontal, 14)
+                .allowsHitTesting(false)
+            }
+            // 6. 精致双层金属轮廓描边
             .overlay {
                 shape
                     .strokeBorder(
                         LinearGradient(
                             colors: [
-                                Color.white.opacity((isDark ? 0.18 : 0.48) + 0.14 * hoverAmount),
-                                Color.white.opacity((isDark ? 0.06 : 0.14) + 0.05 * hoverAmount),
-                                tier.accentGlow.opacity((isDark ? 0.14 : 0.18) + 0.18 * hoverAmount),
+                                Color.white.opacity((isDark ? 0.22 : 0.54) + 0.16 * hoverAmount),
+                                Color.white.opacity((isDark ? 0.07 : 0.14) + 0.05 * hoverAmount),
+                                tier.accentGlow.opacity((isDark ? 0.18 : 0.22) + 0.22 * hoverAmount),
                             ],
-                            startPoint: UnitPoint(x: 0.15 + Double(unit.x - 0.5) * 0.35 * hoverAmount, y: 0),
-                            endPoint: UnitPoint(x: 0.85 - Double(unit.x - 0.5) * 0.35 * hoverAmount, y: 1)
+                            startPoint: UnitPoint(x: 0.15 + Double(tiltY) * 0.025, y: 0),
+                            endPoint: UnitPoint(x: 0.85 - Double(tiltY) * 0.025, y: 1)
                         ),
-                        lineWidth: tier == .flagship ? 1.0 : 0.8
+                        lineWidth: tier == .flagship ? 1.05 : 0.85
                     )
             }
             // 独立阻尼的 3D 轻倾与浮起，消除乘法平方骤降
@@ -4372,7 +4410,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                     )
                     if isBackFace {
                         // Fine architectural guilloché / micro-grid etching on card back
-                        HoloExpandedScanlines(unit: unit, hovered: hovered, isDark: isDark)
+                        HoloExpandedScanlines(unit: unit, hoverAmount: hoverAmount, isDark: isDark)
                             .opacity(1.5)
                             .allowsHitTesting(false)
                     } else if !dailyActivity.isEmpty {
@@ -4383,43 +4421,67 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                             .offset(x: parallax.width * -0.35, y: 12 + parallax.height * -0.35)
                             .allowsHitTesting(false)
                     }
-                    // 大号 Agent 品牌背景图标（统一去饱和单色水印质感，错开右上角芯片）
-                    let isMonoDarkGlyph = isDark && ["codex", "openai", "gpt"].contains(brandID.lowercased())
-                    let isDeepSeek = brandID.lowercased() == "deepseek"
-                    QuotaBrandGlyph(
-                        id: brandID,
-                        size: isBackFace ? 112 : 126,
-                        tint: tier == .flagship
-                            ? Color(red: 1.0, green: 0.86, blue: 0.50)
-                            : (isDark ? Color.white : Color.black)
-                    )
-                    .modifier(ConditionalColorInvert(enabled: isMonoDarkGlyph && tier != .flagship))
-                    .saturation(isDeepSeek ? 0 : 1)
-                    .opacity(isBackFace ? (isDark ? 0.11 : 0.09) : (isDeepSeek ? (isDark ? 0.15 : 0.12) : (isDark ? 0.22 : 0.18)))
-                    .offset(
-                        x: (isBackFace ? 82 : 76) + parallax.width * -0.8,
-                        y: (isBackFace ? 30 : 22) + parallax.height * -0.8
-                    )
-                    .allowsHitTesting(false)
+                    // 背面展示对应 Agent 的二创人物线稿水印（AGY 用 Gemini 形象），不喧宾夺主；正面保留品牌大号水印
+                    if isBackFace, let mascotAsset = Self.backMascotAssetName(for: brandID), NSImage(named: mascotAsset) != nil {
+                        Image(mascotAsset)
+                            .renderingMode(.template)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 172, height: 172)
+                            .foregroundStyle(
+                                tier == .flagship
+                                    ? Color(red: 1.0, green: 0.88, blue: 0.58)
+                                    : (isDark ? Color.white : Color.black)
+                            )
+                            .opacity(isDark ? 0.16 : 0.13)
+                            .mask(
+                                RadialGradient(
+                                    colors: [.white, .white.opacity(0.86), .clear],
+                                    center: UnitPoint(x: 0.54, y: 0.44),
+                                    startRadius: 26,
+                                    endRadius: 90
+                                )
+                            )
+                            .offset(x: 72 + parallax.width * -0.7, y: 12 + parallax.height * -0.7)
+                            .allowsHitTesting(false)
+                    } else {
+                        let isMonoDarkGlyph = isDark && ["codex", "openai", "gpt"].contains(brandID.lowercased())
+                        let isDeepSeek = brandID.lowercased() == "deepseek"
+                        QuotaBrandGlyph(
+                            id: brandID,
+                            size: isBackFace ? 112 : 126,
+                            tint: tier == .flagship
+                                ? Color(red: 1.0, green: 0.86, blue: 0.50)
+                                : (isDark ? Color.white : Color.black)
+                        )
+                        .modifier(ConditionalColorInvert(enabled: isMonoDarkGlyph && tier != .flagship))
+                        .saturation(isDeepSeek ? 0 : 1)
+                        .opacity(isBackFace ? (isDark ? 0.11 : 0.09) : (isDeepSeek ? (isDark ? 0.15 : 0.12) : (isDark ? 0.22 : 0.18)))
+                        .offset(
+                            x: (isBackFace ? 82 : 76) + parallax.width * -0.8,
+                            y: (isBackFace ? 30 : 22) + parallax.height * -0.8
+                        )
+                        .allowsHitTesting(false)
+                    }
                 }
             }
             .clipShape(shape)
-            // 1. Soft holographic diffraction foil tuned to tier
+            // 1. Soft holographic diffraction foil tuned to tier (Animatable, zero exit twitch)
             .overlay {
                 HoloExpandedFoil(unit: unit, hoverAmount: hoverAmount, strength: heat, isDark: isDark, tier: tier)
                     .clipShape(shape)
                     .allowsHitTesting(false)
             }
-            // 2. Soft cursor-following specular sheen
+            // 2. Soft cursor-following specular sheen (Animatable, zero exit twitch)
             .overlay {
                 HoloExpandedGlare(unit: unit, hoverAmount: hoverAmount, isDark: isDark)
                     .clipShape(shape)
                     .allowsHitTesting(false)
             }
-            // 3. Coplanar 3D sparkle & stardust particles (omitted on locked frosted cards)
+            // 3. Coplanar 3D sparkle & stardust particles (Animatable, zero exit twitch)
             .overlay {
                 if tier != .locked {
-                    HoloExpandedParticles(unit: unit, hovered: hovered || isCeremonyActive)
+                    HoloExpandedParticles(unit: unit, hoverAmount: isCeremonyActive ? 1.0 : hoverAmount)
                         .opacity(tier == .standard ? 0.38 : (isCeremonyActive ? 0.88 : 0.62))
                         .clipShape(shape)
                         .allowsHitTesting(false)
@@ -4528,18 +4590,80 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: isCeremonyActive)
             }
     }
+
+    private static func backMascotAssetName(for brandID: String) -> String? {
+        switch brandID.lowercased() {
+        case "codex", "openai", "gpt": return "CardMascotCodex"
+        case "antigravity", "agy", "gemini", "google": return "CardMascotGemini"
+        case "claude", "anthropic": return "CardMascotClaude"
+        case "deepseek", "ds": return "CardMascotDeepSeek"
+        default: return nil
+        }
+    }
 }
 
-private struct HoloExpandedFoil: View {
-    let unit: CGPoint
-    let hoverAmount: Double
-    let strength: Double
+/// 缩略会员卡专用可动画绸缎金属扫光（无抽动、单色高级质感）
+private struct HoloCompactSatinSheen: View, Animatable {
+    var unit: CGPoint
+    var hoverAmount: Double
+    let tier: AIAccountCardTier
+    let isDark: Bool
+
+    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, Double> {
+        get { AnimatablePair(AnimatablePair(unit.x, unit.y), hoverAmount) }
+        set {
+            unit = CGPoint(x: newValue.first.first, y: newValue.first.second)
+            hoverAmount = newValue.second
+        }
+    }
+
+    var body: some View {
+        let center = max(0.12, min(0.88, Double(unit.x))) * hoverAmount + 0.36 * (1.0 - hoverAmount)
+        let bandOpacity = (isDark ? 0.08 : 0.18) + (isDark ? 0.11 : 0.16) * hoverAmount
+        ZStack {
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: max(0.0, center - 0.34)),
+                    .init(color: Color.white.opacity(bandOpacity), location: center),
+                    .init(color: tier.accentGlow.opacity(bandOpacity * 0.55), location: min(1.0, center + 0.14)),
+                    .init(color: .clear, location: min(1.0, center + 0.36)),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            RadialGradient(
+                colors: [
+                    Color.white.opacity((isDark ? 0.08 : 0.16) * hoverAmount),
+                    Color.clear,
+                ],
+                center: UnitPoint(x: unit.x, y: unit.y),
+                startRadius: 4,
+                endRadius: 96
+            )
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+private struct HoloExpandedFoil: View, Animatable {
+    var unit: CGPoint
+    var hoverAmount: Double
+    var strength: Double
     let isDark: Bool
     var tier: AIAccountCardTier = .plus
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<Double, Double>> {
+        get { AnimatablePair(AnimatablePair(unit.x, unit.y), AnimatablePair(hoverAmount, strength)) }
+        set {
+            unit = CGPoint(x: newValue.first.first, y: newValue.first.second)
+            hoverAmount = newValue.second.first
+            strength = newValue.second.second
+        }
+    }
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || hoverAmount >= 0.999)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
             let t = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
             let idleX = CGFloat(0.5 + 0.34 * sin(t * 0.70))
             let idleY = CGFloat(0.5 + 0.20 * cos(t * 0.52))
@@ -4573,10 +4697,18 @@ private struct HoloExpandedFoil: View {
     }
 }
 
-private struct HoloExpandedGlare: View {
-    let unit: CGPoint
-    let hoverAmount: Double
+private struct HoloExpandedGlare: View, Animatable {
+    var unit: CGPoint
+    var hoverAmount: Double
     let isDark: Bool
+
+    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, Double> {
+        get { AnimatablePair(AnimatablePair(unit.x, unit.y), hoverAmount) }
+        set {
+            unit = CGPoint(x: newValue.first.first, y: newValue.first.second)
+            hoverAmount = newValue.second
+        }
+    }
 
     var body: some View {
         RadialGradient(
@@ -4593,10 +4725,18 @@ private struct HoloExpandedGlare: View {
     }
 }
 
-private struct HoloExpandedScanlines: View {
-    let unit: CGPoint
-    let hovered: Bool
+private struct HoloExpandedScanlines: View, Animatable {
+    var unit: CGPoint
+    var hoverAmount: Double
     let isDark: Bool
+
+    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, Double> {
+        get { AnimatablePair(AnimatablePair(unit.x, unit.y), hoverAmount) }
+        set {
+            unit = CGPoint(x: newValue.first.first, y: newValue.first.second)
+            hoverAmount = newValue.second
+        }
+    }
 
     var body: some View {
         Canvas { context, size in
@@ -4604,8 +4744,9 @@ private struct HoloExpandedScanlines: View {
             let shift = (unit.x - 0.5) * 16
             let diag = size.width + size.height
             var x: CGFloat = -size.height + shift.truncatingRemainder(dividingBy: step)
+            let baseOpacity = 0.018 + ((isDark ? 0.018 : 0.014) * hoverAmount)
             let color = (isDark ? Color.white : Color(red: 0.35, green: 0.45, blue: 0.65))
-                .opacity(hovered ? (isDark ? 0.036 : 0.032) : 0.018)
+                .opacity(baseOpacity)
             while x < diag {
                 var p = Path()
                 p.move(to: CGPoint(x: x, y: 0))
@@ -4618,10 +4759,18 @@ private struct HoloExpandedScanlines: View {
     }
 }
 
-private struct HoloExpandedParticles: View {
-    let unit: CGPoint
-    let hovered: Bool
+private struct HoloExpandedParticles: View, Animatable {
+    var unit: CGPoint
+    var hoverAmount: Double
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, Double> {
+        get { AnimatablePair(AnimatablePair(unit.x, unit.y), hoverAmount) }
+        set {
+            unit = CGPoint(x: newValue.first.first, y: newValue.first.second)
+            hoverAmount = newValue.second
+        }
+    }
 
     private struct Mote {
         let x: CGFloat
@@ -4673,7 +4822,7 @@ private struct HoloExpandedParticles: View {
     ]
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: hovered ? 30 : 20), paused: reduceMotion)) { timeline in
+        TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 30), paused: reduceMotion)) { timeline in
             Canvas { context, size in
                 let t = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
                 let dx = CGFloat(unit.x - 0.5) * 22
@@ -4685,11 +4834,11 @@ private struct HoloExpandedParticles: View {
                     let x = (mote.x + CGFloat(driftX)) * size.width + dx * mote.depth
                     let y = (mote.y + CGFloat(driftY)) * size.height + dy * mote.depth
                     let twinkle = 0.55 + 0.45 * sin(t * 2.1 + Double(mote.phase) * 1.4)
-                    let alpha = (hovered ? 1.0 : 0.76) * Double(mote.depth) * twinkle
+                    let alpha = (0.76 + 0.24 * hoverAmount) * Double(mote.depth) * twinkle
                     let tint = Self.spectrum[index % Self.spectrum.count]
 
                     if mote.isSparkle {
-                        let r = mote.size * (hovered ? 3.4 : 2.8) * CGFloat(0.75 + 0.25 * twinkle)
+                        let r = mote.size * CGFloat(2.8 + 0.6 * hoverAmount) * CGFloat(0.75 + 0.25 * twinkle)
                         let glowR = r * 1.9
                         context.fill(
                             Path(ellipseIn: CGRect(x: x - glowR, y: y - glowR, width: glowR * 2, height: glowR * 2)),

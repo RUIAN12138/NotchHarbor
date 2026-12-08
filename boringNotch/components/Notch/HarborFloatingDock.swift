@@ -1888,6 +1888,55 @@ private struct AppleMusicWaveformBars: View {
 
 // MARK: - 高对比通透玻璃表面
 
+/// Agent 任务完成时的 Apple Intelligence 风格旋转彩光边缘（同时作用于侧边图标栏与贴边微光条）
+private struct FloatingDockCompletionPrismGlow: View {
+    let cornerRadius: CGFloat
+    let active: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let prismColors: [Color] = [
+        Color(red: 0.36, green: 0.84, blue: 1.0),
+        Color(red: 0.62, green: 0.56, blue: 1.0),
+        Color(red: 1.0, green: 0.46, blue: 0.78),
+        Color(red: 1.0, green: 0.74, blue: 0.38),
+        Color(red: 0.34, green: 0.92, blue: 0.78),
+        Color(red: 0.36, green: 0.84, blue: 1.0),
+    ]
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !active || reduceMotion)) { timeline in
+            let angle = reduceMotion ? 0.0 : (timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3.2) / 3.2) * 360.0
+            ZStack {
+                shape
+                    .stroke(
+                        AngularGradient(
+                            colors: Self.prismColors,
+                            center: .center,
+                            angle: .degrees(angle)
+                        ),
+                        lineWidth: 2.6
+                    )
+                    .blur(radius: 5.5)
+                    .opacity(active ? 0.78 : 0)
+
+                shape
+                    .strokeBorder(
+                        AngularGradient(
+                            colors: Self.prismColors,
+                            center: .center,
+                            angle: .degrees(angle)
+                        ),
+                        lineWidth: 1.35
+                    )
+                    .opacity(active ? 0.96 : 0)
+            }
+            .animation(.easeInOut(duration: 0.35), value: active)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
 private struct FloatingDockGlassSurface: View {
     @Default(.dockGlassPreset) private var dockPreset
     @Default(.dockGlassTransparency) private var dockTransparency
@@ -2225,6 +2274,8 @@ private struct HarborFloatingDockView: View {
     @StateObject private var dockMusicSignal = MusicSpectrumSignal()
     @State private var railClickPulses: [NotchPage: Int] = [:]
     @State private var utilClickPulses: [String: Int] = [:]
+    @State private var agentCompletionGlow = false
+    @State private var seenCompletionCount = 0
 
     let onTogglePin: () -> Void
     let onSwitchToNotch: () -> Void
@@ -2283,6 +2334,26 @@ private struct HarborFloatingDockView: View {
         .task(id: "\(notchWeatherCity)|\(state.weatherRefreshRevision)") {
             await refreshDockWeather(city: notchWeatherCity)
         }
+        // 监听 Agent 任务完成事件，在侧边栏（展开栏与贴边微光条）同步泛起流光彩光
+        .task(id: agentCompletionTriggerKey) {
+            guard !reduceMotion else {
+                agentCompletionGlow = false
+                return
+            }
+            let isHighPriorityAgent = activities.primary?.kind == "agent" && (activities.primary?.priority ?? 0) >= 85
+            let summaryCount = activities.completionSummaries.count
+            let hasNewSummary = summaryCount > seenCompletionCount
+            seenCompletionCount = summaryCount
+            guard isHighPriorityAgent || hasNewSummary else { return }
+            withAnimation(.easeOut(duration: 0.28)) {
+                agentCompletionGlow = true
+            }
+            try? await Task.sleep(for: .seconds(3.2))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.75)) {
+                agentCompletionGlow = false
+            }
+        }
         .onChange(of: state.phase) { _, _ in syncDockAudioTap() }
         .onChange(of: state.hoveredPage) { _, _ in syncDockAudioTap() }
         .onChange(of: musicManager.isPlaying) { _, _ in syncDockAudioTap() }
@@ -2290,6 +2361,12 @@ private struct HarborFloatingDockView: View {
             HarborFloatingDockController.shared.refreshPointerRoutingForExpandedSize()
         }
         .onDisappear { dockMusicSignal.setActive(false) }
+    }
+
+    private var agentCompletionTriggerKey: String {
+        let primaryKey = activities.primary.map { "\($0.id)-\($0.priority)" } ?? "none"
+        let summariesKey = activities.completionSummaries.keys.sorted().joined(separator: ",")
+        return "\(primaryKey)|\(summariesKey)"
     }
 
     private func syncDockAudioTap() {
@@ -2390,6 +2467,9 @@ private struct HarborFloatingDockView: View {
             }
         }
         .frame(width: w, height: h)
+        .overlay {
+            FloatingDockCompletionPrismGlow(cornerRadius: 6, active: agentCompletionGlow)
+        }
         .shadow(color: Color.black.opacity(isDockBorderless ? 0 : 0.22), radius: 5, x: 0, y: 1)
     }
 
@@ -2424,6 +2504,9 @@ private struct HarborFloatingDockView: View {
         .padding(.horizontal, layoutPaddingH)
         .padding(.vertical, layoutPaddingV)
         .background(FloatingDockGlassSurface(cornerRadius: 20 + 18 * dropletPhase, scheme: resolvedScheme))
+        .overlay {
+            FloatingDockCompletionPrismGlow(cornerRadius: 20 + 18 * dropletPhase, active: agentCompletionGlow && dropProgress < 0.15)
+        }
         .shadow(color: Color.black.opacity(isDockBorderless ? 0 : (resolvedScheme == .dark ? 0.36 : 0.14) * (1.0 - Double(dropletPhase) * 0.6)), radius: 14, x: 0, y: 4)
         .scaleEffect(x: scaleX, y: scaleY, anchor: .center)
         .opacity(1.0 - Double(dropletPhase) * 0.88)
