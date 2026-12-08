@@ -311,6 +311,7 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
         titleVisibility = .hidden
         titlebarAppearsTransparent = true
         backgroundColor = .clear
+        appearance = NSAppearance(named: .darkAqua)
         isMovable = false
         ignoresMouseEvents = true
         level = .mainMenu + 3
@@ -424,8 +425,15 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
         clearPanelTextEditing()
     }
 
-    /// 始终向 macOS 报告活跃焦点外观，避免非激活或置顶失焦时液态玻璃被系统降级为不透明灰底。
+    /// 始终向 AppKit / SwiftUI 报告活跃外观（实测仅覆写 `_hasKeyAppearance` 时 `appearsActive` 仍为 false），
+    /// 确保非激活或置顶失焦时液态玻璃不会降级为不透明灰底，同时不影响真实的 `isKeyWindow` 输入焦点路由。
+    @objc var hasKeyAppearance: Bool { true }
+    @objc var hasMainAppearance: Bool { true }
     @objc var _hasKeyAppearance: Bool { true }
+    @objc var _hasActiveAppearance: Bool { true }
+    @objc var _hasMainAppearance: Bool { true }
+    @objc var _hasActiveControls: Bool { true }
+    @objc var _hasActiveAppearanceIgnoringKeyFocus: Bool { true }
 
     override var canBecomeKey: Bool {
         // 仅在主动输入文字时才获取 key 焦点，防止点击置顶/按钮抢占其他应用输入焦点

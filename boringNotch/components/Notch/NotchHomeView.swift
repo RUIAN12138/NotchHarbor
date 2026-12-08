@@ -43,7 +43,13 @@ private struct LyricsDragArea: NSViewRepresentable {
 }
 
 private final class DesktopLyricsPanel: NSPanel {
+    @objc var hasKeyAppearance: Bool { true }
+    @objc var hasMainAppearance: Bool { true }
     @objc var _hasKeyAppearance: Bool { true }
+    @objc var _hasActiveAppearance: Bool { true }
+    @objc var _hasMainAppearance: Bool { true }
+    @objc var _hasActiveControls: Bool { true }
+    @objc var _hasActiveAppearanceIgnoringKeyFocus: Bool { true }
     override var canBecomeKey: Bool { true }
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown {
@@ -216,6 +222,7 @@ final class DesktopLyricsController: NSObject, ObservableObject, NSWindowDelegat
             window.delegate = self
             window.isOpaque = false
             window.backgroundColor = .clear
+            window.appearance = NSAppearance(named: .darkAqua)
             window.hasShadow = false
             window.ignoresMouseEvents = true
             window.level = UserDefaults.standard.object(forKey: "desktopLyricsPinned") as? Bool == false ? Self.desktopLevel : .floating

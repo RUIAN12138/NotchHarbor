@@ -89,7 +89,13 @@ private final class HarborFloatingDockPanel: NSPanel, NSWindowDelegate, NSDraggi
     weak var controller: HarborFloatingDockController?
 
     /// 置顶且点击其他应用时依然保持活跃液态玻璃光学折射，不退化成不透明灰底
+    @objc var hasKeyAppearance: Bool { true }
+    @objc var hasMainAppearance: Bool { true }
     @objc var _hasKeyAppearance: Bool { true }
+    @objc var _hasActiveAppearance: Bool { true }
+    @objc var _hasMainAppearance: Bool { true }
+    @objc var _hasActiveControls: Bool { true }
+    @objc var _hasActiveAppearanceIgnoringKeyFocus: Bool { true }
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
@@ -481,9 +487,6 @@ final class HarborFloatingDockController: NSObject {
         )
         p.controller = self
         p.delegate = p
-        p.isFloatingPanel = true
-        p.becomesKeyOnlyIfNeeded = true
-        p.worksWhenModal = true
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = false
