@@ -341,6 +341,7 @@ struct HarborWaveChart: View {
     @State private var tweenFrom: [HarborWavePoint] = []
     @State private var tweenWindow: ClosedRange<Date>?
     @State private var progress: Double = 1
+    @State private var revealProgress: CGFloat = 0
     @State private var ticker: Task<Void, Never>?
 
     var body: some View {
@@ -423,10 +424,25 @@ struct HarborWaveChart: View {
                 .init(color: .black, location: showsEdgeFade ? 0.12 : 0),
                 .init(color: .black, location: 1)
             ], startPoint: .leading, endPoint: .trailing)
+            .mask(
+                Rectangle()
+                    .scaleEffect(x: reduceMotion ? 1 : max(0.001, revealProgress), y: 1, anchor: .leading)
+            )
         )
+        .opacity(reduceMotion ? 1 : (0.15 + 0.85 * Double(revealProgress)))
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .onAppear { shown = points }
+        .onAppear {
+            shown = points
+            if reduceMotion {
+                revealProgress = 1
+            } else {
+                revealProgress = 0
+                withAnimation(.easeOut(duration: 0.56)) {
+                    revealProgress = 1
+                }
+            }
+        }
         .onChange(of: points.last?.date) { _, _ in
             let from = shown.isEmpty ? points : shown
             shown = points

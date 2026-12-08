@@ -357,7 +357,7 @@ struct NotchHarborLiveActivityWidget: Widget {
 
                 // 下半区：极简可视化进度 + 高可读单行信息（彻底去重）
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 9) {
+                    VStack(alignment: .leading, spacing: 7) {
                         if s.kind == .agent {
                             HStack(alignment: .center, spacing: 10) {
                                 Text(s.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "\(s.brand.shortBrandTitle) 实时会话" : s.title)
@@ -460,10 +460,10 @@ struct NotchHarborLiveActivityWidget: Widget {
                             }
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 6)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 2)
                     .padding(.bottom, 10)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
             } compactLeading: {
                 // 紧凑态左侧：不同工具叠加，同一工具多会话数字下标
@@ -821,7 +821,12 @@ struct NotchHarborLiveActivityWidget: Widget {
         }
     }
 
-    // MARK: - 实时进度行（进度图标 + 当前实时步骤/工具动作 + 本轮实时计时器）
+    // MARK: - 实时进度行（进度图标 + 当前实时步骤/工具动作 + 本轮固定宽度计时器）
+
+    private func formattedElapsedDuration(from startDate: Date) -> String {
+        let elapsed = max(0, min(3599, Int(Date().timeIntervalSince(startDate))))
+        return String(format: "%02d:%02d", elapsed / 60, elapsed % 60)
+    }
 
     @ViewBuilder
     private func agentLiveActionRow(_ s: NotchHarborIslandContentState) -> some View {
@@ -835,7 +840,7 @@ struct NotchHarborLiveActivityWidget: Widget {
                 return "正在执行 \(s.currentToolName)…"
             }
             if s.urgency.isBusy {
-                return "正在同步会话进度…"
+                return "正在思考并生成回复…"
             }
             return s.statusSummaryLabel.isEmpty ? s.urgency.fullLabel : s.statusSummaryLabel
         }()
@@ -851,13 +856,17 @@ struct NotchHarborLiveActivityWidget: Widget {
         }()
 
         HStack(alignment: .center, spacing: 7) {
-            Image(systemName: leadingSymbol)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.white.opacity(s.urgency.isBusy ? 0.68 : 0.54))
+            if s.urgency.isBusy && s.currentToolName.isEmpty {
+                HarborOrbIndicator(state: s, size: 14)
+            } else {
+                Image(systemName: leadingSymbol)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(s.urgency.isBusy ? 0.68 : 0.54))
+            }
             Text(lineText)
                 .font(.system(size: 12.5, weight: .regular))
                 .foregroundStyle(.white.opacity(0.84))
-                .lineLimit(s.secondaryChips.isEmpty ? 2 : 1)
+                .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .layoutPriority(1)
@@ -866,16 +875,17 @@ struct NotchHarborLiveActivityWidget: Widget {
                     if s.stepCount > 0 {
                         Text("\(s.stepCount)步")
                             .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.42))
+                            .foregroundStyle(.white.opacity(0.46))
                         Text("·")
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(.white.opacity(0.28))
                     }
-                    Text(s.startDate, style: .timer)
-                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.56))
-                        .multilineTextAlignment(.trailing)
-                        .fixedSize(horizontal: true, vertical: false)
+                    Text(formattedElapsedDuration(from: s.startDate))
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.76))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.white.opacity(0.10), in: Capsule())
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.36))
@@ -889,6 +899,7 @@ struct NotchHarborLiveActivityWidget: Widget {
                     .fixedSize(horizontal: true, vertical: false)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
@@ -972,12 +983,22 @@ struct NotchHarborLiveActivityWidget: Widget {
             "完成",
         ]
 
+        let pulse = 0.68 + 0.28 * (0.5 + 0.5 * sin(Double(s.animPhase) * 0.9))
+        let footerHint: String = {
+            if s.activeCount > 1 { return "实时同步中 · \(s.activeCount) 个会话活跃" }
+            if !s.currentToolName.isEmpty && !s.quotaBadgeText.isEmpty {
+                return "实时同步中 · \(s.quotaBadgeText)"
+            }
+            return s.urgency == .thinking ? "实时同步中 · 等待模型输出" : "实时同步中"
+        }()
+
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
                 ForEach(1...3, id: \.self) { step in
                     let isLit = step <= activeStage
+                    let opacity: Double = isLit ? (step == activeStage ? pulse : 0.45) : 0.12
                     Capsule()
-                        .fill(isLit ? Color.white.opacity(step == activeStage ? 0.90 : 0.45) : Color.white.opacity(0.12))
+                        .fill(Color.white.opacity(opacity))
                         .frame(height: 3)
                 }
             }
@@ -992,6 +1013,19 @@ struct NotchHarborLiveActivityWidget: Widget {
                         Spacer(minLength: 0)
                     }
                 }
+            }
+            if s.secondaryChips.isEmpty {
+                HStack(spacing: 6) {
+                    Text(footerHint)
+                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.42))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text("打开工作台 ↗")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.42))
+                }
+                .padding(.top, 2)
             }
         }
     }

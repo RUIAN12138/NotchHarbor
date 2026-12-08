@@ -602,6 +602,9 @@ struct AgentUsagePopover: View {
     @State private var ceremonyTiltX: Double = 0
     @State private var ceremonyLiftScale: CGFloat = 1.0
     @State private var ceremonyGeneration: Int = 0
+    @State private var manualProviderPlans: [String: String] = (
+        UserDefaults.standard.dictionary(forKey: "notchHarbor.manualProviderPlans") as? [String: String]
+    ) ?? [:]
     @AppStorage(PageMemory.pageKey) private var recentPage = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var measured = false
@@ -1680,7 +1683,8 @@ struct AgentUsagePopover: View {
     private func accountCard(for provider: AgentProviderUsage, windows: [AgentUsageWindow], now: Double) -> some View {
         let rawTier = accountTierTitle(for: provider)
         let cardTier = AIAccountCardTier.classify(provider: provider, tierTitle: rawTier)
-        let tierLabel = cardTier == .locked ? "待解锁" : (rawTier ?? "—")
+        let isConnectedWithoutTier = cardTier == .locked && (!provider.windows.isEmpty || provider.accountEmail != nil || provider.accountName != nil)
+        let tierLabel = cardTier == .locked ? (isConnectedWithoutTier ? "选择方案" : "待解锁") : (rawTier ?? "—")
         let pendingBadge = membershipRegistry.pendingCeremonyBadge(for: provider, tierTitle: rawTier)
         let isBalanceOnly = provider.billing?.balance != nil && provider.windows.isEmpty
         let creditsText: String? = {
@@ -1738,9 +1742,9 @@ struct AgentUsagePopover: View {
                         }
                         HStack(spacing: 4.5) {
                             if cardTier == .locked {
-                                Image(systemName: "lock.fill")
+                                Image(systemName: isConnectedWithoutTier ? "sparkles" : "lock.fill")
                                     .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(palette.tertiary)
+                                    .foregroundStyle(isConnectedWithoutTier ? palette.secondary : palette.tertiary)
                             }
                             Text(tierLabel)
                                 .harborFont(15.5, weight: .bold, design: .rounded)
@@ -1787,7 +1791,7 @@ struct AgentUsagePopover: View {
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(cardTier == .locked ? "展开待解锁会员卡片" : "展开完整会员卡片")
+        .accessibilityLabel(cardTier == .locked ? (isConnectedWithoutTier ? "选择或解锁会员方案" : "展开待解锁会员卡片") : "展开完整会员卡片")
         .zIndex(2)
     }
 
@@ -1832,7 +1836,8 @@ struct AgentUsagePopover: View {
             let now = Date().timeIntervalSince1970
             let rawTier = accountTierTitle(for: provider)
             let cardTier = AIAccountCardTier.classify(provider: provider, tierTitle: rawTier)
-            let tierLabel = cardTier == .locked ? "待解锁" : (rawTier ?? "—")
+            let isConnectedWithoutTier = cardTier == .locked && (!provider.windows.isEmpty || provider.accountEmail != nil || provider.accountName != nil)
+            let tierLabel = cardTier == .locked ? (isConnectedWithoutTier ? "选择方案" : "待解锁") : (rawTier ?? "—")
             ZStack {
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
                     .fill(
@@ -1867,6 +1872,10 @@ struct AgentUsagePopover: View {
 
                     expandedAccountCardView(for: provider, tier: cardTier, tierLabel: tierLabel, now: now)
                         .frame(width: 292)
+
+                    if provider.planName == nil && provider.id != "deepseek" {
+                        manualTierSelectorStrip(for: provider)
+                    }
                 }
                 .transition(
                     .asymmetric(
@@ -2448,7 +2457,7 @@ struct AgentUsagePopover: View {
         return HStack(spacing: 6) {
             Text(updatedText)
                 .harborFont(10.5, weight: .medium)
-                .foregroundStyle(palette.tertiary)
+                .foregroundStyle(resolvedScheme == .dark ? palette.tertiary : palette.secondary)
                 .monospacedDigit()
 
             Spacer(minLength: 4)
@@ -2562,10 +2571,91 @@ struct AgentUsagePopover: View {
         if let plan = provider.planName, !plan.isEmpty {
             return plan
         }
+        if let manual = manualProviderPlans[provider.id], !manual.isEmpty {
+            return manual
+        }
         if provider.id == "deepseek" || (provider.billing != nil && provider.windows.isEmpty) {
             return "API 计费"
         }
         return nil
+    }
+
+    private func setManualPlan(_ plan: String?, for providerID: String) {
+        var next = manualProviderPlans
+        if let plan, !plan.isEmpty {
+            next[providerID] = plan
+        } else {
+            next.removeValue(forKey: providerID)
+        }
+        manualProviderPlans = next
+        UserDefaults.standard.set(next, forKey: "notchHarbor.manualProviderPlans")
+    }
+
+    @ViewBuilder
+    private func manualTierSelectorStrip(for provider: AgentProviderUsage) -> some View {
+        let options: [String] = {
+            switch provider.id.lowercased() {
+            case "antigravity", "gemini": return ["Free", "AI Pro", "AI Ultra"]
+            default: return ["Free", "Plus", "Pro", "Max"]
+            }
+        }()
+        let selected = manualProviderPlans[provider.id]
+
+        HStack(spacing: 6) {
+            ForEach(options, id: \.self) { option in
+                let isSelected = selected == option
+                Button {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82)) {
+                        setManualPlan(option, for: provider.id)
+                    }
+                    if let ceremony = membershipRegistry.evaluate(
+                        provider: provider,
+                        displayName: quotaDisplayName(for: provider),
+                        tierLabel: option
+                    ) {
+                        triggerCardCeremony(ceremony)
+                    }
+                } label: {
+                    Text(option)
+                        .harborFont(10, weight: isSelected ? .bold : .medium)
+                        .foregroundStyle(isSelected ? palette.primary : palette.secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(
+                            Capsule()
+                                .fill(isSelected ? palette.activeFill : palette.subtleFill)
+                                .overlay(
+                                    Capsule().strokeBorder(
+                                        isSelected ? palette.primary.opacity(0.32) : palette.hairline,
+                                        lineWidth: 0.8
+                                    )
+                                )
+                        )
+                }
+                .buttonStyle(HarborJellyButtonStyle())
+            }
+
+            if selected != nil {
+                Button {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.84)) {
+                        setManualPlan(nil, for: provider.id)
+                    }
+                } label: {
+                    Text("重置")
+                        .harborFont(10, weight: .medium)
+                        .foregroundStyle(palette.tertiary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(
+                            Capsule()
+                                .fill(palette.subtleFill)
+                                .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.8))
+                        )
+                }
+                .buttonStyle(HarborJellyButtonStyle())
+            }
+        }
+        .padding(.top, 2)
     }
 
     /// Orders windows so weekly (`10080`) leads as the hero readout (matching the
@@ -5631,10 +5721,12 @@ private struct MenuMemoryTrend: View {
     let readApps: () async -> Data
     @ObservedObject private var monitor = MenuMemoryMonitor.shared
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var palette: HarborPalette { HarborPalette(scheme: colorScheme) }
     @State private var apps: [AppUsage] = []
     @State private var entries: [AppEntry] = []
     @State private var measuredApps = false
+    @State private var barsRevealed = false
     @State private var chartHovered = false
     private var points: [MenuMemorySnapshot] { monitor.points }
 
@@ -5747,8 +5839,8 @@ private struct MenuMemoryTrend: View {
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 6) {
-                        ForEach(Array(entries.prefix(8))) { entry in
-                            appRow(entry)
+                        ForEach(Array(entries.prefix(8).enumerated()), id: \.element.id) { idx, entry in
+                            appRow(entry, index: idx)
                         }
                     }
                     .padding(.vertical, 1)
@@ -5762,15 +5854,24 @@ private struct MenuMemoryTrend: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .harborLiquidGlassCard(radius: 15)
         .accessibilityIdentifier("menu-memory-trend")
-        .onAppear { monitor.start() }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: points.last != nil)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: apps.isEmpty)
+        .onAppear {
+            monitor.start()
+            if !entries.isEmpty {
+                barsRevealed = false
+                withAnimation(reduceMotion ? nil : .spring(response: 0.48, dampingFraction: 0.84)) {
+                    barsRevealed = true
+                }
+            }
+        }
         .onDisappear { monitor.stop() }
         .task {
             while !Task.isCancelled {
                 let data = await readApps()
                 guard !Task.isCancelled else { return }
                 if let rows = try? JSONDecoder().decode([AppUsage].self, from: data), rows != apps {
-                    apps = rows
-                    entries = rows.map { row in
+                    let mapped = rows.map { row in
                         let bundle = Bundle(path: row.path)
                         let name = bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
                             ?? bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String
@@ -5778,17 +5879,33 @@ private struct MenuMemoryTrend: View {
                         return AppEntry(path: row.path, name: name, bytes: row.bytes,
                                         icon: AppIconCache.icon(for: row.path))
                     }
+                    let firstLoad = entries.isEmpty
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.86)) {
+                        apps = rows
+                        entries = mapped
+                        measuredApps = true
+                    }
+                    if firstLoad {
+                        barsRevealed = false
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.50, dampingFraction: 0.84).delay(0.05)) {
+                            barsRevealed = true
+                        }
+                    }
+                } else if !measuredApps {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                        measuredApps = true
+                    }
                 }
-                measuredApps = true
                 do { try await Task.sleep(for: .seconds(3)) }
                 catch { break }
             }
         }
     }
 
-    private func appRow(_ app: AppEntry) -> some View {
+    private func appRow(_ app: AppEntry, index: Int) -> some View {
         let capacity = max(1, entries.first?.bytes ?? 1)
         let ratio = min(1, Double(app.bytes) / Double(capacity))
+        let barWidth = 48 * (reduceMotion || barsRevealed ? ratio : 0)
         return HStack(spacing: 6) {
             Image(nsImage: app.icon)
                 .resizable()
@@ -5805,7 +5922,12 @@ private struct MenuMemoryTrend: View {
                 .overlay(alignment: .leading) {
                     Capsule()
                         .fill(Color.primary)
-                        .frame(width: 48 * ratio)
+                        .frame(width: barWidth)
+                        .animation(
+                            reduceMotion ? nil : .spring(response: 0.48, dampingFraction: 0.84).delay(Double(index) * 0.025),
+                            value: barsRevealed
+                        )
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.30), value: ratio)
                 }
                 .frame(width: 48, height: 3.5)
                 .accessibilityHidden(true)
@@ -5815,6 +5937,12 @@ private struct MenuMemoryTrend: View {
                 .monospacedDigit()
                 .frame(minWidth: 48, alignment: .trailing)
         }
+        .opacity(reduceMotion || barsRevealed ? 1 : 0.15)
+        .offset(y: reduceMotion || barsRevealed ? 0 : 4)
+        .animation(
+            reduceMotion ? nil : .easeOut(duration: 0.26).delay(Double(index) * 0.02),
+            value: barsRevealed
+        )
         .accessibilityElement(children: .combine)
     }
 
