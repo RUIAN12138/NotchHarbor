@@ -2413,14 +2413,11 @@ private struct HarborFloatingDockView: View {
 
         case .music:
             HStack(spacing: 10) {
-                Image(nsImage: musicManager.albumArt)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
+                RotatingAlbumDisc(image: musicManager.albumArt, isPlaying: musicManager.isPlaying, showSpindle: true)
                     .frame(width: 48, height: 48)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.6)
+                        Circle()
+                            .strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.7)
                     )
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {

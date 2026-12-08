@@ -164,10 +164,6 @@ struct NotchGlassBackground: View, Animatable {
     var textContrastChanged: ((Bool?) -> Void)?
     private var agentConversationContrast: CGFloat
 
-    /// Exactly the cutout's black — no near-black grey. A 3% lift is visible as
-    /// a seam where the card meets the physical notch.
-    static let expandedInk = Color.black
-
     /// Driven by `isExpanded`, but interpolated between states instead of
     /// switching. The stored value is what the animation engine mutates.
     private var reveal: CGFloat
@@ -276,11 +272,7 @@ struct NotchGlassBackground: View, Animatable {
 
             // 2. Clipped optical overlays: only mounted while expanding/open.
             ZStack {
-                if isGlassVisible && effectiveGlassEnabled && opticalSurfaceActive && desktopRefractionEnabled && !isExpanded && clampedReveal > 0.08 {
-                    // The captured-desktop refraction only belongs to the
-                    // collapsed pill. Drawn over an open panel it becomes the
-                    // soft milky sheet the user rejected, so expanded shows
-                    // only the system's own sharp glass.
+                if isGlassVisible && effectiveGlassEnabled && opticalSurfaceActive && desktopRefractionEnabled && clampedReveal > 0.08 {
                     NotchDesktopRefraction(shape: shape, intensity: effectiveLightIntensity,
                                            previewCaptureSize: previewCaptureSize, textContrastChanged: textContrastChanged)
                         .opacity(Double(notchPhase(clampedReveal, from: 0.08, to: 0.70)))
@@ -298,15 +290,10 @@ struct NotchGlassBackground: View, Animatable {
                         transparency: transmission,
                         topDarkness: topDarkness,
                         blackCoverage: blackCoverage,
-                        // Expanded: never lift the bottom edge with a white
-                        // caustic — on a light wallpaper it reads as grey fog.
-                        bottomCaustics: isExpanded ? 0 : bottomCausticsStrength,
+                        bottomCaustics: bottomCausticsStrength,
                         tint: tint
                     )
-                    // The opened panel is solid black, so the backing's
-                    // top-black / bottom-clear gradient would only lighten the
-                    // lower edge. Keep it for the collapsed pill exclusively.
-                    .opacity(Double(clampedReveal) * (isExpanded ? 0 : 1))
+                    .opacity(Double(clampedReveal))
                 }
 
                 if isGlassVisible && usesSharedGlassShell && effectiveGlassEnabled && !reduceTransparency {
@@ -315,11 +302,9 @@ struct NotchGlassBackground: View, Animatable {
                         // black-shoulder/white-fog shader over native Liquid Glass.
                         // Reserve subtle edge optics strictly for live audio/attention.
                         if (attentionGlow || musicSignal != nil), effectiveLightIntensity > 0,
-                           transmission < 0.90,
                            #available(macOS 14.0, *), NotchOpticalSupport.isAvailable {
-                            let edgeFade = max(0.0, min(1.0, (0.90 - transmission) / 0.30))
                             opticalSurfaceLayer(edgeOnly: true)
-                                .opacity(Double(clampedReveal) * effectiveLightIntensity * 0.24 * edgeFade)
+                                .opacity(Double(clampedReveal) * effectiveLightIntensity * 0.28)
                         }
                     } else if opticalSurfaceActive {
                         opticalSurfaceLayer(edgeOnly: false)
@@ -366,10 +351,7 @@ struct NotchGlassBackground: View, Animatable {
 
     /// Exact menu-bar-matched Liquid Glass specular rim & hairline outer contour.
     private var liquidGlassRimOverlay: some View {
-        // Open panel draws no specular at all: even a 0.10 hairline shows as a
-        // grey outline around a black body and breaks the one-piece look.
-        let gain: Double = isExpanded ? 0 : 1
-        let rim = min(1, max(0, edgeHighlightStrength)) * Double(clampedReveal) * gain
+        let rim = min(1, max(0, edgeHighlightStrength)) * Double(clampedReveal)
         return ZStack {
             // Razor-thin top curved specular highlight (identical to HarborPopoverLiquidGlassBackground)
             shape.fill(
@@ -610,21 +592,15 @@ struct NotchGlassBackground: View, Animatable {
             shape.fill(.black)
         } else if reduceTransparency {
             shape.fill(Color(nsColor: .windowBackgroundColor))
-        } else if isExpanded {
-            // The opened panel is solid black, alpha 1.0 — the same surface as
-            // the physical cutout, so the two read as one body. No glassEffect,
-            // no NSVisualEffectView, no Material: nothing transluces the
-            // desktop through it.
-            shape.fill(Self.expandedInk)
         } else if #available(macOS 26.0, *) {
-            // 高通透区间直接使用零着色的纯净 .glassEffect(.clear)，与系统菜单栏完全一致
-            if transmission >= 0.85 {
+            // 始终使用原生 .glassEffect(.clear) 光学液态玻璃，绝不混入白色磨砂底色
+            if transmission >= 0.88 {
                 Color.clear
                     .glassEffect(.clear, in: shape)
             } else {
-                let tintOpacity = (usesDarkGlassAppearance ? 0.06 : 0.04) * max(0.0, (0.85 - transmission) / 0.85)
+                let tintOpacity = 0.24 * pow(max(0.0, (0.88 - transmission) / 0.88), 1.35)
                 Color.clear
-                    .glassEffect(.clear.tint((usesDarkGlassAppearance ? Color.black : Color.white).opacity(tintOpacity)), in: shape)
+                    .glassEffect(.clear.tint(Color.black.opacity(tintOpacity)), in: shape)
             }
         } else {
             shape.fill(.ultraThinMaterial)
@@ -632,8 +608,8 @@ struct NotchGlassBackground: View, Animatable {
     }
 }
 
-/// Menu-bar-matched "上黑下透" Liquid Glass backing with customizable black
-/// coverage depth (e.g. 50% for true half-black / half-transparent glass).
+/// Authentic dark clear Liquid Glass backing with continuous, responsive controls
+/// for transparency, top darkness, black coverage, and crisp bottom optical rim.
 private struct NotchGlassBacking: View {
     let darkAppearance: Bool
     let conversation: CGFloat
@@ -652,38 +628,37 @@ private struct NotchGlassBacking: View {
             let dark = min(1.0, max(0.0, topDarkness))
             let cov = min(0.95, max(0.0, blackCoverage))
             let clearness = min(1.0, max(0.0, transparency))
-            // >= 90% 通透度时完全移除黑幕与暗雾，保留系统菜单栏级纯透液态玻璃
-            let veilFactor = clearness >= 0.90 ? 0.0 : pow((0.90 - clearness) / 0.90, 1.8)
-            let effectiveDark = dark * veilFactor
-            let lowerTint = clearness >= 0.90
-                ? 0.0
-                : max(0.0, pow((0.90 - clearness) / 0.90, 1.4) * 0.45 + 0.12 * emphasis * veilFactor)
-            let obsidian = Color(red: 0.02, green: 0.025, blue: 0.038)
+            let opacityCurve = pow(1.0 - clearness, 1.55)
 
-            // Dynamic stops driven by blackCoverage so 0% is pure clear glass,
-            // 50% is crisp half-black / half-transparent, and 85% covers almost
-            // the whole panel while leaving a clear glass bottom lip.
-            let p1 = min(0.88, cov * 0.68)
+            // 顶部暗度与黑色覆盖范围在任意通透度下均持续生效，实现顺滑的物理刘海过渡
+            let effectiveDark = dark * (0.38 + 0.62 * (1.0 - clearness * 0.45))
+            // 玻璃主体透光密度由「玻璃通透度」连续线性/指数控制（绝不发白起雾）
+            let bodyTint = min(0.84, opacityCurve * 0.78 + 0.10 * emphasis * (1.0 - clearness * 0.45))
+            let obsidian = Color(red: 0.015, green: 0.02, blue: 0.03)
+
+            let p1 = min(0.86, cov * 0.64)
             let p2 = min(0.92, max(p1 + 0.04, cov))
-            let fadeSpan = max(0.14, min(0.28, (1.0 - cov) * 0.55 + 0.08))
-            let p3 = min(0.96, p2 + fadeSpan * 0.46)
+            let fadeSpan = max(0.12, min(0.26, (1.0 - cov) * 0.50 + 0.08))
+            let p3 = min(0.96, p2 + fadeSpan * 0.48)
             let p4 = min(0.99, p2 + fadeSpan)
 
-            let topA = min(1.0, effectiveDark + 0.08 * emphasis * veilFactor)
-            let holdA = min(1.0, effectiveDark * 0.96 + 0.06 * emphasis * veilFactor)
-            let kneeA = min(0.95, effectiveDark * 0.72 + 0.10 * emphasis * veilFactor)
-            let midClearA = min(0.80, effectiveDark * 0.18 + lowerTint * 0.45)
-            let lipA = min(0.65, lowerTint * 0.30)
-            let bottomA = min(0.55, lowerTint * 0.12)
+            let topA = min(1.0, max(bodyTint, effectiveDark))
+            let holdA = min(1.0, max(bodyTint, effectiveDark * 0.94))
+            let kneeA = min(0.96, max(bodyTint, effectiveDark * 0.66))
+            let midClearA = min(0.84, max(bodyTint * 0.92, effectiveDark * 0.14 + bodyTint * 0.55))
+            let lipA = min(0.76, bodyTint * 0.78)
+            let bottomA = min(0.70, bodyTint * 0.62)
 
             ZStack {
-                if clearness >= 0.90 {
-                    Color.clear
-                } else if cov <= 0.005 || effectiveDark <= 0.005 {
-                    LinearGradient(stops: [
-                        .init(color: obsidian.opacity(lowerTint * 0.40), location: 0.0),
-                        .init(color: Color.black.opacity(bottomA), location: 1.0),
-                    ], startPoint: .top, endPoint: .bottom)
+                if cov <= 0.005 || effectiveDark <= 0.005 {
+                    if bodyTint > 0.004 {
+                        LinearGradient(stops: [
+                            .init(color: obsidian.opacity(bodyTint * 0.85), location: 0.0),
+                            .init(color: Color.black.opacity(bottomA), location: 1.0),
+                        ], startPoint: .top, endPoint: .bottom)
+                    } else {
+                        Color.clear
+                    }
                 } else {
                     LinearGradient(stops: [
                         .init(color: Color.black.opacity(topA), location: 0.0),
@@ -695,12 +670,12 @@ private struct NotchGlassBacking: View {
                     ], startPoint: .top, endPoint: .bottom)
                 }
 
-                // Subtle menu-bar-style bottom glass edge lift (zero milky fog)
+                // 仅在最底缘 7% 保留极细光学折射线，绝不铺设大片白雾蒙版
                 if bottomCaustics > 0.01 {
                     LinearGradient(
                         stops: [
-                            .init(color: .clear, location: 0.72),
-                            .init(color: (tint ?? Color.white).opacity(0.065 * bottomCaustics), location: 1.0),
+                            .init(color: .clear, location: 0.93),
+                            .init(color: (tint ?? Color.white).opacity(0.08 * bottomCaustics), location: 1.0),
                         ],
                         startPoint: .top,
                         endPoint: .bottom

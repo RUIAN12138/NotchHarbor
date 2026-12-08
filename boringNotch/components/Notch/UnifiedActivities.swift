@@ -1870,14 +1870,13 @@ struct NotchWingActivityView: View {
             Button(action: open) {
                 Group {
                     if activity.kind == "music" {
-                        Image(nsImage: music.albumArt).resizable().aspectRatio(contentMode: .fill)
+                        RotatingAlbumDisc(image: music.albumArt, isPlaying: music.isPlaying, showSpindle: false)
                             .frame(width: 22, height: 22)
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                Circle()
                                     .strokeBorder(
                                         LinearGradient(
-                                            colors: [.white.opacity(0.45), .white.opacity(0.08)],
+                                            colors: [.white.opacity(0.48), .white.opacity(0.10)],
                                             startPoint: .top,
                                             endPoint: .bottom
                                         ),
@@ -1885,9 +1884,6 @@ struct NotchWingActivityView: View {
                                     )
                             )
                             .shadow(color: Color(nsColor: wingAccent).opacity(0.42), radius: 4, y: 1)
-                            .id(music.albumArt)
-                            .transition(.opacity.combined(with: .scale(scale: 0.88)))
-                            .animation(reduceMotion ? nil : HarborMotion.snappy, value: music.albumArt)
                     } else if activity.kind == "clipboard-copy" {
                         HarborIcon(systemName: "clipboard")
                             .foregroundStyle(.white.opacity(0.92))
@@ -2053,10 +2049,7 @@ struct NotchSatelliteIsland: View {
     @ViewBuilder
     private var emblem: some View {
         if activity.kind == "music" {
-            Image(nsImage: music.albumArt)
-                .resizable()
-                .aspectRatio(contentMode: .fill)
-                .clipShape(Circle())
+            RotatingAlbumDisc(image: music.albumArt, isPlaying: music.isPlaying, showSpindle: false)
         } else if activity.kind == "clipboard-copy" {
             HarborIcon(systemName: "clipboard").harborFont(11, weight: .medium)
         } else if activity.kind == "headphones" {

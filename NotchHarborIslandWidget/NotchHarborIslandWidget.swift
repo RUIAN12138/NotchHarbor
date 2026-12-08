@@ -152,6 +152,13 @@ private struct AgentHUDIconBadge: View {
                     urgency: state.urgency,
                     size: size
                 )
+            } else if state.kind == .music {
+                NativeIslandRotatingAlbumDisc(
+                    jpegData: state.albumArtJPEGData,
+                    isPlaying: state.urgency == .playing,
+                    animPhase: state.animPhase,
+                    size: size
+                )
             } else if state.kind == .weather {
                 let visual = WeatherAlertVisual.resolve(title: state.title, detail: state.subtitle)
                 Circle()
@@ -255,6 +262,55 @@ private struct WeatherAlertVisual {
 }
 
 // MARK: - 统一 ThinkingOrbs 思考动画封装（全部 9 种设计）
+
+private struct NativeIslandRotatingAlbumDisc: View {
+    let jpegData: Data?
+    let isPlaying: Bool
+    let animPhase: Int
+    var size: CGFloat = 19
+
+    var body: some View {
+        let angle = isPlaying ? Double(animPhase) * 15.0 : 0.0
+        ZStack {
+            if let jpegData, let nsImage = NSImage(data: jpegData) {
+                Image(nsImage: nsImage)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipShape(Circle())
+                    .rotationEffect(.degrees(angle))
+                    .animation(.linear(duration: 0.55), value: animPhase)
+            } else {
+                Circle()
+                    .fill(Color.white.opacity(0.16))
+                    .frame(width: size, height: size)
+                    .overlay(
+                        Image(systemName: "music.note")
+                            .font(.system(size: size * 0.48, weight: .semibold))
+                            .foregroundStyle(.white)
+                    )
+                    .rotationEffect(.degrees(angle))
+                    .animation(.linear(duration: 0.55), value: animPhase)
+            }
+
+            Circle()
+                .stroke(Color.white.opacity(0.32), lineWidth: 0.75)
+                .frame(width: size, height: size)
+
+            if size >= 28 {
+                let hole = max(5, size * 0.16)
+                Circle()
+                    .fill(Color.black.opacity(0.70))
+                    .frame(width: hole, height: hole)
+                    .overlay(
+                        Circle().stroke(Color.white.opacity(0.36), lineWidth: 0.6)
+                    )
+            }
+        }
+        .frame(width: size, height: size)
+    }
+}
 
 private struct HarborOrbIndicator: View {
     let state: NotchHarborIslandContentState
@@ -362,6 +418,8 @@ struct NotchHarborLiveActivityWidget: Widget {
                                     }
                                 }
                             }
+                        } else if s.kind == .music {
+                            musicExpandedBody(s)
                         } else if s.kind == .headphones {
                             headphoneExpandedBody(s)
                         } else if s.kind == .faceUnlock {
@@ -498,6 +556,18 @@ struct NotchHarborLiveActivityWidget: Widget {
             Text(s.badgeValueText)
                 .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.92))
+        case .music:
+            HStack(alignment: .center, spacing: 2) {
+                ForEach(0..<4, id: \.self) { idx in
+                    let wave = 0.5 + 0.5 * sin(Double(s.animPhase) * 1.15 + Double(idx) * 1.35)
+                    let barH: CGFloat = s.urgency == .playing ? (4.0 + CGFloat(wave) * 9.0) : 3.5
+                    Capsule()
+                        .fill(Color.white.opacity(0.88))
+                        .frame(width: 2.2, height: barH)
+                }
+            }
+            .frame(height: 14)
+            .animation(.easeInOut(duration: 0.48), value: s.animPhase)
         case .weather:
             let visual = WeatherAlertVisual.resolve(title: s.title, detail: s.subtitle)
             Text(visual.shortType)
@@ -1321,6 +1391,55 @@ struct NotchHarborLiveActivityWidget: Widget {
         return Color.white.opacity(0.32)
     }
 
+    @ViewBuilder
+    private func musicExpandedBody(_ s: NotchHarborIslandContentState) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .center, spacing: 12) {
+                NativeIslandRotatingAlbumDisc(
+                    jpegData: s.albumArtJPEGData,
+                    isPlaying: s.urgency == .playing,
+                    animPhase: s.animPhase,
+                    size: 44
+                )
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(s.title)
+                        .font(.system(size: 15.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Text(s.subtitle)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.66))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if let actionURLString = s.actionURL, let url = URL(string: actionURLString) {
+                    Link(destination: url) {
+                        HStack(spacing: 3.5) {
+                            Text("播放器")
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 9.5, weight: .bold))
+                        }
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.white.opacity(0.14), in: Capsule(style: .continuous))
+                    }
+                }
+            }
+
+            if let frac = s.progressFraction {
+                progressBarRow(fraction: frac)
+            }
+        }
+    }
+
     private func kindHeader(_ kind: NativeIslandKind) -> String {
         switch kind {
         case .shelf: return "文件架"
@@ -1331,6 +1450,7 @@ struct NotchHarborLiveActivityWidget: Widget {
         case .faceUnlock: return "面容解锁"
         case .weather: return "气象预警"
         case .hud: return "系统控制"
+        case .music: return "正在播放"
         default: return "Notch Harbor"
         }
     }

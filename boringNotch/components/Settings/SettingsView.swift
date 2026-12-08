@@ -1327,6 +1327,7 @@ private struct HarborNotchPreview: View {
     @Default(.siriGlassEnabled) private var glassEnabled
     @Default(.siriGlassIntensity) private var lightIntensity
     @Default(.siriGlassTransparency) private var transparency
+    @Default(.liquidGlassCornerRadius) private var liquidGlassCornerRadius
     @Default(.enableShadow) private var enableShadow
     @Default(.boringShelf) private var shelfEnabled
     @Default(.openNotchOnHover) private var openOnHover
@@ -1358,11 +1359,7 @@ private struct HarborNotchPreview: View {
 
     private var usesGlass: Bool { glassEnabled && !reduceTransparency }
     private var inkScheme: ColorScheme {
-        // Mirrors the live island: the opened panel is solid black, so ink is
-        // always light no matter which system appearance the Mac is in.
-        if expanded { return .dark }
-        if glassEnabled && transparency >= 0.72 { return colorScheme }
-        return usesGlass || !glassEnabled ? .dark : colorScheme
+        usesGlass || !glassEnabled ? .dark : colorScheme
     }
     private var isCompletelyHiddenCollapsed: Bool { !expanded && collapsedStyle == .hidden }
     private var shellHeight: CGFloat {
@@ -1495,6 +1492,7 @@ private struct HarborNotchPreview: View {
     }
 
     private var panel: some View {
+        let _ = liquidGlassCornerRadius
         let shape = !expanded && collapsedStyle == .notch ? NotchShape() : NotchShape.panel(expanded: expanded)
         let hardware = model.expandedHeaderSize
         return ZStack(alignment: .top) {
@@ -1503,12 +1501,12 @@ private struct HarborNotchPreview: View {
                 headerHeight: hardware.height, hardwareWidth: hardware.width,
                 hoverAmount: hovering && !expanded && !isCompletelyHiddenCollapsed ? 1 : 0,
                 usesSharedGlassShell: usesGlass,
-                tint: page == .music && music.isPlaying ? Color(nsColor: music.glassSafeAccentColor) : nil,
+                tint: page == .music && music.isPlaying ? Color(nsColor: music.avgColor) : nil,
                 glassEnabled: glassEnabled, lightIntensity: lightIntensity,
                 musicSignal: musicLightActive && musicSignal.audible ? musicSignal : nil,
                 desktopRefractionEnabled: desktopRefractionEnabled,
                 keepsAgentConversationContrast: page == .agent && model.agentDetailExpanded,
-                usesDarkGlassAppearance: colorScheme == .dark, transparency: transparency,
+                usesDarkGlassAppearance: true, transparency: transparency,
                 previewCaptureSize: CGSize(width: model.expandedPanelWidth, height: max(1, shellHeight))
             )
             .opacity(isCompletelyHiddenCollapsed ? 0 : 1)

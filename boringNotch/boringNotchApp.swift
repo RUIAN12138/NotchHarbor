@@ -1096,6 +1096,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
 
         DesktopLyricsController.shared.start()
+        AirPodsBottomSheetController.shared.start()
         KeyboardShortcuts.onKeyUp(for: .openFoliaLyrics) {
             Task { @MainActor in DesktopLyricsController.shared.toggle() }
         }

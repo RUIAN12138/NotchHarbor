@@ -394,7 +394,7 @@ private struct DesktopLyricsView: View {
           // does not shift the chosen lyric position or restart its animation.
           let toolbarHeight: CGFloat = min(80, geometry.size.height / 3)
           let lyricHeight = max(0, geometry.size.height - 2 * toolbarHeight)
-          let auraColor = Color(nsColor: musicManager.glassSafeAccentColor)
+          let auraColor = Color(nsColor: musicManager.avgColor)
           ZStack(alignment: .top) {
             Group {
                 if controller.isEditing && musicManager.syncedLyrics.isEmpty {
@@ -583,16 +583,13 @@ struct MusicPlayerView: View {
 
     private var albumAtmosphere: some View {
         GeometryReader { geometry in
-            // Capped cover colour: a bright sleeve washes the panel, which is
-            // exactly the grey haze the bottom progress row sits on.
-            let tint = Color(nsColor: music.glassSafeAccentColor)
+            let tint = Color(nsColor: music.avgColor)
             RadialGradient(stops: [
-                .init(color: tint.opacity(0.14), location: 0),
-                .init(color: tint.opacity(0.06), location: 0.40),
-                .init(color: tint.opacity(0.02), location: 0.72),
+                .init(color: tint.opacity(0.18), location: 0),
+                .init(color: tint.opacity(0.07), location: 0.45),
                 .init(color: .clear, location: 1),
-            ], center: UnitPoint(x: min(0.32, 64 / max(1, geometry.size.width)), y: 0.38),
-               startRadius: 0, endRadius: min(310, max(geometry.size.height * 0.85, geometry.size.width * 0.56)))
+            ], center: UnitPoint(x: min(0.24, 52 / max(1, geometry.size.width)), y: 0.34),
+               startRadius: 0, endRadius: min(135, max(geometry.size.height * 0.65, 88)))
             .opacity(!playerColorTinting || music.isPlayerIdle || reduceTransparency || music.usingAppIconForArtwork ? 0 : 1)
             .animation(reduceMotion ? nil : HarborMotion.smooth, value: music.avgColor)
         }
@@ -641,6 +638,89 @@ private struct MusicStandbyView: View {
     }
 }
 
+/// Smoothly rotating vinyl-style circular album artwork that freezes in place when paused.
+struct RotatingAlbumDisc: View {
+    let image: NSImage
+    let isPlaying: Bool
+    var showSpindle: Bool = true
+    var rpm: Double = 3.6
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var baseDegrees: Double = 0
+    @State private var spinAnchor: Date? = nil
+
+    private var degreesPerSecond: Double { rpm * 6.0 }
+
+    private func currentDegrees(at date: Date) -> Double {
+        guard isPlaying, !reduceMotion, let anchor = spinAnchor else { return baseDegrees }
+        let elapsed = max(0, date.timeIntervalSince(anchor))
+        return (baseDegrees + elapsed * degreesPerSecond).truncatingRemainder(dividingBy: 360)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let diameter = min(geo.size.width, geo.size.height)
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying || reduceMotion)) { timeline in
+                let angle = currentDegrees(at: timeline.date)
+                ZStack {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: diameter, height: diameter)
+                        .clipShape(Circle())
+                        .rotationEffect(.degrees(angle))
+
+                    if showSpindle {
+                        Circle()
+                            .strokeBorder(
+                                AngularGradient(
+                                    colors: [
+                                        .white.opacity(0.28),
+                                        .clear,
+                                        .white.opacity(0.14),
+                                        .clear,
+                                        .white.opacity(0.28),
+                                    ],
+                                    center: .center
+                                ),
+                                lineWidth: 0.75
+                            )
+                        if diameter >= 24 {
+                            let hole = max(4.5, diameter * 0.16)
+                            Circle()
+                                .fill(.black.opacity(0.62))
+                                .frame(width: hole, height: hole)
+                                .overlay {
+                                    Circle()
+                                        .strokeBorder(.white.opacity(0.36), lineWidth: 0.6)
+                                }
+                        }
+                    }
+                }
+                .frame(width: diameter, height: diameter)
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .onAppear {
+            if isPlaying && !reduceMotion {
+                spinAnchor = Date()
+            }
+        }
+        .onChange(of: isPlaying) { _, playing in
+            let now = Date()
+            if playing && !reduceMotion {
+                spinAnchor = now
+            } else {
+                if let anchor = spinAnchor {
+                    let elapsed = max(0, now.timeIntervalSince(anchor))
+                    baseDegrees = (baseDegrees + elapsed * degreesPerSecond).truncatingRemainder(dividingBy: 360)
+                }
+                spinAnchor = nil
+            }
+        }
+    }
+}
+
 struct AlbumArtView: View {
     @ObservedObject var musicManager = MusicManager.shared
     @ObservedObject var vm: BoringViewModel
@@ -648,38 +728,34 @@ struct AlbumArtView: View {
     @State private var hovering = false
 
     var body: some View {
-        let cornerRadius = Defaults[.cornerRadiusScaling]
-            ? MusicPlayerImageSizes.cornerRadiusInset.opened
-            : MusicPlayerImageSizes.cornerRadiusInset.closed
         let auraColor = Color(nsColor: musicManager.avgColor)
         let targetScale: CGFloat = musicManager.isPlaying ? (hovering ? 1.04 : 1.0) : (hovering ? 0.96 : 0.93)
 
         Button(action: musicManager.openMusicApp) {
             ZStack(alignment: .bottomTrailing) {
-                artwork(cornerRadius: cornerRadius)
+                RotatingAlbumDisc(image: musicManager.albumArt, isPlaying: musicManager.isPlaying, showSpindle: true)
                     .matchedGeometryEffect(id: "albumArt", in: albumArtNamespace)
-                    .overlay(glowOverlay(cornerRadius: cornerRadius))
+                    .overlay(glowOverlay)
                     .overlay {
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        Circle()
                             .strokeBorder(
                                 LinearGradient(
-                                    colors: [.white.opacity(0.38), .white.opacity(0.10), .white.opacity(0.18)],
+                                    colors: [.white.opacity(0.42), .white.opacity(0.10), .white.opacity(0.20)],
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing
                                 ),
-                                lineWidth: 0.75
+                                lineWidth: 0.85
                             )
                             .allowsHitTesting(false)
                     }
-                    .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-
+                    .contentShape(Circle())
             }
         }
         .buttonStyle(NotchControlStyle())
         .accessibilityLabel("打开播放应用")
         .shadow(
-            color: auraColor.opacity(musicManager.isPlaying ? 0.45 : 0.14),
-            radius: musicManager.isPlaying ? 12 : 5,
+            color: auraColor.opacity(musicManager.isPlaying ? 0.42 : 0.14),
+            radius: musicManager.isPlaying ? 10 : 5,
             y: 3
         )
         .scaleEffect(targetScale)
@@ -688,31 +764,15 @@ struct AlbumArtView: View {
         .harborAnimation(.spring(response: 0.28, dampingFraction: 0.8), value: hovering)
     }
 
-    private func artwork(cornerRadius: CGFloat) -> some View {
-        GeometryReader { geo in
-            Image(nsImage: musicManager.albumArt)
-                .resizable()
-                .scaledToFill()
-                .frame(width: geo.size.width, height: geo.size.width)
-                .clipped()
-                .cornerRadius(cornerRadius, antialiased: true)
-                .id(musicManager.albumArt)
-                .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                .harborAnimation(HarborMotion.smooth, value: musicManager.albumArt)
-        }
-        .aspectRatio(1, contentMode: .fit)
-        .drawingGroup(opaque: false)
-    }
-
-    private func glowOverlay(cornerRadius: CGFloat) -> some View {
+    private var glowOverlay: some View {
         Group {
             if Defaults[.lightingEffect] {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                Circle()
                     .fill(
                         RadialGradient(
                             colors: [
-                                Color(nsColor: musicManager.avgColor).opacity(musicManager.isPlaying ? 0.28 : 0.0),
-                                Color(nsColor: musicManager.avgColor).opacity(musicManager.isPlaying ? 0.10 : 0.0),
+                                Color(nsColor: musicManager.avgColor).opacity(musicManager.isPlaying ? 0.22 : 0.0),
+                                Color(nsColor: musicManager.avgColor).opacity(musicManager.isPlaying ? 0.08 : 0.0),
                                 .clear,
                             ],
                             center: .center,
@@ -906,11 +966,6 @@ struct MusicControlsView: View {
         HStack(alignment: .center, spacing: 12) {
             AlbumArtView(vm: vm, albumArtNamespace: albumArtNamespace)
                 .frame(width: artworkSize, height: artworkSize)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .strokeBorder(.white.opacity(0.16), lineWidth: 1)
-                        .allowsHitTesting(false)
-                }
                 .shadow(color: .black.opacity(0.26), radius: 6, y: 2)
 
             let showsLyricsStage = !trimmedTitle.isEmpty && lyricsEnabled && musicManager.isSong && height >= 40
@@ -1704,7 +1759,6 @@ private struct MusicLyricsFocusView: View {
                             .buttonStyle(NotchControlStyle())
                             .scaleEffect(active ? 1 : 0.89, anchor: .topLeading)
                             .opacity(active ? 1 : distance < 0 ? 0.36 : (distance == 1 ? 0.76 : 0.42))
-                            .blur(radius: reduceMotion || active ? 0 : (abs(distance) == 1 ? 0.6 : 1.1))
                             .offset(y: trackOffset(index, around: current, in: geometry.size.height))
                             .transition(.identity)
                             .allowsHitTesting(index >= 0)

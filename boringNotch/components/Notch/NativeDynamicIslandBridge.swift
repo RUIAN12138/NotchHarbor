@@ -83,6 +83,8 @@ final class NativeDynamicIslandController: ObservableObject {
     private var hudTransientUntil: Date?
     private var testNotificationExpiresAt: Date?
     private var testNotificationBrand: NativeIslandAgentBrand = .claude
+    private weak var cachedAlbumArtImage: NSImage?
+    private var cachedAlbumArtJPEG: Data?
 
     #if ENABLE_MACOS_NATIVE_ISLAND
     private var currentActivity: Activity<NotchHarborIslandAttributes>?
@@ -270,15 +272,19 @@ final class NativeDynamicIslandController: ObservableObject {
         let calendar = CalendarManager.shared
         let battery = BatteryStatusViewModel.shared
         let coordinator = BoringViewCoordinator.shared
+        let music = MusicManager.shared
 
         Publishers.MergeMany([
             unified.$activities.map { _ in () }.eraseToAnyPublisher(),
             unified.$completedAgentSessions.map { _ in () }.eraseToAnyPublisher(),
             unified.$agentUsage.map { _ in () }.eraseToAnyPublisher(),
-            unified.$headphoneAlert.map { _ in () }.eraseToAnyPublisher(),
             unified.$weatherWarnings.map { _ in () }.eraseToAnyPublisher(),
             unified.$currentWeather.map { _ in () }.eraseToAnyPublisher(),
             calendar.$events.map { _ in () }.eraseToAnyPublisher(),
+            music.$isPlaying.map { _ in () }.eraseToAnyPublisher(),
+            music.$songTitle.map { _ in () }.eraseToAnyPublisher(),
+            music.$artistName.map { _ in () }.eraseToAnyPublisher(),
+            music.$albumArt.map { _ in () }.eraseToAnyPublisher(),
             Defaults.publisher(.nativeDynamicIslandEnabled).map { _ in () }.eraseToAnyPublisher(),
             Defaults.publisher(.nativeDynamicIslandKeepAliveIdle).map { _ in () }.eraseToAnyPublisher(),
         ])
@@ -672,7 +678,7 @@ final class NativeDynamicIslandController: ObservableObject {
             && !isSystemSuspended
             && ((state.kind == .agent && (state.urgency.isBusy || state.urgency.requiresIntervention))
                 || (state.kind == .faceUnlock && state.urgency.isBusy)
-                || state.kind == .headphones)
+                || (state.kind == .music && state.urgency == .playing))
 
         if shouldAnimate {
             if animationTimer == nil {
@@ -840,15 +846,7 @@ final class NativeDynamicIslandController: ObservableObject {
             return DesiredDecision(state: buildActivityState(for: calendarAlert, pinned: .auto), shouldBeActive: true, nextExpiry: nil)
         }
 
-        // 8. 耳机连接 / 开盖弹窗（直接同步原有 DeviceAlert，完整还原双耳与充电盒电量）
-        if let hpAlert = nonMusicAlerts.first(where: { $0.kind == "headphones" || $0.kind == "headphone-lid" }) {
-            let exp = hpAlert.expires > now.timeIntervalSince1970 ? Date(timeIntervalSince1970: hpAlert.expires) : now.addingTimeInterval(6)
-            return DesiredDecision(state: buildActivityState(for: hpAlert, pinned: .auto), shouldBeActive: true, nextExpiry: exp)
-        }
-        if let hp = unified.headphoneAlert, hp.isBanner {
-            idleStandbyUntil = nil
-            return DesiredDecision(state: buildHeadphoneState(hp, now: now), shouldBeActive: true, nextExpiry: now.addingTimeInterval(6))
-        }
+        // 8. 耳机连接弹窗已移至悬浮窗模式底部 iOS 风格弹窗，原生灵动岛不再托管耳机弹窗。
         if let batExp = batteryTransientUntil {
             if batExp > now {
                 return DesiredDecision(state: buildBatteryState(pinned: .auto), shouldBeActive: true, nextExpiry: batExp)
@@ -871,7 +869,14 @@ final class NativeDynamicIslandController: ObservableObject {
             }
         }
 
-        // 9. 无活跃动态时：若开启“闲时保持待命”则常驻待机岛；否则 2 分钟后自动收起下岛
+        // 9. 音乐正在播放时上原生灵动岛（支持旋转专辑封面）
+        let music = MusicManager.shared
+        if music.isPlaying && music.hasPanelMedia {
+            idleStandbyUntil = nil
+            return DesiredDecision(state: buildMusicState(music: music, now: now), shouldBeActive: true, nextExpiry: nil)
+        }
+
+        // 10. 无活跃动态时：若开启“闲时保持待命”则常驻待机岛；否则 2 分钟后自动收起下岛
         if Defaults[.nativeDynamicIslandKeepAliveIdle] {
             idleStandbyUntil = nil
             return DesiredDecision(state: buildIdleSummaryState(), shouldBeActive: true, nextExpiry: nil)
@@ -2106,6 +2111,106 @@ final class NativeDynamicIslandController: ObservableObject {
         )
     }
 
+    private func encodedAlbumArtJPEG(for image: NSImage) -> Data? {
+        if let cached = cachedAlbumArtImage, cached === image {
+            return cachedAlbumArtJPEG
+        }
+        cachedAlbumArtImage = image
+        let targetPx = 48
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: targetPx,
+            pixelsHigh: targetPx,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            cachedAlbumArtJPEG = nil
+            return nil
+        }
+        rep.size = NSSize(width: targetPx, height: targetPx)
+        NSGraphicsContext.saveGraphicsState()
+        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = ctx
+            ctx.imageInterpolation = .high
+            let srcSize = image.size
+            let side = max(1, min(srcSize.width, srcSize.height))
+            let srcRect = NSRect(
+                x: (srcSize.width - side) / 2,
+                y: (srcSize.height - side) / 2,
+                width: side,
+                height: side
+            )
+            image.draw(
+                in: NSRect(x: 0, y: 0, width: targetPx, height: targetPx),
+                from: srcRect,
+                operation: .copy,
+                fraction: 1.0
+            )
+        }
+        NSGraphicsContext.restoreGraphicsState()
+
+        var chosen: Data?
+        for quality in [0.58, 0.42, 0.28] {
+            if let data = rep.representation(using: .jpeg, properties: [.compressionFactor: quality]),
+               data.count <= 2200 {
+                chosen = data
+                break
+            }
+        }
+        cachedAlbumArtJPEG = chosen
+        return chosen
+    }
+
+    private func buildMusicState(music: MusicManager, now: Date) -> NotchHarborIslandContentState {
+        let title = music.songTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let artist = music.artistName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let duration = music.songDuration
+        let progress: Double? = (duration.isFinite && duration > 0)
+            ? min(1.0, max(0.0, music.estimatedPlaybackPosition(at: now) / duration))
+            : nil
+        let jpeg = encodedAlbumArtJPEG(for: music.albumArt)
+        return NotchHarborIslandContentState(
+            activityID: "harbor:music",
+            targetTab: "music",
+            kind: .music,
+            brand: .generic,
+            urgency: music.isPlaying ? .playing : .idle,
+            title: (title.isEmpty ? "正在播放" : title).islandClipped(24),
+            subtitle: (artist.isEmpty ? "音乐播放中" : artist).islandClipped(40),
+            currentToolName: "",
+            statusSummaryLabel: music.isPlaying ? "播放中" : "已暂停",
+            quotaBadgeText: "",
+            thoughtSnippet: "",
+            hasThought: false,
+            thoughtNote: "",
+            symbolName: "music.note",
+            startDate: now,
+            activeCount: 1,
+            attentionCount: 0,
+            stepCount: 0,
+            orbDesign: .listening,
+            quotaPrimaryRemaining: nil,
+            quotaSecondaryRemaining: nil,
+            badgeValueText: music.isPlaying ? "播放" : "暂停",
+            progressFraction: progress,
+            approvalRequestID: nil,
+            approvalSessionID: nil,
+            actionURL: "notchharbor://workspace?tab=music",
+            actionLabel: "打开播放器",
+            pinnedModule: .auto,
+            secondaryChips: [],
+            agentBrandGroups: [],
+            agentSwitchers: [],
+            albumArtJPEGData: jpeg,
+            animPhase: animPhase
+        )
+    }
+
     private func buildIdleSummaryState() -> NotchHarborIslandContentState {
         let bat = Int(BatteryStatusViewModel.shared.levelBattery.rounded())
         var state = NotchHarborIslandContentState.idleDefault
@@ -2226,7 +2331,8 @@ final class NativeDynamicIslandController: ObservableObject {
         case .faceUnlock: return "面容"
         case .weather: return "气象"
         case .hud: return "HUD"
-        case .music, .idle: return "待命"
+        case .music: return "音乐"
+        case .idle: return "待命"
         }
     }
 
@@ -2247,10 +2353,11 @@ final class NativeDynamicIslandController: ObservableObject {
         let groups = s.agentBrandGroups.map { "\($0.brand.rawValue):\($0.sessionCount):\($0.isFocused ? 1 : 0):\($0.quotaPrimaryRemaining.map { Int(($0 * 100).rounded()) } ?? -1)" }.joined(separator: ",")
         let switchers = s.agentSwitchers.map { "\($0.id):\($0.sessionIndex):\($0.isFocused ? 1 : 0):\($0.urgency.rawValue)" }.joined(separator: ",")
         let hpSig = s.headphonePayload.map { "\($0.battery ?? -1):\($0.leftBattery ?? -1):\($0.rightBattery ?? -1):\($0.caseBattery ?? -1):\($0.status)" } ?? ""
+        let artSig = s.albumArtJPEGData?.count ?? 0
         let q1 = s.quotaPrimaryRemaining.map { Int(($0 * 100).rounded()) } ?? -1
         let q2 = s.quotaSecondaryRemaining.map { Int(($0 * 100).rounded()) } ?? -1
         let prog = s.progressFraction.map { Int(($0 * 100).rounded()) } ?? -1
-        let base = "\(s.activityID)|\(s.kind.rawValue)|\(s.brand.rawValue)|\(s.urgency.rawValue)|\(s.title)|\(s.subtitle)|\(s.currentToolName)|\(s.statusSummaryLabel)|\(s.quotaBadgeText)|\(s.activeCount)|\(s.attentionCount)|\(s.stepCount)|\(s.orbDesign.rawValue)|\(q1)|\(q2)|\(s.badgeValueText)|\(prog)|\(s.pinnedModule.rawValue)|\(groups)|\(switchers)|\(hpSig)"
+        let base = "\(s.activityID)|\(s.kind.rawValue)|\(s.brand.rawValue)|\(s.urgency.rawValue)|\(s.title)|\(s.subtitle)|\(s.currentToolName)|\(s.statusSummaryLabel)|\(s.quotaBadgeText)|\(s.activeCount)|\(s.attentionCount)|\(s.stepCount)|\(s.orbDesign.rawValue)|\(q1)|\(q2)|\(s.badgeValueText)|\(prog)|\(s.pinnedModule.rawValue)|\(groups)|\(switchers)|\(hpSig)|\(artSig)"
         return includePhase ? "\(base)|\(s.animPhase)" : base
     }
 }

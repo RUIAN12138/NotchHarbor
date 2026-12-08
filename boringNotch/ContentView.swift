@@ -282,6 +282,7 @@ struct ContentView: View {
     @Default(.siriGlassEnabled) private var siriGlassEnabled
     @Default(.siriGlassTransparency) private var siriGlassTransparency
     @Default(.siriGlassIntensity) private var siriGlassIntensity
+    @Default(.liquidGlassCornerRadius) private var liquidGlassCornerRadius
     @Default(.notchOpenSpeed) private var notchOpenSpeed
     @Default(.notchCloseSpeed) private var notchCloseSpeed
     @Default(.desktopRefractionEnabled) private var desktopRefractionEnabled
@@ -484,20 +485,17 @@ struct ContentView: View {
 
     private var glassTint: Color? {
         guard isMusicHomePage, musicManager.isPlaying else { return nil }
-        return Color(nsColor: musicManager.glassSafeAccentColor)
+        return Color(nsColor: musicManager.avgColor)
     }
 
-    /// The black shoulder always needs light icons unless high-transparency clear glass is active.
+    /// 始终锁定深色光学液态玻璃配色，避免系统浅色模式将 .glassEffect(.clear) 冲刷成白色毛玻璃。
     private var glassHeaderScheme: ColorScheme {
-        if siriGlassEnabled && siriGlassTransparency >= 0.88 {
-            return systemColorScheme
-        }
-        return usesSharedGlassShell || !siriGlassEnabled ? .dark : systemColorScheme
+        usesSharedGlassShell || !siriGlassEnabled ? .dark : systemColorScheme
     }
 
-    /// The shared optical shoulder keeps light foreground ink in both
-    /// capture modes, so switching the backdrop cannot flip the palette.
-    private var glassContentScheme: ColorScheme { isAgentConversationPage ? .dark : glassMaterialScheme }
+    private var glassContentScheme: ColorScheme {
+        isAgentConversationPage ? .dark : glassMaterialScheme
+    }
 
     private var glassTextContrast: NotchTextContrast {
         guard vm.notchState == .open, usesSharedGlassShell, glassContentScheme == .dark else { return .standard }
@@ -506,13 +504,7 @@ struct ContentView: View {
     }
 
     private var glassMaterialScheme: ColorScheme {
-        // Solid black shell in every open state: light ink is mandatory, or a
-        // light-mode system resolves labels to black on black.
-        if vm.notchState == .open { return .dark }
-        if siriGlassEnabled && siriGlassTransparency >= 0.72 {
-            return systemColorScheme
-        }
-        return usesSharedGlassShell || !siriGlassEnabled ? .dark : systemColorScheme
+        usesSharedGlassShell || !siriGlassEnabled ? .dark : systemColorScheme
     }
 
     private var musicLightActive: Bool {
@@ -761,6 +753,7 @@ struct ContentView: View {
     }
 
     private var currentNotchShape: NotchShape {
+        let _ = liquidGlassCornerRadius
         if vm.notchState == .closed, agentRestingFrame == nil, collapsedStyle == .notch { return NotchShape() }
         return .panel(expanded: vm.notchState == .open)
     }
@@ -826,7 +819,7 @@ struct ContentView: View {
                             musicSignal: musicLightActive && musicLightSignal.audible ? musicLightSignal : nil,
                             desktopRefractionEnabled: desktopRefractionEnabled && !vm.openedForShelfDrag,
                             keepsAgentConversationContrast: isAgentConversationPage,
-                            usesDarkGlassAppearance: systemColorScheme == .dark, transparency: siriGlassTransparency,
+                            usesDarkGlassAppearance: true, transparency: siriGlassTransparency,
                             textContrastChanged: { brightBackdrop = $0 }
                         )
                             .environment(\.colorScheme, glassMaterialScheme)

@@ -313,11 +313,6 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
         level = .mainMenu + 3
         hasShadow = false
         isReleasedWhenClosed = false
-
-        // The island is a black cutout extension, so its AppKit appearance is
-        // pinned to dark regardless of the system theme. Without this the
-        // panel inherits light Aqua and every label resolves to black ink.
-        appearance = NSAppearance(named: .darkAqua)
         
         collectionBehavior = [
             .fullScreenAuxiliary,

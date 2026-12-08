@@ -144,8 +144,23 @@ enum PlaybackPositionClock {
         -> (elapsed: Double, anchor: Date) {
         if let elapsed, elapsed.isFinite, elapsed >= 0 {
             let observed = stamp.map { min($0, now) } ?? now
-            let repeatsUntimedSample = stamp == nil && elapsed == previous.currentTime
-                && previous.isPlaying == playing && previous.playbackRate == rate
+            let previousEstimated = position(
+                elapsed: previous.currentTime,
+                anchor: previous.lastUpdated,
+                rate: previous.playbackRate,
+                playing: previous.isPlaying,
+                duration: previous.duration,
+                repeatOne: previous.repeatMode == .one,
+                now: now
+            )
+            // Only suppress a repeated untimed sample when the clock is still near
+            // that same elapsed value; a single-track loop jumping from the end
+            // back to 0:00 must always re-anchor the clock.
+            let repeatsUntimedSample = stamp == nil
+                && elapsed == previous.currentTime
+                && previous.isPlaying == playing
+                && previous.playbackRate == rate
+                && abs(previousEstimated - elapsed) <= 1.25
             if !sameTrack || (observed >= previous.lastUpdated && !repeatsUntimedSample) {
                 return (elapsed, observed)
             }

@@ -71,19 +71,6 @@ class MusicManager: ObservableObject {
     @Published var animations: BoringAnimations = .init()
     @Published var avgColor: NSColor = .white
     @Published private(set) var artworkAccentColor: NSColor = .white
-
-    /// A cover colour that is safe to wash a near-black panel with: the hue and
-    /// a little saturation survive, brightness is capped so a pale sleeve can
-    /// never turn the lower half of the island grey or white.
-    var glassSafeAccentColor: NSColor {
-        guard let rgb = avgColor.usingColorSpace(.deviceRGB) else { return NSColor(white: 0.10, alpha: 1) }
-        var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
-        rgb.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
-        return NSColor(hue: hue,
-                       saturation: min(0.62, saturation),
-                       brightness: min(0.34, max(0.10, brightness)),
-                       alpha: 1)
-    }
     @Published var bundleIdentifier: String? = nil
     @Published var songDuration: TimeInterval = 0
     @Published var elapsedTime: TimeInterval = 0
@@ -764,11 +751,17 @@ class MusicManager: ObservableObject {
         timelineResyncTask = nil
         let needsBackgroundPoll = activeController is AppleMusicController || activeController is SpotifyController
         guard isPlaying, isMusicViewportVisible || isDesktopLyricsVisible || needsBackgroundPoll else { return }
-        let interval: Duration = (isMusicViewportVisible || isDesktopLyricsVisible) ? .milliseconds(2000) : .seconds(5)
         timelineResyncTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
+                guard let self, self.isPlaying else { break }
+                let duration = self.songDuration
+                let nearTrackEnd = duration.isFinite && duration > 0
+                    && self.estimatedPlaybackPosition() >= max(0, duration - 1.2)
+                let interval: Duration = nearTrackEnd
+                    ? .milliseconds(450)
+                    : ((self.isMusicViewportVisible || self.isDesktopLyricsVisible) ? .milliseconds(2000) : .seconds(5))
                 try? await Task.sleep(for: interval)
-                guard let self, !Task.isCancelled, self.isPlaying else { break }
+                guard !Task.isCancelled, self.isPlaying else { break }
                 await self.refreshTimelinePosition()
             }
         }
