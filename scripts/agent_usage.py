@@ -1316,7 +1316,7 @@ def _load_local_history_cache(home, now):
             if info.st_uid == os.getuid() and info.st_size <= 262_144:
                 cached = json.loads(cache_path.read_text())
                 stamp = number(cached.get('checkedAt'))
-                if isinstance(cached, dict) and cached.get('version') == 7 and stamp is not None and 0 <= now - stamp < HISTORY_CACHE_SECONDS:
+                if isinstance(cached, dict) and cached.get('version') == 8 and stamp is not None and 0 <= now - stamp < HISTORY_CACHE_SECONDS:
                     data = cached.get('data')
                     if isinstance(data, dict):
                         return data
@@ -1448,7 +1448,7 @@ def _load_local_history_cache(home, now):
             tmp = cache_path.with_name(cache_path.name + '.' + uuid.uuid4().hex + '.tmp')
             fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             with os.fdopen(fd, 'w') as stream:
-                json.dump({'version': 7, 'checkedAt': now, 'data': data}, stream)
+                json.dump({'version': 8, 'checkedAt': now, 'data': data}, stream)
             tmp.replace(cache_path)
         except OSError:
             pass
@@ -1982,7 +1982,7 @@ def _scan_gemini_history(home, now):
             for fn in fnames:
                 if time.monotonic() > deadline or scanned >= 1024:
                     break
-                if not (fn.startswith('session-') and (fn.endswith('.json') or fn.endswith('.jsonl'))):
+                if not (fn.endswith('.json') or fn.endswith('.jsonl')):
                     continue
                 p = Path(dpath) / fn
                 try:
@@ -2040,28 +2040,116 @@ def _scan_gemini_history(home, now):
     )
 
 
+def _find_zstd_binary():
+    found = shutil.which('zstd')
+    if found:
+        return found
+    for candidate in ('/opt/homebrew/bin/zstd', '/usr/local/bin/zstd', '/usr/bin/zstd'):
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def _parse_codex_stream(stream, fallback_mtime, cutoff, now):
+    file_days = {}
+    file_costs = {}
+    file_plan = None
+    session_model = 'gpt-5-codex'
+    prev_total = 0
+    for line in stream:
+        if b'"token_count"' not in line and b'"rate_limits"' not in line and b'"model"' not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except (ValueError, UnicodeError):
+            continue
+        if not isinstance(rec, dict):
+            continue
+        payload = rec.get('payload') if isinstance(rec.get('payload'), dict) else {}
+        m = payload.get('model') or rec.get('model')
+        if isinstance(m, str) and m.strip():
+            session_model = m.strip()
+        rl = payload.get('rate_limits')
+        if isinstance(rl, dict):
+            cand = _normalize_plan_name(rl.get('plan_type'))
+            if cand is not None:
+                file_plan = cand
+        if payload.get('type') != 'token_count':
+            continue
+        info = payload.get('info')
+        if not isinstance(info, dict):
+            continue
+        last_u = info.get('last_token_usage') if isinstance(info.get('last_token_usage'), dict) else None
+        tot_u = info.get('total_token_usage') if isinstance(info.get('total_token_usage'), dict) else None
+        inp = out = cached = 0
+        delta = 0
+        if last_u:
+            inp = int(number(last_u.get('input_tokens')) or 0)
+            cached = int(number(last_u.get('cached_input_tokens')) or 0)
+            out = int(number(last_u.get('output_tokens')) or 0) + int(number(last_u.get('reasoning_output_tokens')) or 0)
+            delta = int(number(last_u.get('total_tokens')) or (inp + out))
+        elif tot_u:
+            cur_tot = int(number(tot_u.get('total_tokens')) or 0)
+            if cur_tot > prev_total:
+                delta = cur_tot - prev_total
+                inp = delta
+            prev_total = max(prev_total, cur_tot)
+        if tot_u:
+            cur_tot = int(number(tot_u.get('total_tokens')) or 0)
+            prev_total = max(prev_total, cur_tot)
+        if delta <= 0 or delta > 10**12:
+            continue
+        ts = snapshot_time(rec.get('timestamp')) or fallback_mtime
+        if not cutoff <= ts <= now + 86400:
+            continue
+        dk = datetime.fromtimestamp(ts).astimezone().strftime('%Y-%m-%d')
+        file_days[dk] = min(10**14, file_days.get(dk, 0) + delta)
+        cost = _estimate_model_cost_usd(session_model, max(0, inp - cached), out, cache_read_tokens=cached)
+        if cost is not None and cost >= 0:
+            file_costs[dk] = min(1e9, file_costs.get(dk, 0.0) + cost)
+    days_out = {}
+    for dk, tok in file_days.items():
+        days_out[dk] = [tok, round(file_costs.get(dk, 0.0), 4)]
+    return days_out, file_plan
+
+
 def _scan_codex_history(home, now):
-    """Scan ~/.codex/sessions & archived_sessions jsonl for full daily token/cost history and planName."""
+    """Scan ~/.codex/sessions & archived_sessions (.jsonl and .jsonl.zst) with per-file incremental cache."""
     roots = [home / '.codex/sessions', home / '.codex/archived_sessions']
     cutoff = now - 366 * 86400
-    deadline = time.monotonic() + 3.0
+    zstd_bin = _find_zstd_binary()
+
+    cache_path = home / '.multiagent-notch/codex-session-usage-cache.json'
+    cached_files = {}
+    try:
+        if not cache_path.is_symlink() and cache_path.is_file():
+            st_c = cache_path.lstat()
+            if stat.S_ISREG(st_c.st_mode) and st_c.st_uid == os.getuid() and st_c.st_size <= 8_388_608:
+                loaded = json.loads(cache_path.read_text())
+                if isinstance(loaded, dict) and loaded.get('version') == 1 and isinstance(loaded.get('files'), dict):
+                    cached_files = loaded['files']
+    except (OSError, ValueError, TypeError):
+        cached_files = {}
+
     files = []
+    walk_deadline = time.monotonic() + 1.5
     for root in roots:
         if root.is_symlink() or not root.is_dir():
             continue
         try:
             for dpath, dirs, fnames in os.walk(root, followlinks=False):
-                if time.monotonic() > deadline or len(files) >= 2000:
+                if time.monotonic() > walk_deadline or len(files) >= 2500:
                     break
                 dirs[:] = sorted((d for d in dirs if not d.startswith('.') and not (Path(dpath) / d).is_symlink()), reverse=True)
                 for fn in fnames:
-                    if not fn.endswith('.jsonl'):
+                    is_zst = fn.endswith('.jsonl.zst')
+                    if not (fn.endswith('.jsonl') or (is_zst and zstd_bin)):
                         continue
                     p = Path(dpath) / fn
                     try:
                         st = p.lstat()
-                        if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_mtime >= cutoff and st.st_size <= 67_108_864:
-                            files.append((st.st_mtime, p))
+                        if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_mtime >= cutoff and st.st_size <= 536_870_912:
+                            files.append((st.st_mtime, st.st_mtime_ns, st.st_size, is_zst, p))
                     except OSError:
                         continue
         except OSError:
@@ -2069,71 +2157,98 @@ def _scan_codex_history(home, now):
     if not files:
         return None
     files.sort(key=lambda item: item[0], reverse=True)
+
     day_tokens = {}
     day_costs = {}
     latest_plan = None
+    new_cache_files = {}
+    cache_dirty = False
+    parse_deadline = time.monotonic() + 8.0
 
-    for mtime, p in files[:1500]:
-        if time.monotonic() > deadline:
-            break
-        session_model = 'gpt-5-codex'
-        prev_total = 0
+    for mtime, mtime_ns, fsize, is_zst, p in files[:2000]:
+        key = str(p)
+        c_item = cached_files.get(key)
+        if (
+            isinstance(c_item, dict)
+            and c_item.get('mtimeNs') == mtime_ns
+            and c_item.get('size') == fsize
+            and isinstance(c_item.get('days'), dict)
+        ):
+            days_map = c_item['days']
+            file_plan = c_item.get('planName')
+            new_cache_files[key] = c_item
+        elif time.monotonic() <= parse_deadline:
+            days_map = {}
+            file_plan = None
+            parsed_ok = False
+            if is_zst:
+                proc = None
+                try:
+                    proc = subprocess.Popen(
+                        [zstd_bin, '-dc', '--', key],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    if proc.stdout is not None:
+                        days_map, file_plan = _parse_codex_stream(proc.stdout, mtime, cutoff, now)
+                        parsed_ok = True
+                except OSError:
+                    parsed_ok = False
+                finally:
+                    if proc is not None:
+                        try:
+                            if proc.stdout:
+                                proc.stdout.close()
+                            proc.wait(timeout=1.5)
+                        except Exception:
+                            proc.kill()
+            else:
+                try:
+                    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                    with os.fdopen(fd, 'rb') as stream:
+                        days_map, file_plan = _parse_codex_stream(stream, mtime, cutoff, now)
+                        parsed_ok = True
+                except OSError:
+                    parsed_ok = False
+            if parsed_ok:
+                entry_c = {'mtimeNs': mtime_ns, 'size': fsize, 'days': days_map}
+                if file_plan:
+                    entry_c['planName'] = file_plan
+                new_cache_files[key] = entry_c
+                cache_dirty = True
+            elif isinstance(c_item, dict) and isinstance(c_item.get('days'), dict):
+                days_map = c_item['days']
+                file_plan = c_item.get('planName')
+                new_cache_files[key] = c_item
+        else:
+            if isinstance(c_item, dict) and isinstance(c_item.get('days'), dict):
+                days_map = c_item['days']
+                file_plan = c_item.get('planName')
+                new_cache_files[key] = c_item
+            else:
+                continue
+
+        if latest_plan is None and isinstance(file_plan, str) and file_plan:
+            latest_plan = file_plan
+        for dk, pair in days_map.items():
+            if isinstance(pair, list) and len(pair) >= 1:
+                tok = int(number(pair[0]) or 0)
+                cost = float(number(pair[1]) or 0.0) if len(pair) >= 2 else 0.0
+                if tok > 0:
+                    day_tokens[dk] = min(10**14, day_tokens.get(dk, 0) + tok)
+                if cost > 0:
+                    day_costs[dk] = min(1e9, day_costs.get(dk, 0.0) + cost)
+
+    if cache_dirty:
         try:
-            fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(fd, 'rb') as stream:
-                for line in stream:
-                    if b'"token_count"' not in line and b'"rate_limits"' not in line and b'"model"' not in line:
-                        continue
-                    try:
-                        rec = json.loads(line)
-                    except (ValueError, UnicodeError):
-                        continue
-                    if not isinstance(rec, dict):
-                        continue
-                    payload = rec.get('payload') if isinstance(rec.get('payload'), dict) else {}
-                    m = payload.get('model') or rec.get('model')
-                    if isinstance(m, str) and m.strip():
-                        session_model = m.strip()
-                    rl = payload.get('rate_limits')
-                    if latest_plan is None and isinstance(rl, dict):
-                        cand = _normalize_plan_name(rl.get('plan_type'))
-                        if cand is not None:
-                            latest_plan = cand
-                    if payload.get('type') != 'token_count':
-                        continue
-                    info = payload.get('info')
-                    if not isinstance(info, dict):
-                        continue
-                    last_u = info.get('last_token_usage') if isinstance(info.get('last_token_usage'), dict) else None
-                    tot_u = info.get('total_token_usage') if isinstance(info.get('total_token_usage'), dict) else None
-                    inp = out = cached = 0
-                    delta = 0
-                    if last_u:
-                        inp = int(number(last_u.get('input_tokens')) or 0)
-                        cached = int(number(last_u.get('cached_input_tokens')) or 0)
-                        out = int(number(last_u.get('output_tokens')) or 0) + int(number(last_u.get('reasoning_output_tokens')) or 0)
-                        delta = int(number(last_u.get('total_tokens')) or (inp + out))
-                    elif tot_u:
-                        cur_tot = int(number(tot_u.get('total_tokens')) or 0)
-                        if cur_tot > prev_total:
-                            delta = cur_tot - prev_total
-                            inp = delta
-                        prev_total = max(prev_total, cur_tot)
-                    if tot_u:
-                        cur_tot = int(number(tot_u.get('total_tokens')) or 0)
-                        prev_total = max(prev_total, cur_tot)
-                    if delta <= 0 or delta > 10**12:
-                        continue
-                    ts = snapshot_time(rec.get('timestamp')) or mtime
-                    if not cutoff <= ts <= now + 86400:
-                        continue
-                    dk = datetime.fromtimestamp(ts).astimezone().strftime('%Y-%m-%d')
-                    day_tokens[dk] = min(10**14, day_tokens.get(dk, 0) + delta)
-                    cost = _estimate_model_cost_usd(session_model, max(0, inp - cached), out, cache_read_tokens=cached)
-                    if cost is not None and cost >= 0:
-                        day_costs[dk] = min(1e9, day_costs.get(dk, 0.0) + cost)
+            cache_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            tmp = cache_path.with_name(cache_path.name + '.' + uuid.uuid4().hex + '.tmp')
+            fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, 'w') as stream:
+                json.dump({'version': 1, 'files': new_cache_files}, stream)
+            tmp.replace(cache_path)
         except OSError:
-            continue
+            pass
 
     if not day_tokens and latest_plan is None:
         return None
@@ -2204,7 +2319,7 @@ def _scan_claude_history(home, now):
                         if not isinstance(row, dict):
                             continue
                         msg = row.get('message') if isinstance(row.get('message'), dict) else row
-                        usage = msg.get('usage') if isinstance(msg, dict) else None
+                        usage = (msg.get('usage') if isinstance(msg, dict) else None) or row.get('usage')
                         if not isinstance(usage, dict):
                             continue
                         rid = row.get('requestId') or (msg.get('id') if isinstance(msg, dict) else None)
@@ -2212,11 +2327,13 @@ def _scan_claude_history(home, now):
                             if rid in seen_ids:
                                 continue
                             seen_ids.add(rid)
-                        inp = int(number(usage.get('input_tokens')) or 0)
-                        out = int(number(usage.get('output_tokens')) or 0)
-                        cr = int(number(usage.get('cache_read_input_tokens')) or 0)
+                        inp = int(number(usage.get('input_tokens') or usage.get('prompt_tokens')) or 0)
+                        out = int(number(usage.get('output_tokens') or usage.get('completion_tokens')) or 0)
+                        cr = int(number(usage.get('cache_read_input_tokens') or usage.get('prompt_cache_hit_tokens')) or 0)
                         cw = int(number(usage.get('cache_creation_input_tokens')) or 0)
                         tot = inp + out + cr + cw
+                        if tot <= 0:
+                            tot = int(number(usage.get('total_tokens')) or 0)
                         if tot <= 0 or tot > 10**12:
                             continue
                         ts = snapshot_time(row.get('timestamp')) or mtime
