@@ -1386,10 +1386,8 @@ struct ContentView: View {
             anyDropDebounceTask?.cancel()
 
             if isTargeted {
+                // 拖拽文件经过时仅保留「拖入暂存区」提示动画，不自动展开完整文件页
                 hoverTask?.cancel()
-                guard Defaults[.boringShelf], !ShelfSelectionModel.shared.isDragging else { return }
-                coordinator.currentView = .shelf
-                if vm.notchState == .closed { doOpen(preferShelf: true) }
                 return
             }
 
@@ -1730,8 +1728,7 @@ struct ContentView: View {
             receive: { providers in
                 guard !providers.isEmpty, !ShelfSelectionModel.shared.isDragging else { return false }
                 vm.dropEvent = true
-                coordinator.currentView = .shelf
-                if vm.notchState == .closed { doOpen(preferShelf: true) }
+                if Defaults[.enableHaptics] { haptics.toggle() }
                 ShelfStateViewModel.shared.load(providers)
                 return true
             })

@@ -1445,13 +1445,7 @@ final class HarborFloatingDockController: NSObject {
         let op = handleExternalDragUpdated(sender)
         if !op.isEmpty {
             externalFileDragActive = true
-            if state.activePage != .shelf {
-                state.activePage = .shelf
-                NotchPage.shelf.activate(coordinator: BoringViewCoordinator.shared, activities: UnifiedActivities.shared)
-            }
-            if !state.isExpanded {
-                expandImmediately()
-            }
+            setGlobalExternalFileDragging(true)
         }
         return op
     }
@@ -1482,9 +1476,9 @@ final class HarborFloatingDockController: NSObject {
             return ShelfItem(kind: .file(bookmark: bookmark.data), isTemporary: false)
         }
         guard !items.isEmpty else { return false }
-        state.activePage = .shelf
-        NotchPage.shelf.activate(coordinator: BoringViewCoordinator.shared, activities: UnifiedActivities.shared)
-        if !state.isExpanded { expandImmediately() }
+        if Defaults[.enableHaptics] {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        }
         ShelfStateViewModel.shared.add(items)
         return true
     }

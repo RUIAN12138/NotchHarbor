@@ -779,22 +779,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor
     private func handleDragEntersNotchRegion(onScreen screen: NSScreen, at point: NSPoint) {
-        guard Defaults[.expandedDragDetection], Defaults[.boringShelf],
-              NSEvent.pressedMouseButtons & 1 != 0,
-              !ShelfSelectionModel.shared.isDragging, let uuid = screen.displayUUID else { return }
-        let model = Defaults[.showOnAllDisplays] ? viewModels[uuid] : (window?.screen == screen ? vm : nil)
-        guard let model, !model.compactAlertPresented,
-              model.notchState == .closed || coordinator.currentView != .shelf else { return }
-        let dropFrame = model.shelfFileDropFrame(preparesExpansion: true)
-        guard dropFrame.contains(point), dropFrame.contains(NSEvent.mouseLocation) else { return }
-        coordinator.currentView = .shelf
-        if model.notchState == .closed { model.open(forShelfDrag: true) }
+        // 拖拽文件经过刘海区域时仅展示「拖入暂存区」提示动画，不自动展开完整文件页
     }
 
     private func createBoringNotchWindow(for screen: NSScreen, with viewModel: BoringViewModel) -> NSWindow {
         viewModel.usesSystemIslandTrigger = isSystemIslandCompanion && screen.safeAreaInsets.top > 0
         let rect = NSRect(x: 0, y: 0, width: viewModel.requiredWindowWidth, height: viewModel.requiredWindowHeight)
-        let styleMask: NSWindow.StyleMask = [.borderless, .nonactivatingPanel, .utilityWindow]
+        let styleMask: NSWindow.StyleMask = [.borderless, .nonactivatingPanel]
         
         let window = BoringNotchSkyLightWindow(contentRect: rect, styleMask: styleMask, backing: .buffered, defer: false)
         window.isOpaque = false

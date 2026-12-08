@@ -265,8 +265,9 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
         }
         guard !items.isEmpty else { return false }
         vm.dropEvent = true
-        BoringViewCoordinator.shared.currentView = .shelf
-        if vm.notchState == .closed { vm.open() }
+        if Defaults[.enableHaptics] {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        }
         ShelfStateViewModel.shared.add(items)
         return true
     }

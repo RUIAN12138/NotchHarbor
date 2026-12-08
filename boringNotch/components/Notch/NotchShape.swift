@@ -14,6 +14,8 @@ struct NotchShape: Shape {
     private var bottomCornerRadius: CGFloat
     private var topCornerIsConvex: Bool
 
+    var panelCornerRadius: CGFloat { bottomCornerRadius }
+
     static func panel(expanded: Bool) -> NotchShape {
         let configured = CGFloat(min(32, max(16, Defaults[.liquidGlassCornerRadius])))
         let radius: CGFloat = expanded ? configured : 16
@@ -352,22 +354,21 @@ struct NotchGlassBackground: View, Animatable {
     /// Exact Floating-Dock-matched Liquid Glass specular rim.
     private var liquidGlassRimOverlay: some View {
         let rim = min(1, max(0, edgeHighlightStrength)) * Double(clampedReveal)
-        return ZStack {
-            shape
-                .stroke(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(0.36 * rim),
-                            Color.white.opacity(0.11 * rim),
-                            Color.white.opacity(0.20 * rim),
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.9
-                )
-        }
-        .allowsHitTesting(false)
+        let glassShape = RoundedRectangle(cornerRadius: shape.panelCornerRadius, style: .continuous)
+        return glassShape
+            .strokeBorder(
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(0.36 * rim),
+                        Color.white.opacity(0.11 * rim),
+                        Color.white.opacity(0.20 * rim),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                lineWidth: 0.85
+            )
+            .allowsHitTesting(false)
     }
 
     /// The closed black is a spatial veil rather than a uniform opacity. Its
@@ -571,19 +572,21 @@ struct NotchGlassBackground: View, Animatable {
 
     @ViewBuilder
     private var baseSurface: some View {
+        let glassShape = RoundedRectangle(cornerRadius: shape.panelCornerRadius, style: .continuous)
         if !effectiveGlassEnabled {
             shape.fill(.black)
         } else if reduceTransparency {
             shape.fill(Color(nsColor: .windowBackgroundColor))
         } else if #available(macOS 26.0, *) {
-            // 与边缘浮窗 FloatingDockGlassSurface 一致的原生 .glassEffect(.clear) 通透液态玻璃
+            // 必须传入标准 RoundedRectangle(style: .continuous)，macOS 26+ 才会激活真正的硬件光学液态玻璃折射透镜；
+            // 传入自定义 Shape(NotchShape) 会被系统降级为平面毛玻璃模糊！
             if transmission >= 0.96 {
                 Color.clear
-                    .glassEffect(.clear, in: shape)
+                    .glassEffect(.clear, in: glassShape)
             } else {
-                let effectiveTint = min(0.42, max(0.06, 0.08 + 0.34 * pow(1.0 - transmission, 1.15)))
+                let effectiveTint = min(0.38, max(0.06, 0.08 + 0.30 * pow(1.0 - transmission, 1.15)))
                 Color.clear
-                    .glassEffect(.clear.tint(Color.black.opacity(effectiveTint)), in: shape)
+                    .glassEffect(.clear.tint(Color.black.opacity(effectiveTint)), in: glassShape)
             }
         } else {
             shape.fill(.ultraThinMaterial)
@@ -612,15 +615,15 @@ private struct NotchGlassBacking: View {
             let cov = min(0.90, max(0.0, blackCoverage))
             let clearness = min(1.0, max(0.0, transparency))
 
-            // 基准通透度严格对齐浮窗 Liquid Glass（clearness=0.78 时约 0.34 -> 0.22 -> 0.04，清晰透出桌面与窗口）
+            // 基准通透度严格对齐浮窗 Liquid Glass（clearness=0.78 时约 0.32 -> 0.20 -> 0.04，清晰折射桌面与窗口）
             let density = 1.0 - clearness
-            let baseTop = min(0.76, max(0.04, 0.12 + 0.68 * pow(density, 0.85) + 0.10 * emphasis))
-            let baseMid = min(0.66, max(0.02, 0.06 + 0.60 * pow(density, 0.92) + 0.08 * emphasis))
-            let baseBottom = min(0.54, max(0.0, 0.01 + 0.48 * pow(density, 1.15)))
+            let baseTop = min(0.74, max(0.03, 0.10 + 0.66 * pow(density, 0.88) + 0.10 * emphasis))
+            let baseMid = min(0.64, max(0.02, 0.05 + 0.58 * pow(density, 0.95) + 0.08 * emphasis))
+            let baseBottom = min(0.52, max(0.0, 0.44 * pow(density, 1.25)))
 
             // 顶部暗度仅做柔和的刘海衔接压暗，绝不把整块玻璃涂成实心黑
-            let extraTopDark = dark * 0.22 * (1.0 - clearness * 0.45)
-            let topA = min(0.84, baseTop + extraTopDark)
+            let extraTopDark = dark * 0.14 * (1.0 - clearness * 0.55)
+            let topA = min(0.80, baseTop + extraTopDark)
             let midLocation = max(0.32, min(0.68, 0.42 + cov * 0.24))
             let midTint = Color(red: 0.06, green: 0.07, blue: 0.10)
 
