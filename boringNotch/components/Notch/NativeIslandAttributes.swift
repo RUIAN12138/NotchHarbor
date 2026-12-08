@@ -392,7 +392,7 @@ enum NativeIslandDistributedNotification {
     static let dismissTransient = Notification.Name("com.notchharbor.island.dismiss")
 }
 
-struct FocusIslandAgentIntent: LiveActivityIntent {
+struct FocusIslandAgentIntent: AppIntent {
     static var title: LocalizedStringResource = "切换灵动岛 Agent"
     static var openAppWhenRun: Bool { false }
     static var isDiscoverable: Bool { false }
@@ -420,7 +420,7 @@ struct FocusIslandAgentIntent: LiveActivityIntent {
     }
 }
 
-struct DismissIslandTransientIntent: LiveActivityIntent {
+struct DismissIslandTransientIntent: AppIntent {
     static var title: LocalizedStringResource = "收起灵动岛提醒"
     static var openAppWhenRun: Bool { false }
     static var isDiscoverable: Bool { false }
