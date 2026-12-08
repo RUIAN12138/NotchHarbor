@@ -80,7 +80,6 @@ struct ClipboardHistoryView: View {
     @State private var previewID: UUID?
     @State private var showPreviewTask: Task<Void, Never>?
     @State private var hidePreviewTask: Task<Void, Never>?
-    @State private var showExpandedBrowser = false
     @State private var expandedSearchText = ""
 
     @MainActor
@@ -116,14 +115,20 @@ struct ClipboardHistoryView: View {
 
     var body: some View {
         let items = visibleItems
-        VStack(spacing: 4) {
+        VStack(spacing: vm.isClipboardExpanded ? 8 : 4) {
             header
-            content(items)
+            if vm.isClipboardExpanded {
+                inPlaceExpandedBrowser
+                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
+            } else {
+                content(items)
+                    .transition(.opacity)
+            }
         }
-        .frame(maxWidth: .infinity, alignment: .top)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, maxHeight: vm.isClipboardExpanded ? viewportHeight : nil, alignment: .top)
         .padding(.horizontal, 2)
         .frame(minHeight: viewportHeight, alignment: .top)
+        .animation(reduceMotion ? nil : NotchPanelMotion.spring(reduceMotion: false), value: vm.isClipboardExpanded)
         .background { clearSelectionSurface }
         .task(id: store.notice?.id) {
             await store.dismissInfoNotice(after: 2.5)
@@ -132,6 +137,7 @@ struct ClipboardHistoryView: View {
             commitPendingSelectionIfNeeded()
             copyFeedbackTask?.cancel()
             vm.clipboardPendingSelectionID = nil
+            vm.isClipboardExpanded = false
             store.carouselPositions.removeAll()
             cancelHoverPreview()
         }
@@ -181,16 +187,16 @@ struct ClipboardHistoryView: View {
             Spacer(minLength: 6)
 
             Button {
-                showExpandedBrowser.toggle()
+                cancelHoverPreview()
+                withAnimation(reduceMotion ? nil : NotchPanelMotion.spring(reduceMotion: false)) {
+                    vm.isClipboardExpanded.toggle()
+                }
             } label: {
-                menuCapsule("arrow.up.left.and.arrow.down.right")
+                menuCapsule(vm.isClipboardExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
             }
             .buttonStyle(NotchControlStyle())
-            .help("展开大屏剪贴板查找")
-            .accessibilityLabel("展开大屏剪贴板查找")
-            .popover(isPresented: $showExpandedBrowser, arrowEdge: .bottom) {
-                expandedClipboardBrowser
-            }
+            .help(vm.isClipboardExpanded ? "收起剪贴板" : "展开大屏剪贴板查找")
+            .accessibilityLabel(vm.isClipboardExpanded ? "收起剪贴板" : "展开大屏剪贴板查找")
 
             clipboardMenu
         }
@@ -209,17 +215,17 @@ struct ClipboardHistoryView: View {
         }
     }
 
-    private var expandedClipboardBrowser: some View {
+    private var inPlaceExpandedBrowser: some View {
         let items = expandedFilteredItems
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 HStack(spacing: 6) {
                     HarborIcon(systemName: "magnifyingglass")
-                        .harborFont(12, weight: .medium)
+                        .harborFont(11.5, weight: .medium)
                         .foregroundStyle(.secondary)
                     TextField("搜索剪贴板历史、文本或文件名…", text: $expandedSearchText)
                         .textFieldStyle(.plain)
-                        .harborFont(12.5)
+                        .harborFont(12)
                     if !expandedSearchText.isEmpty {
                         Button { expandedSearchText = "" } label: {
                             HarborIcon(systemName: "xmark.circle.fill")
@@ -229,29 +235,35 @@ struct ClipboardHistoryView: View {
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
+                )
 
                 Text("\(items.count) 条")
-                    .harborFont(11, weight: .medium)
+                    .harborFont(10.5, weight: .medium)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
 
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 ForEach(ClipboardFilter.allCases) { option in
                     let selected = filter == option
                     Button {
-                        filter = option
+                        withAnimation(reduceMotion ? nil : HarborMotion.quick) {
+                            filter = option
+                        }
                     } label: {
-                        HStack(spacing: 4) {
-                            HarborIcon(systemName: option.systemImage).harborFont(10.5, weight: .semibold)
-                            Text(option.title).harborFont(11, weight: selected ? .semibold : .medium)
+                        HStack(spacing: 3.5) {
+                            HarborIcon(systemName: option.systemImage).harborFont(10, weight: .semibold)
+                            Text(option.title).harborFont(10.5, weight: selected ? .semibold : .medium)
                         }
                         .foregroundStyle(selected ? Color.primary : Color.secondary)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
                         .background(
                             Capsule().fill(selected ? Color.primary.opacity(0.16) : Color.primary.opacity(0.06))
                         )
@@ -262,66 +274,100 @@ struct ClipboardHistoryView: View {
             }
 
             if items.isEmpty {
-                VStack(spacing: 8) {
+                VStack(spacing: 7) {
                     HarborIcon(systemName: "doc.on.clipboard")
-                        .harborFont(24, weight: .light)
+                        .harborFont(22, weight: .light)
                         .foregroundStyle(.secondary)
                     Text(expandedSearchText.isEmpty ? "暂无剪贴板记录" : "未找到匹配的剪贴板条目")
-                        .harborFont(12.5, weight: .medium)
+                        .harborFont(12, weight: .medium)
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView(.vertical) {
-                    LazyVStack(spacing: 6) {
+                    LazyVStack(spacing: 5.5) {
                         ForEach(items) { entry in
                             Button {
                                 _ = copy(entry)
-                                showExpandedBrowser = false
                             } label: {
-                                HStack(alignment: .top, spacing: 10) {
-                                    VStack(alignment: .leading, spacing: 3) {
+                                HStack(alignment: .center, spacing: 9) {
+                                    if case .image(let img) = entry.kind,
+                                       let thumb = img.thumbnailData, let nsImage = NSImage(data: thumb) {
+                                        Image(nsImage: nsImage)
+                                            .resizable()
+                                            .scaledToFill()
+                                            .frame(width: 44, height: 32)
+                                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+                                            )
+                                    }
+                                    VStack(alignment: .leading, spacing: 2.5) {
                                         Text(entry.title)
-                                            .harborFont(12.5, weight: .medium)
+                                            .harborFont(12, weight: .medium)
                                             .foregroundStyle(.primary)
                                             .lineLimit(2)
                                             .multilineTextAlignment(.leading)
-                                        HStack(spacing: 6) {
+                                        HStack(spacing: 5) {
                                             if entry.isPinned {
                                                 HarborIcon(systemName: "pin.fill")
-                                                    .harborFont(9)
+                                                    .harborFont(8.5)
                                                     .foregroundStyle(Color.accentColor)
                                             }
                                             Text(entry.kindLabel)
-                                                .harborFont(10.5)
+                                                .harborFont(10)
                                                 .foregroundStyle(.secondary)
                                             Text(entry.capturedAt, style: .relative)
-                                                .harborFont(10.5)
+                                                .harborFont(10)
                                                 .foregroundStyle(.tertiary)
                                         }
                                     }
                                     Spacer(minLength: 6)
-                                    HarborIcon(systemName: "doc.on.doc")
-                                        .harborFont(11, weight: .medium)
-                                        .foregroundStyle(.secondary)
+                                    if copiedEntryID == entry.id {
+                                        Label("已复制", systemImage: "checkmark")
+                                            .harborFont(10, weight: .semibold)
+                                            .foregroundStyle(.primary)
+                                            .transition(.opacity)
+                                    } else {
+                                        HarborIcon(systemName: "doc.on.doc")
+                                            .harborFont(10.5, weight: .medium)
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 8)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 7)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .background(
+                                    Color.primary.opacity(copiedEntryID == entry.id ? 0.12 : 0.055),
+                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .strokeBorder(Color.primary.opacity(copiedEntryID == entry.id ? 0.22 : 0.08), lineWidth: 0.6)
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                             }
                             .buttonStyle(.plain)
+                            .contextMenu {
+                                Button { store.togglePin(entry) } label: {
+                                    Label(entry.isPinned ? "取消固定" : "固定此条", systemImage: entry.isPinned ? "pin.slash" : "pin")
+                                }
+                                .disabled(!store.canManagePins)
+                                Button(role: .destructive) { store.remove(entry) } label: {
+                                    Label("删除此条", systemImage: "trash")
+                                }
+                            }
                         }
                     }
-                    .padding(.vertical, 2)
+                    .padding(.vertical, 1)
                 }
-                .scrollIndicators(.automatic)
+                .scrollIndicators(.hidden)
+                .modifier(HarborTransientScrollbarModifier(axis: .vertical))
+                .frame(maxHeight: .infinity)
             }
         }
-        .padding(14)
-        .frame(width: 500, height: 360)
-        .harborPopoverChrome(fillsSurface: true)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var clipboardMenu: some View {
@@ -433,7 +479,8 @@ struct ClipboardHistoryView: View {
                     ))
                     .background { clearSelectionSurface }
                 }
-                .scrollIndicators(.automatic)
+                .scrollIndicators(.hidden)
+                .modifier(HarborTransientScrollbarModifier(axis: .horizontal))
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .frame(height: resolvedCardHeight)
                 .reservesHorizontalNotchScrolling()
@@ -1955,5 +2002,109 @@ private struct ClipboardWheelScrollBridge: NSViewRepresentable {
         }
 
         deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+    }
+}
+
+/// 仅在滚动时短暂显现、停止滚动后缓缓隐去的浮层细滚动条，不占用内容排版空间。
+private struct HarborTransientScrollbarModifier: ViewModifier {
+    enum Axis { case horizontal, vertical }
+
+    private struct Metrics: Equatable {
+        var offset: CGFloat
+        var contentLength: CGFloat
+        var viewportLength: CGFloat
+    }
+
+    let axis: Axis
+    @State private var metrics = Metrics(offset: 0, contentLength: 0, viewportLength: 0)
+    @State private var visible = false
+    @State private var hasSeeded = false
+    @State private var hideTask: Task<Void, Never>?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content
+                .onScrollGeometryChange(for: Metrics.self) { geo in
+                    switch axis {
+                    case .horizontal:
+                        return Metrics(
+                            offset: max(0, geo.contentOffset.x + geo.contentInsets.leading),
+                            contentLength: geo.contentSize.width,
+                            viewportLength: geo.containerSize.width
+                        )
+                    case .vertical:
+                        return Metrics(
+                            offset: max(0, geo.contentOffset.y + geo.contentInsets.top),
+                            contentLength: geo.contentSize.height,
+                            viewportLength: geo.containerSize.height
+                        )
+                    }
+                } action: { oldValue, newValue in
+                    metrics = newValue
+                    guard newValue.contentLength > newValue.viewportLength + 4 else {
+                        hideTask?.cancel()
+                        visible = false
+                        return
+                    }
+                    if !hasSeeded {
+                        hasSeeded = true
+                        return
+                    }
+                    guard abs(newValue.offset - oldValue.offset) > 0.5 else { return }
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        visible = true
+                    }
+                    hideTask?.cancel()
+                    hideTask = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(850))
+                        guard !Task.isCancelled else { return }
+                        withAnimation(.easeOut(duration: 0.45)) {
+                            visible = false
+                        }
+                    }
+                }
+                .overlay(alignment: axis == .horizontal ? .bottom : .trailing) {
+                    indicatorTrack
+                        .opacity(visible ? 1 : 0)
+                        .allowsHitTesting(false)
+                }
+                .onDisappear { hideTask?.cancel() }
+        } else {
+            content
+        }
+    }
+
+    @ViewBuilder
+    private var indicatorTrack: some View {
+        let maxScroll = max(1, metrics.contentLength - metrics.viewportLength)
+        let progress = min(1, max(0, metrics.offset / maxScroll))
+        let visibleRatio = metrics.contentLength > 0 ? min(1, max(0.14, metrics.viewportLength / metrics.contentLength)) : 0
+
+        if metrics.contentLength > metrics.viewportLength + 4 {
+            GeometryReader { geo in
+                if axis == .horizontal {
+                    let trackW = max(1, geo.size.width - 12)
+                    let thumbW = max(24, trackW * visibleRatio)
+                    let travel = max(0, trackW - thumbW)
+                    Capsule(style: .continuous)
+                        .fill(Color.primary.opacity(0.42))
+                        .frame(width: thumbW, height: 3)
+                        .offset(x: 6 + travel * progress)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                        .padding(.bottom, 2)
+                } else {
+                    let trackH = max(1, geo.size.height - 8)
+                    let thumbH = max(24, trackH * visibleRatio)
+                    let travel = max(0, trackH - thumbH)
+                    Capsule(style: .continuous)
+                        .fill(Color.primary.opacity(0.42))
+                        .frame(width: 3, height: thumbH)
+                        .offset(y: 4 + travel * progress)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                        .padding(.trailing, 2)
+                }
+            }
+        }
     }
 }

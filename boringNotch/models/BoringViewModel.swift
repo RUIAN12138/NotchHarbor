@@ -257,6 +257,7 @@ class BoringViewModel: NSObject, ObservableObject {
     @Published var selectedAgentID: String?
     var agentDetailExpanded: Bool { selectedAgentID != nil }
     @Published var agentListExtraHeight: CGFloat = 0
+    @Published var isClipboardExpanded: Bool = false
     @Published var previewPageOverride: NotchPage? = nil
 
     var expandedPanelWidth: CGFloat {
@@ -303,6 +304,8 @@ class BoringViewModel: NSObject, ObservableObject {
             baseHeight = compactAlertTopInset + compactAlertContentHeight
         } else if agentDetailExpanded {
             baseHeight = 346
+        } else if activeExpandedPage == .clipboard && isClipboardExpanded {
+            baseHeight = 368
         } else if activeExpandedPage == .music {
             baseHeight = Self.musicPanelHeight
         } else {
@@ -435,6 +438,7 @@ class BoringViewModel: NSObject, ObservableObject {
         if !expanded {
             selectedAgentID = nil
             agentListExtraHeight = 0
+            isClipboardExpanded = false
         }
         notchSize = expanded ? expandedNotchSize : closedNotchSize
     }
@@ -494,6 +498,7 @@ class BoringViewModel: NSObject, ObservableObject {
         self.agentVoiceFocus = nil
         self.selectedAgentID = nil
         self.agentListExtraHeight = 0
+        self.isClipboardExpanded = false
         self.isBatteryPopoverActive = false
         self.isHeaderMenuActive = false
         self.isMusicVolumePopoverActive = false

@@ -1282,6 +1282,7 @@ struct ContentView: View {
                 vm.selectedAgentID = nil
                 vm.agentListExtraHeight = 0
             }
+            if route != .clipboard { vm.isClipboardExpanded = false }
             if route != .calendar { vm.isHoveringCalendar = false }
             if vm.notchState == .open && !vm.compactAlertPresented {
                 withAnimation(reduceMotion ? nil : animationSpring) {

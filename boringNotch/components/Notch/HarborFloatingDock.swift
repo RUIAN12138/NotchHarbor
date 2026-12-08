@@ -380,6 +380,7 @@ final class HarborFloatingDockController: NSObject {
             } else if page != .agent {
                 floatingVM.selectedAgentID = nil
             }
+            if page != .clipboard { floatingVM.isClipboardExpanded = false }
             expandImmediately()
         }
     }
@@ -454,6 +455,7 @@ final class HarborFloatingDockController: NSObject {
                     state.activePage = page
                     state.hoveredPage = page
                     if page != .agent { floatingVM.selectedAgentID = nil }
+                    if page != .clipboard { floatingVM.isClipboardExpanded = false }
                     page.activate(coordinator: BoringViewCoordinator.shared, activities: UnifiedActivities.shared)
                 }
                 updatePointerRouting()
@@ -462,6 +464,7 @@ final class HarborFloatingDockController: NSObject {
             state.activePage = page
             state.hoveredPage = page
             if page != .agent { floatingVM.selectedAgentID = nil }
+            if page != .clipboard { floatingVM.isClipboardExpanded = false }
             page.activate(coordinator: BoringViewCoordinator.shared, activities: UnifiedActivities.shared)
             expandImmediately()
         }
@@ -472,6 +475,7 @@ final class HarborFloatingDockController: NSObject {
         cancelAllTimers()
         state.activePage = page
         if page != .agent { floatingVM.selectedAgentID = nil }
+        if page != .clipboard { floatingVM.isClipboardExpanded = false }
         page.activate(coordinator: BoringViewCoordinator.shared, activities: UnifiedActivities.shared)
         expandImmediately()
     }
@@ -575,8 +579,10 @@ final class HarborFloatingDockController: NSObject {
         let unifiedH: CGFloat = 170
         let preferredH: CGFloat
         switch state.activePage {
-        case .music, .shelf, .clipboard, .calendar:
+        case .music, .shelf, .calendar:
             preferredH = unifiedH
+        case .clipboard:
+            preferredH = floatingVM.isClipboardExpanded ? 334 : unifiedH
         case .agent:
             if floatingVM.agentDetailExpanded {
                 preferredH = 324
@@ -1457,6 +1463,10 @@ final class HarborFloatingDockController: NSObject {
         }
     }
 
+    func refreshPointerRoutingForExpandedSize() {
+        updatePointerRouting()
+    }
+
     private func updatePointerRouting(at point: NSPoint = NSEvent.mouseLocation) {
         guard let panel else { return }
         let hitZone: CGRect = switch state.phase {
@@ -2127,6 +2137,9 @@ private struct HarborFloatingDockView: View {
         .onChange(of: state.phase) { _, _ in syncDockAudioTap() }
         .onChange(of: state.hoveredPage) { _, _ in syncDockAudioTap() }
         .onChange(of: musicManager.isPlaying) { _, _ in syncDockAudioTap() }
+        .onChange(of: vm.isClipboardExpanded) { _, _ in
+            HarborFloatingDockController.shared.refreshPointerRoutingForExpandedSize()
+        }
         .onDisappear { dockMusicSignal.setActive(false) }
     }
 

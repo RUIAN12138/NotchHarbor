@@ -567,6 +567,7 @@ struct AgentUsagePopover: View {
     @ObservedObject private var nativeIsland = NativeDynamicIslandController.shared
     @ObservedObject private var apiUsage = AgentAPIUsageLedger.shared
     @ObservedObject private var deepSeek = DeepSeekBalanceStore.shared
+    @ObservedObject private var membershipRegistry = AIAccountMembershipRegistry.shared
     @AppStorage(AgentUsageSelection.key) private var preferred = ""
     @AppStorage(AgentQuickReplySource.preferenceKey) private var quickReplySource = AgentQuickReplySource.current
     @Default(.appAppearance) private var appAppearance
@@ -589,6 +590,10 @@ struct AgentUsagePopover: View {
     @State private var isRefreshingUsage = false
     @State private var expandedAccountProvider: AgentProviderUsage? = nil
     @State private var showResetExpiryDetail = false
+    @State private var isAccountCardFlipped = false
+    @State private var activeCardCeremony: AIAccountCeremony? = nil
+    @State private var ceremonyFlourishDegrees: Double = 0
+    @State private var ceremonyGeneration: Int = 0
     @AppStorage(PageMemory.pageKey) private var recentPage = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var measured = false
@@ -1562,7 +1567,9 @@ struct AgentUsagePopover: View {
     }
 
     private func accountCard(for provider: AgentProviderUsage, windows: [AgentUsageWindow], now: Double) -> some View {
-        let tier = accountTierTitle(for: provider) ?? "—"
+        let tierLabel = accountTierTitle(for: provider) ?? "—"
+        let cardTier = AIAccountCardTier.classify(provider: provider, tierTitle: tierLabel)
+        let pendingBadge = membershipRegistry.pendingCeremonyBadge(for: provider, tierTitle: tierLabel)
         let isBalanceOnly = provider.billing?.balance != nil && provider.windows.isEmpty
         let creditsText: String? = {
             if isBalanceOnly { return "正常" }
@@ -1576,20 +1583,41 @@ struct AgentUsagePopover: View {
         let resetsText = provider.resetCount.map { "\($0)次" }
 
         return Button {
+            let ceremony = membershipRegistry.evaluate(
+                provider: provider,
+                displayName: quotaDisplayName(for: provider),
+                tierLabel: tierLabel
+            )
+            isAccountCardFlipped = false
+            showResetExpiryDetail = false
             withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.82)) {
                 expandedAccountProvider = provider
             }
+            if let ceremony {
+                triggerCardCeremony(ceremony)
+            }
         } label: {
-            HoloFloatAccountCard {
+            HoloFloatAccountCard(tier: cardTier) {
                 HStack(spacing: 11) {
-                    QuotaMetallicMiniCard(id: provider.id)
+                    QuotaMetallicMiniCard(id: provider.id, tier: cardTier)
 
                     VStack(alignment: .leading, spacing: 1.5) {
-                        Text("账户方案")
-                            .harborFont(8.5, weight: .semibold)
-                            .foregroundStyle(palette.tertiary)
-                            .tracking(0.4)
-                        Text(tier)
+                        HStack(spacing: 5) {
+                            Text("账户方案")
+                                .harborFont(8.5, weight: .semibold)
+                                .foregroundStyle(palette.tertiary)
+                                .tracking(0.4)
+                            if let pendingBadge {
+                                Text(pendingBadge)
+                                    .harborFont(7.5, weight: .bold)
+                                    .foregroundStyle(cardTier.badgeInkColor)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(cardTier.badgeAccentGradient, in: Capsule())
+                                    .shadow(color: cardTier.accentGlow.opacity(0.45), radius: 4, x: 0, y: 0)
+                            }
+                        }
+                        Text(tierLabel)
                             .harborFont(15, weight: .bold, design: .rounded)
                             .foregroundStyle(palette.primary)
                             .lineLimit(1)
@@ -1630,17 +1658,39 @@ struct AgentUsagePopover: View {
         .zIndex(2)
     }
 
+    private func triggerCardCeremony(_ ceremony: AIAccountCeremony) {
+        ceremonyGeneration += 1
+        let gen = ceremonyGeneration
+        withAnimation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.78)) {
+            activeCardCeremony = ceremony
+        }
+        if !reduceMotion {
+            withAnimation(.spring(response: 0.92, dampingFraction: 0.72)) {
+                ceremonyFlourishDegrees += 360
+            }
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(3200))
+            guard ceremonyGeneration == gen else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.45)) {
+                activeCardCeremony = nil
+            }
+        }
+    }
+
     @ViewBuilder
     private var expandedAccountOverlay: some View {
         if let provider = expandedAccountProvider {
             let now = Date().timeIntervalSince1970
+            let tierLabel = accountTierTitle(for: provider) ?? "—"
+            let cardTier = AIAccountCardTier.classify(provider: provider, tierTitle: tierLabel)
             ZStack {
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
                     .fill(
                         RadialGradient(
                             colors: resolvedScheme == .dark
-                                ? [Color.black.opacity(0.68), Color.black.opacity(0.46)]
-                                : [Color.black.opacity(0.30), Color.black.opacity(0.18)],
+                                ? [Color.black.opacity(0.72), Color.black.opacity(0.50)]
+                                : [Color.black.opacity(0.32), Color.black.opacity(0.18)],
                             center: .center,
                             startRadius: 30,
                             endRadius: 340
@@ -1650,21 +1700,54 @@ struct AgentUsagePopover: View {
                     .onTapGesture {
                         withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.84)) {
                             expandedAccountProvider = nil
+                            isAccountCardFlipped = false
+                            activeCardCeremony = nil
                         }
                     }
 
-                expandedAccountCardView(for: provider, now: now)
-                    .frame(width: 292)
-                    .transition(
-                        .asymmetric(
-                            insertion: .opacity
-                                .combined(with: .scale(scale: 0.88))
-                                .combined(with: .offset(y: 18)),
-                            removal: .opacity
-                                .combined(with: .scale(scale: 0.92))
-                                .combined(with: .offset(y: 8))
-                        )
+                VStack(spacing: 12) {
+                    if let ceremony = activeCardCeremony {
+                        HoloCardCeremonyBanner(ceremony: ceremony, isDark: resolvedScheme == .dark)
+                            .transition(
+                                .asymmetric(
+                                    insertion: .opacity.combined(with: .move(edge: .top)).combined(with: .scale(scale: 0.92)),
+                                    removal: .opacity.combined(with: .scale(scale: 0.96))
+                                )
+                            )
+                    }
+
+                    expandedAccountCardView(for: provider, tier: cardTier, tierLabel: tierLabel, now: now)
+                        .frame(width: 292)
+                        .overlay {
+                            if let ceremony = activeCardCeremony {
+                                HoloCardCeremonyFXLayer(ceremony: ceremony, generation: ceremonyGeneration)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+
+                    // Subtle interaction hint below card
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.trianglehead.2.clockwise.rotate.90")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text(isAccountCardFlipped ? "轻点卡片翻回正面 · 点击空白处收起" : "轻点卡片翻转查看账户详情")
+                            .harborFont(9.5, weight: .medium)
+                    }
+                    .foregroundStyle(Color.white.opacity(resolvedScheme == .dark ? 0.56 : 0.86))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.black.opacity(resolvedScheme == .dark ? 0.28 : 0.34), in: Capsule())
+                    .allowsHitTesting(false)
+                }
+                .transition(
+                    .asymmetric(
+                        insertion: .opacity
+                            .combined(with: .scale(scale: 0.88))
+                            .combined(with: .offset(y: 18)),
+                        removal: .opacity
+                            .combined(with: .scale(scale: 0.92))
+                            .combined(with: .offset(y: 8))
                     )
+                )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .transition(.opacity)
@@ -1687,8 +1770,50 @@ struct AgentUsagePopover: View {
         return hasCurrentMonthActivity ? sum : nil
     }
 
-    private func expandedAccountCardView(for provider: AgentProviderUsage, now: Double) -> some View {
-        let tier = accountTierTitle(for: provider) ?? "—"
+    private func expandedAccountCardView(
+        for provider: AgentProviderUsage,
+        tier: AIAccountCardTier,
+        tierLabel: String,
+        now: Double
+    ) -> some View {
+        let flipAngle = isAccountCardFlipped ? 180.0 : 0.0
+        let record = membershipRegistry.record(for: provider, tier: tier, tierLabel: tierLabel)
+
+        return ZStack {
+            // Front Face (visible when angle < 90°)
+            expandedAccountFrontFace(for: provider, tier: tier, tierLabel: tierLabel, now: now)
+                .modifier(HarborCardFlip3DModifier(angle: flipAngle, isBack: false))
+                .allowsHitTesting(!isAccountCardFlipped)
+
+            // Back Face (visible when angle >= 90°)
+            expandedAccountBackFace(for: provider, tier: tier, tierLabel: tierLabel, record: record)
+                .modifier(HarborCardFlip3DModifier(angle: flipAngle, isBack: true))
+                .allowsHitTesting(isAccountCardFlipped)
+        }
+        .rotation3DEffect(
+            .degrees(ceremonyFlourishDegrees),
+            axis: (x: 0, y: 1, z: 0),
+            perspective: 0.45
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .onTapGesture {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.58, dampingFraction: 0.78)) {
+                isAccountCardFlipped.toggle()
+            }
+        }
+        .onDisappear {
+            showResetExpiryDetail = false
+            isAccountCardFlipped = false
+            activeCardCeremony = nil
+        }
+    }
+
+    private func expandedAccountFrontFace(
+        for provider: AgentProviderUsage,
+        tier: AIAccountCardTier,
+        tierLabel: String,
+        now: Double
+    ) -> some View {
         let isPinned = !preferred.isEmpty && AgentProviderUsage.matchesProviderID(provider.id, query: preferred)
         let isBalanceOnly = provider.billing?.balance != nil && provider.windows.isEmpty
         let monthlyTokens = currentMonthTokens(for: provider, now: now)
@@ -1701,18 +1826,33 @@ struct AgentUsagePopover: View {
             return compactTokens(monthlyTokens) + " Tokens"
         }()
         let resetsText = provider.resetCount.map { "\($0) 次" }
-        return HoloExpandedAccountCard(brandID: provider.id, dailyActivity: provider.dailyActivity ?? []) { parallax in
+
+        return HoloExpandedAccountCard(
+            brandID: provider.id,
+            tier: tier,
+            isBackFace: false,
+            dailyActivity: provider.dailyActivity ?? []
+        ) { parallax in
             VStack(alignment: .leading, spacing: 14) {
-                // 1. Minimal Header: Brand Badge + Name + Status + Metallic Chip (no close button)
+                // 1. Header: Brand Badge + Name + Edition Pill + Tiered Metallic Chip
                 HStack(alignment: .center, spacing: 9) {
                     QuotaBrandSquareBadge(id: provider.id, size: 28)
                         .offset(x: parallax.width * 0.40, y: parallax.height * 0.40)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(quotaDisplayName(for: provider))
-                            .harborFont(15, weight: .bold)
-                            .foregroundStyle(palette.primary)
-                            .lineLimit(1)
+                        HStack(spacing: 5) {
+                            Text(quotaDisplayName(for: provider))
+                                .harborFont(15, weight: .bold)
+                                .foregroundStyle(palette.primary)
+                                .lineLimit(1)
+                            Text(tier.editionTag)
+                                .harborFont(7.5, weight: .bold, design: .rounded)
+                                .tracking(0.6)
+                                .foregroundStyle(tier.badgeInkColor)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(tier.badgeAccentGradient, in: Capsule())
+                        }
                         HStack(spacing: 4) {
                             Circle()
                                 .fill(provider.isAwaitingSync ? palette.amber : palette.emerald)
@@ -1725,16 +1865,16 @@ struct AgentUsagePopover: View {
 
                     Spacer(minLength: 4)
 
-                    HoloCardMetallicChip(isDark: resolvedScheme == .dark)
+                    HoloCardMetallicChip(isDark: resolvedScheme == .dark, tier: tier)
                         .offset(x: parallax.width * 0.35, y: parallax.height * 0.35)
                 }
 
-                // 2. Hero Readout (DeepSeek API 余额主显；订阅制 Agent 显示账户方案)
+                // 2. Hero Readout
                 VStack(alignment: .leading, spacing: 2) {
                     Text(isBalanceOnly ? "API 可用余额" : "账户方案")
                         .harborFont(9.5, weight: .medium)
                         .foregroundStyle(palette.tertiary)
-                    Text(isBalanceOnly ? monthlyValue : tier)
+                    Text(isBalanceOnly ? monthlyValue : tierLabel)
                         .harborFont(30, weight: .bold, design: .rounded)
                         .foregroundStyle(palette.primary)
                         .monospacedDigit()
@@ -1745,7 +1885,7 @@ struct AgentUsagePopover: View {
 
                 Spacer(minLength: 10)
 
-                // 3. Minimal Bottom Readout: 本月用量/计费方式 + 可点击剩余重置次数（点击查看到期日期）
+                // 3. Bottom Readout
                 HStack(alignment: .bottom, spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(isBalanceOnly ? "计费方式" : monthlyLabel)
@@ -1798,7 +1938,184 @@ struct AgentUsagePopover: View {
             }
             .frame(height: 170, alignment: .topLeading)
         }
-        .onDisappear { showResetExpiryDetail = false }
+    }
+
+    private func expandedAccountBackFace(
+        for provider: AgentProviderUsage,
+        tier: AIAccountCardTier,
+        tierLabel: String,
+        record: AIAccountMembershipRegistry.RegisteredAccountRecord
+    ) -> some View {
+        let holderName: String = {
+            let full = NSFullUserName().trimmingCharacters(in: .whitespacesAndNewlines)
+            if !full.isEmpty { return full }
+            let short = NSUserName().trimmingCharacters(in: .whitespacesAndNewlines)
+            return short.isEmpty ? "Notch Harbor Member" : short
+        }()
+        let shortHandle = NSUserName().trimmingCharacters(in: .whitespacesAndNewlines)
+        let isBalanceOnly = provider.billing?.balance != nil && provider.windows.isEmpty
+        let billingCycleText: String = {
+            if isBalanceOnly { return "API 按量计费" }
+            if provider.windows.contains(where: { $0.windowMinutes == 10_080 }) && provider.windows.contains(where: { $0.windowMinutes == 300 }) {
+                return "5h / 每周循环"
+            }
+            if let first = heroOrderedWindows(provider).first {
+                return first.cycle + "循环"
+            }
+            return "订阅制会员"
+        }()
+        let allTimeText: String = {
+            if let total = provider.tokensAllTime ?? provider.localTokens30Days, total > 0 {
+                return compactTokens(total) + " Tokens"
+            }
+            if let cost30 = provider.cost30DaysUSD, cost30 > 0 {
+                return formatUSD(cost30, compact: false)
+            }
+            return "—"
+        }()
+
+        return HoloExpandedAccountCard(
+            brandID: provider.id,
+            tier: tier,
+            isBackFace: true,
+            dailyActivity: []
+        ) { parallax in
+            VStack(alignment: .leading, spacing: 11) {
+                // 1. Luxury Metallic Signature Band
+                HStack(spacing: 6) {
+                    Text("NOTCH HARBOR")
+                        .harborFont(8.5, weight: .bold, design: .rounded)
+                        .tracking(1.4)
+                        .foregroundStyle(palette.secondary)
+                    Text("·")
+                        .foregroundStyle(palette.tertiary)
+                    Text(tier.editionSubtitle)
+                        .harborFont(8.5, weight: .semibold)
+                        .foregroundStyle(tier.accentTextColor(isDark: resolvedScheme == .dark))
+                    Spacer(minLength: 4)
+                    Text(tier.editionTag)
+                        .harborFont(7.5, weight: .bold, design: .rounded)
+                        .tracking(0.6)
+                        .foregroundStyle(tier.badgeInkColor)
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 1.5)
+                        .background(tier.badgeAccentGradient, in: Capsule())
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(resolvedScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.045))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(tier.accentGlow.opacity(resolvedScheme == .dark ? 0.28 : 0.22), lineWidth: 0.7)
+                        )
+                )
+                .offset(x: parallax.width * 0.28, y: parallax.height * 0.25)
+
+                // 2. Account Holder & Provider Identity
+                HStack(alignment: .center, spacing: 10) {
+                    ZStack {
+                        Circle()
+                            .fill(tier.badgeAccentGradient)
+                            .frame(width: 30, height: 30)
+                        Text(String(holderName.prefix(1)).uppercased())
+                            .harborFont(13, weight: .bold, design: .rounded)
+                            .foregroundStyle(tier.badgeInkColor)
+                    }
+                    .shadow(color: tier.accentGlow.opacity(0.32), radius: 5, x: 0, y: 1)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Text(holderName)
+                                .harborFont(14, weight: .bold)
+                                .foregroundStyle(palette.primary)
+                                .lineLimit(1)
+                            Image(systemName: "checkmark.seal.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(tier.accentTextColor(isDark: resolvedScheme == .dark))
+                        }
+                        Text("\(quotaDisplayName(for: provider)) · \(tierLabel)" + (!shortHandle.isEmpty && shortHandle != holderName ? " · @\(shortHandle)" : ""))
+                            .harborFont(9.5, weight: .medium)
+                            .foregroundStyle(palette.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .offset(x: parallax.width * 0.42, y: parallax.height * 0.35)
+
+                // 3. Laser-Etched Serial Number + Registration Date
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(record.serial)
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .tracking(1.1)
+                        .foregroundStyle(palette.primary.opacity(0.90))
+                        .lineLimit(1)
+                    Text("登记于 \(record.formattedRegistrationDate) · 专属编号")
+                        .harborFont(8.5, weight: .medium)
+                        .foregroundStyle(palette.tertiary)
+                }
+                .offset(x: parallax.width * 0.34, y: parallax.height * 0.26)
+
+                Spacer(minLength: 2)
+
+                // 4. Engraved Footer Metadata + Ceremony Replay
+                HStack(alignment: .bottom, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        Text("累计用量")
+                            .harborFont(8.5, weight: .medium)
+                            .foregroundStyle(palette.tertiary)
+                        Text(allTimeText)
+                            .harborFont(11.5, weight: .bold, design: .rounded)
+                            .foregroundStyle(palette.primary)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                    }
+
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        Text("计费周期")
+                            .harborFont(8.5, weight: .medium)
+                            .foregroundStyle(palette.tertiary)
+                        Text(billingCycleText)
+                            .harborFont(11.5, weight: .bold, design: .rounded)
+                            .foregroundStyle(palette.primary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Button {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.56, dampingFraction: 0.78)) {
+                            isAccountCardFlipped = false
+                        }
+                        triggerCardCeremony(
+                            .firstRegistration(
+                                brandName: quotaDisplayName(for: provider),
+                                tierLabel: tierLabel,
+                                tier: tier
+                            )
+                        )
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 8.5, weight: .semibold))
+                            Text("礼遇")
+                                .harborFont(9, weight: .semibold)
+                        }
+                        .foregroundStyle(tier.badgeInkColor)
+                        .padding(.horizontal, 7.5)
+                        .padding(.vertical, 4)
+                        .background(tier.badgeAccentGradient, in: Capsule())
+                        .shadow(color: tier.accentGlow.opacity(0.32), radius: 4, x: 0, y: 1)
+                    }
+                    .buttonStyle(.plain)
+                    .help("重播会员点亮礼遇动效")
+                }
+                .offset(x: parallax.width * 0.24, y: parallax.height * 0.20)
+            }
+            .frame(height: 170, alignment: .topLeading)
+        }
     }
 
     private func resetExpiryDateText(for provider: AgentProviderUsage, now: Double) -> String {
@@ -2411,6 +2728,722 @@ private struct QuotaBrandSquareBadge: View {
     }
 }
 
+// MARK: - AI Membership Card Tiers, Registry, 3D Flip & Ceremony FX
+
+enum AIAccountCardTier: String, CaseIterable {
+    case standard  // rank 0: Free / Standard — 哑光钛灰
+    case api       // rank 1: API Billing (DeepSeek / Pay-as-you-go) — 星海钴蓝
+    case plus      // rank 2: Plus / Core / Basic — 深空曜石
+    case pro       // rank 3: Pro / Advanced — 极光铂银
+    case flagship  // rank 4: Max / Ultra / Team / Enterprise — 黑金尊享
+
+    var rank: Int {
+        switch self {
+        case .standard: 0
+        case .api: 1
+        case .plus: 2
+        case .pro: 3
+        case .flagship: 4
+        }
+    }
+
+    var editionTag: String {
+        switch self {
+        case .standard: "STANDARD"
+        case .api: "API"
+        case .plus: "PLUS"
+        case .pro: "PRO"
+        case .flagship: "BLACK GOLD"
+        }
+    }
+
+    var editionSubtitle: String {
+        switch self {
+        case .standard: "哑光钛灰版"
+        case .api: "星海钴蓝版"
+        case .plus: "深空曜石版"
+        case .pro: "极光铂银版"
+        case .flagship: "黑金尊享版"
+        }
+    }
+
+    static func classify(provider: AgentProviderUsage, tierTitle: String?) -> AIAccountCardTier {
+        let lower = (tierTitle ?? provider.planName ?? "").lowercased()
+        if lower.contains("ultra") || lower.contains("max") || lower.contains("enterprise")
+            || lower.contains("team") || lower.contains("business") || lower.contains("20x") || lower.contains("5x") {
+            return .flagship
+        }
+        if lower.contains("pro") || lower.contains("advanced") || lower.contains("premium") {
+            return .pro
+        }
+        if lower.contains("plus") || lower.contains("go") || lower.contains("starter") || lower.contains("core") {
+            return .plus
+        }
+        if lower.contains("api") || provider.id == "deepseek" || (provider.billing != nil && provider.windows.isEmpty) {
+            return .api
+        }
+        return .standard
+    }
+
+    var accentGlow: Color {
+        switch self {
+        case .standard: Color(red: 0.66, green: 0.72, blue: 0.80)
+        case .api: Color(red: 0.22, green: 0.64, blue: 1.0)
+        case .plus: Color(red: 0.46, green: 0.56, blue: 1.0)
+        case .pro: Color(red: 0.34, green: 0.90, blue: 0.84)
+        case .flagship: Color(red: 0.96, green: 0.78, blue: 0.38)
+        }
+    }
+
+    func accentTextColor(isDark: Bool) -> Color {
+        switch self {
+        case .standard: isDark ? Color(red: 0.78, green: 0.82, blue: 0.88) : Color(red: 0.36, green: 0.40, blue: 0.48)
+        case .api: isDark ? Color(red: 0.46, green: 0.80, blue: 1.0) : Color(red: 0.12, green: 0.42, blue: 0.84)
+        case .plus: isDark ? Color(red: 0.68, green: 0.72, blue: 1.0) : Color(red: 0.34, green: 0.32, blue: 0.82)
+        case .pro: isDark ? Color(red: 0.48, green: 0.94, blue: 0.88) : Color(red: 0.08, green: 0.54, blue: 0.50)
+        case .flagship: isDark ? Color(red: 0.98, green: 0.84, blue: 0.48) : Color(red: 0.66, green: 0.45, blue: 0.10)
+        }
+    }
+
+    var badgeInkColor: Color {
+        switch self {
+        case .standard: Color(red: 0.12, green: 0.14, blue: 0.18)
+        case .api: .white
+        case .plus: .white
+        case .pro: Color(red: 0.06, green: 0.14, blue: 0.18)
+        case .flagship: Color(red: 0.14, green: 0.09, blue: 0.02)
+        }
+    }
+
+    var badgeAccentGradient: LinearGradient {
+        let colors: [Color] = switch self {
+        case .standard:
+            [Color(red: 0.82, green: 0.85, blue: 0.90), Color(red: 0.66, green: 0.70, blue: 0.76)]
+        case .api:
+            [Color(red: 0.16, green: 0.52, blue: 0.98), Color(red: 0.08, green: 0.72, blue: 0.94)]
+        case .plus:
+            [Color(red: 0.38, green: 0.42, blue: 0.98), Color(red: 0.72, green: 0.36, blue: 0.94)]
+        case .pro:
+            [Color(red: 0.56, green: 0.95, blue: 0.88), Color(red: 0.76, green: 0.86, blue: 1.0)]
+        case .flagship:
+            [Color(red: 1.0, green: 0.88, blue: 0.54), Color(red: 0.84, green: 0.62, blue: 0.24)]
+        }
+        return LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+
+    func surfaceStops(isDark: Bool, isBackFace: Bool = false) -> [Gradient.Stop] {
+        let lift = isBackFace ? 0.03 : 0.0
+        switch self {
+        case .standard:
+            return isDark
+                ? [
+                    .init(color: Color(red: 0.10 + lift, green: 0.11 + lift, blue: 0.14 + lift).opacity(0.90), location: 0.0),
+                    .init(color: Color(red: 0.13 + lift, green: 0.14 + lift, blue: 0.17 + lift).opacity(0.76), location: 0.52),
+                    .init(color: Color(red: 0.08 + lift, green: 0.09 + lift, blue: 0.12 + lift).opacity(0.66), location: 1.0),
+                ]
+                : [
+                    .init(color: Color(red: 0.94, green: 0.95, blue: 0.97).opacity(0.90), location: 0.0),
+                    .init(color: Color(red: 0.88, green: 0.90, blue: 0.94).opacity(0.78), location: 0.52),
+                    .init(color: Color(red: 0.96, green: 0.97, blue: 0.99).opacity(0.68), location: 1.0),
+                ]
+        case .api:
+            return isDark
+                ? [
+                    .init(color: Color(red: 0.04 + lift, green: 0.09 + lift, blue: 0.18 + lift).opacity(0.92), location: 0.0),
+                    .init(color: Color(red: 0.06 + lift, green: 0.13 + lift, blue: 0.25 + lift).opacity(0.78), location: 0.50),
+                    .init(color: Color(red: 0.04 + lift, green: 0.08 + lift, blue: 0.16 + lift).opacity(0.66), location: 1.0),
+                ]
+                : [
+                    .init(color: Color(red: 0.90, green: 0.95, blue: 1.00).opacity(0.90), location: 0.0),
+                    .init(color: Color(red: 0.84, green: 0.91, blue: 0.99).opacity(0.78), location: 0.52),
+                    .init(color: Color(red: 0.94, green: 0.97, blue: 1.00).opacity(0.68), location: 1.0),
+                ]
+        case .plus:
+            return isDark
+                ? [
+                    .init(color: Color(red: 0.06 + lift, green: 0.06 + lift, blue: 0.12 + lift).opacity(0.92), location: 0.0),
+                    .init(color: Color(red: 0.10 + lift, green: 0.08 + lift, blue: 0.18 + lift).opacity(0.78), location: 0.50),
+                    .init(color: Color(red: 0.07 + lift, green: 0.07 + lift, blue: 0.14 + lift).opacity(0.64), location: 1.0),
+                ]
+                : [
+                    .init(color: Color(red: 0.94, green: 0.94, blue: 1.00).opacity(0.90), location: 0.0),
+                    .init(color: Color(red: 0.89, green: 0.89, blue: 0.98).opacity(0.78), location: 0.52),
+                    .init(color: Color(red: 0.96, green: 0.95, blue: 1.00).opacity(0.66), location: 1.0),
+                ]
+        case .pro:
+            return isDark
+                ? [
+                    .init(color: Color(red: 0.05 + lift, green: 0.10 + lift, blue: 0.13 + lift).opacity(0.92), location: 0.0),
+                    .init(color: Color(red: 0.08 + lift, green: 0.14 + lift, blue: 0.18 + lift).opacity(0.78), location: 0.48),
+                    .init(color: Color(red: 0.07 + lift, green: 0.10 + lift, blue: 0.16 + lift).opacity(0.64), location: 1.0),
+                ]
+                : [
+                    .init(color: Color(red: 0.92, green: 0.98, blue: 0.98).opacity(0.92), location: 0.0),
+                    .init(color: Color(red: 0.87, green: 0.94, blue: 0.97).opacity(0.80), location: 0.52),
+                    .init(color: Color(red: 0.95, green: 0.98, blue: 1.00).opacity(0.68), location: 1.0),
+                ]
+        case .flagship:
+            return isDark
+                ? [
+                    .init(color: Color(red: 0.09 + lift, green: 0.07 + lift, blue: 0.04 + lift).opacity(0.94), location: 0.0),
+                    .init(color: Color(red: 0.14 + lift, green: 0.10 + lift, blue: 0.05 + lift).opacity(0.82), location: 0.48),
+                    .init(color: Color(red: 0.07 + lift, green: 0.06 + lift, blue: 0.04 + lift).opacity(0.70), location: 1.0),
+                ]
+                : [
+                    .init(color: Color(red: 0.99, green: 0.96, blue: 0.89).opacity(0.92), location: 0.0),
+                    .init(color: Color(red: 0.96, green: 0.90, blue: 0.78).opacity(0.80), location: 0.52),
+                    .init(color: Color(red: 0.99, green: 0.97, blue: 0.92).opacity(0.70), location: 1.0),
+                ]
+        }
+    }
+
+    func foilColors(isDark: Bool) -> [Color] {
+        let k: Double = isDark ? 1.0 : 0.85
+        switch self {
+        case .standard:
+            return [
+                Color.clear,
+                Color(red: 0.78, green: 0.86, blue: 0.96).opacity(0.20 * k),
+                Color.white.opacity(0.18 * k),
+                Color(red: 0.64, green: 0.74, blue: 0.88).opacity(0.16 * k),
+                Color.clear,
+            ]
+        case .api:
+            return [
+                Color.clear,
+                Color(red: 0.18, green: 0.76, blue: 1.0).opacity(0.28 * k),
+                Color(red: 0.30, green: 0.48, blue: 1.0).opacity(0.22 * k),
+                Color(red: 0.36, green: 0.94, blue: 0.92).opacity(0.20 * k),
+                Color.clear,
+            ]
+        case .plus:
+            return [
+                Color.clear,
+                Color(red: 0.32, green: 0.88, blue: 1.0).opacity(0.24 * k),
+                Color(red: 0.58, green: 0.48, blue: 1.0).opacity(0.22 * k),
+                Color(red: 1.0, green: 0.44, blue: 0.80).opacity(0.22 * k),
+                Color(red: 1.0, green: 0.82, blue: 0.44).opacity(0.16 * k),
+                Color.clear,
+            ]
+        case .pro:
+            return [
+                Color.clear,
+                Color(red: 0.32, green: 0.96, blue: 0.84).opacity(0.26 * k),
+                Color(red: 0.52, green: 0.82, blue: 1.0).opacity(0.24 * k),
+                Color(red: 0.82, green: 0.64, blue: 1.0).opacity(0.22 * k),
+                Color(red: 0.96, green: 0.96, blue: 1.0).opacity(0.20 * k),
+                Color.clear,
+            ]
+        case .flagship:
+            return [
+                Color.clear,
+                Color(red: 1.0, green: 0.86, blue: 0.46).opacity(0.32 * k),
+                Color(red: 1.0, green: 0.68, blue: 0.34).opacity(0.24 * k),
+                Color(red: 1.0, green: 0.94, blue: 0.74).opacity(0.28 * k),
+                Color(red: 0.94, green: 0.58, blue: 0.64).opacity(0.18 * k),
+                Color.clear,
+            ]
+        }
+    }
+
+    func rimColors(isDark: Bool) -> [Color] {
+        switch self {
+        case .standard:
+            return [
+                Color.white.opacity(isDark ? 0.42 : 0.72),
+                Color(red: 0.70, green: 0.76, blue: 0.84).opacity(0.34),
+                Color.white.opacity(isDark ? 0.14 : 0.28),
+                Color(red: 0.80, green: 0.86, blue: 0.94).opacity(0.32),
+                Color.white.opacity(isDark ? 0.36 : 0.64),
+            ]
+        case .api:
+            return [
+                Color.white.opacity(isDark ? 0.48 : 0.76),
+                Color(red: 0.22, green: 0.78, blue: 1.0).opacity(0.50),
+                Color(red: 0.26, green: 0.46, blue: 1.0).opacity(0.42),
+                Color(red: 0.38, green: 0.92, blue: 0.96).opacity(0.40),
+                Color.white.opacity(isDark ? 0.42 : 0.68),
+            ]
+        case .plus:
+            return [
+                Color.white.opacity(isDark ? 0.48 : 0.76),
+                Color(red: 0.32, green: 0.86, blue: 1.0).opacity(0.44),
+                Color(red: 0.60, green: 0.48, blue: 1.0).opacity(0.40),
+                Color(red: 1.0, green: 0.48, blue: 0.80).opacity(0.38),
+                Color(red: 1.0, green: 0.82, blue: 0.46).opacity(0.30),
+                Color.white.opacity(isDark ? 0.40 : 0.66),
+            ]
+        case .pro:
+            return [
+                Color.white.opacity(isDark ? 0.58 : 0.84),
+                Color(red: 0.36, green: 0.96, blue: 0.84).opacity(0.52),
+                Color(red: 0.64, green: 0.78, blue: 1.0).opacity(0.46),
+                Color(red: 0.86, green: 0.70, blue: 1.0).opacity(0.42),
+                Color.white.opacity(isDark ? 0.52 : 0.76),
+            ]
+        case .flagship:
+            return [
+                Color(red: 1.0, green: 0.94, blue: 0.74).opacity(isDark ? 0.72 : 0.88),
+                Color(red: 0.98, green: 0.78, blue: 0.34).opacity(0.64),
+                Color(red: 0.74, green: 0.50, blue: 0.16).opacity(0.44),
+                Color(red: 1.0, green: 0.86, blue: 0.50).opacity(0.60),
+                Color(red: 1.0, green: 0.94, blue: 0.74).opacity(isDark ? 0.64 : 0.80),
+            ]
+        }
+    }
+
+    func auraColors(isDark: Bool) -> [Color] {
+        let a: Double = isDark ? 0.36 : 0.24
+        switch self {
+        case .standard:
+            return [
+                Color(red: 0.58, green: 0.66, blue: 0.78).opacity(a * 0.8),
+                Color(red: 0.76, green: 0.82, blue: 0.90).opacity(a * 0.7),
+                Color(red: 0.58, green: 0.66, blue: 0.78).opacity(a * 0.8),
+            ]
+        case .api:
+            return [
+                Color(red: 0.14, green: 0.64, blue: 1.0).opacity(a),
+                Color(red: 0.24, green: 0.40, blue: 1.0).opacity(a),
+                Color(red: 0.26, green: 0.90, blue: 0.94).opacity(a * 0.9),
+                Color(red: 0.14, green: 0.64, blue: 1.0).opacity(a),
+            ]
+        case .plus:
+            return [
+                Color(red: 0.24, green: 0.80, blue: 1.0).opacity(a),
+                Color(red: 0.56, green: 0.44, blue: 1.0).opacity(a),
+                Color(red: 1.0, green: 0.44, blue: 0.76).opacity(a * 0.9),
+                Color(red: 0.24, green: 0.80, blue: 1.0).opacity(a),
+            ]
+        case .pro:
+            return [
+                Color(red: 0.24, green: 0.92, blue: 0.82).opacity(a),
+                Color(red: 0.52, green: 0.76, blue: 1.0).opacity(a),
+                Color(red: 0.76, green: 0.58, blue: 1.0).opacity(a * 0.9),
+                Color(red: 0.24, green: 0.92, blue: 0.82).opacity(a),
+            ]
+        case .flagship:
+            return [
+                Color(red: 1.0, green: 0.82, blue: 0.36).opacity(a * 1.15),
+                Color(red: 0.92, green: 0.58, blue: 0.22).opacity(a),
+                Color(red: 1.0, green: 0.90, blue: 0.60).opacity(a * 1.05),
+                Color(red: 1.0, green: 0.82, blue: 0.36).opacity(a * 1.15),
+            ]
+        }
+    }
+
+    func chipStops(isDark: Bool) -> [Gradient.Stop] {
+        switch self {
+        case .flagship:
+            return [
+                .init(color: Color(red: 0.76, green: 0.56, blue: 0.20), location: 0.0),
+                .init(color: Color(red: 1.00, green: 0.90, blue: 0.56), location: 0.46),
+                .init(color: Color(red: 0.68, green: 0.46, blue: 0.14), location: 0.80),
+                .init(color: Color(red: 0.94, green: 0.78, blue: 0.40), location: 1.0),
+            ]
+        case .pro:
+            return [
+                .init(color: Color(red: 0.66, green: 0.80, blue: 0.84), location: 0.0),
+                .init(color: Color(red: 0.94, green: 0.99, blue: 1.00), location: 0.46),
+                .init(color: Color(red: 0.58, green: 0.74, blue: 0.80), location: 0.80),
+                .init(color: Color(red: 0.82, green: 0.92, blue: 0.96), location: 1.0),
+            ]
+        case .api:
+            return [
+                .init(color: Color(red: 0.34, green: 0.54, blue: 0.82), location: 0.0),
+                .init(color: Color(red: 0.74, green: 0.88, blue: 1.00), location: 0.46),
+                .init(color: Color(red: 0.28, green: 0.46, blue: 0.74), location: 0.80),
+                .init(color: Color(red: 0.58, green: 0.76, blue: 0.96), location: 1.0),
+            ]
+        case .plus:
+            return isDark
+                ? [
+                    .init(color: Color(red: 0.46, green: 0.48, blue: 0.60), location: 0.0),
+                    .init(color: Color(red: 0.78, green: 0.80, blue: 0.92), location: 0.46),
+                    .init(color: Color(red: 0.38, green: 0.40, blue: 0.52), location: 0.80),
+                    .init(color: Color(red: 0.64, green: 0.66, blue: 0.78), location: 1.0),
+                ]
+                : [
+                    .init(color: Color(red: 0.76, green: 0.78, blue: 0.88), location: 0.0),
+                    .init(color: Color(red: 0.96, green: 0.96, blue: 1.00), location: 0.46),
+                    .init(color: Color(red: 0.68, green: 0.70, blue: 0.82), location: 0.80),
+                    .init(color: Color(red: 0.86, green: 0.88, blue: 0.96), location: 1.0),
+                ]
+        case .standard:
+            return isDark
+                ? [
+                    .init(color: Color(red: 0.42, green: 0.45, blue: 0.50), location: 0.0),
+                    .init(color: Color(red: 0.72, green: 0.75, blue: 0.80), location: 0.45),
+                    .init(color: Color(red: 0.36, green: 0.39, blue: 0.44), location: 0.82),
+                    .init(color: Color(red: 0.58, green: 0.61, blue: 0.66), location: 1.0),
+                ]
+                : [
+                    .init(color: Color(red: 0.78, green: 0.80, blue: 0.84), location: 0.0),
+                    .init(color: Color(red: 0.96, green: 0.97, blue: 0.99), location: 0.48),
+                    .init(color: Color(red: 0.70, green: 0.73, blue: 0.78), location: 0.80),
+                    .init(color: Color(red: 0.88, green: 0.90, blue: 0.94), location: 1.0),
+                ]
+        }
+    }
+}
+
+enum AIAccountCeremony: Equatable {
+    case firstRegistration(brandName: String, tierLabel: String, tier: AIAccountCardTier)
+    case upgraded(brandName: String, fromTier: String, toTier: String, tier: AIAccountCardTier)
+
+    var tier: AIAccountCardTier {
+        switch self {
+        case .firstRegistration(_, _, let tier), .upgraded(_, _, _, let tier):
+            return tier
+        }
+    }
+
+    var headline: String {
+        switch self {
+        case .firstRegistration(let brand, let tierLabel, _):
+            return "首次点亮 · \(brand) \(tierLabel)"
+        case .upgraded(let brand, _, let toTier, _):
+            return "尊享进阶 · \(brand) \(toTier)"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .firstRegistration(_, _, let tier):
+            return "欢迎开启 AI 会员旅程 · \(tier.editionSubtitle)已为你镌刻"
+        case .upgraded(_, let fromTier, let toTier, let tier):
+            return "\(fromTier) → \(toTier) · 已焕新为\(tier.editionSubtitle)"
+        }
+    }
+
+    var isUpgrade: Bool {
+        if case .upgraded = self { return true }
+        return false
+    }
+}
+
+@MainActor
+final class AIAccountMembershipRegistry: ObservableObject {
+    static let shared = AIAccountMembershipRegistry()
+
+    struct RegisteredAccountRecord: Codable, Equatable {
+        let providerID: String
+        var tierRaw: String
+        var tierLabel: String
+        var rank: Int
+        let registeredAt: Double
+        let serial: String
+
+        var formattedRegistrationDate: String {
+            let date = Date(timeIntervalSince1970: registeredAt)
+            let f = DateFormatter()
+            f.dateFormat = "yyyy.MM.dd"
+            return f.string(from: date)
+        }
+    }
+
+    private let storageKey = "harbor.ai.membership.registry.v1"
+    @Published private(set) var records: [String: RegisteredAccountRecord] = [:]
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: storageKey),
+           let decoded = try? JSONDecoder().decode([String: RegisteredAccountRecord].self, from: data) {
+            records = decoded
+        }
+    }
+
+    private func normalizedKey(_ providerID: String) -> String {
+        providerID.lowercased()
+    }
+
+    private func isDetectableAccount(_ provider: AgentProviderUsage) -> Bool {
+        if let plan = provider.planName, !plan.isEmpty { return true }
+        if provider.billing != nil { return true }
+        if !provider.windows.isEmpty { return true }
+        if !provider.isAwaitingSync { return true }
+        return false
+    }
+
+    func pendingCeremonyBadge(for provider: AgentProviderUsage, tierTitle: String?) -> String? {
+        guard isDetectableAccount(provider) else { return nil }
+        let key = normalizedKey(provider.id)
+        let currentTier = AIAccountCardTier.classify(provider: provider, tierTitle: tierTitle)
+        guard let existing = records[key] else {
+            return "✦ NEW"
+        }
+        if currentTier.rank > existing.rank {
+            return "★ 升级"
+        }
+        return nil
+    }
+
+    func record(for provider: AgentProviderUsage, tier: AIAccountCardTier, tierLabel: String) -> RegisteredAccountRecord {
+        let key = normalizedKey(provider.id)
+        if let existing = records[key] {
+            return existing
+        }
+        return RegisteredAccountRecord(
+            providerID: key,
+            tierRaw: tier.rawValue,
+            tierLabel: tierLabel,
+            rank: tier.rank,
+            registeredAt: Date().timeIntervalSince1970,
+            serial: generateSerial(for: key, index: records.count + 1)
+        )
+    }
+
+    func evaluate(
+        provider: AgentProviderUsage,
+        displayName: String,
+        tierLabel: String
+    ) -> AIAccountCeremony? {
+        guard isDetectableAccount(provider) else { return nil }
+        let key = normalizedKey(provider.id)
+        let newTier = AIAccountCardTier.classify(provider: provider, tierTitle: tierLabel)
+
+        if var existing = records[key] {
+            if newTier.rank > existing.rank {
+                let oldLabel = existing.tierLabel
+                existing.tierRaw = newTier.rawValue
+                existing.tierLabel = tierLabel
+                existing.rank = newTier.rank
+                records[key] = existing
+                persist()
+                return .upgraded(brandName: displayName, fromTier: oldLabel, toTier: tierLabel, tier: newTier)
+            }
+            if existing.tierRaw != newTier.rawValue || existing.tierLabel != tierLabel {
+                existing.tierRaw = newTier.rawValue
+                existing.tierLabel = tierLabel
+                existing.rank = newTier.rank
+                records[key] = existing
+                persist()
+            }
+            return nil
+        }
+
+        let newRecord = RegisteredAccountRecord(
+            providerID: key,
+            tierRaw: newTier.rawValue,
+            tierLabel: tierLabel,
+            rank: newTier.rank,
+            registeredAt: Date().timeIntervalSince1970,
+            serial: generateSerial(for: key, index: records.count + 1)
+        )
+        records[key] = newRecord
+        persist()
+        return .firstRegistration(brandName: displayName, tierLabel: tierLabel, tier: newTier)
+    }
+
+    private func generateSerial(for key: String, index: Int) -> String {
+        let code: String = switch key {
+        case "codex", "openai", "gpt": "CDX"
+        case "claude": "CLD"
+        case "antigravity": "AGY"
+        case "gemini": "GMN"
+        case "deepseek": "DSK"
+        default: String(key.prefix(3)).uppercased()
+        }
+        let comps = Calendar.current.dateComponents([.year, .month], from: Date())
+        let yy = (comps.year ?? 2026) % 100
+        let mm = comps.month ?? 12
+        return String(format: "NH · %@ · %02d%02d · %02d", code, yy, mm, max(1, index))
+    }
+
+    private func persist() {
+        if let data = try? JSONEncoder().encode(records) {
+            UserDefaults.standard.set(data, forKey: storageKey)
+        }
+    }
+}
+
+private struct HarborCardFlip3DModifier: AnimatableModifier {
+    var angle: Double
+    let isBack: Bool
+
+    var animatableData: Double {
+        get { angle }
+        set { angle = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let normalized = angle.truncatingRemainder(dividingBy: 360)
+        let absDeg = abs(normalized)
+        let visible = isBack ? (absDeg >= 90 && absDeg < 270) : (absDeg < 90 || absDeg >= 270)
+        let displayDeg = isBack ? (angle - 180) : angle
+        let midLift = 1.0 + 0.045 * sin(min(180, absDeg) * .pi / 180.0)
+
+        return content
+            .scaleEffect(midLift)
+            .rotation3DEffect(
+                .degrees(displayDeg),
+                axis: (x: 0, y: 1, z: 0),
+                perspective: 0.42
+            )
+            .opacity(visible ? 1 : 0)
+    }
+}
+
+private struct HoloCardCeremonyBanner: View {
+    let ceremony: AIAccountCeremony
+    let isDark: Bool
+
+    var body: some View {
+        let tier = ceremony.tier
+        HStack(spacing: 8) {
+            ZStack {
+                Circle()
+                    .fill(tier.badgeAccentGradient)
+                    .frame(width: 24, height: 24)
+                Image(systemName: ceremony.isUpgrade ? "crown.fill" : "sparkles")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(tier.badgeInkColor)
+            }
+            .shadow(color: tier.accentGlow.opacity(0.55), radius: 6, x: 0, y: 0)
+
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text(ceremony.headline)
+                    .harborFont(11.5, weight: .bold)
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(ceremony.subtitle)
+                    .harborFont(9, weight: .medium)
+                    .foregroundStyle(Color.white.opacity(0.76))
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 7.5)
+        .background {
+            Capsule()
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.08, green: 0.09, blue: 0.13).opacity(isDark ? 0.92 : 0.86),
+                            Color(red: 0.12, green: 0.13, blue: 0.18).opacity(isDark ? 0.88 : 0.82),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [tier.accentGlow.opacity(0.85), Color.white.opacity(0.45), tier.accentGlow.opacity(0.50)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1.0
+                        )
+                )
+        }
+        .shadow(color: tier.accentGlow.opacity(0.35), radius: 14, x: 0, y: 4)
+    }
+}
+
+private struct HoloCardCeremonyFXLayer: View {
+    let ceremony: AIAccountCeremony
+    let generation: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var startedAt = Date()
+
+    var body: some View {
+        let tier = ceremony.tier
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { timeline in
+            let elapsed = max(0, timeline.date.timeIntervalSince(startedAt))
+            let sweepProgress = min(1.0, elapsed / 1.15)
+            let ringProgress = min(1.0, elapsed / 1.05)
+            let burstProgress = min(1.0, elapsed / 2.2)
+
+            ZStack {
+                // 1. Expanding luminous shockwave ring around the card
+                if ringProgress < 1.0 {
+                    let eased = 1.0 - pow(1.0 - ringProgress, 3)
+                    shape
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [tier.accentGlow, .white, tier.accentGlow],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: max(0.5, 3.2 * (1.0 - eased))
+                        )
+                        .scaleEffect(1.0 + eased * (ceremony.isUpgrade ? 0.18 : 0.14))
+                        .opacity((1.0 - eased) * 0.92)
+                }
+
+                // 2. Diagonal metallic light-beam sweep across the card
+                if sweepProgress < 1.0 {
+                    let xOffset = -220 + CGFloat(sweepProgress) * 440
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: tier.accentGlow.opacity(0.45), location: 0.35),
+                            .init(color: Color.white.opacity(0.82), location: 0.50),
+                            .init(color: tier.accentGlow.opacity(0.45), location: 0.65),
+                            .init(color: .clear, location: 1.0),
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: 110, height: 340)
+                    .rotationEffect(.degrees(24))
+                    .offset(x: xOffset)
+                    .clipShape(shape)
+                    .blendMode(.plusLighter)
+                    .opacity(1.0 - pow(sweepProgress, 2.2))
+                }
+
+                // 3. Radial burst of 28 luminous stardust & 4-point sparkles
+                if burstProgress < 1.0 {
+                    Canvas { context, size in
+                        let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
+                        let palette: [Color] = ceremony.isUpgrade
+                            ? [Color(red: 1.0, green: 0.88, blue: 0.46), .white, tier.accentGlow, Color(red: 1.0, green: 0.72, blue: 0.42)]
+                            : [.white, tier.accentGlow, Color(red: 0.64, green: 0.92, blue: 1.0), Color(red: 1.0, green: 0.86, blue: 0.54)]
+
+                        let count = 28
+                        let easeOut = 1.0 - pow(1.0 - burstProgress, 2.6)
+                        let fade = max(0, 1.0 - pow(burstProgress, 1.65))
+
+                        for i in 0..<count {
+                            let seed = Double(i) * 1.6180339
+                            let angle = (Double(i) / Double(count)) * .pi * 2.0 + sin(seed * 3.1) * 0.22
+                            let reach = (112.0 + Double((i * 19) % 58)) * easeOut
+                            let px = center.x + CGFloat(cos(angle) * reach)
+                            let py = center.y + CGFloat(sin(angle) * reach * 0.82)
+                            let baseSize: CGFloat = (i % 3 == 0) ? 4.4 : 2.3
+                            let twinkle = 0.65 + 0.35 * sin(elapsed * 9.0 + seed * 4.0)
+                            let alpha = fade * twinkle
+                            let tint = palette[i % palette.count]
+
+                            if i % 3 == 0 {
+                                let r = baseSize * CGFloat(0.85 + 0.35 * (1.0 - burstProgress))
+                                var star = Path()
+                                star.move(to: CGPoint(x: px, y: py - r))
+                                star.addQuadCurve(to: CGPoint(x: px + r, y: py), control: CGPoint(x: px + r * 0.16, y: py - r * 0.16))
+                                star.addQuadCurve(to: CGPoint(x: px, y: py + r), control: CGPoint(x: px + r * 0.16, y: py + r * 0.16))
+                                star.addQuadCurve(to: CGPoint(x: px - r, y: py), control: CGPoint(x: px - r * 0.16, y: py + r * 0.16))
+                                star.addQuadCurve(to: CGPoint(x: px, y: py - r), control: CGPoint(x: px - r * 0.16, y: py - r * 0.16))
+                                star.closeSubpath()
+                                context.fill(star, with: .color(tint.opacity(alpha)))
+                            } else {
+                                let rect = CGRect(x: px - baseSize * 0.5, y: py - baseSize * 0.5, width: baseSize, height: baseSize)
+                                context.fill(Path(ellipseIn: rect), with: .color(tint.opacity(alpha)))
+                            }
+                        }
+                    }
+                    .frame(width: 340, height: 260)
+                }
+            }
+        }
+        .onAppear { startedAt = Date() }
+        .onChange(of: generation) { _, _ in startedAt = Date() }
+    }
+}
+
 // MARK: - Holographic Floating Account Card
 
 /// A native SwiftUI take on holo-card-studio's layered card language:
@@ -2423,10 +3456,12 @@ private struct HoloFloatAccountCard<Content: View>: View {
     @State private var cardSize = CGSize(width: 300, height: 45)
     @State private var hovered = false
     @State private var idleFloat = false
+    private let tier: AIAccountCardTier
     private let onTap: (() -> Void)?
     private let content: Content
 
-    init(onTap: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
+    init(tier: AIAccountCardTier = .plus, onTap: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
+        self.tier = tier
         self.onTap = onTap
         self.content = content()
     }
@@ -2446,17 +3481,7 @@ private struct HoloFloatAccountCard<Content: View>: View {
                 ZStack {
                     shape.fill(
                         LinearGradient(
-                            stops: isDark
-                                ? [
-                                    .init(color: Color(red: 0.05, green: 0.06, blue: 0.08).opacity(0.84), location: 0.0),
-                                    .init(color: Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.68), location: 0.52),
-                                    .init(color: Color(red: 0.04, green: 0.05, blue: 0.07).opacity(0.76), location: 1.0),
-                                ]
-                                : [
-                                    .init(color: Color.white.opacity(0.82), location: 0.0),
-                                    .init(color: Color(red: 0.94, green: 0.95, blue: 0.98).opacity(0.68), location: 0.55),
-                                    .init(color: Color(red: 0.90, green: 0.92, blue: 0.96).opacity(0.74), location: 1.0),
-                                ],
+                            stops: tier.surfaceStops(isDark: isDark),
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
@@ -2474,13 +3499,13 @@ private struct HoloFloatAccountCard<Content: View>: View {
             }
             .clipShape(shape)
             .overlay {
-                HoloCardFoil(unit: unit, strength: heat * 0.82)
+                HoloCardFoil(unit: unit, strength: heat * 0.82, tier: tier, isDark: isDark)
                     .clipShape(shape)
                     .allowsHitTesting(false)
             }
             .overlay {
                 HoloCardStarDust(unit: unit, hovered: hovered)
-                    .opacity(0.68)
+                    .opacity(tier == .standard ? 0.36 : 0.68)
                     .clipShape(shape)
                     .allowsHitTesting(false)
             }
@@ -2488,19 +3513,12 @@ private struct HoloFloatAccountCard<Content: View>: View {
                 shape
                     .strokeBorder(
                         AngularGradient(
-                            colors: [
-                                Color.white.opacity(isDark ? 0.58 : 0.88),
-                                Color(red: 0.38, green: 0.84, blue: 1.0).opacity(0.36),
-                                Color.white.opacity(isDark ? 0.12 : 0.24),
-                                Color(red: 1.0, green: 0.62, blue: 0.82).opacity(0.28),
-                                Color(red: 1.0, green: 0.86, blue: 0.54).opacity(0.22),
-                                Color.white.opacity(isDark ? 0.44 : 0.72),
-                            ],
+                            colors: tier.rimColors(isDark: isDark),
                             center: .center,
                             startAngle: .degrees(-90 + tiltY * 2.6),
                             endAngle: .degrees(270 + tiltY * 2.6)
                         ),
-                        lineWidth: 0.95
+                        lineWidth: tier == .flagship ? 1.15 : 0.95
                     )
             }
             // 主体浮出：the face lifts and turns while its backdrop stays flat.
@@ -2550,13 +3568,7 @@ private struct HoloFloatAccountCard<Content: View>: View {
                 shape
                     .fill(
                         LinearGradient(
-                            colors: isDark
-                                ? [Color(red: 0.20, green: 0.78, blue: 1.0).opacity(0.30),
-                                   Color(red: 0.56, green: 0.40, blue: 1.0).opacity(0.34),
-                                   Color(red: 1.0, green: 0.42, blue: 0.72).opacity(0.22)]
-                                : [Color(red: 0.35, green: 0.78, blue: 1.0).opacity(0.22),
-                                   Color(red: 0.72, green: 0.52, blue: 1.0).opacity(0.20),
-                                   Color(red: 1.0, green: 0.58, blue: 0.76).opacity(0.16)],
+                            colors: tier.auraColors(isDark: isDark),
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
@@ -2581,19 +3593,14 @@ private struct HoloFloatAccountCard<Content: View>: View {
 private struct HoloCardFoil: View {
     let unit: CGPoint
     let strength: Double
+    var tier: AIAccountCardTier = .plus
+    var isDark: Bool = true
 
     var body: some View {
         GeometryReader { _ in
             let shift = Double(unit.x - 0.5)
             AngularGradient(
-                colors: [
-                    Color.clear,
-                    Color(red: 0.32, green: 0.92, blue: 1.0).opacity(0.30),
-                    Color(red: 0.56, green: 0.52, blue: 1.0).opacity(0.24),
-                    Color(red: 1.0, green: 0.42, blue: 0.78).opacity(0.26),
-                    Color(red: 1.0, green: 0.80, blue: 0.38).opacity(0.18),
-                    Color.clear,
-                ],
+                colors: tier.foilColors(isDark: isDark),
                 center: UnitPoint(x: unit.x, y: unit.y),
                 startAngle: .degrees(-50 + shift * 80),
                 endAngle: .degrees(310 + shift * 80)
@@ -2695,31 +3702,37 @@ private struct HoloCardStarDust: View {
 
 private struct QuotaMetallicMiniCard: View {
     let id: String
+    var tier: AIAccountCardTier = .plus
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 5.5, style: .continuous)
                 .fill(
                     LinearGradient(
-                        stops: [
-                            .init(color: Color(red: 0.78, green: 0.80, blue: 0.84), location: 0.0),
-                            .init(color: Color(red: 0.96, green: 0.97, blue: 0.99), location: 0.46),
-                            .init(color: Color(red: 0.72, green: 0.75, blue: 0.80), location: 0.78),
-                            .init(color: Color(red: 0.88, green: 0.90, blue: 0.93), location: 1.0),
-                        ],
+                        stops: tier.chipStops(isDark: colorScheme == .dark),
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.65), lineWidth: 0.7)
+                        .strokeBorder(
+                            tier == .flagship
+                                ? Color(red: 1.0, green: 0.92, blue: 0.64).opacity(0.82)
+                                : Color.white.opacity(0.65),
+                            lineWidth: 0.75
+                        )
                 )
 
-            QuotaBrandGlyph(id: id, size: 13, tint: Color.black.opacity(0.28))
+            QuotaBrandGlyph(
+                id: id,
+                size: 13,
+                tint: tier == .flagship ? Color(red: 0.22, green: 0.14, blue: 0.02).opacity(0.55) : Color.black.opacity(0.32)
+            )
         }
         .frame(width: 44, height: 27)
-        .shadow(color: .black.opacity(0.26), radius: 2.5, x: 0, y: 1)
+        .shadow(color: tier.accentGlow.opacity(0.28), radius: 3, x: 0, y: 1)
         .accessibilityHidden(true)
     }
 }
@@ -2813,31 +3826,20 @@ enum AgentGoogleAuthHelper {
 
 private struct HoloCardMetallicChip: View {
     let isDark: Bool
+    var tier: AIAccountCardTier = .plus
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
         ZStack {
             shape.fill(
                 LinearGradient(
-                    stops: isDark
-                        ? [
-                            .init(color: Color(red: 0.42, green: 0.45, blue: 0.50), location: 0.0),
-                            .init(color: Color(red: 0.72, green: 0.75, blue: 0.80), location: 0.45),
-                            .init(color: Color(red: 0.36, green: 0.39, blue: 0.44), location: 0.82),
-                            .init(color: Color(red: 0.58, green: 0.61, blue: 0.66), location: 1.0),
-                        ]
-                        : [
-                            .init(color: Color(red: 0.78, green: 0.80, blue: 0.84), location: 0.0),
-                            .init(color: Color(red: 0.96, green: 0.97, blue: 0.99), location: 0.48),
-                            .init(color: Color(red: 0.70, green: 0.73, blue: 0.78), location: 0.80),
-                            .init(color: Color(red: 0.88, green: 0.90, blue: 0.94), location: 1.0),
-                        ],
+                    stops: tier.chipStops(isDark: isDark),
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
             )
             Canvas { context, size in
-                let line = Color.black.opacity(isDark ? 0.34 : 0.24)
+                let line = Color.black.opacity(tier == .flagship ? 0.30 : (isDark ? 0.34 : 0.24))
                 var p = Path()
                 p.move(to: CGPoint(x: 0, y: size.height * 0.36))
                 p.addLine(to: CGPoint(x: size.width, y: size.height * 0.36))
@@ -2849,10 +3851,15 @@ private struct HoloCardMetallicChip: View {
                 p.addLine(to: CGPoint(x: size.width * 0.66, y: size.height))
                 context.stroke(p, with: .color(line), lineWidth: 0.65)
             }
-            shape.strokeBorder(Color.white.opacity(isDark ? 0.36 : 0.72), lineWidth: 0.7)
+            shape.strokeBorder(
+                tier == .flagship
+                    ? Color(red: 1.0, green: 0.94, blue: 0.72).opacity(0.68)
+                    : Color.white.opacity(isDark ? 0.36 : 0.72),
+                lineWidth: 0.7
+            )
         }
         .frame(width: 30, height: 22)
-        .shadow(color: .black.opacity(isDark ? 0.35 : 0.14), radius: 2, x: 0, y: 1)
+        .shadow(color: tier.accentGlow.opacity(isDark ? 0.32 : 0.16), radius: 2.5, x: 0, y: 1)
         .accessibilityHidden(true)
     }
 }
@@ -2987,6 +3994,8 @@ private struct ConditionalColorInvert: ViewModifier {
 
 private struct HoloExpandedAccountCard<Content: View>: View {
     let brandID: String
+    let tier: AIAccountCardTier
+    let isBackFace: Bool
     let dailyActivity: [AgentDailyUsagePoint]
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -2996,8 +4005,16 @@ private struct HoloExpandedAccountCard<Content: View>: View {
     @State private var idleFloat = false
     private let content: (CGSize) -> Content
 
-    init(brandID: String, dailyActivity: [AgentDailyUsagePoint] = [], @ViewBuilder content: @escaping (CGSize) -> Content) {
+    init(
+        brandID: String,
+        tier: AIAccountCardTier = .plus,
+        isBackFace: Bool = false,
+        dailyActivity: [AgentDailyUsagePoint] = [],
+        @ViewBuilder content: @escaping (CGSize) -> Content
+    ) {
         self.brandID = brandID
+        self.tier = tier
+        self.isBackFace = isBackFace
         self.dailyActivity = dailyActivity
         self.content = content
     }
@@ -3022,59 +4039,61 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         Color.clear
                             .glassEffect(.clear, in: shape)
                     }
-                    // 上黑下透 / 上霜白下高透 卡片本体渐变，匹配主面板日夜双模式
+                    // Tiered luxury material base gradient
                     shape.fill(
                         LinearGradient(
-                            stops: isDark
-                                ? [
-                                    .init(color: Color(red: 0.05, green: 0.06, blue: 0.09).opacity(0.88), location: 0.0),
-                                    .init(color: Color(red: 0.07, green: 0.08, blue: 0.12).opacity(0.74), location: 0.48),
-                                    .init(color: Color(red: 0.09, green: 0.10, blue: 0.15).opacity(0.58), location: 1.0),
-                                ]
-                                : [
-                                    .init(color: Color(red: 0.96, green: 0.97, blue: 0.99).opacity(0.88), location: 0.0),
-                                    .init(color: Color(red: 0.92, green: 0.94, blue: 0.98).opacity(0.76), location: 0.52),
-                                    .init(color: Color.white.opacity(0.62), location: 1.0),
-                                ],
-                            startPoint: .top,
-                            endPoint: .bottom
+                            stops: tier.surfaceStops(isDark: isDark, isBackFace: isBackFace),
+                            startPoint: isBackFace ? .topTrailing : .top,
+                            endPoint: isBackFace ? .bottomLeading : .bottom
                         )
                     )
                     // Restrained brushed metallic sheen
                     LinearGradient(
                         stops: [
-                            .init(color: Color.white.opacity(isDark ? 0.07 : 0.18), location: 0.0),
+                            .init(color: Color.white.opacity(isDark ? 0.08 : 0.20), location: 0.0),
                             .init(color: Color.clear, location: 0.34),
-                            .init(color: Color.white.opacity(isDark ? 0.025 : 0.08), location: 1.0),
+                            .init(color: tier.accentGlow.opacity(isDark ? 0.06 : 0.08), location: 1.0),
                         ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
-                    // 半隐 Token 活动热力图背景（固定紧凑网格，不随卡片拉伸变形）
-                    HoloCardSubtleHeatmap(points: dailyActivity, isDark: isDark)
-                        .frame(height: 82)
-                        .padding(.horizontal, 14)
-                        .offset(x: parallax.width * -0.35, y: 12 + parallax.height * -0.35)
-                        .allowsHitTesting(false)
+                    if isBackFace {
+                        // Fine architectural guilloché / micro-grid etching on card back
+                        HoloExpandedScanlines(unit: unit, hovered: hovered, isDark: isDark)
+                            .opacity(1.5)
+                            .allowsHitTesting(false)
+                    } else if !dailyActivity.isEmpty {
+                        // 半隐 Token 活动热力图背景（固定紧凑网格，不随卡片拉伸变形）
+                        HoloCardSubtleHeatmap(points: dailyActivity, isDark: isDark)
+                            .frame(height: 82)
+                            .padding(.horizontal, 14)
+                            .offset(x: parallax.width * -0.35, y: 12 + parallax.height * -0.35)
+                            .allowsHitTesting(false)
+                    }
                     // 大号 Agent 品牌背景图标（统一去饱和单色水印质感，错开右上角芯片）
                     let isMonoDarkGlyph = isDark && ["codex", "openai", "gpt"].contains(brandID.lowercased())
                     let isDeepSeek = brandID.lowercased() == "deepseek"
                     QuotaBrandGlyph(
                         id: brandID,
-                        size: 126,
-                        tint: isDark ? Color.white : Color.black
+                        size: isBackFace ? 112 : 126,
+                        tint: tier == .flagship
+                            ? Color(red: 1.0, green: 0.86, blue: 0.50)
+                            : (isDark ? Color.white : Color.black)
                     )
-                    .modifier(ConditionalColorInvert(enabled: isMonoDarkGlyph))
+                    .modifier(ConditionalColorInvert(enabled: isMonoDarkGlyph && tier != .flagship))
                     .saturation(isDeepSeek ? 0 : 1)
-                    .opacity(isDeepSeek ? (isDark ? 0.15 : 0.12) : (isDark ? 0.22 : 0.18))
-                    .offset(x: 76 + parallax.width * -0.8, y: 22 + parallax.height * -0.8)
+                    .opacity(isBackFace ? (isDark ? 0.11 : 0.09) : (isDeepSeek ? (isDark ? 0.15 : 0.12) : (isDark ? 0.22 : 0.18)))
+                    .offset(
+                        x: (isBackFace ? 82 : 76) + parallax.width * -0.8,
+                        y: (isBackFace ? 30 : 22) + parallax.height * -0.8
+                    )
                     .allowsHitTesting(false)
                 }
             }
             .clipShape(shape)
-            // 1. Soft holographic rainbow diffraction foil
+            // 1. Soft holographic diffraction foil tuned to tier
             .overlay {
-                HoloExpandedFoil(unit: unit, hovered: hovered, strength: heat, isDark: isDark)
+                HoloExpandedFoil(unit: unit, hovered: hovered, strength: heat, isDark: isDark, tier: tier)
                     .clipShape(shape)
                     .allowsHitTesting(false)
             }
@@ -3084,31 +4103,24 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                     .clipShape(shape)
                     .allowsHitTesting(false)
             }
-            // 3. Ultra-fine ambient stardust (no oversized distracting cross sparkles)
+            // 3. Ultra-fine ambient stardust
             .overlay {
                 HoloCardStarDust(unit: unit, hovered: hovered)
-                    .opacity(0.36)
+                    .opacity(tier == .standard ? 0.22 : 0.36)
                     .clipShape(shape)
                     .allowsHitTesting(false)
             }
-            // 5. Restrained rotating prismatic rim border
+            // 4. Tiered rotating metallic / prismatic rim border
             .overlay {
                 shape
                     .strokeBorder(
                         AngularGradient(
-                            colors: [
-                                Color.white.opacity(isDark ? 0.44 : 0.72),
-                                Color(red: 0.32, green: 0.86, blue: 1.0).opacity(isDark ? 0.42 : 0.36),
-                                Color(red: 0.60, green: 0.48, blue: 1.0).opacity(isDark ? 0.34 : 0.28),
-                                Color(red: 1.0, green: 0.48, blue: 0.80).opacity(isDark ? 0.36 : 0.28),
-                                Color(red: 1.0, green: 0.82, blue: 0.46).opacity(isDark ? 0.30 : 0.24),
-                                Color.white.opacity(isDark ? 0.38 : 0.64),
-                            ],
+                            colors: tier.rimColors(isDark: isDark),
                             center: .center,
                             startAngle: .degrees(-90 + tiltY * 3.0),
                             endAngle: .degrees(270 + tiltY * 3.0)
                         ),
-                        lineWidth: 1.05
+                        lineWidth: tier == .flagship ? 1.3 : 1.05
                     )
             }
             .rotation3DEffect(.degrees(tiltX), axis: (x: 1, y: 0, z: 0), perspective: 0.56)
@@ -3152,25 +4164,19 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                     .scaleEffect(x: 0.94, y: 0.92)
                     .offset(x: -tiltY * 1.5, y: 16 + tiltX * 0.95)
             }
-            // Subtle chromatic aura behind the floating card
+            // Tiered chromatic aura behind the floating card
             .background {
                 shape
                     .fill(
                         AngularGradient(
-                            colors: [
-                                Color(red: 0.24, green: 0.80, blue: 1.0).opacity(isDark ? 0.34 : 0.24),
-                                Color(red: 0.56, green: 0.44, blue: 1.0).opacity(isDark ? 0.32 : 0.22),
-                                Color(red: 1.0, green: 0.44, blue: 0.76).opacity(isDark ? 0.28 : 0.18),
-                                Color(red: 1.0, green: 0.80, blue: 0.44).opacity(isDark ? 0.22 : 0.16),
-                                Color(red: 0.24, green: 0.80, blue: 1.0).opacity(isDark ? 0.34 : 0.24),
-                            ],
+                            colors: tier.auraColors(isDark: isDark),
                             center: .center,
                             startAngle: .degrees(tiltY * 2.2),
                             endAngle: .degrees(360 + tiltY * 2.2)
                         )
                     )
                     .blur(radius: 24)
-                    .opacity(0.46 * heat)
+                    .opacity((tier == .flagship ? 0.58 : 0.46) * heat)
                     .scaleEffect(hovered ? 1.04 : 1.01)
                     .offset(x: -tiltY * 0.6, y: -tiltX * 0.5)
             }
@@ -3190,6 +4196,7 @@ private struct HoloExpandedFoil: View {
     let hovered: Bool
     let strength: Double
     let isDark: Bool
+    var tier: AIAccountCardTier = .plus
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -3200,15 +4207,7 @@ private struct HoloExpandedFoil: View {
             let shift = Double(autoX - 0.5)
 
             AngularGradient(
-                colors: [
-                    Color.clear,
-                    Color(red: 0.28, green: 0.88, blue: 1.0).opacity(isDark ? 0.22 : 0.18),
-                    Color(red: 0.56, green: 0.50, blue: 1.0).opacity(isDark ? 0.18 : 0.15),
-                    Color(red: 1.0, green: 0.44, blue: 0.78).opacity(isDark ? 0.18 : 0.15),
-                    Color(red: 1.0, green: 0.82, blue: 0.42).opacity(isDark ? 0.14 : 0.12),
-                    Color(red: 0.36, green: 0.92, blue: 0.76).opacity(isDark ? 0.14 : 0.11),
-                    Color.clear,
-                ],
+                colors: tier.foilColors(isDark: isDark),
                 center: UnitPoint(x: autoX, y: autoY),
                 startAngle: .degrees(-45 + shift * 95),
                 endAngle: .degrees(315 + shift * 95)
@@ -3226,7 +4225,7 @@ private struct HoloExpandedFoil: View {
                     endPoint: .bottomTrailing
                 )
             }
-            .opacity((isDark ? 0.48 : 0.42) * strength)
+            .opacity((isDark ? 0.52 : 0.44) * strength)
         }
         .allowsHitTesting(false)
     }
