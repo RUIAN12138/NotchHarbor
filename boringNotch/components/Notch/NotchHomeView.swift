@@ -479,35 +479,52 @@ private struct DesktopLyricsView: View {
                 HStack(spacing: 6) {
                     HStack(spacing: 2) {
                         Button { musicManager.previousTrack() } label: {
-                            HarborIcon(systemName: "backward.fill").harborFont(10, weight: .semibold).frame(width: 22, height: 22)
+                            HarborIcon(systemName: "backward.fill")
+                                .harborFont(10, weight: .semibold)
+                                .frame(width: 24, height: 24)
+                                .contentShape(Rectangle())
                         }
                         .help("上一首").accessibilityLabel("上一首")
                         Button { musicManager.togglePlay() } label: {
                             HarborIcon(systemName: musicManager.isPlaying ? "pause.fill" : "play.fill")
                                 .harborFont(11, weight: .bold)
                                 .contentTransition(.symbolEffect)
-                                .frame(width: 24, height: 22)
+                                .frame(width: 26, height: 24)
+                                .contentShape(Rectangle())
                         }
                         .help(musicManager.isPlaying ? "暂停" : "播放").accessibilityLabel(musicManager.isPlaying ? "暂停" : "播放")
                         Button { musicManager.nextTrack() } label: {
-                            HarborIcon(systemName: "forward.fill").harborFont(10, weight: .semibold).frame(width: 22, height: 22)
+                            HarborIcon(systemName: "forward.fill")
+                                .harborFont(10, weight: .semibold)
+                                .frame(width: 24, height: 24)
+                                .contentShape(Rectangle())
                         }
                         .help("下一首").accessibilityLabel("下一首")
                     }
                     Divider().frame(height: 14)
                     HStack(spacing: 3) {
-                        Button { font = max(14, font - 2) } label: {
-                            HarborIcon(systemName: "minus").frame(width: 20, height: 22)
+                        Button { font = max(12, font - 2) } label: {
+                            HarborIcon(systemName: "minus")
+                                .harborFont(11, weight: .semibold)
+                                .frame(width: 24, height: 24)
+                                .background(Color.white.opacity(font > 12 ? 0.08 : 0.03), in: Circle())
+                                .contentShape(Circle())
                         }
-                        .disabled(font <= 14)
+                        .disabled(font <= 12)
+                        .opacity(font <= 12 ? 0.35 : 1)
                         .help("缩小歌词字号").accessibilityLabel("缩小歌词字号")
-                        Text("\(font)").monospacedDigit().frame(width: 22)
+                        Text("\(font)").monospacedDigit().frame(width: 24)
                             .contentTransition(.numericText())
                             .accessibilityLabel("歌词字号 \(font)")
                         Button { font = min(60, font + 2) } label: {
-                            HarborIcon(systemName: "plus").frame(width: 20, height: 22)
+                            HarborIcon(systemName: "plus")
+                                .harborFont(11, weight: .semibold)
+                                .frame(width: 24, height: 24)
+                                .background(Color.white.opacity(font < 60 ? 0.08 : 0.03), in: Circle())
+                                .contentShape(Circle())
                         }
                         .disabled(font >= 60)
+                        .opacity(font >= 60 ? 0.35 : 1)
                         .help("放大歌词字号").accessibilityLabel("放大歌词字号")
                     }
                     Divider().frame(height: 14)
@@ -516,23 +533,29 @@ private struct DesktopLyricsView: View {
                     Button { withAnimation(reduceMotion ? nil : HarborMotion.snappy) { showAlbumDisc.toggle() } } label: {
                         HarborIcon(systemName: "opticaldisc")
                             .foregroundStyle(showAlbumDisc ? Color.accentColor : .primary)
-                            .frame(width: 22, height: 22)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
                     }
                     .help(showAlbumDisc ? "隐藏旋转专辑" : "显示旋转专辑").accessibilityLabel("切换旋转专辑")
                     Button { glassBackdrop.toggle() } label: {
                         HarborIcon(systemName: glassBackdrop ? "rectangle.fill" : "rectangle")
                             .foregroundStyle(glassBackdrop ? Color.accentColor : .primary)
-                            .frame(width: 22, height: 22)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
                     }
                     .help("锁定时保留液态玻璃托盘").accessibilityLabel("切换锁定时液态玻璃托盘")
                     desktopOptions
                     Divider().frame(height: 14)
                     Button { controller.setEditing(false) } label: {
-                        HarborIcon(systemName: "lock.open").frame(width: 22, height: 22)
+                        HarborIcon(systemName: "lock.open")
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
                     }
                     .help("锁定位置；点击音乐页字幕按钮可解锁").accessibilityLabel("锁定歌词位置")
                     Button { controller.toggle() } label: {
-                        HarborIcon(systemName: "xmark").frame(width: 22, height: 22)
+                        HarborIcon(systemName: "xmark")
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
                     }
                     .help("关闭桌面歌词").accessibilityLabel("关闭桌面歌词")
                 }

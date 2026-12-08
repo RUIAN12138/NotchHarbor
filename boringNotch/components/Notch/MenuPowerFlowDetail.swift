@@ -32,6 +32,8 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
     @State private var peakMetrics: Set<HarborWaveMetric> = []
     @State private var breakdownMode = PowerBreakdownMode.components
     @State private var powerApps = MenuPowerAppPayload.empty
+    @State private var measuredPowerApps = false
+    @State private var ringsRevealed = false
 
     private let hardwareTabs: [HarborWaveMetric] = [.cpu, .gpu, .temperature, .memory]
     private var focused: HarborWaveMetric { highlighted ?? selected }
@@ -85,12 +87,26 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
             while !Task.isCancelled {
                 let data = await readPowerApps()
                 if let payload = try? JSONDecoder().decode(MenuPowerAppPayload.self, from: data) {
-                    powerApps = payload
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.84)) {
+                        powerApps = payload
+                    }
+                }
+                if !measuredPowerApps {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
+                        measuredPowerApps = true
+                    }
                 }
                 do { try await Task.sleep(for: .seconds(3)) } catch { break }
             }
         }
-        .onAppear { history.activate() }
+        .onAppear {
+            history.activate()
+            if !ringsRevealed {
+                withAnimation(reduceMotion ? nil : .spring(response: 0.56, dampingFraction: 0.82).delay(0.06)) {
+                    ringsRevealed = true
+                }
+            }
+        }
         .onDisappear { history.deactivate() }
     }
 
@@ -100,25 +116,48 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 6) {
                 Button { select(.system) } label: {
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text("整机功率")
                             .harborFont(11, weight: .semibold)
                             .foregroundStyle(palette.secondary)
-                        HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text(watts(sample?.system))
-                                .harborFont(38, weight: .bold, design: .rounded)
-                                .foregroundStyle(palette.primary)
-                                .contentTransition(.numericText())
-                                .animation(reduceMotion ? nil : .spring(duration: 0.50, bounce: 0.14),
-                                           value: sample?.system)
-                            Text("W")
-                                .harborFont(14, weight: .semibold)
-                                .foregroundStyle(palette.secondary)
+                        if let sys = sample?.system {
+                            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                Text(watts(sys))
+                                    .harborFont(38, weight: .bold, design: .rounded)
+                                    .foregroundStyle(palette.primary)
+                                    .contentTransition(.numericText())
+                                    .animation(reduceMotion ? nil : .spring(duration: 0.50, bounce: 0.14),
+                                               value: sys)
+                                Text("W")
+                                    .harborFont(14, weight: .semibold)
+                                    .foregroundStyle(palette.secondary)
+                            }
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.78)
+                            .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .leading)))
+                        } else if !measured {
+                            HStack(alignment: .center, spacing: 6) {
+                                HarborShimmerBlock(cornerRadius: 8)
+                                    .frame(width: 82, height: 32)
+                                Text("W")
+                                    .harborFont(14, weight: .semibold)
+                                    .foregroundStyle(palette.tertiary)
+                            }
+                            .padding(.top, 3)
+                            .transition(.opacity)
+                        } else {
+                            HStack(spacing: 7) {
+                                HarborAnimatedSignalBadge(glyph: .zapOff, tint: palette.secondary, size: 28, isSearching: false)
+                                Text("暂无读数")
+                                    .harborFont(16, weight: .semibold, design: .rounded)
+                                    .foregroundStyle(palette.secondary)
+                            }
+                            .padding(.top, 4)
+                            .transition(.opacity)
                         }
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.78)
                     }
+                    .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: sample?.system != nil)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -188,17 +227,18 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
                         Circle()
                             .inset(by: 2)
                             .stroke(palette.trackFill, lineWidth: 3.2)
-                        if data.fraction > 0.006 {
+                        let displayedFraction = ringsRevealed ? min(1, data.fraction) : 0
+                        if displayedFraction > 0.006 {
                             Circle()
                                 .inset(by: 2)
-                                .trim(from: 0, to: min(1, data.fraction))
+                                .trim(from: 0, to: displayedFraction)
                                 .stroke(
                                     palette.primary.opacity(active ? 0.96 : 0.72),
                                     style: StrokeStyle(lineWidth: 3.2, lineCap: .round)
                                 )
                                 .rotationEffect(.degrees(-90))
-                                .animation(reduceMotion ? nil : .spring(duration: 0.50, bounce: 0.10),
-                                           value: data.fraction)
+                                .animation(reduceMotion ? nil : .spring(duration: 0.54, bounce: 0.10),
+                                           value: displayedFraction)
                         }
                         if metric == .system {
                             VStack(spacing: -1) {
@@ -547,27 +587,38 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
                         palette: palette,
                         reduceMotion: reduceMotion
                     )
-                    .transition(.opacity)
+                    .transition(.opacity.combined(with: .offset(y: 4)))
+                } else if !measured {
+                    PowerBreakdownSkeletonView()
+                        .transition(.opacity)
                 } else {
-                    HStack(spacing: 6) {
-                        PowerPulseDot(tint: palette.secondary)
-                        Text("正在读取组件能耗…")
-                            .harborFont(10.5, weight: .medium)
-                            .foregroundStyle(palette.secondary)
+                    HStack(spacing: 8) {
+                        HarborAnimatedSignalBadge(glyph: .zapOff, tint: palette.secondary, size: 26, isSearching: false)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("暂未读取到组件功耗")
+                                .harborFont(10.5, weight: .semibold)
+                                .foregroundStyle(palette.primary)
+                            Text("当前硬件未返回实时功率传感器数据")
+                                .harborFont(9, weight: .medium)
+                                .foregroundStyle(palette.tertiary)
+                        }
                         Spacer(minLength: 0)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                    .transition(.opacity)
                 }
             } else {
                 PowerAppsBreakdownView(
                     payload: powerApps,
+                    measured: measuredPowerApps,
                     system: sample?.system,
                     palette: palette
                 )
-                .transition(.opacity)
+                .transition(.opacity.combined(with: .offset(y: 4)))
             }
         }
-        .animation(reduceMotion ? nil : .spring(duration: 0.26, bounce: 0.06), value: breakdownMode)
+        .animation(reduceMotion ? nil : .spring(duration: 0.30, bounce: 0.06), value: breakdownMode)
+        .animation(reduceMotion ? nil : .spring(duration: 0.34, bounce: 0.06), value: componentSplit != nil)
     }
 
     private var fanPill: some View {
@@ -826,15 +877,11 @@ private struct PowerTrendChart: View {
                 }
                 .overlay {
                     if samples.isEmpty {
-                        VStack(spacing: 4) {
-                            LucideIcon(glyph: .gauge, size: compact ? 13 : 15, strokeWidth: 1.75)
-                                .foregroundStyle(secondaryInk.opacity(0.6))
-                            Text("等待读数")
-                                .harborFont(compact ? 9.5 : 10.5, weight: .medium)
-                                .foregroundStyle(secondaryInk)
-                        }
+                        PowerWaitingWaveOverlay(ink: secondaryInk, compact: compact)
+                            .transition(.opacity)
                     }
                 }
+                .animation(.easeOut(duration: 0.28), value: samples.isEmpty)
                 .contentShape(Rectangle())
                 .onContinuousHover { phase in
                     switch phase {
@@ -972,13 +1019,89 @@ struct MenuPowerAppPayload: Decodable {
     static let empty = MenuPowerAppPayload(totalCores: 0, rows: [])
 }
 
+private struct PowerWaitingWaveOverlay: View {
+    let ink: Color
+    let compact: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if reduceMotion {
+            VStack(spacing: 4) {
+                LucideIcon(glyph: .gauge, size: compact ? 13 : 15, strokeWidth: 1.75)
+                    .foregroundStyle(ink.opacity(0.6))
+                Text("等待读数")
+                    .harborFont(compact ? 9.5 : 10.5, weight: .medium)
+                    .foregroundStyle(ink)
+            }
+        } else {
+            TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 30))) { timeline in
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                ZStack {
+                    Canvas { context, size in
+                        let midY = size.height * 0.56
+                        let amp: CGFloat = compact ? 5.5 : 7.5
+                        var path = Path()
+                        let steps = 36
+                        for i in 0...steps {
+                            let frac = CGFloat(i) / CGFloat(steps)
+                            let x = 6 + frac * max(1, size.width - 12)
+                            let envelope = sin(Double(frac) * .pi)
+                            let y = midY + CGFloat(sin(Double(frac) * .pi * 3.0 - t * 2.4) * envelope) * amp
+                            if i == 0 { path.move(to: CGPoint(x: x, y: y)) }
+                            else { path.addLine(to: CGPoint(x: x, y: y)) }
+                        }
+                        context.stroke(
+                            path,
+                            with: .color(ink.opacity(0.28)),
+                            style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)
+                        )
+                    }
+                    VStack(spacing: 3) {
+                        HarborAnimatedSignalBadge(glyph: .gauge, tint: ink, size: compact ? 22 : 26, isSearching: true)
+                        Text("正在采样读数…")
+                            .harborFont(compact ? 9 : 10, weight: .medium)
+                            .foregroundStyle(ink.opacity(0.85))
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct PowerBreakdownSkeletonView: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HarborShimmerBlock(cornerRadius: 3)
+                .frame(height: 5.5)
+            VStack(spacing: 7) {
+                ForEach(0..<4, id: \.self) { idx in
+                    HStack(spacing: 7) {
+                        HarborShimmerBlock(cornerRadius: 4)
+                            .frame(width: 14, height: 14)
+                        HarborShimmerBlock(cornerRadius: 4)
+                            .frame(width: idx == 0 ? 48 : idx == 1 ? 42 : 68, height: 10)
+                        Spacer(minLength: 4)
+                        HarborShimmerBlock(cornerRadius: 2)
+                            .frame(width: 44, height: 4)
+                        HarborShimmerBlock(cornerRadius: 4)
+                            .frame(width: 34, height: 10)
+                    }
+                    .frame(height: 21)
+                }
+            }
+        }
+    }
+}
+
 private struct PowerComponentBreakdownView: View {
     let split: PowerComponentSplit
     let palette: HarborPalette
     let reduceMotion: Bool
+    @State private var revealed = false
 
     var body: some View {
         let items = split.items
+        let progress: Double = (reduceMotion || revealed) ? 1.0 : 0.0
         VStack(alignment: .leading, spacing: 8) {
             // Segmented monochrome proportional bar
             GeometryReader { proxy in
@@ -988,7 +1111,7 @@ private struct PowerComponentBreakdownView: View {
                     ForEach(items) { item in
                         Capsule()
                             .fill(palette.primary.opacity(item.inkOpacity))
-                            .frame(width: max(item.fraction > 0.01 ? 4 : 0, available * CGFloat(item.fraction)), height: 5.5)
+                            .frame(width: max(item.fraction > 0.01 ? 4 : 0, available * CGFloat(item.fraction * progress)), height: 5.5)
                     }
                 }
                 .frame(height: 5.5)
@@ -996,12 +1119,20 @@ private struct PowerComponentBreakdownView: View {
                 .clipShape(Capsule())
             }
             .frame(height: 5.5)
+            .animation(reduceMotion ? nil : .spring(duration: 0.52, bounce: 0.08), value: revealed)
             .animation(reduceMotion ? nil : .spring(duration: 0.45, bounce: 0.10), value: split.cpu)
             .animation(reduceMotion ? nil : .spring(duration: 0.45, bounce: 0.10), value: split.gpu)
 
             VStack(spacing: 6) {
                 ForEach(items) { item in
-                    componentRow(item)
+                    componentRow(item, progress: progress)
+                }
+            }
+        }
+        .onAppear {
+            if !revealed {
+                withAnimation(reduceMotion ? nil : .spring(response: 0.52, dampingFraction: 0.84)) {
+                    revealed = true
                 }
             }
         }
@@ -1009,7 +1140,7 @@ private struct PowerComponentBreakdownView: View {
         .accessibilityLabel("功耗去向，CPU \(watts(split.cpu)) 瓦，GPU \(watts(split.gpu)) 瓦，屏幕背光 \(watts(split.display)) 瓦，内存与其余系统 \(watts(split.memoryAndSystem)) 瓦")
     }
 
-    private func componentRow(_ item: PowerComponentSplit.Item) -> some View {
+    private func componentRow(_ item: PowerComponentSplit.Item, progress: Double) -> some View {
         let pct = Int((item.fraction * 100).rounded())
         return HStack(spacing: 6) {
             Circle()
@@ -1028,19 +1159,22 @@ private struct PowerComponentBreakdownView: View {
                 .overlay(alignment: .leading) {
                     Capsule()
                         .fill(palette.primary.opacity(item.inkOpacity))
-                        .frame(width: 44 * CGFloat(min(1, max(0, item.fraction))))
+                        .frame(width: 44 * CGFloat(min(1, max(0, item.fraction * progress))))
                 }
                 .frame(width: 44, height: 3.5)
+                .animation(reduceMotion ? nil : .spring(duration: 0.50, bounce: 0.08), value: progress)
                 .accessibilityHidden(true)
             Text("\(watts(item.watts)) W")
                 .harborFont(10.5, weight: .semibold, design: .rounded)
                 .foregroundStyle(palette.primary)
                 .monospacedDigit()
+                .contentTransition(.numericText())
                 .frame(minWidth: 42, alignment: .trailing)
             Text("\(pct)%")
                 .harborFont(9.5, weight: .medium, design: .rounded)
                 .foregroundStyle(palette.tertiary)
                 .monospacedDigit()
+                .contentTransition(.numericText())
                 .frame(minWidth: 26, alignment: .trailing)
         }
         .frame(height: 22)
@@ -1049,6 +1183,7 @@ private struct PowerComponentBreakdownView: View {
 
 private struct PowerAppsBreakdownView: View {
     let payload: MenuPowerAppPayload
+    let measured: Bool
     let system: Double?
     let palette: HarborPalette
 
@@ -1061,14 +1196,23 @@ private struct PowerAppsBreakdownView: View {
 
     var body: some View {
         if filteredRows.isEmpty || payload.totalCores < 0.005 {
-            HStack(spacing: 6) {
-                PowerPulseDot(tint: palette.secondary)
-                Text("正在统计高耗电应用…")
-                    .harborFont(10.5, weight: .medium)
-                    .foregroundStyle(palette.secondary)
-                Spacer(minLength: 0)
+            if !measured {
+                PowerBreakdownSkeletonView()
+            } else {
+                HStack(spacing: 8) {
+                    HarborAnimatedSignalBadge(glyph: .layers, tint: palette.secondary, size: 26, isSearching: false)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("当前无高耗电应用")
+                            .harborFont(10.5, weight: .semibold)
+                            .foregroundStyle(palette.primary)
+                        Text("所有前台与后台进程均处于低负载")
+                            .harborFont(9, weight: .medium)
+                            .foregroundStyle(palette.tertiary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         } else {
             let rowsSum = filteredRows.reduce(0) { $0 + max(0, $1.cores) }
             let denom = max(payload.totalCores, rowsSum, 0.001)

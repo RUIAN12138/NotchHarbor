@@ -209,7 +209,7 @@ function Rail() {
     }, []);
     const desktopFont = useMemo(() => {
         if (!snapshot) return 16;
-        const requestedDesktopFont = Math.max(14, Math.min(64, snapshot.desktopFont ?? 27));
+        const requestedDesktopFont = Math.max(12, Math.min(64, snapshot.desktopFont ?? 27));
         if (snapshot.desktop) {
             const maxForViewport = Math.max(24, Math.floor(viewport[1] * (singleLine || snapshot.horizontal ? 0.62 : 0.46)));
             return Math.min(requestedDesktopFont, maxForViewport);

@@ -1176,3 +1176,130 @@ struct AntigravityLobeMark: Shape {
     }
 }
 
+// MARK: - Data Loading Shimmer, Reveal & Animated Unavailable States
+
+/// Lightweight diagonal shimmer placeholder for numeric/bar/list loading states.
+struct HarborShimmerBlock: View {
+    var cornerRadius: CGFloat = 6
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let baseAlpha: Double = colorScheme == .dark ? 0.08 : 0.07
+        let highlightAlpha: Double = colorScheme == .dark ? 0.16 : 0.22
+
+        if reduceMotion {
+            shape.fill(Color.primary.opacity(baseAlpha))
+                .accessibilityHidden(true)
+        } else {
+            TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 30))) { timeline in
+                let phase = timeline.date.timeIntervalSinceReferenceDate
+                    .truncatingRemainder(dividingBy: 1.45) / 1.45
+                let shift = -0.6 + phase * 2.2
+                shape
+                    .fill(Color.primary.opacity(baseAlpha))
+                    .overlay {
+                        GeometryReader { geo in
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0.0),
+                                    .init(color: Color.white.opacity(highlightAlpha), location: 0.5),
+                                    .init(color: .clear, location: 1.0),
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                            .frame(width: max(36, geo.size.width * 0.55))
+                            .offset(x: geo.size.width * CGFloat(shift) - geo.size.width * 0.28)
+                        }
+                        .clipShape(shape)
+                    }
+            }
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+/// Gentle animated radar/breathing badge for unavailable, failed-to-load, or searching states.
+struct HarborAnimatedSignalBadge: View {
+    let glyph: LucideGlyph
+    var tint: Color? = nil
+    var size: CGFloat = 28
+    var isSearching: Bool = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let resolvedTint = tint ?? (colorScheme == .dark ? Color.white.opacity(0.68) : Color.primary.opacity(0.58))
+        if reduceMotion {
+            ZStack {
+                Circle()
+                    .fill(resolvedTint.opacity(0.10))
+                LucideIcon(glyph: glyph, size: size * 0.46, strokeWidth: 1.75)
+                    .foregroundStyle(resolvedTint)
+            }
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+        } else {
+            TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 24))) { timeline in
+                let period: Double = isSearching ? 1.8 : 2.8
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                    .truncatingRemainder(dividingBy: period) / period
+                let wave = 0.5 + 0.5 * sin(t * .pi * 2)
+                let ringProgress = t
+                let ringAlpha = (1.0 - ringProgress) * (isSearching ? 0.34 : 0.22)
+
+                ZStack {
+                    Circle()
+                        .stroke(resolvedTint.opacity(ringAlpha), lineWidth: 1.0)
+                        .scaleEffect(0.72 + CGFloat(ringProgress) * 0.56)
+
+                    Circle()
+                        .fill(resolvedTint.opacity(0.08 + 0.05 * wave))
+                        .scaleEffect(0.94 + CGFloat(wave) * 0.06)
+
+                    LucideIcon(glyph: glyph, size: size * 0.46, strokeWidth: 1.75)
+                        .foregroundStyle(resolvedTint.opacity(0.78 + 0.22 * wave))
+                        .offset(y: CGFloat(sin(t * .pi * 2)) * (isSearching ? -1.2 : -0.7))
+                }
+            }
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+/// Smooth entrance transition for data cards/sections so numbers and charts glide in rather than popping abruptly.
+struct HarborDataRevealModifier: ViewModifier {
+    var delay: Double = 0
+    var offsetY: CGFloat = 6
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var revealed = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(reduceMotion || revealed ? 1 : 0)
+            .offset(y: reduceMotion || revealed ? 0 : offsetY)
+            .scaleEffect(reduceMotion || revealed ? 1 : 0.985, anchor: .top)
+            .onAppear {
+                guard !reduceMotion else {
+                    revealed = true
+                    return
+                }
+                if !revealed {
+                    withAnimation(.spring(response: 0.42, dampingFraction: 0.84).delay(delay)) {
+                        revealed = true
+                    }
+                }
+            }
+    }
+}
+
+extension View {
+    func harborDataReveal(delay: Double = 0, offsetY: CGFloat = 6) -> some View {
+        modifier(HarborDataRevealModifier(delay: delay, offsetY: offsetY))
+    }
+}
+
+
