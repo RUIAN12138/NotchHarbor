@@ -200,7 +200,7 @@ struct ClipboardHistoryView: View {
     private var expandedFilteredItems: [ClipboardHistoryEntry] {
         let query = expandedSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return store.items.filter { entry in
-            guard filter.includes(entry) else { return false }
+            guard filter.matches(entry) else { return false }
             guard !query.isEmpty else { return true }
             let title = entry.title.lowercased()
             let extra = (entry.selectableText ?? "").lowercased()
