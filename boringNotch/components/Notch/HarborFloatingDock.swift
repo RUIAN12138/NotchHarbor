@@ -2341,7 +2341,7 @@ private struct HarborFloatingDockView: View {
                 return
             }
             let isHighPriorityAgent = activities.primary?.kind == "agent" && (activities.primary?.priority ?? 0) >= 85
-            let summaryCount = activities.completionSummaries.count
+            let summaryCount = activities.completionSummaryCount
             let hasNewSummary = summaryCount > seenCompletionCount
             seenCompletionCount = summaryCount
             guard isHighPriorityAgent || hasNewSummary else { return }
@@ -2365,7 +2365,7 @@ private struct HarborFloatingDockView: View {
 
     private var agentCompletionTriggerKey: String {
         let primaryKey = activities.primary.map { "\($0.id)-\($0.priority)" } ?? "none"
-        let summariesKey = activities.completionSummaries.keys.sorted().joined(separator: ",")
+        let summariesKey = activities.completionSummaryIDs.joined(separator: ",")
         return "\(primaryKey)|\(summariesKey)"
     }
 

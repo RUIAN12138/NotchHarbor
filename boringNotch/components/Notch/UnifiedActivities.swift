@@ -742,6 +742,11 @@ final class UnifiedActivities: ObservableObject {
 
     @Published private var completionSummaries: [String: String] = [:]
 
+    /// 供侧边栏等外部视图读取的只读快照（原字典保持私有，避免被任意写入）。
+    var completionSummaryCount: Int { completionSummaries.count }
+
+    var completionSummaryIDs: [String] { completionSummaries.keys.sorted() }
+
     func setAgentCompletionSummary(_ summary: String, session: IslandActivity) {
         guard let stamp = session.progress?.observedAt else { return }
         let id = session.id + ":completion:" + String(stamp)
