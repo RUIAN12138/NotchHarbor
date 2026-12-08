@@ -861,6 +861,8 @@ struct AgentUsagePopover: View {
 
             Spacer(minLength: 0)
         }
+        .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.86), value: presentationMode)
+        .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.86), value: floatingDockEdge)
     }
 
     private var overviewNativeIslandCard: some View {
@@ -869,6 +871,7 @@ struct AgentUsagePopover: View {
                 Circle()
                     .fill(nativeIsland.isActivityActive ? palette.emerald : palette.tertiary)
                     .frame(width: 6, height: 6)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: nativeIsland.isActivityActive)
                 Text("双岛与形态")
                     .harborFont(11, weight: .semibold)
                     .foregroundStyle(palette.primary)
@@ -876,6 +879,8 @@ struct AgentUsagePopover: View {
                     .harborFont(9.5, weight: .medium)
                     .foregroundStyle(palette.tertiary)
                     .lineLimit(1)
+                    .contentTransition(.opacity)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: nativeIsland.statusDescription)
                 Spacer(minLength: 4)
                 Button {
                     nativeIsland.sendTestAgentNotification()
@@ -894,7 +899,7 @@ struct AgentUsagePopover: View {
                 ForEach(HarborPresentationMode.allCases, id: \.rawValue) { mode in
                     let isSelected = presentationMode == mode
                     Button {
-                        withAnimation(reduceMotion ? nil : HarborMotion.snappy) {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.86)) {
                             presentationMode = mode
                         }
                     } label: {
@@ -915,6 +920,7 @@ struct AgentUsagePopover: View {
                                         .strokeBorder(isSelected ? palette.primary.opacity(0.22) : palette.hairline, lineWidth: 0.7)
                                 )
                         )
+                        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: isSelected)
                     }
                     .buttonStyle(HarborJellyButtonStyle())
                 }
@@ -925,7 +931,9 @@ struct AgentUsagePopover: View {
                     ForEach(HarborFloatingDockEdge.allCases, id: \.rawValue) { edge in
                         let isSelected = floatingDockEdge == edge
                         Button {
-                            HarborFloatingDockController.shared.snap(to: edge)
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
+                                HarborFloatingDockController.shared.snap(to: edge)
+                            }
                         } label: {
                             Text(edge.displayName)
                                 .harborFont(9.5, weight: isSelected ? .semibold : .medium)
@@ -936,16 +944,25 @@ struct AgentUsagePopover: View {
                                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                                         .fill(isSelected ? palette.activeFill : palette.subtleFill)
                                 )
+                                .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.86), value: isSelected)
                         }
                         .buttonStyle(HarborJellyButtonStyle())
                     }
                 }
+                .transition(
+                    .asymmetric(
+                        insertion: .opacity.combined(with: .move(edge: .top)).combined(with: .scale(scale: 0.97, anchor: .top)),
+                        removal: .opacity.combined(with: .move(edge: .top))
+                    )
+                )
             }
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .clipped()
         .harborLiquidGlassCard(radius: 15)
+        .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.86), value: presentationMode)
     }
 
     private func overviewAgentsStrip(now: Double) -> some View {
@@ -3683,7 +3700,8 @@ private struct HoloFloatAccountCard<Content: View>: View {
     @State private var cardSize = CGSize(width: 300, height: 45)
     @State private var hovered = false
     @State private var hoverAmount: Double = 0
-    @State private var idleFloat = false
+    @State private var tiltX: Double = 0
+    @State private var tiltY: Double = 0
     private let brandID: String
     private let tier: AIAccountCardTier
     private let onTap: (() -> Void)?
@@ -3700,9 +3718,6 @@ private struct HoloFloatAccountCard<Content: View>: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        let tiltX = Double(0.5 - unit.y) * 10 * hoverAmount
-        let tiltY = Double(unit.x - 0.5) * 14 * hoverAmount
-        let heat = 0.52 + 0.48 * hoverAmount
 
         let card = content
             .padding(.horizontal, 11)
@@ -3716,64 +3731,50 @@ private struct HoloFloatAccountCard<Content: View>: View {
                             endPoint: .bottomTrailing
                         )
                     )
+                    // 克制的拉丝金属表面柔光
                     LinearGradient(
                         stops: [
-                            .init(color: Color.white.opacity(isDark ? 0.13 : 0.36), location: 0.0),
-                            .init(color: Color.clear, location: 0.36),
-                            .init(color: tier.accentGlow.opacity(isDark ? 0.08 : 0.10), location: 1.0),
+                            .init(color: Color.white.opacity(isDark ? 0.07 : 0.24), location: 0.0),
+                            .init(color: Color.clear, location: 0.45),
+                            .init(color: tier.accentGlow.opacity((isDark ? 0.04 : 0.05) + 0.04 * hoverAmount), location: 1.0),
                         ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
-                    if !brandID.isEmpty && tier != .locked {
-                        let isMonoDarkGlyph = isDark && ["codex", "openai", "gpt"].contains(brandID.lowercased())
-                        QuotaBrandGlyph(
-                            id: brandID,
-                            size: 52,
-                            tint: tier == .flagship
-                                ? Color(red: 1.0, green: 0.86, blue: 0.50)
-                                : (isDark ? Color.white : Color.black)
-                        )
-                        .modifier(ConditionalColorInvert(enabled: isMonoDarkGlyph && tier != .flagship))
-                        .saturation(brandID.lowercased() == "deepseek" ? 0 : 1)
-                        .opacity(isDark ? 0.09 : 0.07)
-                        .offset(x: 92 + CGFloat(unit.x - 0.5) * -8 * hoverAmount, y: 12 + CGFloat(unit.y - 0.5) * -5 * hoverAmount)
-                        .allowsHitTesting(false)
-                    }
+                    // 悬停时才柔和浮现的极轻镜面反光
+                    RadialGradient(
+                        colors: [
+                            Color.white.opacity((isDark ? 0.09 : 0.16) * hoverAmount),
+                            Color.clear,
+                        ],
+                        center: UnitPoint(x: unit.x, y: unit.y),
+                        startRadius: 4,
+                        endRadius: 110
+                    )
+                    .allowsHitTesting(false)
                 }
             }
             .clipShape(shape)
             .overlay {
-                HoloCardFoil(unit: unit, strength: heat * 0.82, tier: tier, isDark: isDark)
-                    .clipShape(shape)
-                    .allowsHitTesting(false)
-            }
-            .overlay {
-                if tier != .locked {
-                    HoloCardStarDust(unit: unit, hovered: hovered)
-                        .opacity(tier == .standard ? 0.36 : 0.68)
-                        .clipShape(shape)
-                        .allowsHitTesting(false)
-                }
-            }
-            .overlay {
                 shape
                     .strokeBorder(
-                        AngularGradient(
-                            colors: tier.rimColors(isDark: isDark),
-                            center: .center,
-                            startAngle: .degrees(-90 + tiltY * 2.6),
-                            endAngle: .degrees(270 + tiltY * 2.6)
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity((isDark ? 0.18 : 0.48) + 0.14 * hoverAmount),
+                                Color.white.opacity((isDark ? 0.06 : 0.14) + 0.05 * hoverAmount),
+                                tier.accentGlow.opacity((isDark ? 0.14 : 0.18) + 0.18 * hoverAmount),
+                            ],
+                            startPoint: UnitPoint(x: 0.15 + Double(unit.x - 0.5) * 0.35 * hoverAmount, y: 0),
+                            endPoint: UnitPoint(x: 0.85 - Double(unit.x - 0.5) * 0.35 * hoverAmount, y: 1)
                         ),
-                        lineWidth: tier == .flagship ? 1.15 : 0.95
+                        lineWidth: tier == .flagship ? 1.0 : 0.8
                     )
             }
-            // 主体浮出：the face lifts and turns while its backdrop stays flat.
-            .rotation3DEffect(.degrees(tiltX), axis: (x: 1, y: 0, z: 0), perspective: 0.62)
-            .rotation3DEffect(.degrees(tiltY), axis: (x: 0, y: 1, z: 0), perspective: 0.62)
-            .scaleEffect(1.0 + 0.012 * hoverAmount)
-            .offset(y: -1.6 * hoverAmount)
-            .offset(y: (idleFloat ? -0.6 : 0.6) * (1.0 - hoverAmount))
+            // 独立阻尼的 3D 轻倾与浮起，消除乘法平方骤降
+            .rotation3DEffect(.degrees(tiltX), axis: (x: 1, y: 0, z: 0), perspective: 0.72)
+            .rotation3DEffect(.degrees(tiltY), axis: (x: 0, y: 1, z: 0), perspective: 0.72)
+            .scaleEffect(1.0 + 0.008 * hoverAmount)
+            .offset(y: -1.2 * hoverAmount)
             .contentShape(shape)
             .background {
                 GeometryReader { proxy in
@@ -3789,55 +3790,42 @@ private struct HoloFloatAccountCard<Content: View>: View {
                         x: min(1, max(0, point.x / max(1, cardSize.width))),
                         y: min(1, max(0, point.y / max(1, cardSize.height)))
                     )
+                    let targetX = Double(0.5 - nextUnit.y) * 6.5
+                    let targetY = Double(nextUnit.x - 0.5) * 8.5
                     if !hovered {
                         hovered = true
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.82)) {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.88)) {
                             hoverAmount = 1
                             unit = nextUnit
+                            tiltX = targetX
+                            tiltY = targetY
                         }
                     } else {
-                        withAnimation(reduceMotion ? nil : .interactiveSpring(response: 0.20, dampingFraction: 0.82)) {
+                        withAnimation(reduceMotion ? nil : .interactiveSpring(response: 0.22, dampingFraction: 0.88)) {
                             unit = nextUnit
+                            tiltX = targetX
+                            tiltY = targetY
                         }
                     }
                 case .ended:
                     hovered = false
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.52, dampingFraction: 0.80)) {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.68, dampingFraction: 0.96)) {
                         hoverAmount = 0
+                        tiltX = 0
+                        tiltY = 0
                         unit = CGPoint(x: 0.5, y: 0.5)
                     }
                 }
             }
-            .onAppear {
-                guard !reduceMotion else { return }
-                withAnimation(.easeInOut(duration: 4.2).repeatForever(autoreverses: true)) {
-                    idleFloat = true
-                }
-            }
 
         return card
-            // 动态接触软阴影：drifts away from the lifted edge.
+            // 精致克制的接触软阴影
             .background {
                 shape
-                    .fill(Color.black.opacity(isDark ? 0.42 : 0.14))
-                    .blur(radius: 7 + 4 * hoverAmount)
-                    .scaleEffect(x: 0.965, y: 0.91)
-                    .offset(x: -tiltY * 1.45, y: 6.5 + tiltX * 0.85)
-            }
-            // 远景圣域：a chromatic plinth that recedes against the card.
-            .background {
-                shape
-                    .fill(
-                        LinearGradient(
-                            colors: tier.auraColors(isDark: isDark),
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .blur(radius: 11)
-                    .opacity(0.62 * heat)
-                    .scaleEffect(1.0 + 0.018 * hoverAmount)
-                    .offset(x: -tiltY * 0.45, y: -tiltX * 0.38)
+                    .fill(Color.black.opacity(isDark ? (0.28 + 0.12 * hoverAmount) : (0.09 + 0.05 * hoverAmount)))
+                    .blur(radius: 6 + 3.5 * hoverAmount)
+                    .scaleEffect(x: 0.97, y: 0.92)
+                    .offset(x: -tiltY * 0.9, y: 4.5 + tiltX * 0.6 + hoverAmount * 1.5)
             }
             .accessibilityElement(children: .contain)
     }
@@ -4315,6 +4303,8 @@ private struct HoloExpandedAccountCard<Content: View>: View {
     @State private var cardSize = CGSize(width: 292, height: 206)
     @State private var hovered = false
     @State private var hoverAmount: Double = 0
+    @State private var hoverTiltX: Double = 0
+    @State private var hoverTiltY: Double = 0
     @State private var idleFloat = false
     private let content: (CGSize) -> Content
 
@@ -4344,15 +4334,13 @@ private struct HoloExpandedAccountCard<Content: View>: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        let idleTiltX = (idleFloat ? 1.4 : -1.4) * (1.0 - hoverAmount)
-        let idleTiltY = (idleFloat ? -1.6 : 1.6) * (1.0 - hoverAmount)
-        let hoverTiltX = Double(0.5 - unit.y) * 15 * hoverAmount
-        let hoverTiltY = Double(unit.x - 0.5) * 18 * hoverAmount
+        let idleTiltX = (idleFloat ? 1.2 : -1.2) * (1.0 - hoverAmount)
+        let idleTiltY = (idleFloat ? -1.4 : 1.4) * (1.0 - hoverAmount)
         let tiltX = idleTiltX + hoverTiltX + ceremonyTiltX
         let tiltY = idleTiltY + hoverTiltY + ceremonyTiltY
         let parallax = CGSize(
-            width: CGFloat(unit.x - 0.5) * 9 * hoverAmount + CGFloat(ceremonyTiltY) * 0.35 * (1.0 - hoverAmount),
-            height: CGFloat(unit.y - 0.5) * 7 * hoverAmount + CGFloat(-ceremonyTiltX) * 0.35 * (1.0 - hoverAmount)
+            width: CGFloat(hoverTiltY) * 0.50 + CGFloat(ceremonyTiltY) * 0.35 * (1.0 - hoverAmount),
+            height: CGFloat(-hoverTiltX) * 0.46 + CGFloat(-ceremonyTiltX) * 0.35 * (1.0 - hoverAmount)
         )
         let heat = isCeremonyActive ? 1.0 : (0.66 + 0.34 * hoverAmount)
 
@@ -4461,7 +4449,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
             .rotation3DEffect(.degrees(tiltY), axis: (x: 0, y: 1, z: 0), perspective: 0.56)
             .scaleEffect(1.0 + 0.02 * hoverAmount)
             .offset(y: -3.5 * hoverAmount)
-            .offset(y: (idleFloat ? -2.0 : 2.0) * (1.0 - hoverAmount))
+            .offset(y: (idleFloat ? -1.8 : 1.8) * (1.0 - hoverAmount))
             .contentShape(shape)
             .background {
                 GeometryReader { proxy in
@@ -4477,21 +4465,29 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         x: min(1, max(0, point.x / max(1, cardSize.width))),
                         y: min(1, max(0, point.y / max(1, cardSize.height)))
                     )
+                    let targetX = Double(0.5 - nextUnit.y) * 14.5
+                    let targetY = Double(nextUnit.x - 0.5) * 17.5
                     if !hovered {
                         hovered = true
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.82)) {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.88)) {
                             hoverAmount = 1
                             unit = nextUnit
+                            hoverTiltX = targetX
+                            hoverTiltY = targetY
                         }
                     } else {
-                        withAnimation(reduceMotion ? nil : .interactiveSpring(response: 0.20, dampingFraction: 0.82)) {
+                        withAnimation(reduceMotion ? nil : .interactiveSpring(response: 0.22, dampingFraction: 0.88)) {
                             unit = nextUnit
+                            hoverTiltX = targetX
+                            hoverTiltY = targetY
                         }
                     }
                 case .ended:
                     hovered = false
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.52, dampingFraction: 0.80)) {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.68, dampingFraction: 0.96)) {
                         hoverAmount = 0
+                        hoverTiltX = 0
+                        hoverTiltY = 0
                         unit = CGPoint(x: 0.5, y: 0.5)
                     }
                 }

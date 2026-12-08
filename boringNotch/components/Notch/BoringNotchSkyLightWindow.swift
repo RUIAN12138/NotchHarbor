@@ -154,10 +154,29 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
             pressedInPanel = true
             scheduleNotchDetachIfEligible()
         case .leftMouseDragged:
-            if let start = notchDetachStartPoint {
+            if let start = notchDetachStartPoint,
+               let model = shelfViewModel,
+               Defaults[.harborPresentationMode] == .notch,
+               panelTextInput == nil,
+               !model.windowDropTargeting {
                 let cur = NSEvent.mouseLocation
-                if hypot(cur.x - start.x, cur.y - start.y) > 10 {
-                    cancelNotchDetach()
+                let dx = cur.x - start.x
+                let dy = start.y - cur.y // 向下拖拽距离
+                let dist = hypot(dx, dy)
+                if model.notchState == .open {
+                    // 展开刘海时：拖出顶部标题栏一定距离即丝滑脱离转为悬浮窗模式
+                    if dist > 22 && (dy > 10 || abs(dx) > 24) {
+                        triggerNotchDetach(at: cur)
+                        return
+                    }
+                } else if dy > 26 || dist > 34 {
+                    // 收起态刘海：直接向下拖出也立即脱离为悬浮窗
+                    triggerNotchDetach(at: cur)
+                    return
+                } else if dist > 10 {
+                    // 小幅抖动时仅取消长按定时器，仍保留拖出判定起点
+                    notchDetachTask?.cancel()
+                    notchDetachTask = nil
                 }
             }
         case .leftMouseUp:
@@ -169,6 +188,16 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
         }
         super.sendEvent(event)
         refreshMouseRouting()
+    }
+
+    private func triggerNotchDetach(at cursor: NSPoint) {
+        cancelNotchDetach()
+        pressedInPanel = false
+        if Defaults[.enableHaptics] {
+            NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+        }
+        HarborFloatingDockController.shared.beginDragFromNotch(at: cursor)
+        Defaults[.harborPresentationMode] = .floatingDock
     }
 
     private func scheduleNotchDetachIfEligible() {
@@ -184,28 +213,25 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
                 return model.acceptsWindowPointer(at: pt)
             }
             if let screen = self.screen ?? NSScreen.main {
-                return pt.y >= screen.frame.maxY - model.expandedHeaderSize.height - 6
+                return pt.y >= screen.frame.maxY - max(model.expandedHeaderSize.height + 14, 48)
             }
             return false
         }()
         guard eligible else { return }
         notchDetachStartPoint = pt
-        notchDetachTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(380))
-            guard !Task.isCancelled, let self else { return }
-            guard (NSEvent.pressedMouseButtons & 1) != 0,
-                  Defaults[.harborPresentationMode] == .notch,
-                  self.panelTextInput == nil else {
-                self.cancelNotchDetach()
-                return
+        // 仅在收起态保留原地长按 380ms 脱出；展开态则通过自然拖拽触发，避免长按顶部按钮误触
+        if model.notchState == .closed {
+            notchDetachTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(380))
+                guard !Task.isCancelled, let self else { return }
+                guard (NSEvent.pressedMouseButtons & 1) != 0,
+                      Defaults[.harborPresentationMode] == .notch,
+                      self.panelTextInput == nil else {
+                    self.cancelNotchDetach()
+                    return
+                }
+                self.triggerNotchDetach(at: NSEvent.mouseLocation)
             }
-            self.cancelNotchDetach()
-            if Defaults[.enableHaptics] {
-                NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
-            }
-            let cursor = NSEvent.mouseLocation
-            HarborFloatingDockController.shared.beginDragFromNotch(at: cursor)
-            Defaults[.harborPresentationMode] = .floatingDock
         }
     }
 
