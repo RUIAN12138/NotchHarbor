@@ -282,23 +282,23 @@ struct HarborPalette {
     }
 
     var secondary: Color {
-        isDark ? Color.white.opacity(0.74) : Color(red: 0.16, green: 0.18, blue: 0.22).opacity(0.76)
+        isDark ? Color.white.opacity(0.76) : Color(red: 0.12, green: 0.14, blue: 0.18).opacity(0.84)
     }
 
     var tertiary: Color {
-        isDark ? Color.white.opacity(0.50) : Color(red: 0.22, green: 0.24, blue: 0.29).opacity(0.56)
+        isDark ? Color.white.opacity(0.54) : Color(red: 0.18, green: 0.21, blue: 0.27).opacity(0.72)
     }
 
     var hairline: Color {
-        isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.09)
+        isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.11)
     }
 
     var subtleFill: Color {
-        isDark ? Color.white.opacity(0.065) : Color.white.opacity(0.32)
+        isDark ? Color.white.opacity(0.065) : Color.white.opacity(0.56)
     }
 
     var activeFill: Color {
-        isDark ? Color.white.opacity(0.16) : Color.white.opacity(0.62)
+        isDark ? Color.white.opacity(0.16) : Color.white.opacity(0.86)
     }
 
     var trackFill: Color {
@@ -449,11 +449,11 @@ struct HarborPopoverLiquidGlassBackground: View {
                 .accessibilityHidden(true)
         } else {
             ZStack {
-                // 1. Native Liquid Glass clear refraction base (stable tint avoids active/inactive flicker)
+                // 1. Native Liquid Glass regular refraction base: retains crisp translucency while gently diffusing noisy behind-window text without harsh edge distortion.
                 if #available(macOS 26.0, *) {
                     Color.clear
                         .glassEffect(
-                            .clear.tint(isDark ? Color.black.opacity(0.06) : Color.white.opacity(0.06)),
+                            .regular.tint(isDark ? Color.black.opacity(0.16) : Color.white.opacity(0.26)),
                             in: shape
                         )
                 } else {
@@ -461,25 +461,23 @@ struct HarborPopoverLiquidGlassBackground: View {
                         .clipShape(shape)
                 }
 
-                // 2. Reference-style vertical gradient:
-                //    Night mode -> 上黑下透 (deep obsidian top fading smoothly into clear refractive glass bottom)
-                //    Day mode   -> 上霜白下高透 (frosted pearl top fading smoothly into clear glass bottom)
+                // 2. Calibrated vertical glass veil:
+                //    Night mode -> deep obsidian top fading smoothly into translucent smoky glass
+                //    Day mode   -> luminous frosted pearl glass keeping both translucency and razor-sharp legibility down to the footer
                 shape.fill(
                     LinearGradient(
                         stops: isDark
                             ? [
-                                .init(color: Color.black.opacity(0.84), location: 0.0),
-                                .init(color: Color(red: 0.03, green: 0.035, blue: 0.05).opacity(0.62), location: 0.24),
-                                .init(color: Color(red: 0.04, green: 0.05, blue: 0.07).opacity(0.26), location: 0.56),
-                                .init(color: Color.black.opacity(0.07), location: 0.86),
-                                .init(color: Color.clear, location: 1.0),
+                                .init(color: Color.black.opacity(0.72), location: 0.0),
+                                .init(color: Color(red: 0.03, green: 0.035, blue: 0.05).opacity(0.52), location: 0.28),
+                                .init(color: Color(red: 0.04, green: 0.05, blue: 0.07).opacity(0.30), location: 0.65),
+                                .init(color: Color.black.opacity(0.22), location: 1.0),
                             ]
                             : [
-                                .init(color: Color(red: 0.96, green: 0.97, blue: 0.99).opacity(0.72), location: 0.0),
-                                .init(color: Color(red: 0.96, green: 0.97, blue: 0.99).opacity(0.46), location: 0.26),
-                                .init(color: Color.white.opacity(0.18), location: 0.58),
-                                .init(color: Color.white.opacity(0.04), location: 0.88),
-                                .init(color: Color.clear, location: 1.0),
+                                .init(color: Color(red: 0.97, green: 0.98, blue: 1.0).opacity(0.68), location: 0.0),
+                                .init(color: Color(red: 0.97, green: 0.98, blue: 1.0).opacity(0.52), location: 0.30),
+                                .init(color: Color.white.opacity(0.38), location: 0.68),
+                                .init(color: Color(red: 0.97, green: 0.98, blue: 1.0).opacity(0.46), location: 1.0),
                             ],
                         startPoint: .top,
                         endPoint: .bottom
@@ -561,12 +559,11 @@ struct HarborLiquidGlassCard: ViewModifier {
             content
                 .background {
                     ZStack {
-                        // Dark-mode uses sheer smoky obsidian backing so bottom cards stay legible over bright wallpapers;
-                        // Light-mode uses crisp translucent frosted white backing.
+                        // Dark-mode uses sheer smoky obsidian backing; Light-mode uses luminous translucent white glass so content stays razor-sharp without losing glass depth.
                         shape.fill(
                             isDark
                                 ? Color.black.opacity(emphasized ? 0.34 : 0.24)
-                                : Color.white.opacity(emphasized ? 0.48 : 0.34)
+                                : Color.white.opacity(emphasized ? 0.70 : 0.58)
                         )
                         // Subtle top inner glass reflection
                         shape.fill(

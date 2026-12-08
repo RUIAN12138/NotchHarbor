@@ -4421,26 +4421,50 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                             .offset(x: parallax.width * -0.35, y: 12 + parallax.height * -0.35)
                             .allowsHitTesting(false)
                     }
-                    // 背面展示对应 Agent 的二创人物插画水印（AGY 用 Gemini 形象），保留精致层次且不喧宾夺主；正面保留品牌大号水印
-                    if isBackFace, let mascotAsset = Self.backMascotAssetName(for: brandID), NSImage(named: mascotAsset) != nil {
-                        Image(mascotAsset)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: 152, height: 196, alignment: .top)
-                            .saturation(0.26)
-                            .contrast(1.06)
-                            .opacity(isDark ? 0.24 : 0.18)
-                            .blendMode(isDark ? .screen : .multiply)
-                            .mask(
-                                RadialGradient(
-                                    colors: [.white, .white.opacity(0.88), .clear],
-                                    center: UnitPoint(x: 0.56, y: 0.42),
-                                    startRadius: 28,
-                                    endRadius: 96
+                    // 背面展示对应 Agent 的二创人物水印（AGY 用 Gemini 形象）：自动适配纯线稿模板图与彩色插画图
+                    if isBackFace, let mascotAsset = Self.backMascotAssetName(for: brandID), let nsMascot = NSImage(named: mascotAsset) {
+                        if nsMascot.isTemplate {
+                            Image(mascotAsset)
+                                .renderingMode(.template)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 158, height: 196, alignment: .top)
+                                .foregroundStyle(
+                                    tier == .flagship
+                                        ? Color(red: 1.0, green: 0.88, blue: 0.58)
+                                        : (isDark ? Color.white : Color.black)
                                 )
-                            )
-                            .offset(x: 78 + parallax.width * -0.7, y: 10 + parallax.height * -0.7)
-                            .allowsHitTesting(false)
+                                .opacity(isDark ? 0.22 : 0.16)
+                                .mask(
+                                    RadialGradient(
+                                        colors: [.white, .white.opacity(0.88), .clear],
+                                        center: UnitPoint(x: 0.55, y: 0.42),
+                                        startRadius: 28,
+                                        endRadius: 96
+                                    )
+                                )
+                                .offset(x: 76 + parallax.width * -0.7, y: 10 + parallax.height * -0.7)
+                                .allowsHitTesting(false)
+                        } else {
+                            Image(mascotAsset)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 152, height: 196, alignment: .top)
+                                .saturation(0.26)
+                                .contrast(1.06)
+                                .opacity(isDark ? 0.24 : 0.18)
+                                .blendMode(isDark ? .screen : .multiply)
+                                .mask(
+                                    RadialGradient(
+                                        colors: [.white, .white.opacity(0.88), .clear],
+                                        center: UnitPoint(x: 0.56, y: 0.42),
+                                        startRadius: 28,
+                                        endRadius: 96
+                                    )
+                                )
+                                .offset(x: 78 + parallax.width * -0.7, y: 10 + parallax.height * -0.7)
+                                .allowsHitTesting(false)
+                        }
                     } else {
                         let isMonoDarkGlyph = isDark && ["codex", "openai", "gpt"].contains(brandID.lowercased())
                         let isDeepSeek = brandID.lowercased() == "deepseek"
