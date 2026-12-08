@@ -77,6 +77,7 @@ final class HarborFloatingDockState: ObservableObject {
     @Published var clipboardJustCopied: Bool = false
     @Published fileprivate var anchors = HarborFloatingDockAnchors()
     @Published var notchDragStage: HarborNotchDragStage = .inactive
+    @Published var isExternalFileDragging: Bool = false
 
     var isExpanded: Bool { phase == .expanded }
     var isPreviewing: Bool { phase == .preview && hoveredPage != nil }
@@ -186,6 +187,8 @@ final class HarborFloatingDockController: NSObject {
     private var clipboardBadgeTask: Task<Void, Never>?
     private var globalPointerMonitor: Any?
     private var localPointerMonitor: Any?
+    private var fileDragUpGlobalMonitor: Any?
+    private var fileDragUpLocalMonitor: Any?
     private var clickOutsideMonitor: Any?
     private var keyDownMonitor: Any?
     private var screenObserver: NSObjectProtocol?
@@ -1172,7 +1175,8 @@ final class HarborFloatingDockController: NSObject {
                   self.state.phase == .rail,
                   !self.state.isPinned,
                   !self.state.isDraggingDock,
-                  !self.externalFileDragActive else { return }
+                  !self.externalFileDragActive,
+                  !self.state.isExternalFileDragging else { return }
             let pt = NSEvent.mouseLocation
             if self.railScreenRect().insetBy(dx: -10, dy: -10).contains(pt) { return }
 
@@ -1212,14 +1216,39 @@ final class HarborFloatingDockController: NSObject {
     private func installMonitors() {
         removeMonitors()
         let moves: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged]
-        globalPointerMonitor = NSEvent.addGlobalMonitorForEvents(matching: moves) { [weak self] _ in
+        globalPointerMonitor = NSEvent.addGlobalMonitorForEvents(matching: moves) { [weak self] event in
+            let isDragged = event.type == .leftMouseDragged
             Task { @MainActor [weak self] in
-                self?.evaluatePointerState(at: NSEvent.mouseLocation)
+                guard let self else { return }
+                if isDragged {
+                    self.checkGlobalExternalFileDrag()
+                } else if self.state.isExternalFileDragging && (NSEvent.pressedMouseButtons & 1) == 0 {
+                    self.setGlobalExternalFileDragging(false)
+                }
+                self.evaluatePointerState(at: NSEvent.mouseLocation)
             }
         }
         localPointerMonitor = NSEvent.addLocalMonitorForEvents(matching: moves) { [weak self] event in
+            let isDragged = event.type == .leftMouseDragged
             Task { @MainActor [weak self] in
-                self?.evaluatePointerState(at: NSEvent.mouseLocation)
+                guard let self else { return }
+                if isDragged {
+                    self.checkGlobalExternalFileDrag()
+                } else if self.state.isExternalFileDragging && (NSEvent.pressedMouseButtons & 1) == 0 {
+                    self.setGlobalExternalFileDragging(false)
+                }
+                self.evaluatePointerState(at: NSEvent.mouseLocation)
+            }
+            return event
+        }
+        fileDragUpGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.setGlobalExternalFileDragging(false)
+            }
+        }
+        fileDragUpLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
+            Task { @MainActor [weak self] in
+                self?.setGlobalExternalFileDragging(false)
             }
             return event
         }
@@ -1259,20 +1288,59 @@ final class HarborFloatingDockController: NSObject {
         }
     }
 
+    private func checkGlobalExternalFileDrag() {
+        guard isStarted, Defaults[.boringShelf],
+              !state.isDraggingDock,
+              !ShelfSelectionModel.shared.isDragging,
+              (NSEvent.pressedMouseButtons & 1) != 0 else {
+            setGlobalExternalFileDragging(false)
+            return
+        }
+        let draggingFiles = ShelfFileDrag.containsFiles(NSPasteboard(name: .drag))
+        setGlobalExternalFileDragging(draggingFiles)
+    }
+
+    private func setGlobalExternalFileDragging(_ active: Bool) {
+        guard state.isExternalFileDragging != active else { return }
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if active {
+            cancelLeaveAndTuckTimers()
+            if state.phase == .tucked {
+                revealRailImmediately()
+            }
+            withAnimation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.presentation(compact: true)) {
+                state.isExternalFileDragging = true
+            }
+        } else {
+            withAnimation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.close(compact: true)) {
+                state.isExternalFileDragging = false
+            }
+            if Defaults[.floatingDockAutoHide], state.phase == .rail, !state.isPinned {
+                scheduleAutoTuck(delay: 0.45)
+            }
+        }
+        updatePointerRouting()
+    }
+
     private func removeMonitors() {
         stopExternalNotchDragMonitors()
         isDetachingFromNotch = false
         suppressNotchPreviewUntilMovedAway = false
         if let globalPointerMonitor { NSEvent.removeMonitor(globalPointerMonitor) }
         if let localPointerMonitor { NSEvent.removeMonitor(localPointerMonitor) }
+        if let fileDragUpGlobalMonitor { NSEvent.removeMonitor(fileDragUpGlobalMonitor) }
+        if let fileDragUpLocalMonitor { NSEvent.removeMonitor(fileDragUpLocalMonitor) }
         if let clickOutsideMonitor { NSEvent.removeMonitor(clickOutsideMonitor) }
         if let keyDownMonitor { NSEvent.removeMonitor(keyDownMonitor) }
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
         globalPointerMonitor = nil
         localPointerMonitor = nil
+        fileDragUpGlobalMonitor = nil
+        fileDragUpLocalMonitor = nil
         clickOutsideMonitor = nil
         keyDownMonitor = nil
         screenObserver = nil
+        state.isExternalFileDragging = false
     }
 
     private func evaluatePointerState(at point: NSPoint) {
@@ -1333,7 +1401,7 @@ final class HarborFloatingDockController: NSObject {
         case .preview: previewScreenRect().insetBy(dx: -8, dy: -8)
         case .expanded: expandedScreenRect().insetBy(dx: -8, dy: -8)
         }
-        let shouldAccept = state.isDraggingDock || externalFileDragActive || hitZone.contains(point)
+        let shouldAccept = state.isDraggingDock || externalFileDragActive || state.isExternalFileDragging || hitZone.contains(point)
         if panel.ignoresMouseEvents == shouldAccept {
             panel.ignoresMouseEvents = !shouldAccept
         }
@@ -1401,6 +1469,7 @@ final class HarborFloatingDockController: NSObject {
 
     fileprivate func handleExternalDragEnded() {
         externalFileDragActive = false
+        setGlobalExternalFileDragging(false)
         updatePointerRouting()
     }
 
@@ -1630,6 +1699,69 @@ private struct FloatingDockGlassSurface: View {
                 lineWidth: 0.85
             )
         }
+    }
+}
+
+private struct FloatingDockShelfDropCue: View {
+    let edge: HarborFloatingDockEdge
+    let scheme: ColorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var arrowSymbol: String {
+        switch edge {
+        case .left: return "arrow.left"
+        case .right: return "arrow.right"
+        case .top: return "arrow.up"
+        case .bottom: return "arrow.down"
+        }
+    }
+
+    var body: some View {
+        let anchor: UnitPoint = switch edge {
+        case .left: .leading
+        case .right: .trailing
+        case .top: .top
+        case .bottom: .bottom
+        }
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            let bob = reduceMotion ? 0.0 : sin(t * 4.8) * 2.0
+            let pulse = reduceMotion ? 1.0 : 0.985 + 0.025 * sin(t * 3.6)
+
+            HStack(spacing: 6) {
+                if edge == .left {
+                    Image(systemName: arrowSymbol)
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .offset(x: -bob)
+                }
+                Image(systemName: "tray.and.arrow.down.fill")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .offset(y: edge == .top || edge == .bottom ? -bob * 0.8 : -abs(bob) * 0.5)
+                Text("拖入暂存区")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                if edge == .right {
+                    Image(systemName: arrowSymbol)
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .offset(x: bob)
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .background(FloatingDockGlassSurface(cornerRadius: 17, scheme: scheme))
+            .shadow(color: Color.black.opacity(scheme == .dark ? 0.34 : 0.14), radius: 12, x: 0, y: 4)
+            .scaleEffect(pulse)
+        }
+        .transition(
+            reduceMotion
+            ? .opacity
+            : .opacity.combined(with: .scale(scale: 0.92, anchor: anchor))
+        )
     }
 }
 
@@ -1880,6 +2012,8 @@ private struct HarborFloatingDockView: View {
         let secondaryPanel: AnyView? = {
             if state.isExpanded {
                 return AnyView(expandedCard)
+            } else if state.isExternalFileDragging && shelfEnabled {
+                return AnyView(FloatingDockShelfDropCue(edge: state.edge, scheme: resolvedScheme))
             } else if state.isPreviewing, let previewPage = state.hoveredPage {
                 return AnyView(hoverPreviewPill(for: previewPage))
             }
@@ -1911,8 +2045,16 @@ private struct HarborFloatingDockView: View {
     }
 
     private var previewPanelOffset: CGSize {
-        guard state.isPreviewing,
-              let page = state.hoveredPage,
+        let targetPage: NotchPage? = {
+            if !state.isExpanded && state.isExternalFileDragging && shelfEnabled {
+                return .shelf
+            }
+            if state.isPreviewing {
+                return state.hoveredPage
+            }
+            return nil
+        }()
+        guard let page = targetPage,
               let icon = state.anchors.icons[page],
               !state.anchors.rail.isEmpty else { return .zero }
         if isVerticalRail {
@@ -2123,6 +2265,7 @@ private struct HarborFloatingDockView: View {
     private func railIconButton(_ page: NotchPage) -> some View {
         let isActive = state.isExpanded && state.activePage == page
         let isHovered = state.hoveredPage == page
+        let isShelfDragCue = page == .shelf && state.isExternalFileDragging && !state.isExpanded
         let liveAgents = activities.activities.filter { $0.kind == "agent" && $0.progress?.islandPhase?.isTerminal == false }
 
         Button {
@@ -2141,7 +2284,7 @@ private struct HarborFloatingDockView: View {
                     } else {
                         HarborAnimatedIcon(
                             kind: animatedKind(for: page, isCopied: page == .clipboard && state.clipboardJustCopied),
-                            tint: isActive ? Color.primary : Color.primary.opacity(isHovered ? 0.96 : 0.72),
+                            tint: (isActive || isShelfDragCue) ? Color.primary : Color.primary.opacity(isHovered ? 0.96 : 0.72),
                             size: 14,
                             trigger: railClickPulses[page, default: 0]
                         )
@@ -2150,12 +2293,19 @@ private struct HarborFloatingDockView: View {
                 .frame(width: 29, height: 29)
                 .background(
                     RoundedRectangle(cornerRadius: 9.5, style: .continuous)
-                        .fill(isActive
-                              ? Color.primary.opacity(resolvedScheme == .dark ? 0.20 : 0.12)
+                        .fill((isActive || isShelfDragCue)
+                              ? Color.primary.opacity(resolvedScheme == .dark ? 0.24 : 0.14)
                               : (isHovered ? Color.primary.opacity(0.09) : Color.clear))
                 )
-                .scaleEffect(isHovered && !isActive ? 1.06 : 1.0)
+                .overlay {
+                    if isShelfDragCue {
+                        RoundedRectangle(cornerRadius: 9.5, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.55), lineWidth: 1.0)
+                    }
+                }
+                .scaleEffect(isShelfDragCue ? 1.08 : (isHovered && !isActive ? 1.06 : 1.0))
                 .animation(HarborMotion.micro, value: isHovered)
+                .animation(HarborMotion.snappy, value: isShelfDragCue)
 
                 // 非 Agent 图标状态全部使用简约黑白徽章/打勾，绝不用彩色圆点
                 if page == .clipboard && state.clipboardJustCopied {

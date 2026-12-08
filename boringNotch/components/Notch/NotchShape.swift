@@ -349,40 +349,23 @@ struct NotchGlassBackground: View, Animatable {
         .accessibilityHidden(true)
     }
 
-    /// Exact menu-bar-matched Liquid Glass specular rim & hairline outer contour.
+    /// Exact Floating-Dock-matched Liquid Glass specular rim.
     private var liquidGlassRimOverlay: some View {
         let rim = min(1, max(0, edgeHighlightStrength)) * Double(clampedReveal)
         return ZStack {
-            // Razor-thin top curved specular highlight (identical to HarborPopoverLiquidGlassBackground)
-            shape.fill(
-                LinearGradient(
-                    stops: [
-                        .init(color: Color.white.opacity(0.11 * rim), location: 0.0),
-                        .init(color: .clear, location: 0.09),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
-            // Crisp 1px top-lit liquid-glass rim
             shape
                 .stroke(
                     LinearGradient(
-                        stops: [
-                            .init(color: Color.white.opacity(0.38 * rim), location: 0.0),
-                            .init(color: Color.white.opacity(0.14 * rim), location: 0.18),
-                            .init(color: Color.white.opacity(0.07 * rim), location: 0.56),
-                            .init(color: Color.white.opacity(0.22 * rim), location: 1.0),
+                        colors: [
+                            Color.white.opacity(0.36 * rim),
+                            Color.white.opacity(0.11 * rim),
+                            Color.white.opacity(0.20 * rim),
                         ],
-                        startPoint: .top,
-                        endPoint: .bottom
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
                     ),
-                    lineWidth: 1.0
+                    lineWidth: 0.9
                 )
-            // Hairline dark outer contour for crisp separation over any wallpaper
-            let outerStrokeOpacity = transmission >= 0.85 ? 0.08 : (0.12 + 0.30 * (1.0 - transmission))
-            shape
-                .stroke(Color.black.opacity(outerStrokeOpacity * Double(clampedReveal)), lineWidth: 0.5)
         }
         .allowsHitTesting(false)
     }
@@ -593,14 +576,14 @@ struct NotchGlassBackground: View, Animatable {
         } else if reduceTransparency {
             shape.fill(Color(nsColor: .windowBackgroundColor))
         } else if #available(macOS 26.0, *) {
-            // 始终使用原生 .glassEffect(.clear) 光学液态玻璃，绝不混入白色磨砂底色
-            if transmission >= 0.88 {
+            // 与边缘浮窗 FloatingDockGlassSurface 一致的原生 .glassEffect(.clear) 通透液态玻璃
+            if transmission >= 0.96 {
                 Color.clear
                     .glassEffect(.clear, in: shape)
             } else {
-                let tintOpacity = 0.24 * pow(max(0.0, (0.88 - transmission) / 0.88), 1.35)
+                let effectiveTint = min(0.42, max(0.06, 0.08 + 0.34 * pow(1.0 - transmission, 1.15)))
                 Color.clear
-                    .glassEffect(.clear.tint(Color.black.opacity(tintOpacity)), in: shape)
+                    .glassEffect(.clear.tint(Color.black.opacity(effectiveTint)), in: shape)
             }
         } else {
             shape.fill(.ultraThinMaterial)
@@ -608,16 +591,16 @@ struct NotchGlassBackground: View, Animatable {
     }
 }
 
-/// Authentic dark clear Liquid Glass backing with continuous, responsive controls
-/// for transparency, top darkness, black coverage, and crisp bottom optical rim.
+/// Authentic translucent Liquid Glass backing matching FloatingDockGlassSurface,
+/// with continuous slider response for transparency, top darkness, coverage, and caustics.
 private struct NotchGlassBacking: View {
     let darkAppearance: Bool
     let conversation: CGFloat
     let reduceTransparency: Bool
     let transparency: Double
-    var topDarkness: Double = 0.88
-    var blackCoverage: Double = 0.42
-    var bottomCaustics: Double = 0.35
+    var topDarkness: Double = 0.24
+    var blackCoverage: Double = 0.16
+    var bottomCaustics: Double = 0.15
     var tint: Color? = nil
 
     var body: some View {
@@ -626,56 +609,49 @@ private struct NotchGlassBacking: View {
         } else {
             let emphasis = Double(conversation)
             let dark = min(1.0, max(0.0, topDarkness))
-            let cov = min(0.95, max(0.0, blackCoverage))
+            let cov = min(0.90, max(0.0, blackCoverage))
             let clearness = min(1.0, max(0.0, transparency))
-            let opacityCurve = pow(1.0 - clearness, 1.55)
 
-            // 顶部暗度与黑色覆盖范围在任意通透度下均持续生效，实现顺滑的物理刘海过渡
-            let effectiveDark = dark * (0.38 + 0.62 * (1.0 - clearness * 0.45))
-            // 玻璃主体透光密度由「玻璃通透度」连续线性/指数控制（绝不发白起雾）
-            let bodyTint = min(0.84, opacityCurve * 0.78 + 0.10 * emphasis * (1.0 - clearness * 0.45))
-            let obsidian = Color(red: 0.015, green: 0.02, blue: 0.03)
+            // 基准通透度严格对齐浮窗 Liquid Glass（clearness=0.78 时约 0.34 -> 0.22 -> 0.04，清晰透出桌面与窗口）
+            let density = 1.0 - clearness
+            let baseTop = min(0.76, max(0.04, 0.12 + 0.68 * pow(density, 0.85) + 0.10 * emphasis))
+            let baseMid = min(0.66, max(0.02, 0.06 + 0.60 * pow(density, 0.92) + 0.08 * emphasis))
+            let baseBottom = min(0.54, max(0.0, 0.01 + 0.48 * pow(density, 1.15)))
 
-            let p1 = min(0.86, cov * 0.64)
-            let p2 = min(0.92, max(p1 + 0.04, cov))
-            let fadeSpan = max(0.12, min(0.26, (1.0 - cov) * 0.50 + 0.08))
-            let p3 = min(0.96, p2 + fadeSpan * 0.48)
-            let p4 = min(0.99, p2 + fadeSpan)
-
-            let topA = min(1.0, max(bodyTint, effectiveDark))
-            let holdA = min(1.0, max(bodyTint, effectiveDark * 0.94))
-            let kneeA = min(0.96, max(bodyTint, effectiveDark * 0.66))
-            let midClearA = min(0.84, max(bodyTint * 0.92, effectiveDark * 0.14 + bodyTint * 0.55))
-            let lipA = min(0.76, bodyTint * 0.78)
-            let bottomA = min(0.70, bodyTint * 0.62)
+            // 顶部暗度仅做柔和的刘海衔接压暗，绝不把整块玻璃涂成实心黑
+            let extraTopDark = dark * 0.22 * (1.0 - clearness * 0.45)
+            let topA = min(0.84, baseTop + extraTopDark)
+            let midLocation = max(0.32, min(0.68, 0.42 + cov * 0.24))
+            let midTint = Color(red: 0.06, green: 0.07, blue: 0.10)
 
             ZStack {
-                if cov <= 0.005 || effectiveDark <= 0.005 {
-                    if bodyTint > 0.004 {
-                        LinearGradient(stops: [
-                            .init(color: obsidian.opacity(bodyTint * 0.85), location: 0.0),
-                            .init(color: Color.black.opacity(bottomA), location: 1.0),
-                        ], startPoint: .top, endPoint: .bottom)
-                    } else {
-                        Color.clear
-                    }
-                } else {
-                    LinearGradient(stops: [
+                LinearGradient(
+                    stops: [
                         .init(color: Color.black.opacity(topA), location: 0.0),
-                        .init(color: Color.black.opacity(holdA), location: p1),
-                        .init(color: obsidian.opacity(kneeA), location: p2),
-                        .init(color: obsidian.opacity(midClearA), location: p3),
-                        .init(color: Color.black.opacity(lipA), location: p4),
-                        .init(color: Color.black.opacity(bottomA), location: 1.0),
-                    ], startPoint: .top, endPoint: .bottom)
+                        .init(color: midTint.opacity(baseMid), location: midLocation),
+                        .init(color: Color.white.opacity(0.04 * clearness), location: 1.0),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+
+                if baseBottom > 0.04 {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.55),
+                            .init(color: Color.black.opacity(baseBottom), location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
                 }
 
-                // 仅在最底缘 7% 保留极细光学折射线，绝不铺设大片白雾蒙版
+                // 仅在最底缘保留极细光学折射线，绝不铺设白色雾面
                 if bottomCaustics > 0.01 {
                     LinearGradient(
                         stops: [
-                            .init(color: .clear, location: 0.93),
-                            .init(color: (tint ?? Color.white).opacity(0.08 * bottomCaustics), location: 1.0),
+                            .init(color: .clear, location: 0.92),
+                            .init(color: (tint ?? Color.white).opacity(0.07 * bottomCaustics), location: 1.0),
                         ],
                         startPoint: .top,
                         endPoint: .bottom

@@ -993,7 +993,6 @@ struct ContentView: View {
             ZStack(alignment: .top) {
                 if vm.externalFileDragActive && vm.notchState == .closed && !vm.systemIslandPresentationActive {
                     ShelfDropGlassCue()
-                        .frame(width: 32, height: 32)
                         .transition(reduceMotion ? .opacity : .modifier(
                             active: ShelfDropCueMotion(progress: 0),
                             identity: ShelfDropCueMotion(progress: 1)
@@ -2731,35 +2730,50 @@ private struct ShelfDropCueMotion: ViewModifier, Animatable {
 private struct ShelfDropGlassCue: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    private let shape = Circle()
+    private let shape = Capsule(style: .continuous)
 
     var body: some View {
-        ZStack {
-            surface
-                .overlay {
-                    shape.strokeBorder(
-                        LinearGradient(colors: [.white.opacity(0.50), .white.opacity(0.10), .black.opacity(0.18)],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing),
-                        lineWidth: 0.7)
-                }
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            let bob = reduceMotion ? 0.0 : sin(t * 4.8) * 1.8
+            let pulse = reduceMotion ? 1.0 : 0.985 + 0.025 * sin(t * 3.6)
+            let glow = reduceMotion ? 0.45 : 0.36 + 0.24 * (0.5 + 0.5 * sin(t * 3.6))
 
-            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { context in
-                let travel = reduceMotion ? 0.0 : sin(context.date.timeIntervalSinceReferenceDate * 4.5) * 1.35
-                HarborIcon(systemName: "arrow.up")
-                    .harborFont(13, weight: .semibold)
-                    .foregroundStyle(.white.opacity(0.93))
-                    .shadow(color: .black.opacity(0.44), radius: 1.5, y: 1)
-                    .offset(y: -travel)
+            HStack(spacing: 6) {
+                HarborIcon(systemName: "tray.and.arrow.down.fill")
+                    .harborFont(12, weight: .semibold)
+                    .foregroundStyle(.white.opacity(0.96))
+                    .offset(y: -bob)
+                Text("拖入暂存区")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.95))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .background(surface)
+            .overlay {
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [.white.opacity(glow), .white.opacity(0.14), .white.opacity(glow * 0.65)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.9
+                )
+            }
+            .shadow(color: .black.opacity(0.28), radius: 8, y: 3)
+            .scaleEffect(pulse)
         }
     }
 
     @ViewBuilder
     private var surface: some View {
         if reduceTransparency {
-            shape.fill(Color(white: 0.17))
+            shape.fill(Color(white: 0.16))
         } else if #available(macOS 26, *) {
-            Color.clear.glassEffect(.clear.tint(.black.opacity(0.40)), in: shape)
+            Color.clear.glassEffect(.clear.tint(.black.opacity(0.32)), in: shape)
         } else {
             shape.fill(.ultraThinMaterial)
                 .overlay { shape.fill(.black.opacity(0.34)) }

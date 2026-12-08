@@ -454,8 +454,8 @@ private final class HarborStatusPopover: NSObject {
         panel.setContentSize(size)
         openedAt = Date()
         self.panel = panel
-        NSApp.activate(ignoringOtherApps: true)
-        panel.makeKeyAndOrderFront(nil)
+        panel.orderFrontRegardless()
+        panel.makeKey()
 
         appearanceObserver = Defaults.publisher(.appAppearance)
             .map(\.newValue)
@@ -607,8 +607,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if coordinator.firstLaunch { showOnboardingWindow() }
-        return false
+        if coordinator.firstLaunch {
+            showOnboardingWindow()
+        } else {
+            SettingsWindowController.shared.showWindow()
+        }
+        return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {

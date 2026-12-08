@@ -60,12 +60,10 @@ final class NativeDynamicIslandController: ObservableObject {
     private var focusedAgentSetAt: Date = .distantPast
     private var stableAgentOrder: [String] = []
     private var alertedEventKeys: [String: Date] = [:]
-    private var idleStandbyUntil: Date?
     private var weatherWarningShownAt: [String: Date] = [:]
     private var dismissedCalendarEventIDs: Set<String> = []
 
     private let agentCompletionRetentionSeconds: TimeInterval = 60
-    private let idleStandbyDuration: TimeInterval = 120
     private let weatherWarningDisplayDuration: TimeInterval = 35
 
     private var isModePermitted: Bool {
@@ -121,7 +119,6 @@ final class NativeDynamicIslandController: ObservableObject {
         guard !id.isEmpty else { return }
         focusedAgentID = id
         focusedAgentSetAt = Date()
-        idleStandbyUntil = nil
         syncDemand(allowStart: true, force: true)
     }
 
@@ -272,7 +269,6 @@ final class NativeDynamicIslandController: ObservableObject {
         let calendar = CalendarManager.shared
         let battery = BatteryStatusViewModel.shared
         let coordinator = BoringViewCoordinator.shared
-        let music = MusicManager.shared
 
         Publishers.MergeMany([
             unified.$activities.map { _ in () }.eraseToAnyPublisher(),
@@ -281,12 +277,7 @@ final class NativeDynamicIslandController: ObservableObject {
             unified.$weatherWarnings.map { _ in () }.eraseToAnyPublisher(),
             unified.$currentWeather.map { _ in () }.eraseToAnyPublisher(),
             calendar.$events.map { _ in () }.eraseToAnyPublisher(),
-            music.$isPlaying.map { _ in () }.eraseToAnyPublisher(),
-            music.$songTitle.map { _ in () }.eraseToAnyPublisher(),
-            music.$artistName.map { _ in () }.eraseToAnyPublisher(),
-            music.$albumArt.map { _ in () }.eraseToAnyPublisher(),
             Defaults.publisher(.nativeDynamicIslandEnabled).map { _ in () }.eraseToAnyPublisher(),
-            Defaults.publisher(.nativeDynamicIslandKeepAliveIdle).map { _ in () }.eraseToAnyPublisher(),
         ])
         .debounce(for: .milliseconds(140), scheduler: RunLoop.main)
         .sink { [weak self] _ in
@@ -677,8 +668,7 @@ final class NativeDynamicIslandController: ObservableObject {
         let shouldAnimate = isActivityActive
             && !isSystemSuspended
             && ((state.kind == .agent && (state.urgency.isBusy || state.urgency.requiresIntervention))
-                || (state.kind == .faceUnlock && state.urgency.isBusy)
-                || (state.kind == .music && state.urgency == .playing))
+                || (state.kind == .faceUnlock && state.urgency.isBusy))
 
         if shouldAnimate {
             if animationTimer == nil {
@@ -729,7 +719,6 @@ final class NativeDynamicIslandController: ObservableObject {
         // 0. 面容解锁实时状态（扫描中 / 已解锁 / 失败）优先上原生灵动岛
         let facePhase = GlanceOverlayController.shared.phase
         if facePhase == .scanning || facePhase == .success || facePhase == .failure {
-            idleStandbyUntil = nil
             return DesiredDecision(
                 state: buildFaceUnlockState(phase: facePhase, now: now),
                 shouldBeActive: true,
@@ -754,7 +743,6 @@ final class NativeDynamicIslandController: ObservableObject {
                 && focusedCandidate?.id != urgent.id
                 && focusedAgentSetAt.timeIntervalSince1970 > urgentObserved + 0.5
             if !userSwitchedAfterUrgent {
-                idleStandbyUntil = nil
                 return DesiredDecision(state: buildActivityState(for: urgent, pinned: .auto, visibleAgents: visiblePool), shouldBeActive: true, nextExpiry: nil)
             }
         }
@@ -783,18 +771,16 @@ final class NativeDynamicIslandController: ObservableObject {
         let busyAgent = visiblePool.first { $0.progress?.islandPhase?.isTerminal == false }
 
         if let focused = focusedCandidate {
-            idleStandbyUntil = nil
             let isLive = focused.progress?.islandPhase?.isTerminal == false && focused.kind != "agent-completion"
             let exp: Date? = isLive ? nil : completionExpiryDate(for: focused, now: now)
             return DesiredDecision(state: buildActivityState(for: focused, pinned: .auto, visibleAgents: visiblePool), shouldBeActive: true, nextExpiry: exp)
         }
 
         if let agentFocus = wingAgent ?? primaryAgent ?? busyAgent {
-            idleStandbyUntil = nil
             return DesiredDecision(state: buildActivityState(for: agentFocus, pinned: .auto, visibleAgents: visiblePool), shouldBeActive: true, nextExpiry: nil)
         }
 
-        // 6. 刚完成的 Agent 通知暂留（5 分钟内无新状态再自动消失）
+        // 6. 刚完成的 Agent 通知暂留
         if let completionAlert = nonMusicAlerts.first(where: {
             !dismissedCompletionIDs.contains($0.id) &&
             ($0.kind == "agent-completion" || $0.kind == "agent-quota-reset" || $0.kind == "agent")
@@ -821,7 +807,6 @@ final class NativeDynamicIslandController: ObservableObject {
             }
             let expiry = firstShown.addingTimeInterval(weatherWarningDisplayDuration)
             if expiry > now {
-                idleStandbyUntil = nil
                 return DesiredDecision(
                     state: buildActivityState(for: weatherAlert, pinned: .auto),
                     shouldBeActive: true,
@@ -846,7 +831,7 @@ final class NativeDynamicIslandController: ObservableObject {
             return DesiredDecision(state: buildActivityState(for: calendarAlert, pinned: .auto), shouldBeActive: true, nextExpiry: nil)
         }
 
-        // 8. 耳机连接弹窗已移至悬浮窗模式底部 iOS 风格弹窗，原生灵动岛不再托管耳机弹窗。
+        // 9. 瞬态电池 / 文件架 / 剪贴板提示（耳机弹窗与音乐播放均不由原生灵动岛托管）
         if let batExp = batteryTransientUntil {
             if batExp > now {
                 return DesiredDecision(state: buildBatteryState(pinned: .auto), shouldBeActive: true, nextExpiry: batExp)
@@ -869,24 +854,7 @@ final class NativeDynamicIslandController: ObservableObject {
             }
         }
 
-        // 9. 音乐正在播放时上原生灵动岛（支持旋转专辑封面）
-        let music = MusicManager.shared
-        if music.isPlaying && music.hasPanelMedia {
-            idleStandbyUntil = nil
-            return DesiredDecision(state: buildMusicState(music: music, now: now), shouldBeActive: true, nextExpiry: nil)
-        }
-
-        // 10. 无活跃动态时：若开启“闲时保持待命”则常驻待机岛；否则 2 分钟后自动收起下岛
-        if Defaults[.nativeDynamicIslandKeepAliveIdle] {
-            idleStandbyUntil = nil
-            return DesiredDecision(state: buildIdleSummaryState(), shouldBeActive: true, nextExpiry: nil)
-        }
-        if idleStandbyUntil == nil {
-            idleStandbyUntil = now.addingTimeInterval(idleStandbyDuration)
-        }
-        if let standbyEnd = idleStandbyUntil, standbyEnd > now {
-            return DesiredDecision(state: buildIdleSummaryState(), shouldBeActive: true, nextExpiry: standbyEnd)
-        }
+        // 10. 无活跃动态时立即收起，不保留待机岛
         return DesiredDecision(state: buildIdleSummaryState(), shouldBeActive: false, nextExpiry: nil)
     }
 

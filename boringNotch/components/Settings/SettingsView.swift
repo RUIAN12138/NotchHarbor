@@ -1969,7 +1969,6 @@ struct Appearance: View {
     @Default(.floatingDockEdge) private var floatingDockEdge
     @Default(.floatingDockAutoHide) private var floatingDockAutoHide
     @Default(.nativeDynamicIslandAgentAlerts) private var nativeDynamicIslandAgentAlerts
-    @Default(.nativeDynamicIslandKeepAliveIdle) private var nativeDynamicIslandKeepAliveIdle
     @ObservedObject private var nativeIsland = NativeDynamicIslandController.shared
     @State private var copiedDynamicEnablerPrompt = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -2112,9 +2111,6 @@ struct Appearance: View {
                 } else {
                     Toggle(isOn: $nativeDynamicIslandAgentAlerts) {
                         Label("Agent 审批与完成通知", systemImage: "bell.badge")
-                    }
-                    Toggle(isOn: $nativeDynamicIslandKeepAliveIdle) {
-                        Label("闲时常驻待机岛", systemImage: "moon.zzz")
                     }
 
                     HStack(spacing: 8) {
@@ -2342,11 +2338,11 @@ struct Appearance: View {
         case .clearFlow:
             siriGlassEnabled = true
             transparency = 0.78
-            topDarkness = 0.88
-            blackCoverage = 0.42
-            edgeHighlight = 0.80
-            bottomCaustics = 0.35
-            siriGlassIntensity = 0.65
+            topDarkness = 0.24
+            blackCoverage = 0.16
+            edgeHighlight = 0.85
+            bottomCaustics = 0.15
+            siriGlassIntensity = 0.45
         case .crystalGlow:
             siriGlassEnabled = true
             transparency = 1.0
