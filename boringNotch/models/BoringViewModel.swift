@@ -46,6 +46,8 @@ class BoringViewModel: NSObject, ObservableObject {
     @Published var systemIslandReservedWidth: CGFloat?
     @Published var nativeWingReleaseCheckAt: TimeInterval?
     var lastConfirmedNativeVacancyAt: TimeInterval?
+    var deepLinkOpenGraceUntil: Date = .distantPast
+    var awaitingPointerEntryAfterDeepLink: Bool = false
     @Published var showsRunningAgent = false
     @Published var isHoveringCalendar: Bool = false
     @Published var isWeatherWarningListOpen = false
@@ -508,6 +510,8 @@ class BoringViewModel: NSObject, ObservableObject {
         self.isWeatherWarningListOpen = false
         self.isClipboardPreviewActive = false
         self.agentListPreviewHeightHeld = false
+        self.deepLinkOpenGraceUntil = .distantPast
+        self.awaitingPointerEntryAfterDeepLink = false
         self.agentConversationPreviewID = nil
         self.clipboardPendingSelectionID = nil
         self.coordinator.sneakPeek.show = false

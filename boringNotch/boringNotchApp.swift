@@ -997,11 +997,27 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 }
 
                 if let (screen, model) = self.primaryNotchContext {
-                    if Defaults[.showOnAllDisplays], let uuid = screen.displayUUID {
-                        self.windows[uuid]?.orderFrontRegardless()
-                    } else {
-                        self.window?.orderFrontRegardless()
+                    self.closeNotchTask?.cancel()
+                    self.closeNotchTask = nil
+                    self.systemIslandClickUntil = .distantPast
+                    self.nativeIslandMayReleaseAt = 0
+                    model.systemIslandPresentationActive = false
+                    model.deepLinkOpenGraceUntil = Date().addingTimeInterval(1.2)
+                    model.awaitingPointerEntryAfterDeepLink = true
+                    if page == .agent, let activityID, !activityID.isEmpty {
+                        model.selectedAgentID = activityID
+                    } else if page != .agent {
+                        model.selectedAgentID = nil
                     }
+                    let targetWindow: NSWindow? = if Defaults[.showOnAllDisplays], let uuid = screen.displayUUID {
+                        self.windows[uuid]
+                    } else {
+                        self.window
+                    }
+                    if self.suppressedNotchWindow === targetWindow {
+                        self.suppressedNotchWindow = nil
+                    }
+                    targetWindow?.orderFrontRegardless()
                     withAnimation(NotchPanelMotion.spring(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)) {
                         if model.notchState == .closed {
                             model.open()
@@ -1537,7 +1553,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor
     private func yieldAfterSystemIslandClick() {
         guard !isScreenLocked, let (_, window, model) = notchOnBuiltInScreen(),
-              model.usesSystemIslandTrigger else { return }
+              model.usesSystemIslandTrigger,
+              Date() >= model.deepLinkOpenGraceUntil else { return }
         let point = NSEvent.mouseLocation
         guard model.isOverNativeIsland(point) else { return }
         systemIslandClickUntil = Date().addingTimeInterval(0.65)
@@ -1624,7 +1641,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 model.systemIslandWidth = width
                 if window.frame.width != model.requiredWindowWidth { self.positionWindow(window, on: screen) }
             }
-            if snapshot.expanded || now < self.nativeIslandMayReleaseAt || Date() < self.systemIslandClickUntil {
+            if Date() < model.deepLinkOpenGraceUntil {
+                model.systemIslandPresentationActive = false
+                if self.suppressedNotchWindow === window { self.suppressedNotchWindow = nil }
+            } else if snapshot.expanded || now < self.nativeIslandMayReleaseAt || Date() < self.systemIslandClickUntil {
                 self.yieldNotchWindow(window, model: model)
             } else {
                 // A screen/lock transition may recreate the window. Always

@@ -199,6 +199,8 @@ final class HarborFloatingDockController: NSObject {
     private var hoverLeaveTask: Task<Void, Never>?
     private var autoTuckTask: Task<Void, Never>?
     private var clipboardBadgeTask: Task<Void, Never>?
+    private var programmaticOpenGraceUntil: Date = .distantPast
+    private var awaitingPointerEntryAfterOpen: Bool = false
     private var globalPointerMonitor: Any?
     private var localPointerMonitor: Any?
     private var fileDragUpGlobalMonitor: Any?
@@ -379,6 +381,8 @@ final class HarborFloatingDockController: NSObject {
         state.isDraggingDock = false
         state.notchDragStage = .inactive
         state.hoveredPage = nil
+        programmaticOpenGraceUntil = .distantPast
+        awaitingPointerEntryAfterOpen = false
         floatingVM.close(allowDuringGuide: true)
     }
 
@@ -397,6 +401,7 @@ final class HarborFloatingDockController: NSObject {
     func open(page: NotchPage, selectedActivityID: String? = nil) {
         if !isStarted { start(animated: true) }
         cancelAllTimers()
+        programmaticOpenGraceUntil = Date().addingTimeInterval(0.65)
 
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         withAnimation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.presentation()) {
@@ -412,6 +417,7 @@ final class HarborFloatingDockController: NSObject {
             if page != .clipboard { floatingVM.isClipboardExpanded = false }
             expandImmediately()
         }
+        awaitingPointerEntryAfterOpen = !expandedScreenRect().insetBy(dx: -18, dy: -18).contains(NSEvent.mouseLocation)
     }
 
     func snap(to edge: HarborFloatingDockEdge) {
@@ -1227,6 +1233,8 @@ final class HarborFloatingDockController: NSObject {
             }
         }
 
+        programmaticOpenGraceUntil = .distantPast
+        awaitingPointerEntryAfterOpen = false
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         withAnimation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.close()) {
             state.phase = .rail
@@ -1337,7 +1345,7 @@ final class HarborFloatingDockController: NSObject {
                 guard let self else { return }
                 self.dragPasteboardChangeCountAtMouseDown = self.dragPasteboard.changeCount
                 let point = NSEvent.mouseLocation
-                if self.state.isExpanded && !self.state.isPinned && !self.expandedScreenRect().contains(point) {
+                if self.state.isExpanded && !self.state.isPinned && Date() >= self.programmaticOpenGraceUntil && !self.expandedScreenRect().contains(point) {
                     self.collapseToRail(force: false)
                 } else if self.state.isPreviewing && !self.previewScreenRect().contains(point) {
                     self.collapsePreviewToRail()
@@ -1353,7 +1361,7 @@ final class HarborFloatingDockController: NSObject {
                     self.dragPasteboardChangeCountAtMouseDown = self.dragPasteboard.changeCount
                 }
                 let point = NSEvent.mouseLocation
-                if self.state.isExpanded && !self.state.isPinned && !self.expandedScreenRect().contains(point) {
+                if self.state.isExpanded && !self.state.isPinned && Date() >= self.programmaticOpenGraceUntil && !self.expandedScreenRect().contains(point) {
                     self.collapseToRail(force: false)
                 } else if self.state.isPreviewing && !self.previewScreenRect().contains(point) {
                     self.collapsePreviewToRail()
@@ -1498,11 +1506,14 @@ final class HarborFloatingDockController: NSObject {
         case .expanded:
             guard !state.isPinned else { break }
             if expandedScreenRect().insetBy(dx: -18, dy: -18).contains(point) {
+                awaitingPointerEntryAfterOpen = false
                 cancelLeaveAndTuckTimers()
+            } else if awaitingPointerEntryAfterOpen {
+                break
             } else if hoverLeaveTask == nil {
                 hoverLeaveTask = Task { @MainActor [weak self] in
                     try? await Task.sleep(for: .seconds(0.42))
-                    guard !Task.isCancelled, let self, self.state.phase == .expanded, !self.state.isPinned else { return }
+                    guard !Task.isCancelled, let self, self.state.phase == .expanded, !self.state.isPinned, !self.awaitingPointerEntryAfterOpen else { return }
                     self.hoverLeaveTask = nil
                     let pt = NSEvent.mouseLocation
                     if self.expandedScreenRect().insetBy(dx: -18, dy: -18).contains(pt) { return }

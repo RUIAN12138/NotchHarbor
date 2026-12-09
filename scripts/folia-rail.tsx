@@ -506,6 +506,7 @@ function Rail() {
                 translationFontPx={snapshot.desktop ? 17 : 11}
                 fontStack={fonts}
                 keywordColoringEnabled={false}
+                alignEnd={isAsymmetricDesktop && slot === 1}
                 freezeCompletedLines={Boolean(snapshot.desktop && snapshot.horizontal)}
                 emptyText=""
                 onLyricLineSeek={elapsed => (window as any).webkit.messageHandlers.foliaSeek.postMessage(elapsed)}
@@ -515,9 +516,7 @@ function Rail() {
                 key={`slot-wrap-${slot}`}
                 className="slot-wrap"
                 style={{
-                    display: 'flex',
-                    alignItems: slot === 0 ? 'flex-start' : 'flex-end',
-                    justifyContent: slot === 0 ? 'flex-start' : 'flex-end',
+                    display: 'block',
                     textAlign: slot === 0 ? 'left' : 'right',
                     transform: slot === 0 ? 'translateY(-10%)' : 'translateY(10%)',
                 }}

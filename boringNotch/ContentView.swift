@@ -915,7 +915,7 @@ struct ContentView: View {
                         coordinator.setHUDHovered(newState == .open && vm.pointerWithinHitRegion)
                         if newState == .open {
                             spotlightGuide.notifyNotchOpened()
-                            if !selectedRouteBeforeOpening { applyOpenRoute() }
+                            if !selectedRouteBeforeOpening && Date() >= vm.deepLinkOpenGraceUntil { applyOpenRoute() }
                             selectedRouteBeforeOpening = false
                         }
                         if newState == .closed && isHovering {
@@ -1780,6 +1780,8 @@ struct ContentView: View {
     private var canAutomaticallyClose: Bool {
         !coordinator.isOnboardingActive
             && !vm.isPanelPinned
+            && !vm.awaitingPointerEntryAfterDeepLink
+            && Date() >= vm.deepLinkOpenGraceUntil
             && Date() >= menuGraceUntil && !vm.anyDropZoneTargeting && !pageInteractionActive
             && !(vm.openedForShelfDrag && vm.externalFileDragActive)
             && !ShelfSelectionModel.shared.isDragging && !ShelfStateViewModel.shared.isLoading
@@ -2508,6 +2510,9 @@ struct ContentView: View {
             }
 
             hoverTask?.cancel()
+            if vm.notchState == .open && pointerWithinHoverArea {
+                vm.awaitingPointerEntryAfterDeepLink = false
+            }
 
             withAnimation(animationSpring) {
                 isHovering = true
