@@ -5148,7 +5148,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                             .allowsHitTesting(false)
                     }
                     // 背面展示对应 Agent 的二创人物水印：缓存资源元信息（零每帧磁盘查询），点光源精确投影到人物坐标系
-                    if isBackFace, let mascotMeta = Self.cachedMascotMeta(for: brandID) {
+                    if isBackFace, let mascotMeta = CardMascotMetaStore.meta(for: brandID) {
                         let mascotAsset = mascotMeta.assetName
                         let colorAssetName = mascotMeta.colorAssetName
                         let hasColorUnderlay = mascotMeta.hasColorUnderlay
@@ -5405,20 +5405,24 @@ private struct HoloExpandedAccountCard<Content: View>: View {
             }
     }
 
-    private struct MascotAssetMeta {
-        let assetName: String
-        let colorAssetName: String
-        let isTemplate: Bool
-        let hasColorUnderlay: Bool
-    }
+}
 
-    private static var mascotMetaCache: [String: MascotAssetMeta?] = [:]
+/// 会员卡吉祥物资产元信息缓存（放在泛型类型外部，避免 generic 类型内静态存储属性）
+private struct MascotAssetMeta {
+    let assetName: String
+    let colorAssetName: String
+    let isTemplate: Bool
+    let hasColorUnderlay: Bool
+}
 
-    private static func cachedMascotMeta(for brandID: String) -> MascotAssetMeta? {
+private enum CardMascotMetaStore {
+    static var cache: [String: MascotAssetMeta?] = [:]
+
+    static func meta(for brandID: String) -> MascotAssetMeta? {
         let key = brandID.lowercased()
-        if let cached = mascotMetaCache[key] { return cached }
-        guard let assetName = backMascotAssetName(for: key), let img = NSImage(named: assetName) else {
-            mascotMetaCache[key] = nil
+        if let cached = cache[key] { return cached }
+        guard let assetName = assetName(for: key), let img = NSImage(named: assetName) else {
+            cache[key] = nil
             return nil
         }
         let colorName = "\(assetName)Color"
@@ -5428,11 +5432,11 @@ private struct HoloExpandedAccountCard<Content: View>: View {
             isTemplate: img.isTemplate,
             hasColorUnderlay: NSImage(named: colorName) != nil
         )
-        mascotMetaCache[key] = meta
+        cache[key] = meta
         return meta
     }
 
-    private static func backMascotAssetName(for brandID: String) -> String? {
+    static func assetName(for brandID: String) -> String? {
         switch brandID.lowercased() {
         case "codex", "openai", "gpt": return "CardMascotCodex"
         case "antigravity", "agy", "gemini", "google": return "CardMascotGemini"
