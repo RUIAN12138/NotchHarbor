@@ -463,16 +463,14 @@ struct HarborPopoverLiquidGlassBackground: View {
             let topOpacity: Double = {
                 switch glassPreset {
                 case .siriFade: return (isDark ? 0.86 : 0.76) * max(0.55, density + 0.35)
-                case .obsidian: return isDark ? 0.78 : 0.74
-                case .clearFlow, .borderless: return (isDark ? 0.42 : 0.50) * max(0.45, density + 0.25)
+                case .clearFlow, .obsidian, .borderless: return isDark ? (0.74 * max(0.55, density + 0.25)) : (0.50 * max(0.45, density + 0.25))
                 case .pureBlack: return 1.0
                 }
             }()
             let midOpacity: Double = {
                 switch glassPreset {
                 case .siriFade: return (isDark ? 0.26 : 0.22) * max(0.45, density + 0.25)
-                case .obsidian: return isDark ? 0.56 : 0.52
-                case .clearFlow, .borderless: return (isDark ? 0.14 : 0.18) * max(0.35, density + 0.15)
+                case .clearFlow, .obsidian, .borderless: return isDark ? (0.50 * max(0.45, density + 0.20)) : (0.18 * max(0.35, density + 0.15))
                 case .pureBlack: return 1.0
                 }
             }()

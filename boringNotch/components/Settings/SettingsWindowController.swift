@@ -83,6 +83,7 @@ class SettingsWindowController: NSWindowController {
         hostingView.autoresizingMask = [.width, .height]
         container.addSubview(hostingView)
         window.contentView = container
+        window.appearance = Defaults[.appAppearance].name.flatMap(NSAppearance.init(named:))
         
         // Handle window closing
         window.delegate = self
@@ -135,8 +136,13 @@ class SettingsWindowController: NSWindowController {
 
     static func applyAppearancePreference() {
         let name = Defaults[.appAppearance].name
-        guard NSApp.appearance?.name != name else { return }
-        NSApp.appearance = name.flatMap(NSAppearance.init(named:))
+        let target = name.flatMap(NSAppearance.init(named:))
+        if NSApp.appearance?.name != name {
+            NSApp.appearance = target
+        }
+        if SettingsWindowController.shared.window?.appearance?.name != name {
+            SettingsWindowController.shared.window?.appearance = target
+        }
     }
 
     func showWindow() {

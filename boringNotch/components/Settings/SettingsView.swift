@@ -55,6 +55,7 @@ private enum HarborSettingsPage: String, CaseIterable {
 struct SettingsView: View {
     @Default(.settingsLanguage) private var settingsLanguage
     @Default(.harborPresentationMode) private var presentationMode
+    @Default(.appAppearance) private var appAppearance
     @ObservedObject var previewSession = SettingsPreviewSession()
     @ObservedObject private var stageSpotlight = HarborStageSpotlightController.shared
     @State private var spotlightTargets: [HarborStageSpotlightStep: HarborSpotlightTargetAnchor] = [:]
@@ -68,10 +69,11 @@ struct SettingsView: View {
     var updaterController: SPUStandardUpdaterController? = nil
     var onLanguageChanged: (String) -> Void = { _ in }
 
-    private var panelPaper: Color { Color(white: colorScheme == .dark ? 0.085 : 0.985) }
-    private var sidebarPaper: Color { Color(white: colorScheme == .dark ? 0.12 : 0.942) }
-    private var monochromeInk: Color { colorScheme == .dark ? .white : .black }
-    private var reverseInk: Color { colorScheme == .dark ? .black : .white }
+    private var effectiveScheme: ColorScheme { appAppearance.colorScheme ?? colorScheme }
+    private var panelPaper: Color { Color(white: effectiveScheme == .dark ? 0.085 : 0.985) }
+    private var sidebarPaper: Color { Color(white: effectiveScheme == .dark ? 0.12 : 0.942) }
+    private var monochromeInk: Color { effectiveScheme == .dark ? .white : .black }
+    private var reverseInk: Color { effectiveScheme == .dark ? .black : .white }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -86,6 +88,7 @@ struct SettingsView: View {
                         .harborSpotlightTarget(.livePreview, cornerRadius: 16)
                         .padding(.horizontal, 24)
                         .padding(.bottom, 10)
+                        .transition(.opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
                 }
                 ZStack {
                     pageContent
@@ -97,12 +100,15 @@ struct SettingsView: View {
                 .environment(\.defaultMinListRowHeight, 36)
                 .contentMargins(.top, 6, for: .scrollContent)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .animation(reduceMotion ? nil : HarborMotion.snappy, value: page)
             }
+            .animation(reduceMotion ? nil : HarborMotion.snappy, value: page)
             .padding(.top, 22)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(panelPaper)
         }
+        .environment(\.colorScheme, effectiveScheme)
+        .preferredColorScheme(appAppearance.colorScheme)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: effectiveScheme)
         .coordinateSpace(name: HarborStageSpotlightSpace.name)
         .onPreferenceChange(HarborSpotlightTargetKey.self) { targets in
             if spotlightTargets != targets { spotlightTargets = targets }
@@ -2463,34 +2469,39 @@ struct Appearance: View {
                 .labelsHidden()
                 .pickerStyle(.segmented)
 
-                // 5 套一键图标预设：Siri 上黑下透 / 通透液态 / 无框融屏 / 深邃黑曜 / 经典纯黑
-                HStack(spacing: 6) {
-                    ForEach(NotchGlassPreset.allCases) { preset in
-                        let selected = activePreset(for: glassTarget) == preset
+                // 3 套精简玻璃预设：上黑下透 / 液态玻璃（随日间与夜间模式自动切换通透/黑曜质感）/ 经典纯黑
+                HStack(spacing: 8) {
+                    ForEach(NotchGlassPreset.selectableCases) { preset in
+                        let selected = activePreset(for: glassTarget).canonical == preset
                         Button {
-                            applyGlassPreset(preset, to: glassTarget)
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.78)) {
+                                applyGlassPreset(preset, to: glassTarget)
+                            }
                         } label: {
                             VStack(spacing: 4) {
                                 Image(systemName: preset.symbol)
-                                    .font(.system(size: 13, weight: .semibold))
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .scaleEffect(selected ? 1.08 : 1.0)
                                 Text(preset.title)
-                                    .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                                    .font(.system(size: 11, weight: selected ? .semibold : .medium))
                                     .lineLimit(1)
                             }
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 7)
+                            .padding(.vertical, 8)
                             .background(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
                                     .fill(selected ? Color.primary.opacity(0.16) : Color.primary.opacity(0.045))
                             )
                             .overlay(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
                                     .strokeBorder(selected ? Color.primary.opacity(0.45) : Color.clear, lineWidth: 1)
                             )
+                            .scaleEffect(selected ? 1.01 : 0.99)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(HarborSettingsPressStyle())
                     }
                 }
+                .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.78), value: activePreset(for: glassTarget).canonical)
 
                 Group {
                     Slider(value: activeTransparencyBinding(for: glassTarget), in: 0.10...1.0, step: 0.02) {
@@ -2504,7 +2515,7 @@ struct Appearance: View {
                     }
 
                     Toggle(isOn: activeBorderlessBinding(for: glassTarget)) {
-                        Label("无框融屏（去掉玻璃边框）", systemImage: "rectangle.dashed")
+                        Label("无边框模式（仅隐藏玻璃描边）", systemImage: "rectangle.dashed")
                     }
 
                     if glassTarget == .desktopLyrics {
@@ -2694,39 +2705,18 @@ struct Appearance: View {
                 notchGlassBorderless = false
                 dockGlassBorderless = false
                 siriGlassIntensity = 0.35
-            case .clearFlow:
+            case .clearFlow, .obsidian, .borderless:
+                // 统一的液态玻璃：日间模式呈通透液态，夜间模式呈深邃黑曜，且保留用户的无边框偏好
+                glassPreset = .clearFlow
+                dockGlassPreset = .clearFlow
                 siriGlassEnabled = true
-                transparency = 0.80
-                dockGlassTransparency = 0.80
-                topDarkness = 0.22
-                blackCoverage = 0.14
-                edgeHighlight = 0.85
+                transparency = 0.72
+                dockGlassTransparency = 0.72
+                topDarkness = 0.32
+                blackCoverage = 0.18
+                edgeHighlight = 0.78
                 bottomCaustics = 0.14
-                notchGlassBorderless = false
-                dockGlassBorderless = false
-                siriGlassIntensity = 0.45
-            case .borderless:
-                siriGlassEnabled = true
-                transparency = 0.86
-                dockGlassTransparency = 0.86
-                topDarkness = 0.16
-                blackCoverage = 0.10
-                edgeHighlight = 0.0
-                bottomCaustics = 0.0
-                notchGlassBorderless = true
-                dockGlassBorderless = true
-                siriGlassIntensity = 0.0
-            case .obsidian:
-                siriGlassEnabled = true
-                transparency = 0.52
-                dockGlassTransparency = 0.52
-                topDarkness = 0.60
-                blackCoverage = 0.24
-                edgeHighlight = 0.72
-                bottomCaustics = 0.16
-                notchGlassBorderless = false
-                dockGlassBorderless = false
-                siriGlassIntensity = 0.35
+                siriGlassIntensity = 0.40
             case .pureBlack:
                 siriGlassEnabled = false
                 transparency = 0.0

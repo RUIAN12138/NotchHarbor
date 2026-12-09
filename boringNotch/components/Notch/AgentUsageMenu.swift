@@ -4373,9 +4373,12 @@ private struct HoloFloatAccountCard<Content: View>: View {
                         lineWidth: tier == .flagship ? 1.05 : 0.85
                     )
             }
-            // 独立阻尼的 3D 轻倾与浮起，消除乘法平方骤降
-            .rotation3DEffect(.degrees(tiltX), axis: (x: 1, y: 0, z: 0), perspective: 0.72)
-            .rotation3DEffect(.degrees(tiltY), axis: (x: 0, y: 1, z: 0), perspective: 0.72)
+            // 单次合成 3D 倾角变换（合并双轴 rotation3DEffect，减少每帧 CoreAnimation 矩阵开销）
+            .rotation3DEffect(
+                .degrees(hypot(tiltX, tiltY)),
+                axis: (x: abs(tiltX) + abs(tiltY) > 0.001 ? tiltX : 1, y: tiltY, z: 0),
+                perspective: 0.72
+            )
             .scaleEffect(1.0 + 0.008 * hoverAmount)
             .offset(y: -1.2 * hoverAmount)
             .contentShape(shape)
@@ -4397,22 +4400,21 @@ private struct HoloFloatAccountCard<Content: View>: View {
                     let targetY = Double(nextUnit.x - 0.5) * 8.5
                     if !hovered {
                         hovered = true
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.88)) {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.88)) {
                             hoverAmount = 1
                             unit = nextUnit
                             tiltX = targetX
                             tiltY = targetY
                         }
                     } else {
-                        withAnimation(reduceMotion ? nil : .interactiveSpring(response: 0.22, dampingFraction: 0.88)) {
-                            unit = nextUnit
-                            tiltX = targetX
-                            tiltY = targetY
-                        }
+                        // 悬浮跟手时直接更新，避免每像素触发叠加 Spring 事务造成掉帧
+                        unit = nextUnit
+                        tiltX = targetX
+                        tiltY = targetY
                     }
                 case .ended:
                     hovered = false
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.68, dampingFraction: 0.96)) {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.62, dampingFraction: 0.94)) {
                         hoverAmount = 0
                         tiltX = 0
                         tiltY = 0
@@ -5303,36 +5305,23 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                     }
                 }
             }
+            // 将 4 层光效合并进单次 overlay，只做一次外部 clipShape，大幅降低每帧离屏裁剪开销
+            .overlay {
+                ZStack {
+                    HoloExpandedFoil(unit: unit, hoverAmount: hoverAmount, strength: heat, isDark: isDark, tier: tier, time: time)
+                    HoloExpandedGlare(unit: unit, hoverAmount: hoverAmount, isDark: isDark)
+                    if tier != .locked {
+                        HoloExpandedParticles(unit: unit, hoverAmount: isCeremonyActive ? 1.0 : hoverAmount, time: time)
+                            .opacity(tier == .standard ? 0.38 : (isCeremonyActive ? 0.88 : 0.62))
+                    }
+                    if sheenToken > 0 && tier != .locked {
+                        HoloCardInSurfaceSheen(tier: tier, token: sheenToken)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
             .clipShape(shape)
-            // 1. Soft holographic diffraction foil locked to unified 60fps physics clock
-            .overlay {
-                HoloExpandedFoil(unit: unit, hoverAmount: hoverAmount, strength: heat, isDark: isDark, tier: tier, time: time)
-                    .clipShape(shape)
-                    .allowsHitTesting(false)
-            }
-            // 2. Soft cursor-following specular sheen locked to unified 60fps physics clock
-            .overlay {
-                HoloExpandedGlare(unit: unit, hoverAmount: hoverAmount, isDark: isDark)
-                    .clipShape(shape)
-                    .allowsHitTesting(false)
-            }
-            // 3. Coplanar 3D sparkle & stardust particles locked to unified 60fps physics clock
-            .overlay {
-                if tier != .locked {
-                    HoloExpandedParticles(unit: unit, hoverAmount: isCeremonyActive ? 1.0 : hoverAmount, time: time)
-                        .opacity(tier == .standard ? 0.38 : (isCeremonyActive ? 0.88 : 0.62))
-                        .clipShape(shape)
-                        .allowsHitTesting(false)
-                }
-            }
-            // 3.5. In-surface ceremony specular sheen (clipped inside card, rotates in 3D with card)
-            .overlay {
-                if sheenToken > 0 && tier != .locked {
-                    HoloCardInSurfaceSheen(tier: tier, token: sheenToken)
-                        .clipShape(shape)
-                }
-            }
-            // 4. Tiered rotating metallic / prismatic rim border
+            // Tiered rotating metallic / prismatic rim border
             .overlay {
                 shape
                     .strokeBorder(
@@ -5345,8 +5334,12 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         lineWidth: (tier == .flagship || tier == .max) ? 1.3 : (tier == .team ? 1.18 : 1.05)
                     )
             }
-            .rotation3DEffect(.degrees(tiltX), axis: (x: 1, y: 0, z: 0), perspective: 0.56)
-            .rotation3DEffect(.degrees(tiltY), axis: (x: 0, y: 1, z: 0), perspective: 0.56)
+            // 单次合成 3D 变换（合并双轴 rotation3DEffect，保证 60fps 丝滑跟手）
+            .rotation3DEffect(
+                .degrees(hypot(tiltX, tiltY)),
+                axis: (x: abs(tiltX) + abs(tiltY) > 0.001 ? tiltX : 1, y: tiltY, z: 0),
+                perspective: 0.56
+            )
             .scaleEffect(1.0 + 0.024 * hoverAmount)
             .offset(y: -3.5 * hoverAmount + idleLiftY)
 
@@ -5506,28 +5499,27 @@ private struct HoloExpandedFoil: View {
         let blend = CGFloat(hoverAmount)
         let autoX = idleX + (unit.x - idleX) * blend
         let autoY = idleY + (unit.y - idleY) * blend
-        let shift = Double(autoX - 0.5)
-        let diagPos = max(0.10, min(0.90, (autoX + autoY) * 0.5))
+        let diagPos = max(0.14, min(0.86, (autoX + autoY) * 0.5))
+        let palette = tier.foilColors(isDark: isDark)
+        let c1 = palette.count > 1 ? palette[1] : .white
+        let c2 = palette.count > 2 ? palette[2] : c1
+        let c3 = palette.count > 3 ? palette[3] : c2
+        let startX = max(0.0, min(0.45, autoX * 0.45))
+        let endX = max(0.55, min(1.0, 0.55 + autoX * 0.45))
 
-        AngularGradient(
-            colors: tier.foilColors(isDark: isDark),
-            center: UnitPoint(x: autoX, y: autoY),
-            startAngle: .degrees(-45 + shift * 75),
-            endAngle: .degrees(315 + shift * 75)
+        // 单层直接线性衍射光带（消除每帧 AngularGradient + .mask 离屏合成开销）
+        LinearGradient(
+            stops: [
+                .init(color: .clear, location: 0.0),
+                .init(color: c1.opacity(0.42), location: max(0.04, diagPos - 0.20)),
+                .init(color: c2.opacity(0.76), location: diagPos),
+                .init(color: c3.opacity(0.32), location: min(0.96, diagPos + 0.20)),
+                .init(color: .clear, location: 1.0),
+            ],
+            startPoint: UnitPoint(x: startX, y: 0),
+            endPoint: UnitPoint(x: endX, y: 1)
         )
-        .mask {
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0.0),
-                    .init(color: .white.opacity(0.82), location: max(0.06, min(0.84, diagPos - 0.16))),
-                    .init(color: .white.opacity(0.22), location: min(0.94, diagPos + 0.22)),
-                    .init(color: .clear, location: 1.0),
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        }
-        .opacity((isDark ? 0.52 : 0.44) * strength)
+        .opacity((isDark ? 0.54 : 0.46) * strength)
         .allowsHitTesting(false)
     }
 }

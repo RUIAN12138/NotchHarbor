@@ -398,10 +398,10 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
 
     func applyGlobalAppearance() {
         switch Defaults[.notchGlassPreset] {
-        case .pureBlack, .obsidian, .siriFade:
+        case .pureBlack, .siriFade:
             appearance = NSAppearance(named: .darkAqua)
             return
-        case .clearFlow, .borderless:
+        case .clearFlow, .obsidian, .borderless:
             break
         }
         switch Defaults[.appAppearance] {

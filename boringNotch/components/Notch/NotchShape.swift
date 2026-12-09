@@ -285,7 +285,8 @@ struct NotchGlassBackground: View, Animatable {
                         .transition(.identity)
                 }
 
-                if isGlassVisible && effectiveGlassEnabled && !glassBorderless && glassPreset != .borderless {
+                // 无边框模式仅隐藏玻璃边框，绝不改变玻璃本身的色调与通透度
+                if isGlassVisible && effectiveGlassEnabled {
                     let conversation = min(1, max(0, agentConversationContrast))
                     NotchGlassBacking(
                         darkAppearance: usesDarkGlassAppearance,

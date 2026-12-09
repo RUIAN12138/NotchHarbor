@@ -663,7 +663,7 @@ final class HarborFloatingDockController: NSObject {
     }
 
     private func repositionPanel(animated: Bool) {
-        guard let panel else { return }
+        guard let panel, !state.isDraggingDock, !isDetachingFromNotch else { return }
         let screen = targetScreen()
         let visible = screen.visibleFrame
         let size = envelopeSize(for: state.edge, in: visible)
@@ -839,17 +839,15 @@ final class HarborFloatingDockController: NSObject {
         panel.setContentSize(size)
 
         let centeredOrigin = panelOriginForRailCenter(at: screenPoint, panelSize: size)
-        let launchOrigin = NSPoint(x: centeredOrigin.x, y: centeredOrigin.y + 12)
-        panel.setFrameOrigin(launchOrigin)
+        panel.setFrameOrigin(centeredOrigin)
         dragStartSnapshot = (frame: NSRect(origin: centeredOrigin, size: size), edge: state.edge)
         panel.ignoresMouseEvents = false
         panel.alphaValue = 0
         panel.orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.20
+            ctx.duration = 0.15
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.18, 1.0, 0.32, 1.0)
             panel.animator().alphaValue = 1
-            panel.animator().setFrameOrigin(centeredOrigin)
         }
 
         let dragMask: NSEvent.EventTypeMask = [.leftMouseDragged, .mouseMoved, .leftMouseUp]
@@ -1682,10 +1680,10 @@ final class HarborFloatingDockController: NSObject {
 
     private func applyAppearance(to p: NSPanel) {
         switch Defaults[.dockGlassPreset] {
-        case .pureBlack, .obsidian, .siriFade:
+        case .pureBlack, .siriFade:
             p.appearance = NSAppearance(named: .darkAqua)
             return
-        case .clearFlow, .borderless:
+        case .clearFlow, .obsidian, .borderless:
             break
         }
         switch Defaults[.appAppearance] {
@@ -1922,7 +1920,7 @@ private struct FloatingDockGlassSurface: View {
             } else {
                 if #available(macOS 26.0, *) {
                     Group {
-                        if clearness >= 0.94 || borderless {
+                        if clearness >= 0.94 {
                             Color.clear
                                 .glassEffect(.clear, in: shape)
                         } else {
@@ -1937,6 +1935,7 @@ private struct FloatingDockGlassSurface: View {
                     shape.fill(isDark ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.regularMaterial))
                 }
 
+                // 无边框模式仅隐藏玻璃边框，绝不改变玻璃本身的明暗色调
                 if dockPreset == .siriFade {
                     shape.fill(
                         LinearGradient(
@@ -1950,7 +1949,7 @@ private struct FloatingDockGlassSurface: View {
                             endPoint: .bottom
                         )
                     )
-                } else if !borderless {
+                } else {
                     let topDarkA = min(0.68, max(0.0, 0.04 + 0.62 * pow(density, 1.05)))
                     let midDarkA = min(0.56, max(0.0, 0.02 + 0.52 * pow(density, 1.12)))
                     let topLightA = min(0.66, max(0.06, 0.12 + 0.52 * density))
@@ -2253,9 +2252,9 @@ private struct HarborFloatingDockView: View {
     /// 深色玻璃/经典纯黑预设下强制使用深色前景（白字白图标），彻底杜绝浅色系统下黑底黑字卡黑问题
     private var resolvedScheme: ColorScheme {
         switch dockGlassPreset {
-        case .pureBlack, .obsidian, .siriFade:
+        case .pureBlack, .siriFade:
             return .dark
-        case .clearFlow, .borderless:
+        case .clearFlow, .obsidian, .borderless:
             return appAppearance.colorScheme ?? colorScheme
         }
     }
@@ -2283,6 +2282,8 @@ private struct HarborFloatingDockView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: unitAnchor)))
             } else {
                 dockContainer
+                    .scaleEffect(state.isDraggingDock && !reduceMotion ? 1.04 : 1.0, anchor: unitAnchor)
+                    .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.74), value: state.isDraggingDock)
                     .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: unitAnchor)))
             }
         }

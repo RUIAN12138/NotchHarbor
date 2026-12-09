@@ -129,14 +129,26 @@ enum NotchGlassPreset: String, CaseIterable, Identifiable, Defaults.Serializable
     case obsidian
     case pureBlack
 
+    /// 设置页展示的精简预设：通透液态与深邃黑曜统一归并为“液态玻璃”（随日/夜间模式自动切换）
+    static var selectableCases: [NotchGlassPreset] {
+        [.siriFade, .clearFlow, .pureBlack]
+    }
+
+    /// 将历史遗留的 obsidian / borderless 预设归一化为统一的“液态玻璃”
+    var canonical: NotchGlassPreset {
+        switch self {
+        case .siriFade: .siriFade
+        case .clearFlow, .obsidian, .borderless: .clearFlow
+        case .pureBlack: .pureBlack
+        }
+    }
+
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .siriFade: "上黑下透"
-        case .clearFlow: "通透液态"
-        case .borderless: "无框融屏"
-        case .obsidian: "深邃黑曜"
+        case .clearFlow, .obsidian, .borderless: "液态玻璃"
         case .pureBlack: "经典纯黑"
         }
     }
@@ -144,9 +156,7 @@ enum NotchGlassPreset: String, CaseIterable, Identifiable, Defaults.Serializable
     var symbol: String {
         switch self {
         case .siriFade: "sparkles"
-        case .clearFlow: "drop.fill"
-        case .borderless: "rectangle.dashed"
-        case .obsidian: "moon.fill"
+        case .clearFlow, .obsidian, .borderless: "drop.fill"
         case .pureBlack: "circle.fill"
         }
     }
