@@ -668,7 +668,19 @@ struct NotchHarborLiveActivityWidget: Widget {
     @ViewBuilder
     private func trailingStatusPill(_ s: NotchHarborIslandContentState) -> some View {
         let weatherVisual = s.kind == .weather ? WeatherAlertVisual.resolve(title: s.title, detail: s.subtitle) : nil
-        let borderColor: Color = weatherVisual?.accent.opacity(0.35) ?? Color.white.opacity(0.15)
+        let fillColor: Color = {
+            if s.kind == .agent && s.urgency.requiresIntervention {
+                return s.urgency.tintColor.opacity(0.14)
+            }
+            return Color.white.opacity(0.085)
+        }()
+        let borderColor: Color = {
+            if let weatherVisual { return weatherVisual.accent.opacity(0.38) }
+            if s.kind == .agent && s.urgency != .idle {
+                return s.urgency.tintColor.opacity(s.urgency.requiresIntervention ? 0.45 : 0.24)
+            }
+            return Color.white.opacity(0.15)
+        }()
 
         HStack(spacing: 5.5) {
             if let weatherVisual {
@@ -713,11 +725,11 @@ struct NotchHarborLiveActivityWidget: Widget {
                 if s.urgency == .done {
                     Image(systemName: "checkmark")
                         .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color(red: 0.22, green: 0.83, blue: 0.55))
                 } else if s.urgency == .attention {
                     Image(systemName: "xmark")
                         .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.85))
+                        .foregroundStyle(Color(red: 0.98, green: 0.36, blue: 0.36))
                 } else {
                     HarborOrbIndicator(state: s, size: 14)
                 }
@@ -740,7 +752,7 @@ struct NotchHarborLiveActivityWidget: Widget {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 4.5)
-        .background(Color.white.opacity(0.085), in: Capsule(style: .continuous))
+        .background(fillColor, in: Capsule(style: .continuous))
         .overlay(
             Capsule(style: .continuous)
                 .stroke(borderColor, lineWidth: 0.65)
@@ -844,6 +856,7 @@ struct NotchHarborLiveActivityWidget: Widget {
 
         if s.urgency == .approval,
            let reqID = s.approvalRequestID, let sesID = s.approvalSessionID {
+            agentLiveActionRow(s)
             approvalActionRow(reqID: reqID, sesID: sesID, state: s)
         } else {
             agentLiveActionRow(s)
@@ -899,7 +912,13 @@ struct NotchHarborLiveActivityWidget: Widget {
         }
 
         if (s.kind == .battery || s.kind == .hud), let frac = s.progressFraction {
-            progressBarRow(fraction: frac)
+            let barTint: Color = {
+                guard s.kind == .battery else { return Color.white.opacity(0.92) }
+                if s.urgency == .attention { return Color(red: 1.00, green: 0.72, blue: 0.22) }
+                if s.urgency == .playing { return Color(red: 0.22, green: 0.83, blue: 0.55) }
+                return Color.white.opacity(0.92)
+            }()
+            progressBarRow(fraction: frac, tint: barTint)
         }
 
         if !s.subtitle.isEmpty {
@@ -929,11 +948,11 @@ struct NotchHarborLiveActivityWidget: Widget {
         let trimmedSub = s.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedTitle = s.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let lineText: String = {
-            if !s.currentToolName.isEmpty {
-                return !trimmedSub.isEmpty && trimmedSub != trimmedTitle ? "\(s.currentToolName) · \(trimmedSub)" : "正在执行 \(s.currentToolName)…"
-            }
             if !trimmedSub.isEmpty && trimmedSub != trimmedTitle {
                 return trimmedSub
+            }
+            if !s.currentToolName.isEmpty {
+                return "正在调用工具"
             }
             if s.urgency.isBusy {
                 return "正在思考并生成回复…"
@@ -1073,14 +1092,21 @@ struct NotchHarborLiveActivityWidget: Widget {
         let pctText = "\(Int((fraction * 100).rounded()))%"
         let rightMetricText = s.stepCount > 0 ? "\(pctText) · \(s.stepCount) 步" : pctText
 
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 5.5) {
             GeometryReader { geo in
+                let barW = max(8, geo.size.width * fraction)
                 ZStack(alignment: .leading) {
                     Capsule()
-                        .fill(Color.white.opacity(0.12))
+                        .fill(Color.white.opacity(0.11))
                     Capsule()
-                        .fill(s.urgency.tintColor.opacity(0.92))
-                        .frame(width: max(8, geo.size.width * fraction))
+                        .fill(
+                            LinearGradient(
+                                colors: [s.urgency.tintColor.opacity(0.72), s.urgency.tintColor],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: barW)
                 }
             }
             .frame(height: 3.5)
@@ -1089,21 +1115,27 @@ struct NotchHarborLiveActivityWidget: Widget {
                 ForEach(Array(labels.enumerated()), id: \.offset) { idx, label in
                     let step = idx + 1
                     let isCurrent = step == activeStage
+                    let isCompleted = step < activeStage
                     if idx > 0 {
                         Text("·")
                             .font(.system(size: 9.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.24))
+                            .foregroundStyle(.white.opacity(0.22))
                     }
-                    Text(label)
-                        .font(.system(size: 10, weight: isCurrent ? .semibold : .medium))
-                        .foregroundStyle(
-                            isCurrent ? .white.opacity(0.90) : .white.opacity(step < activeStage ? 0.54 : 0.30)
-                        )
+                    HStack(spacing: 3.5) {
+                        Circle()
+                            .fill(isCurrent ? s.urgency.tintColor : Color.white.opacity(isCompleted ? 0.52 : 0.18))
+                            .frame(width: isCurrent ? 4.5 : 3.5, height: isCurrent ? 4.5 : 3.5)
+                        Text(label)
+                            .font(.system(size: 10, weight: isCurrent ? .semibold : .medium))
+                            .foregroundStyle(
+                                isCurrent ? .white.opacity(0.92) : .white.opacity(isCompleted ? 0.56 : 0.30)
+                            )
+                    }
                 }
                 Spacer(minLength: 6)
                 Text(rightMetricText)
                     .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.58))
+                    .foregroundStyle(.white.opacity(0.62))
                     .lineLimit(1)
             }
         }
@@ -1112,18 +1144,18 @@ struct NotchHarborLiveActivityWidget: Widget {
     // MARK: - 简约进度条
 
     @ViewBuilder
-    private func progressBarRow(fraction: Double) -> some View {
+    private func progressBarRow(fraction: Double, tint: Color = Color.white.opacity(0.92)) -> some View {
         let clamped = max(0.02, min(1.0, fraction))
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(Color.white.opacity(0.14))
+                    .fill(Color.white.opacity(0.13))
                 Capsule()
-                    .fill(Color.white.opacity(0.92))
+                    .fill(tint)
                     .frame(width: max(8, geo.size.width * clamped))
             }
         }
-        .frame(height: 4)
+        .frame(height: 3.5)
     }
 
     // MARK: - 审批快捷按钮行
@@ -1285,10 +1317,10 @@ struct NotchHarborLiveActivityWidget: Widget {
                     )
                     .frame(width: 44, height: 44)
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.white.opacity(0.08))
+                    .fill(Color.white.opacity(0.085))
                     .overlay(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(Color.white.opacity(0.18), lineWidth: 0.75)
+                            .stroke(Color.white.opacity(0.15), lineWidth: 0.65)
                     )
                     .frame(width: 40, height: 40)
                 Image(systemName: hp?.symbol ?? (s.symbolName.isEmpty ? "airpodspro" : s.symbolName))
@@ -1335,14 +1367,19 @@ struct NotchHarborLiveActivityWidget: Widget {
     private func islandBatteryRing(level: Int?, label: String, charging: Bool, animPhase: Int) -> some View {
         let pct = level.map { min(100, max(0, $0)) }
         let boltPulse = 0.72 + 0.28 * (0.5 + 0.5 * sin(Double(animPhase) * 1.1))
+        let ringTint: Color = {
+            if charging { return Color(red: 0.22, green: 0.83, blue: 0.55) }
+            if let pct, pct <= 20 { return Color(red: 1.00, green: 0.68, blue: 0.20) }
+            return Color.white.opacity(0.90)
+        }()
         return VStack(spacing: 3) {
             ZStack {
                 Circle()
-                    .stroke(Color.white.opacity(0.16), lineWidth: 2.5)
+                    .stroke(Color.white.opacity(0.14), lineWidth: 2.4)
                 if let pct {
                     Circle()
                         .trim(from: 0, to: CGFloat(pct) / 100.0)
-                        .stroke(Color.white.opacity(pct <= 15 ? 0.55 : 0.92), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                        .stroke(ringTint, style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                 }
                 Text(pct.map { "\($0)" } ?? "—")
@@ -1356,7 +1393,7 @@ struct NotchHarborLiveActivityWidget: Widget {
                         .font(.system(size: 7.5, weight: .black))
                         .foregroundStyle(.black)
                         .padding(2)
-                        .background(Color.white.opacity(boltPulse), in: Circle())
+                        .background(Color(red: 0.22, green: 0.83, blue: 0.55).opacity(boltPulse), in: Circle())
                         .offset(x: 3, y: -3)
                 }
             }
@@ -1366,17 +1403,17 @@ struct NotchHarborLiveActivityWidget: Widget {
         }
     }
 
-    // MARK: - 原生灵动岛面容解锁视图（黑白极简 Face ID）
+    // MARK: - 原生灵动岛面容解锁视图
 
     @ViewBuilder
     private func faceUnlockExpandedBody(_ s: NotchHarborIslandContentState) -> some View {
         HStack(alignment: .center, spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(Color.white.opacity(0.10))
+                    .fill(Color.white.opacity(0.085))
                     .overlay(
                         RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .stroke(Color.white.opacity(0.22), lineWidth: 0.75)
+                            .stroke(Color.white.opacity(0.15), lineWidth: 0.65)
                     )
                 Image(systemName: "faceid")
                     .font(.system(size: 18, weight: .medium))
@@ -1402,20 +1439,28 @@ struct NotchHarborLiveActivityWidget: Widget {
             } else if s.urgency == .done {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color(red: 0.22, green: 0.83, blue: 0.55))
             } else {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.72))
+                    .foregroundStyle(Color(red: 0.98, green: 0.36, blue: 0.36))
             }
         }
     }
 
     private func keylineAccent(for s: NotchHarborIslandContentState) -> Color {
-        if s.kind == .weather {
+        switch s.kind {
+        case .weather:
             return WeatherAlertVisual.resolve(title: s.title, detail: s.subtitle).accent
+        case .agent:
+            return s.urgency == .idle ? Color.white.opacity(0.24) : s.urgency.tintColor.opacity(0.62)
+        case .faceUnlock:
+            if s.urgency == .done { return Color(red: 0.22, green: 0.83, blue: 0.55).opacity(0.55) }
+            if s.urgency == .attention { return Color(red: 0.98, green: 0.36, blue: 0.36).opacity(0.55) }
+            return Color.white.opacity(0.32)
+        default:
+            return Color.white.opacity(0.28)
         }
-        return Color.white.opacity(0.32)
     }
 
     @ViewBuilder
@@ -1484,25 +1529,69 @@ private struct HarborBannerCard: View {
     let state: NotchHarborIslandContentState
 
     var body: some View {
-        HStack(spacing: 12) {
-            AgentHUDIconBadge(state: state, size: 34)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(state.title)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                Text(state.subtitle)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.white.opacity(0.75))
-                    .lineLimit(1)
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 12) {
+                AgentHUDIconBadge(state: state, size: 34)
+                VStack(alignment: .leading, spacing: 2.5) {
+                    Text(state.title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text(state.subtitle)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.white.opacity(0.70))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                if state.kind == .agent {
+                    HStack(spacing: 5) {
+                        if state.urgency == .done {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(state.urgency.tintColor)
+                        } else if state.urgency.isBusy {
+                            HarborOrbIndicator(state: state, size: 13)
+                        } else {
+                            Circle()
+                                .fill(state.urgency.tintColor)
+                                .frame(width: 6, height: 6)
+                        }
+                        Text(state.statusSummaryLabel.isEmpty ? state.urgency.compactLabel : state.statusSummaryLabel)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.92))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color.white.opacity(0.085), in: Capsule(style: .continuous))
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .stroke(state.urgency.tintColor.opacity(0.28), lineWidth: 0.65)
+                    )
+                } else if state.kind == .clipboard {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(.white)
+                }
             }
-            Spacer(minLength: 10)
-            if state.kind == .agent && (state.urgency.isBusy || state.urgency.requiresIntervention) {
-                HarborOrbIndicator(state: state, size: 22)
-            } else if state.kind == .clipboard {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.white)
+
+            if state.kind == .agent, let frac = state.progressFraction, state.urgency != .idle {
+                let clamped = max(0.06, min(1.0, frac))
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.11))
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [state.urgency.tintColor.opacity(0.72), state.urgency.tintColor],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: max(8, geo.size.width * clamped))
+                    }
+                }
+                .frame(height: 3)
             }
         }
         .padding(.horizontal, 16)
