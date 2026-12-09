@@ -123,6 +123,12 @@ def normalize(state, now):
         if isinstance(tool_val, str) and tool_val.strip():
             progress['lastTool'] = ' '.join(tool_val.split())[:60]
             break
+    if status in ('processing', 'running_tool', 'compacting'):
+        for step_key in ('status_text', 'current_step'):
+            step_val = state.get(step_key)
+            if isinstance(step_val, str) and step_val.strip():
+                progress['statusText'] = ' '.join(step_val.split())[:80]
+                break
     if status in ('waiting_for_approval', 'waiting_for_input'):
         request = state.get('approval_request_id')
         action = state.get('attention_action')
@@ -146,6 +152,7 @@ def doubao_tool_tasks(directory, now, source):
     """Read conversation-bound tool invocations only. Background polling shares this log."""
     operations = {
         'shell:run_task': '执行命令', 'shell:exec': '执行命令', 'bash:run': '执行命令',
+        'shell:query_task_result': '获取任务输出',
         'file_tool:read': '读取文件', 'file_tool:edit': '编辑文件', 'file_tool:write': '写入文件',
         'file_tool:get_info': '检查文件', 'file_tool:list': '浏览目录', 'file_tool:search': '检索代码',
         'file:read_to_temp_url': '读取文件', 'browser:open': '浏览网页', 'web:search': '联网搜索',
@@ -310,7 +317,17 @@ def collect(directory, now, codex_root=None, doubao_logs=None, doubao_cli_logs=N
             number = uuid.UUID(item['conversationID']).int & ((1 << 64) - 1)
             key = ('doubao', str(number))
             previous_stamp, previous = result.get(key, (0, None))
+            if previous and not item.get('sessionTitle') and previous.get('sessionTitle'):
+                item['sessionTitle'] = previous['sessionTitle']
+            if (previous and isinstance(previous.get('progress'), dict)
+                    and previous['progress'].get('statusText')
+                    and item['progress'].get('phase') not in ('finished', 'failed')
+                    and not item['progress'].get('statusText')
+                    and abs(stamp - previous_stamp) <= 90):
+                item['progress']['statusText'] = previous['progress']['statusText']
             if stamp <= max(previous_stamp, terminal.get(key, 0)):
+                if (previous and not previous.get('sessionTitle') and item.get('sessionTitle')):
+                    previous['sessionTitle'] = item['sessionTitle']
                 continue
             if previous and previous['priority'] == 90 and previous['expires'] > now and item['progress']['phase'] not in ('finished', 'failed'):
                 continue

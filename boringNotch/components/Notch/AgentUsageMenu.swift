@@ -2595,7 +2595,10 @@ struct AgentUsagePopover: View {
     private func manualTierSelectorStrip(for provider: AgentProviderUsage) -> some View {
         let options: [String] = {
             switch provider.id.lowercased() {
+            case "codex", "openai", "gpt": return ["Free", "Plus", "Team", "Pro"]
+            case "claude": return ["Free", "Pro", "Max 5x", "Max 20x"]
             case "antigravity", "gemini": return ["Free", "AI Pro", "AI Ultra"]
+            case "deepseek": return ["Free", "API", "Enterprise"]
             default: return ["Free", "Plus", "Pro", "Max"]
             }
         }()
@@ -2931,8 +2934,10 @@ enum AIAccountCardTier: String, CaseIterable {
     case standard  // rank 0: Free / Standard — 哑光钛灰
     case api       // rank 1: API Billing (DeepSeek / Pay-as-you-go) — 星海钴蓝
     case plus      // rank 2: Plus / Core / Basic — 深空曜石
-    case pro       // rank 3: Pro / Advanced — 极光铂银
-    case flagship  // rank 4: Max / Ultra / Team / Enterprise — 黑金尊享
+    case pro       // rank 3: Pro / AI Pro — 极光铂银
+    case team      // rank 4: Team / Business — 翡翠墨玉
+    case max       // rank 5: Max 5x / Max — 绯红玫瑰金
+    case flagship  // rank 6: Max 20x / AI Ultra / Codex Pro / Enterprise — 黑金尊享
 
     var rank: Int {
         switch self {
@@ -2941,7 +2946,9 @@ enum AIAccountCardTier: String, CaseIterable {
         case .api: 1
         case .plus: 2
         case .pro: 3
-        case .flagship: 4
+        case .team: 4
+        case .max: 5
+        case .flagship: 6
         }
     }
 
@@ -2952,6 +2959,8 @@ enum AIAccountCardTier: String, CaseIterable {
         case .api: "API"
         case .plus: "PLUS"
         case .pro: "PRO"
+        case .team: "TEAM"
+        case .max: "ROSE MAX"
         case .flagship: "BLACK GOLD"
         }
     }
@@ -2963,28 +2972,49 @@ enum AIAccountCardTier: String, CaseIterable {
         case .api: "星海钴蓝版"
         case .plus: "深空曜石版"
         case .pro: "极光铂银版"
+        case .team: "翡翠墨玉版"
+        case .max: "绯红玫瑰金版"
         case .flagship: "黑金尊享版"
         }
     }
 
     static func classify(provider: AgentProviderUsage, tierTitle: String?) -> AIAccountCardTier {
+        let pid = provider.id.lowercased()
         let raw = (tierTitle ?? provider.planName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = raw.lowercased()
-        if lower.contains("api") || provider.id == "deepseek" || (provider.billing != nil && provider.windows.isEmpty) {
-            return .api
-        }
         if raw.isEmpty || raw == "—" || raw == "待解锁" {
+            if pid == "deepseek" || (provider.billing != nil && provider.windows.isEmpty) {
+                return .api
+            }
             return .locked
         }
-        if lower.contains("ultra") || lower.contains("max") || lower.contains("enterprise")
-            || lower.contains("team") || lower.contains("business") || lower.contains("20x") || lower.contains("5x") {
+        if lower == "free" || lower.contains("free") || lower.contains("standard") {
+            return .standard
+        }
+        if lower.contains("api") {
+            return .api
+        }
+        if lower.contains("enterprise") || lower.contains("ultra") || lower.contains("20x") {
             return .flagship
         }
+        if lower.contains("5x") || lower == "max" || lower.contains("max") {
+            return .max
+        }
+        if lower.contains("team") || lower.contains("business") {
+            return .team
+        }
         if lower.contains("pro") || lower.contains("advanced") || lower.contains("premium") {
+            // OpenAI / Codex 的 Pro ($200) 是最高旗舰档位，直接对应黑金尊享
+            if ["codex", "openai", "gpt"].contains(pid) && !lower.contains("ai pro") {
+                return .flagship
+            }
             return .pro
         }
         if lower.contains("plus") || lower.contains("go") || lower.contains("starter") || lower.contains("core") {
             return .plus
+        }
+        if pid == "deepseek" || (provider.billing != nil && provider.windows.isEmpty) {
+            return .api
         }
         return .standard
     }
@@ -2996,6 +3026,8 @@ enum AIAccountCardTier: String, CaseIterable {
         case .api: Color(red: 0.22, green: 0.64, blue: 1.0)
         case .plus: Color(red: 0.46, green: 0.56, blue: 1.0)
         case .pro: Color(red: 0.34, green: 0.90, blue: 0.84)
+        case .team: Color(red: 0.20, green: 0.84, blue: 0.58)
+        case .max: Color(red: 0.95, green: 0.46, blue: 0.54)
         case .flagship: Color(red: 0.96, green: 0.78, blue: 0.38)
         }
     }
@@ -3007,6 +3039,8 @@ enum AIAccountCardTier: String, CaseIterable {
         case .api: isDark ? Color(red: 0.46, green: 0.80, blue: 1.0) : Color(red: 0.12, green: 0.42, blue: 0.84)
         case .plus: isDark ? Color(red: 0.68, green: 0.72, blue: 1.0) : Color(red: 0.34, green: 0.32, blue: 0.82)
         case .pro: isDark ? Color(red: 0.48, green: 0.94, blue: 0.88) : Color(red: 0.08, green: 0.54, blue: 0.50)
+        case .team: isDark ? Color(red: 0.42, green: 0.92, blue: 0.68) : Color(red: 0.08, green: 0.52, blue: 0.34)
+        case .max: isDark ? Color(red: 1.0, green: 0.66, blue: 0.72) : Color(red: 0.68, green: 0.20, blue: 0.30)
         case .flagship: isDark ? Color(red: 0.98, green: 0.84, blue: 0.48) : Color(red: 0.66, green: 0.45, blue: 0.10)
         }
     }
@@ -3018,6 +3052,8 @@ enum AIAccountCardTier: String, CaseIterable {
         case .api: .white
         case .plus: .white
         case .pro: Color(red: 0.06, green: 0.14, blue: 0.18)
+        case .team: Color(red: 0.04, green: 0.16, blue: 0.11)
+        case .max: Color(red: 0.18, green: 0.05, blue: 0.08)
         case .flagship: Color(red: 0.14, green: 0.09, blue: 0.02)
         }
     }
@@ -3034,6 +3070,10 @@ enum AIAccountCardTier: String, CaseIterable {
             [Color(red: 0.38, green: 0.42, blue: 0.98), Color(red: 0.72, green: 0.36, blue: 0.94)]
         case .pro:
             [Color(red: 0.56, green: 0.95, blue: 0.88), Color(red: 0.76, green: 0.86, blue: 1.0)]
+        case .team:
+            [Color(red: 0.42, green: 0.94, blue: 0.72), Color(red: 0.16, green: 0.76, blue: 0.54)]
+        case .max:
+            [Color(red: 1.0, green: 0.72, blue: 0.76), Color(red: 0.92, green: 0.42, blue: 0.52)]
         case .flagship:
             [Color(red: 1.0, green: 0.88, blue: 0.54), Color(red: 0.84, green: 0.62, blue: 0.24)]
         }
@@ -3103,6 +3143,30 @@ enum AIAccountCardTier: String, CaseIterable {
                     .init(color: Color(red: 0.87, green: 0.94, blue: 0.97).opacity(0.80), location: 0.52),
                     .init(color: Color(red: 0.95, green: 0.98, blue: 1.00).opacity(0.68), location: 1.0),
                 ]
+        case .team:
+            return isDark
+                ? [
+                    .init(color: Color(red: 0.04 + lift, green: 0.11 + lift, blue: 0.08 + lift).opacity(0.93), location: 0.0),
+                    .init(color: Color(red: 0.06 + lift, green: 0.16 + lift, blue: 0.12 + lift).opacity(0.80), location: 0.50),
+                    .init(color: Color(red: 0.03 + lift, green: 0.08 + lift, blue: 0.06 + lift).opacity(0.68), location: 1.0),
+                ]
+                : [
+                    .init(color: Color(red: 0.90, green: 0.98, blue: 0.94).opacity(0.92), location: 0.0),
+                    .init(color: Color(red: 0.84, green: 0.95, blue: 0.90).opacity(0.80), location: 0.52),
+                    .init(color: Color(red: 0.93, green: 0.99, blue: 0.96).opacity(0.68), location: 1.0),
+                ]
+        case .max:
+            return isDark
+                ? [
+                    .init(color: Color(red: 0.13 + lift, green: 0.05 + lift, blue: 0.07 + lift).opacity(0.94), location: 0.0),
+                    .init(color: Color(red: 0.19 + lift, green: 0.07 + lift, blue: 0.10 + lift).opacity(0.82), location: 0.48),
+                    .init(color: Color(red: 0.10 + lift, green: 0.04 + lift, blue: 0.06 + lift).opacity(0.70), location: 1.0),
+                ]
+                : [
+                    .init(color: Color(red: 0.99, green: 0.92, blue: 0.94).opacity(0.92), location: 0.0),
+                    .init(color: Color(red: 0.96, green: 0.86, blue: 0.89).opacity(0.80), location: 0.52),
+                    .init(color: Color(red: 1.00, green: 0.95, blue: 0.96).opacity(0.70), location: 1.0),
+                ]
         case .flagship:
             return isDark
                 ? [
@@ -3161,6 +3225,23 @@ enum AIAccountCardTier: String, CaseIterable {
                 Color(red: 0.96, green: 0.96, blue: 1.0).opacity(0.20 * k),
                 Color.clear,
             ]
+        case .team:
+            return [
+                Color.clear,
+                Color(red: 0.24, green: 0.92, blue: 0.64).opacity(0.28 * k),
+                Color(red: 0.54, green: 0.96, blue: 0.80).opacity(0.24 * k),
+                Color(red: 0.84, green: 0.94, blue: 0.62).opacity(0.18 * k),
+                Color.clear,
+            ]
+        case .max:
+            return [
+                Color.clear,
+                Color(red: 1.0, green: 0.54, blue: 0.62).opacity(0.30 * k),
+                Color(red: 1.0, green: 0.74, blue: 0.62).opacity(0.26 * k),
+                Color(red: 0.96, green: 0.40, blue: 0.58).opacity(0.24 * k),
+                Color(red: 1.0, green: 0.86, blue: 0.78).opacity(0.20 * k),
+                Color.clear,
+            ]
         case .flagship:
             return [
                 Color.clear,
@@ -3216,6 +3297,22 @@ enum AIAccountCardTier: String, CaseIterable {
                 Color(red: 0.86, green: 0.70, blue: 1.0).opacity(0.42),
                 Color.white.opacity(isDark ? 0.52 : 0.76),
             ]
+        case .team:
+            return [
+                Color(red: 0.72, green: 0.98, blue: 0.86).opacity(isDark ? 0.64 : 0.84),
+                Color(red: 0.22, green: 0.84, blue: 0.58).opacity(0.56),
+                Color(red: 0.10, green: 0.54, blue: 0.38).opacity(0.42),
+                Color(red: 0.58, green: 0.94, blue: 0.76).opacity(0.52),
+                Color(red: 0.72, green: 0.98, blue: 0.86).opacity(isDark ? 0.58 : 0.76),
+            ]
+        case .max:
+            return [
+                Color(red: 1.0, green: 0.84, blue: 0.86).opacity(isDark ? 0.70 : 0.86),
+                Color(red: 0.96, green: 0.50, blue: 0.60).opacity(0.62),
+                Color(red: 0.72, green: 0.26, blue: 0.36).opacity(0.44),
+                Color(red: 1.0, green: 0.72, blue: 0.66).opacity(0.58),
+                Color(red: 1.0, green: 0.84, blue: 0.86).opacity(isDark ? 0.62 : 0.78),
+            ]
         case .flagship:
             return [
                 Color(red: 1.0, green: 0.94, blue: 0.74).opacity(isDark ? 0.72 : 0.88),
@@ -3263,6 +3360,20 @@ enum AIAccountCardTier: String, CaseIterable {
                 Color(red: 0.76, green: 0.58, blue: 1.0).opacity(a * 0.9),
                 Color(red: 0.24, green: 0.92, blue: 0.82).opacity(a),
             ]
+        case .team:
+            return [
+                Color(red: 0.16, green: 0.84, blue: 0.56).opacity(a * 1.05),
+                Color(red: 0.44, green: 0.92, blue: 0.74).opacity(a * 0.95),
+                Color(red: 0.22, green: 0.68, blue: 0.52).opacity(a),
+                Color(red: 0.16, green: 0.84, blue: 0.56).opacity(a * 1.05),
+            ]
+        case .max:
+            return [
+                Color(red: 0.98, green: 0.46, blue: 0.56).opacity(a * 1.1),
+                Color(red: 1.0, green: 0.68, blue: 0.54).opacity(a),
+                Color(red: 0.86, green: 0.32, blue: 0.48).opacity(a * 1.05),
+                Color(red: 0.98, green: 0.46, blue: 0.56).opacity(a * 1.1),
+            ]
         case .flagship:
             return [
                 Color(red: 1.0, green: 0.82, blue: 0.36).opacity(a * 1.15),
@@ -3293,6 +3404,20 @@ enum AIAccountCardTier: String, CaseIterable {
                 .init(color: Color(red: 1.00, green: 0.90, blue: 0.56), location: 0.46),
                 .init(color: Color(red: 0.68, green: 0.46, blue: 0.14), location: 0.80),
                 .init(color: Color(red: 0.94, green: 0.78, blue: 0.40), location: 1.0),
+            ]
+        case .max:
+            return [
+                .init(color: Color(red: 0.74, green: 0.44, blue: 0.48), location: 0.0),
+                .init(color: Color(red: 1.00, green: 0.82, blue: 0.80), location: 0.46),
+                .init(color: Color(red: 0.64, green: 0.32, blue: 0.38), location: 0.80),
+                .init(color: Color(red: 0.94, green: 0.66, blue: 0.68), location: 1.0),
+            ]
+        case .team:
+            return [
+                .init(color: Color(red: 0.32, green: 0.64, blue: 0.52), location: 0.0),
+                .init(color: Color(red: 0.76, green: 0.96, blue: 0.88), location: 0.46),
+                .init(color: Color(red: 0.24, green: 0.52, blue: 0.42), location: 0.80),
+                .init(color: Color(red: 0.58, green: 0.88, blue: 0.76), location: 1.0),
             ]
         case .pro:
             return [
@@ -3336,6 +3461,139 @@ enum AIAccountCardTier: String, CaseIterable {
                     .init(color: Color(red: 0.70, green: 0.73, blue: 0.78), location: 0.80),
                     .init(color: Color(red: 0.88, green: 0.90, blue: 0.94), location: 1.0),
                 ]
+        }
+    }
+}
+
+/// Tier-specific geometric / metallic surface engraving so every plan tier has a distinct visual identity.
+private struct HoloTierSurfaceMotif: View {
+    let tier: AIAccountCardTier
+    let isDark: Bool
+
+    var body: some View {
+        Canvas { ctx, size in
+            let ink = tier.accentGlow.opacity(isDark ? 0.14 : 0.12)
+            let crisp = Color.white.opacity(isDark ? 0.06 : 0.16)
+            switch tier {
+            case .locked:
+                break
+
+            case .standard:
+                // Fine horizontal brushed-titanium micro-grain
+                var y: CGFloat = 10
+                while y < size.height {
+                    var path = Path()
+                    path.move(to: CGPoint(x: 0, y: y))
+                    path.addLine(to: CGPoint(x: size.width, y: y))
+                    ctx.stroke(path, with: .color(crisp.opacity(0.65)), lineWidth: 0.5)
+                    y += 12
+                }
+
+            case .api:
+                // Precision circuit-matrix grid + glowing node intersections
+                let step: CGFloat = 22
+                var grid = Path()
+                var x: CGFloat = step
+                while x < size.width {
+                    grid.move(to: CGPoint(x: x, y: 0))
+                    grid.addLine(to: CGPoint(x: x, y: size.height))
+                    x += step
+                }
+                var y: CGFloat = step
+                while y < size.height {
+                    grid.move(to: CGPoint(x: 0, y: y))
+                    grid.addLine(to: CGPoint(x: size.width, y: y))
+                    y += step
+                }
+                ctx.stroke(grid, with: .color(ink.opacity(0.55)), lineWidth: 0.5)
+                var nx: CGFloat = step
+                while nx < size.width {
+                    var ny: CGFloat = step
+                    while ny < size.height {
+                        if Int(nx / step + ny / step) % 3 == 0 {
+                            let dot = CGRect(x: nx - 1.2, y: ny - 1.2, width: 2.4, height: 2.4)
+                            ctx.fill(Path(ellipseIn: dot), with: .color(ink.opacity(1.25)))
+                        }
+                        ny += step
+                    }
+                    nx += step
+                }
+
+            case .plus:
+                // Diagonal obsidian carbon-weave stripes
+                let spacing: CGFloat = 14
+                var stripes = Path()
+                var offset: CGFloat = -size.height
+                while offset < size.width + size.height {
+                    stripes.move(to: CGPoint(x: offset, y: size.height))
+                    stripes.addLine(to: CGPoint(x: offset + size.height, y: 0))
+                    offset += spacing
+                }
+                ctx.stroke(stripes, with: .color(ink.opacity(0.7)), lineWidth: 0.65)
+
+            case .pro:
+                // Platinum aurora concentric arcs sweeping from bottom-right
+                let origin = CGPoint(x: size.width * 0.88, y: size.height * 0.92)
+                for i in 1...6 {
+                    let r = CGFloat(i) * 34
+                    let rect = CGRect(x: origin.x - r, y: origin.y - r, width: r * 2, height: r * 2)
+                    ctx.stroke(Path(ellipseIn: rect), with: .color(ink.opacity(0.85)), lineWidth: 0.75)
+                }
+
+            case .team:
+                // Emerald architectural diamond guilloché lattice
+                let step: CGFloat = 26
+                var lattice = Path()
+                var x: CGFloat = -size.height
+                while x < size.width + size.height {
+                    lattice.move(to: CGPoint(x: x, y: 0))
+                    lattice.addLine(to: CGPoint(x: x + size.height, y: size.height))
+                    lattice.move(to: CGPoint(x: x + size.height, y: 0))
+                    lattice.addLine(to: CGPoint(x: x, y: size.height))
+                    x += step
+                }
+                ctx.stroke(lattice, with: .color(ink.opacity(0.75)), lineWidth: 0.6)
+
+            case .max:
+                // Rose-gold radial sunburst rays from upper-right crown
+                let hub = CGPoint(x: size.width * 0.84, y: size.height * 0.16)
+                let radius = max(size.width, size.height) * 1.15
+                for idx in 0..<18 {
+                    let angle = CGFloat(idx) * (.pi / 9)
+                    var ray = Path()
+                    ray.move(to: hub)
+                    ray.addLine(to: CGPoint(x: hub.x + cos(angle) * radius, y: hub.y + sin(angle) * radius))
+                    ctx.stroke(ray, with: .color(ink.opacity(0.72)), lineWidth: 0.7)
+                }
+                let innerR: CGFloat = 46
+                ctx.stroke(
+                    Path(ellipseIn: CGRect(x: hub.x - innerR, y: hub.y - innerR, width: innerR * 2, height: innerR * 2)),
+                    with: .color(ink.opacity(1.0)),
+                    lineWidth: 0.8
+                )
+
+            case .flagship:
+                // 24K black-gold orbital rings + double-line filigree corner rails
+                let center = CGPoint(x: size.width * 0.78, y: size.height * 0.54)
+                for (r, lw) in [(54.0, 0.85), (86.0, 0.65), (122.0, 0.5)] as [(CGFloat, CGFloat)] {
+                    ctx.stroke(
+                        Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)),
+                        with: .color(ink.opacity(1.1)),
+                        lineWidth: lw
+                    )
+                }
+                let inset: CGFloat = 9
+                let arm: CGFloat = 18
+                var corners = Path()
+                // Top-left & bottom-right filigree corners
+                corners.move(to: CGPoint(x: inset, y: inset + arm))
+                corners.addLine(to: CGPoint(x: inset, y: inset))
+                corners.addLine(to: CGPoint(x: inset + arm, y: inset))
+                corners.move(to: CGPoint(x: size.width - inset - arm, y: size.height - inset))
+                corners.addLine(to: CGPoint(x: size.width - inset, y: size.height - inset))
+                corners.addLine(to: CGPoint(x: size.width - inset, y: size.height - inset - arm))
+                ctx.stroke(corners, with: .color(ink.opacity(1.5)), lineWidth: 1.0)
+            }
         }
     }
 }
@@ -4538,6 +4796,9 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
+                    // Tier-specific engraved geometric motif
+                    HoloTierSurfaceMotif(tier: tier, isDark: isDark)
+                        .allowsHitTesting(false)
                     if isBackFace {
                         // Fine architectural guilloché / micro-grid etching on card back
                         HoloExpandedScanlines(unit: unit, hoverAmount: hoverAmount, isDark: isDark)
@@ -4562,6 +4823,10 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                                 .foregroundStyle(
                                     tier == .flagship
                                         ? Color(red: 1.0, green: 0.88, blue: 0.58)
+                                        : tier == .max
+                                        ? Color(red: 1.0, green: 0.74, blue: 0.78)
+                                        : tier == .team
+                                        ? Color(red: 0.64, green: 0.96, blue: 0.82)
                                         : (isDark ? Color.white : Color.black)
                                 )
                                 .opacity(isDark ? 0.22 : 0.16)
@@ -4603,9 +4868,13 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                             size: isBackFace ? 112 : 126,
                             tint: tier == .flagship
                                 ? Color(red: 1.0, green: 0.86, blue: 0.50)
+                                : tier == .max
+                                ? Color(red: 1.0, green: 0.70, blue: 0.74)
+                                : tier == .team
+                                ? Color(red: 0.54, green: 0.94, blue: 0.76)
                                 : (isDark ? Color.white : Color.black)
                         )
-                        .modifier(ConditionalColorInvert(enabled: isMonoDarkGlyph && tier != .flagship))
+                        .modifier(ConditionalColorInvert(enabled: isMonoDarkGlyph && tier != .flagship && tier != .max && tier != .team))
                         .saturation(isDeepSeek ? 0 : 1)
                         .opacity(isBackFace ? (isDark ? 0.11 : 0.09) : (isDeepSeek ? (isDark ? 0.15 : 0.12) : (isDark ? 0.22 : 0.18)))
                         .offset(
@@ -4655,7 +4924,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                             startAngle: .degrees(-90 + tiltY * 3.0),
                             endAngle: .degrees(270 + tiltY * 3.0)
                         ),
-                        lineWidth: tier == .flagship ? 1.3 : 1.05
+                        lineWidth: (tier == .flagship || tier == .max) ? 1.3 : (tier == .team ? 1.18 : 1.05)
                     )
             }
             .rotation3DEffect(.degrees(tiltX), axis: (x: 1, y: 0, z: 0), perspective: 0.56)
