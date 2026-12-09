@@ -4961,6 +4961,27 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
+                    // 各等级专属高级微雕底纹（背面自动在右侧人物区完全淡出，绝不与人物线稿冲突）
+                    if tier != .locked {
+                        HoloCardTierPattern(tier: tier, unit: unit, hoverAmount: hoverAmount, isDark: isDark)
+                            .mask {
+                                if isBackFace {
+                                    LinearGradient(
+                                        stops: [
+                                            .init(color: .white, location: 0.0),
+                                            .init(color: .white.opacity(0.85), location: 0.36),
+                                            .init(color: .white.opacity(0.18), location: 0.56),
+                                            .init(color: .clear, location: 0.72),
+                                        ],
+                                        startPoint: .leading,
+                                        endPoint: .trailing
+                                    )
+                                } else {
+                                    Color.white
+                                }
+                            }
+                            .allowsHitTesting(false)
+                    }
                     if !isBackFace && !dailyActivity.isEmpty {
                         // 半隐 Token 活动热力图背景（固定紧凑网格，不随卡片拉伸变形）
                         HoloCardSubtleHeatmap(points: dailyActivity, isDark: isDark)
@@ -4976,8 +4997,8 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         let glintPos = max(0.14, min(0.86, 0.48 + (unit.x - 0.5) * 0.95 + tiltY * 0.024))
                         let glintBand = 0.20
                         let localSpot = UnitPoint(
-                            x: max(0.0, min(1.0, (unit.x - 0.42) / 0.58)),
-                            y: max(0.0, min(1.0, unit.y))
+                            x: max(0.0, min(1.0, (unit.x - 0.43) / 0.63)),
+                            y: max(0.0, min(1.0, (unit.y - 0.01) / 1.11))
                         )
                         let baseMetallic: Color = switch tier {
                         case .flagship: Color(red: 0.96, green: 0.82, blue: 0.46)
@@ -5174,15 +5195,19 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                     let targetY = Double(nextUnit.x - 0.5) * 17.5
                     if !hovered {
                         hovered = true
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.88)) {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.88)) {
                             hoverAmount = 1
-                            unit = nextUnit
                             hoverTiltX = targetX
                             hoverTiltY = targetY
                         }
-                    } else {
-                        withAnimation(reduceMotion ? nil : .interactiveSpring(response: 0.22, dampingFraction: 0.88)) {
+                        withAnimation(reduceMotion ? nil : .interactiveSpring(response: 0.10, dampingFraction: 0.94)) {
                             unit = nextUnit
+                        }
+                    } else {
+                        withAnimation(reduceMotion ? nil : .interactiveSpring(response: 0.08, dampingFraction: 0.94)) {
+                            unit = nextUnit
+                        }
+                        withAnimation(reduceMotion ? nil : .interactiveSpring(response: 0.20, dampingFraction: 0.88)) {
                             hoverTiltX = targetX
                             hoverTiltY = targetY
                         }
@@ -5213,13 +5238,10 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                     .scaleEffect(x: 0.94, y: 0.92)
                     .offset(x: -tiltY * 1.5, y: 16 + tiltX * 0.95)
             }
-            // Tiered chromatic aura coplanar behind the floating card: smooth continuous tilt + soft cursor-following backlight
+            // Tiered chromatic aura coplanar behind the floating card: 1:1 cursor-locked backlight with zero X/Y cancellation
             .background {
-                let smoothAngle = tiltY * 3.2 - tiltX * 1.4
-                let spotlightCenter = UnitPoint(
-                    x: 0.5 + (unit.x - 0.5) * 0.85 * hoverAmount,
-                    y: 0.5 + (unit.y - 0.5) * 0.85 * hoverAmount
-                )
+                let smoothAngle = tiltY * 2.4 - tiltX * 1.2
+                let spotlightCenter = UnitPoint(x: unit.x, y: unit.y)
                 ZStack {
                     shape
                         .fill(
@@ -5230,29 +5252,30 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                                 endAngle: .degrees(360 + smoothAngle)
                             )
                         )
+                        .opacity(0.62)
                     shape
                         .fill(
                             RadialGradient(
                                 colors: [
-                                    tier.accentGlow.opacity(isDark ? 0.55 : 0.42),
-                                    tier.accentGlow.opacity(0.16),
+                                    tier.accentGlow.opacity(isDark ? 0.72 : 0.55),
+                                    tier.accentGlow.opacity(0.24),
                                     .clear,
                                 ],
                                 center: spotlightCenter,
-                                startRadius: 14,
-                                endRadius: 210
+                                startRadius: 10,
+                                endRadius: 185
                             )
                         )
-                        .opacity(0.18 + 0.52 * hoverAmount)
+                        .opacity(0.16 + 0.78 * hoverAmount)
                 }
-                .blur(radius: isCeremonyActive ? 28 : 24)
-                .opacity((tier == .flagship ? 0.56 : 0.44) * heat * (isCeremonyActive ? 1.24 : 1.0))
+                .blur(radius: isCeremonyActive ? 28 : 22)
+                .opacity((tier == .flagship ? 0.58 : 0.46) * heat * (isCeremonyActive ? 1.24 : 1.0))
                 .scaleEffect(isCeremonyActive ? 1.06 : (1.01 + 0.03 * hoverAmount))
                 .rotation3DEffect(.degrees(tiltX), axis: (x: 1, y: 0, z: 0), perspective: 0.56)
                 .rotation3DEffect(.degrees(tiltY), axis: (x: 0, y: 1, z: 0), perspective: 0.56)
                 .offset(
-                    x: (unit.x - 0.5) * 12.0 * hoverAmount - tiltY * 0.45,
-                    y: (unit.y - 0.5) * 9.0 * hoverAmount - tiltX * 0.35
+                    x: (unit.x - 0.5) * 14.0 * hoverAmount,
+                    y: (unit.y - 0.5) * 10.0 * hoverAmount
                 )
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: isCeremonyActive)
             }
@@ -5338,20 +5361,21 @@ private struct HoloExpandedFoil: View, Animatable {
             let autoX = idleX + (unit.x - idleX) * blend
             let autoY = idleY + (unit.y - idleY) * blend
             let shift = Double(autoX - 0.5)
+            let diagPos = max(0.10, min(0.90, (autoX + autoY) * 0.5))
 
             AngularGradient(
                 colors: tier.foilColors(isDark: isDark),
                 center: UnitPoint(x: autoX, y: autoY),
-                startAngle: .degrees(-45 + shift * 95),
-                endAngle: .degrees(315 + shift * 95)
+                startAngle: .degrees(-45 + shift * 75),
+                endAngle: .degrees(315 + shift * 75)
             )
             .blur(radius: 10)
             .mask {
                 LinearGradient(
                     stops: [
                         .init(color: .clear, location: 0.0),
-                        .init(color: .white.opacity(0.82), location: max(0.06, min(0.84, autoX - 0.18))),
-                        .init(color: .white.opacity(0.22), location: min(0.94, autoX + 0.24)),
+                        .init(color: .white.opacity(0.82), location: max(0.06, min(0.84, diagPos - 0.16))),
+                        .init(color: .white.opacity(0.22), location: min(0.94, diagPos + 0.22)),
                         .init(color: .clear, location: 1.0),
                     ],
                     startPoint: .topLeading,
@@ -5388,6 +5412,168 @@ private struct HoloExpandedGlare: View, Animatable {
             startRadius: 8,
             endRadius: 115 + 30 * hoverAmount
         )
+        .allowsHitTesting(false)
+    }
+}
+
+/// 各会员等级专属精细微雕底纹（拉丝钛灰 / 精密格阵 / 曜石斜纹 / 极光弧纹 / 翡翠人字纹 / 玫瑰金钞票扭索纹 / 黑金尊享雕花）
+private struct HoloCardTierPattern: View, Animatable {
+    let tier: AIAccountCardTier
+    var unit: CGPoint
+    var hoverAmount: Double
+    let isDark: Bool
+
+    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, Double> {
+        get { AnimatablePair(AnimatablePair(unit.x, unit.y), hoverAmount) }
+        set {
+            unit = CGPoint(x: newValue.first.first, y: newValue.first.second)
+            hoverAmount = newValue.second
+        }
+    }
+
+    var body: some View {
+        Canvas { ctx, size in
+            let baseInk: Color = switch tier {
+            case .flagship: Color(red: 1.0, green: 0.84, blue: 0.42)
+            case .max: Color(red: 1.0, green: 0.68, blue: 0.74)
+            case .team: Color(red: 0.42, green: 0.92, blue: 0.72)
+            case .pro: Color(red: 0.72, green: 0.95, blue: 1.0)
+            case .plus: Color(red: 0.72, green: 0.76, blue: 1.0)
+            case .api: Color(red: 0.46, green: 0.84, blue: 1.0)
+            case .standard, .locked: isDark ? Color.white : Color.black
+            }
+            let alpha = (isDark ? 0.085 : 0.07) + (isDark ? 0.045 : 0.035) * hoverAmount
+            let strokeColor = baseInk.opacity(alpha)
+            let shiftX = (unit.x - 0.5) * 6.0 * CGFloat(hoverAmount)
+            let shiftY = (unit.y - 0.5) * 4.0 * CGFloat(hoverAmount)
+
+            switch tier {
+            case .locked, .standard:
+                // 哑光钛灰：细腻水平拉丝金属纹理
+                var p = Path()
+                var y: CGFloat = 4
+                while y < size.height {
+                    p.move(to: CGPoint(x: 0, y: y))
+                    p.addLine(to: CGPoint(x: size.width, y: y))
+                    y += 4.5
+                }
+                ctx.stroke(p, with: .color(strokeColor.opacity(0.65)), lineWidth: 0.45)
+
+            case .api:
+                // 星海钴蓝：精密点阵 + 微型十字节点网格
+                let step: CGFloat = 16
+                var dots = Path()
+                var ticks = Path()
+                var gy: CGFloat = 10 + shiftY * 0.25
+                var row = 0
+                while gy < size.height {
+                    var gx: CGFloat = 10 + shiftX * 0.25
+                    var col = 0
+                    while gx < size.width {
+                        if (row + col) % 3 == 0 {
+                            ticks.move(to: CGPoint(x: gx - 2.2, y: gy))
+                            ticks.addLine(to: CGPoint(x: gx + 2.2, y: gy))
+                            ticks.move(to: CGPoint(x: gx, y: gy - 2.2))
+                            ticks.addLine(to: CGPoint(x: gx, y: gy + 2.2))
+                        } else {
+                            dots.addEllipse(in: CGRect(x: gx - 0.7, y: gy - 0.7, width: 1.4, height: 1.4))
+                        }
+                        gx += step
+                        col += 1
+                    }
+                    gy += step
+                    row += 1
+                }
+                ctx.fill(dots, with: .color(strokeColor))
+                ctx.stroke(ticks, with: .color(strokeColor.opacity(0.85)), lineWidth: 0.55)
+
+            case .plus:
+                // 深空曜石：精致 45° 斜向碳纤维微斜纹
+                var p = Path()
+                let step: CGFloat = 9.0
+                let span = size.width + size.height
+                var x: CGFloat = -size.height + shiftX * 0.35
+                while x < span {
+                    p.move(to: CGPoint(x: x, y: 0))
+                    p.addLine(to: CGPoint(x: x + size.height, y: size.height))
+                    x += step
+                }
+                ctx.stroke(p, with: .color(strokeColor.opacity(0.85)), lineWidth: 0.5)
+
+            case .pro:
+                // 极光铂银：表盘级同心建筑弧纹（从左下角优雅扩散）
+                let center = CGPoint(x: -18 + shiftX * 0.4, y: size.height + 24 + shiftY * 0.4)
+                var p = Path()
+                var r: CGFloat = 28
+                while r < size.width * 1.15 {
+                    p.addEllipse(in: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
+                    r += 11.5
+                }
+                ctx.stroke(p, with: .color(strokeColor), lineWidth: 0.55)
+
+            case .team:
+                // 翡翠墨玉：Art-Deco 几何菱形人字织纹
+                let cellW: CGFloat = 18
+                let cellH: CGFloat = 12
+                var p = Path()
+                var y: CGFloat = -cellH + shiftY * 0.3
+                while y < size.height + cellH {
+                    var x: CGFloat = -cellW + shiftX * 0.3
+                    while x < size.width + cellW {
+                        p.move(to: CGPoint(x: x, y: y + cellH * 0.5))
+                        p.addLine(to: CGPoint(x: x + cellW * 0.5, y: y))
+                        p.addLine(to: CGPoint(x: x + cellW, y: y + cellH * 0.5))
+                        p.addLine(to: CGPoint(x: x + cellW * 0.5, y: y + cellH))
+                        p.closeSubpath()
+                        x += cellW
+                    }
+                    y += cellH
+                }
+                ctx.stroke(p, with: .color(strokeColor.opacity(0.88)), lineWidth: 0.5)
+
+            case .max:
+                // 绯红玫瑰金：经典高端金属卡扭索波浪纹（Guilloché Sine Waves）
+                for waveIdx in 0..<7 {
+                    var p = Path()
+                    let baseY = size.height * (0.14 + CGFloat(waveIdx) * 0.125) + shiftY * 0.35
+                    let phase = Double(waveIdx) * 0.72 + Double(shiftX) * 0.04
+                    let amp: CGFloat = 11.0 + CGFloat(waveIdx % 3) * 2.5
+                    var x: CGFloat = 0
+                    while x <= size.width {
+                        let norm = Double(x / max(1, size.width))
+                        let y = baseY + CGFloat(sin(norm * .pi * 4.2 + phase)) * amp
+                        if x == 0 { p.move(to: CGPoint(x: x, y: y)) } else { p.addLine(to: CGPoint(x: x, y: y)) }
+                        x += 4
+                    }
+                    ctx.stroke(p, with: .color(strokeColor), lineWidth: 0.6)
+                }
+
+            case .flagship:
+                // 黑金尊享：双相位交织黄金扭索花纹 + 精致菱钻细纹
+                for waveIdx in 0..<9 {
+                    var p = Path()
+                    let baseY = size.height * (0.10 + CGFloat(waveIdx) * 0.102) + shiftY * 0.35
+                    let phase = Double(waveIdx) * 0.58 + Double(shiftX) * 0.045
+                    let amp: CGFloat = 12.5
+                    var x: CGFloat = 0
+                    while x <= size.width {
+                        let norm = Double(x / max(1, size.width))
+                        let y = baseY + CGFloat(sin(norm * .pi * 4.6 + phase) * cos(norm * .pi * 1.8 - phase * 0.5)) * amp
+                        if x == 0 { p.move(to: CGPoint(x: x, y: y)) } else { p.addLine(to: CGPoint(x: x, y: y)) }
+                        x += 4
+                    }
+                    ctx.stroke(p, with: .color(strokeColor.opacity(1.15)), lineWidth: 0.62)
+                }
+                // 左侧徽章级细密同心微环
+                let badgeCenter = CGPoint(x: 24 + shiftX * 0.3, y: size.height * 0.5 + shiftY * 0.3)
+                var rings = Path()
+                for k in 1...6 {
+                    let r = CGFloat(k) * 14.0
+                    rings.addEllipse(in: CGRect(x: badgeCenter.x - r, y: badgeCenter.y - r, width: r * 2, height: r * 2))
+                }
+                ctx.stroke(rings, with: .color(strokeColor.opacity(0.70)), lineWidth: 0.45)
+            }
+        }
         .allowsHitTesting(false)
     }
 }
