@@ -5124,16 +5124,25 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                             .offset(x: parallax.width * -0.35, y: 12 + parallax.height * -0.35)
                             .allowsHitTesting(false)
                     }
-                    // 背面展示对应 Agent 的二创人物水印：右侧居中黄金位，微微透出原画色彩，叠加内敛金属蚀刻线稿反光
+                    // 背面展示对应 Agent 的二创人物水印：以鼠标为真实点光源，精确投影到人物自身坐标系，照到哪里哪里反光并透出原色
                     if isBackFace, let mascotAsset = Self.backMascotAssetName(for: brandID), let nsMascot = NSImage(named: mascotAsset) {
                         let colorAssetName = "\(mascotAsset)Color"
                         let hasColorUnderlay = NSImage(named: colorAssetName) != nil
-                        let glintPos = max(0.14, min(0.86, 0.48 + (unit.x - 0.5) * 0.95 + tiltY * 0.024))
-                        let glintBand = 0.20
-                        let localSpot = UnitPoint(
-                            x: max(0.0, min(1.0, (unit.x - 0.43) / 0.63)),
-                            y: max(0.0, min(1.0, (unit.y - 0.01) / 1.11))
-                        )
+                        let mascotW: CGFloat = 186
+                        let mascotH: CGFloat = 204
+                        let mascotOffsetX = 72.0 + parallax.width * -0.68
+                        let mascotOffsetY = 12.0 + parallax.height * -0.68
+                        // 将鼠标光源坐标从卡片空间 1:1 精确换算到人物画幅内部（不做 0...1 截断，避免鼠标在左侧时高光死贴人物边缘）
+                        let lightPxX = unit.x * max(1, cardSize.width)
+                        let lightPxY = unit.y * max(1, cardSize.height)
+                        let mascotMinX = cardSize.width * 0.5 + mascotOffsetX - mascotW * 0.5
+                        let mascotMinY = cardSize.height * 0.5 + mascotOffsetY - mascotH * 0.5
+                        let spotX = (lightPxX - mascotMinX) / mascotW
+                        let spotY = (lightPxY - mascotMinY) / mascotH
+                        let localSpot = UnitPoint(x: spotX, y: spotY)
+                        let shadowDx = max(-1.0, min(1.0, (0.5 - spotX) * 0.85))
+                        let shadowDy = max(-1.0, min(1.0, (0.5 - spotY) * 0.85 + 0.35))
+
                         let baseMetallic: Color = switch tier {
                         case .flagship: Color(red: 0.96, green: 0.82, blue: 0.46)
                         case .max: Color(red: 0.98, green: 0.68, blue: 0.72)
@@ -5149,47 +5158,56 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         case .team: Color(red: 0.86, green: 1.0, blue: 0.93)
                         default: Color.white
                         }
-                        let restBase = isDark ? 0.17 : 0.14
-                        let specPeak = isDark ? (0.34 + 0.22 * hoverAmount) : (0.30 + 0.18 * hoverAmount)
-                        let mascotW: CGFloat = 186
-                        let mascotH: CGFloat = 204
+                        let ambientLine = isDark ? 0.16 : 0.13
+                        let specPeak = isDark ? (0.54 * hoverAmount) : (0.46 * hoverAmount)
+                        let softFalloff = isDark ? (0.24 * hoverAmount) : (0.20 * hoverAmount)
+
                         Group {
                             if nsMascot.isTemplate {
                                 ZStack {
-                                    // 微微透出的原画色彩底图：常态克制半透，鼠标划过时柔和唤醒角色原色
+                                    // 原画色彩底层：未受光时保持克制暗透，鼠标光团照到的区域柔和唤醒原画色彩
                                     if hasColorUnderlay {
                                         Image(colorAssetName)
                                             .resizable()
                                             .scaledToFit()
                                             .frame(width: mascotW, height: mascotH, alignment: .top)
-                                            .saturation(0.72 + 0.18 * hoverAmount)
-                                            .opacity(isDark ? (0.17 + 0.11 * hoverAmount) : (0.14 + 0.10 * hoverAmount))
+                                            .saturation(0.70)
+                                            .opacity(isDark ? 0.14 : 0.12)
+                                        Image(colorAssetName)
+                                            .resizable()
+                                            .scaledToFit()
+                                            .frame(width: mascotW, height: mascotH, alignment: .top)
+                                            .saturation(0.92)
+                                            .opacity(isDark ? (0.22 * hoverAmount) : (0.18 * hoverAmount))
+                                            .mask(
+                                                RadialGradient(
+                                                    colors: [.white, .white.opacity(0.45), .clear],
+                                                    center: localSpot,
+                                                    startRadius: 4,
+                                                    endRadius: 112
+                                                )
+                                            )
                                     }
-                                    // 极淡刻蚀凹影，让线稿像压印进卡面金属内部
+                                    // 随光源方向背向偏移的极淡刻蚀凹影
                                     Image(mascotAsset)
                                         .renderingMode(.template)
                                         .resizable()
                                         .scaledToFit()
                                         .frame(width: mascotW, height: mascotH, alignment: .top)
                                         .foregroundStyle(Color.black.opacity(isDark ? 0.22 : 0.10))
-                                        .offset(x: CGFloat(-tiltY * 0.04), y: CGFloat(tiltX * 0.04 + 0.5))
+                                        .offset(x: shadowDx, y: shadowDy)
+                                    // 纯物理点光源金属线稿着色：环境金属底色 + 精确跟手点光源镜面反光（不再用错位的横向条带）
                                     ZStack {
-                                        LinearGradient(
-                                            stops: [
-                                                .init(color: baseMetallic.opacity(restBase * 0.85), location: 0.0),
-                                                .init(color: baseMetallic.opacity(restBase), location: max(0.0, glintPos - glintBand)),
-                                                .init(color: specTint.opacity(specPeak), location: glintPos),
-                                                .init(color: baseMetallic.opacity(restBase * 1.15), location: min(1.0, glintPos + glintBand)),
-                                                .init(color: baseMetallic.opacity(restBase * 0.80), location: 1.0),
-                                            ],
-                                            startPoint: UnitPoint(x: 0.0, y: max(0.0, 0.16 - tiltX * 0.018)),
-                                            endPoint: UnitPoint(x: 1.0, y: min(1.0, 0.84 + tiltX * 0.018))
-                                        )
+                                        baseMetallic.opacity(ambientLine)
                                         RadialGradient(
-                                            colors: [specTint.opacity(0.24 * hoverAmount), .clear],
+                                            stops: [
+                                                .init(color: specTint.opacity(specPeak), location: 0.0),
+                                                .init(color: baseMetallic.opacity(softFalloff), location: 0.45),
+                                                .init(color: .clear, location: 1.0),
+                                            ],
                                             center: localSpot,
-                                            startRadius: 6,
-                                            endRadius: 88
+                                            startRadius: 2,
+                                            endRadius: 118
                                         )
                                     }
                                     .frame(width: mascotW, height: mascotH)
@@ -5207,16 +5225,13 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                                         .resizable()
                                         .scaledToFit()
                                         .frame(width: mascotW, height: mascotH, alignment: .top)
-                                        .saturation(0.72 + 0.16 * hoverAmount)
-                                        .opacity(isDark ? (0.24 + 0.10 * hoverAmount) : (0.20 + 0.08 * hoverAmount))
-                                    LinearGradient(
-                                        stops: [
-                                            .init(color: .clear, location: max(0.0, glintPos - glintBand)),
-                                            .init(color: specTint.opacity(0.22 + 0.14 * hoverAmount), location: glintPos),
-                                            .init(color: .clear, location: min(1.0, glintPos + glintBand)),
-                                        ],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
+                                        .saturation(0.72)
+                                        .opacity(isDark ? 0.22 : 0.18)
+                                    RadialGradient(
+                                        colors: [specTint.opacity(0.28 * hoverAmount), .clear],
+                                        center: localSpot,
+                                        startRadius: 4,
+                                        endRadius: 112
                                     )
                                     .blendMode(.plusLighter)
                                     .mask(
@@ -5236,7 +5251,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                                 endRadius: 108
                             )
                         )
-                        .offset(x: 72 + parallax.width * -0.68, y: 12 + parallax.height * -0.68)
+                        .offset(x: mascotOffsetX, y: mascotOffsetY)
                         .allowsHitTesting(false)
                     } else {
                         let isMonoDarkGlyph = isDark && ["codex", "openai", "gpt"].contains(brandID.lowercased())
