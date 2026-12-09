@@ -4879,6 +4879,103 @@ private struct ConditionalColorInvert: ViewModifier {
     }
 }
 
+/// 真实二阶阻尼弹簧刚体物理引擎：统一以单时钟驱动卡片倾角惯性、指针动量冲击、浮起高度与光晕坐标，彻底消除多定时器冲突导致的抽动。
+private final class HoloCardPhysicsEngine {
+    // 目标态（由未变换外框的鼠标事件直接写入，不触发任何 SwiftUI withAnimation 事务）
+    var targetHovered: Double = 0
+    var targetLightX: Double = 0.5
+    var targetLightY: Double = 0.5
+    var targetTiltX: Double = 0
+    var targetTiltY: Double = 0
+
+    // 刚体实时物理态（位置 + 速度）
+    private(set) var hover: Double = 0
+    private var vHover: Double = 0
+
+    private(set) var lightX: Double = 0.5
+    private var vLightX: Double = 0
+    private(set) var lightY: Double = 0.5
+    private var vLightY: Double = 0
+
+    private(set) var tiltX: Double = 0
+    private var vTiltX: Double = 0
+    private(set) var tiltY: Double = 0
+    private var vTiltY: Double = 0
+
+    private var lastTimestamp: TimeInterval = 0
+    private var lastPointerX: Double = 0.5
+    private var lastPointerY: Double = 0.5
+    private var hasPointerSample: Bool = false
+
+    func setPointer(x: Double, y: Double) {
+        let clampedX = min(1.0, max(0.0, x))
+        let clampedY = min(1.0, max(0.0, y))
+        if hasPointerSample {
+            let dx = clampedX - lastPointerX
+            let dy = clampedY - lastPointerY
+            // 真实物理动量：快速挥动鼠标会对金属卡产生微小角动量冲击
+            vTiltY = max(-220, min(220, vTiltY + dx * 165.0))
+            vTiltX = max(-220, min(220, vTiltX - dy * 145.0))
+        }
+        lastPointerX = clampedX
+        lastPointerY = clampedY
+        hasPointerSample = true
+        targetHovered = 1.0
+        targetLightX = clampedX
+        targetLightY = clampedY
+        targetTiltX = (0.5 - clampedY) * 15.5
+        targetTiltY = (clampedX - 0.5) * 18.5
+    }
+
+    func endPointer() {
+        hasPointerSample = false
+        targetHovered = 0.0
+        targetLightX = 0.5
+        targetLightY = 0.5
+        targetTiltX = 0.0
+        targetTiltY = 0.0
+    }
+
+    func step(at timestamp: TimeInterval, reduceMotion: Bool) {
+        if reduceMotion {
+            hover = targetHovered
+            lightX = targetLightX
+            lightY = targetLightY
+            tiltX = 0
+            tiltY = 0
+            lastTimestamp = timestamp
+            return
+        }
+        guard lastTimestamp > 0 else {
+            lastTimestamp = timestamp
+            return
+        }
+        let rawDt = timestamp - lastTimestamp
+        lastTimestamp = timestamp
+        // 防止切后台或掉帧后数值爆炸，采用子步进积分保证弹簧稳定
+        let dt = min(max(rawDt, 0.001), 0.05)
+        let subSteps = dt > 0.02 ? 2 : 1
+        let h = dt / Double(subSteps)
+        for _ in 0..<subSteps {
+            integrate(&tiltX, &vTiltX, target: targetTiltX, stiffness: 175.0, damping: 16.5, dt: h)
+            integrate(&tiltY, &vTiltY, target: targetTiltY, stiffness: 175.0, damping: 16.5, dt: h)
+            integrate(&hover, &vHover, target: targetHovered, stiffness: 145.0, damping: 19.0, dt: h)
+            integrate(&lightX, &vLightX, target: targetLightX, stiffness: 460.0, damping: 34.0, dt: h)
+            integrate(&lightY, &vLightY, target: targetLightY, stiffness: 460.0, damping: 34.0, dt: h)
+        }
+        hover = min(1.0, max(0.0, hover))
+        lightX = min(1.0, max(0.0, lightX))
+        lightY = min(1.0, max(0.0, lightY))
+    }
+
+    @inline(__always)
+    private func integrate(_ x: inout Double, _ v: inout Double, target: Double, stiffness: Double, damping: Double, dt: Double) {
+        let accel = -stiffness * (x - target) - damping * v
+        v += accel * dt
+        x += v * dt
+    }
+}
+
 private struct HoloExpandedAccountCard<Content: View>: View {
     let brandID: String
     let tier: AIAccountCardTier
@@ -4890,13 +4987,8 @@ private struct HoloExpandedAccountCard<Content: View>: View {
     let isCeremonyActive: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var unit = CGPoint(x: 0.5, y: 0.5)
+    @State private var physics = HoloCardPhysicsEngine()
     @State private var cardSize = CGSize(width: 292, height: 206)
-    @State private var hovered = false
-    @State private var hoverAmount: Double = 0
-    @State private var hoverTiltX: Double = 0
-    @State private var hoverTiltY: Double = 0
-    @State private var idleFloat = false
     private let content: (CGSize) -> Content
 
     init(
@@ -4925,16 +5017,58 @@ private struct HoloExpandedAccountCard<Content: View>: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        let idleTiltX = (idleFloat ? 1.2 : -1.2) * (1.0 - hoverAmount)
-        let idleTiltY = (idleFloat ? -1.4 : 1.4) * (1.0 - hoverAmount)
-        let tiltX = idleTiltX + hoverTiltX + ceremonyTiltX
-        let tiltY = idleTiltY + hoverTiltY + ceremonyTiltY
-        let parallax = CGSize(
-            width: CGFloat(hoverTiltY) * 0.50 + CGFloat(ceremonyTiltY) * 0.35 * (1.0 - hoverAmount),
-            height: CGFloat(-hoverTiltX) * 0.46 + CGFloat(-ceremonyTiltX) * 0.35 * (1.0 - hoverAmount)
-        )
-        let heat = isCeremonyActive ? 1.0 : (0.66 + 0.34 * hoverAmount)
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { timeline in
+            let now = timeline.date.timeIntervalSinceReferenceDate
+            let _ = physics.step(at: now, reduceMotion: reduceMotion)
+            let hoverAmount = physics.hover
+            let unit = CGPoint(x: physics.lightX, y: physics.lightY)
+            let idleWeight = 1.0 - hoverAmount
+            let idleTiltX = reduceMotion ? 0.0 : sin(now * 1.15) * 1.15 * idleWeight
+            let idleTiltY = reduceMotion ? 0.0 : cos(now * 0.88) * 1.35 * idleWeight
+            let idleLiftY = reduceMotion ? 0.0 : sin(now * 1.25) * 1.7 * idleWeight
+            let tiltX = idleTiltX + physics.tiltX + ceremonyTiltX
+            let tiltY = idleTiltY + physics.tiltY + ceremonyTiltY
+            let parallax = CGSize(
+                width: CGFloat(physics.tiltY) * 0.48 + CGFloat(ceremonyTiltY) * 0.35 * idleWeight,
+                height: CGFloat(-physics.tiltX) * 0.44 + CGFloat(-ceremonyTiltX) * 0.35 * idleWeight
+            )
+            let heat = isCeremonyActive ? 1.0 : (0.66 + 0.34 * hoverAmount)
 
+            renderCard(shape: shape, time: now, unit: unit, hoverAmount: hoverAmount, tiltX: tiltX, tiltY: tiltY, idleLiftY: idleLiftY, parallax: parallax, heat: heat)
+        }
+        .background {
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { cardSize = proxy.size }
+                    .onChange(of: proxy.size) { _, size in cardSize = size }
+            }
+        }
+        .contentShape(shape)
+        .onContinuousHover { phase in
+            switch phase {
+            case .active(let point):
+                physics.setPointer(
+                    x: Double(point.x / max(1, cardSize.width)),
+                    y: Double(point.y / max(1, cardSize.height))
+                )
+            case .ended:
+                physics.endPointer()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func renderCard(
+        shape: RoundedRectangle,
+        time: Double,
+        unit: CGPoint,
+        hoverAmount: Double,
+        tiltX: Double,
+        tiltY: Double,
+        idleLiftY: Double,
+        parallax: CGSize,
+        heat: Double
+    ) -> some View {
         let cardFace = content(parallax)
             .padding(16)
             .background {
@@ -5130,22 +5264,22 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                 }
             }
             .clipShape(shape)
-            // 1. Soft holographic diffraction foil tuned to tier (Animatable, zero exit twitch)
+            // 1. Soft holographic diffraction foil locked to unified 60fps physics clock
             .overlay {
-                HoloExpandedFoil(unit: unit, hoverAmount: hoverAmount, strength: heat, isDark: isDark, tier: tier)
+                HoloExpandedFoil(unit: unit, hoverAmount: hoverAmount, strength: heat, isDark: isDark, tier: tier, time: time)
                     .clipShape(shape)
                     .allowsHitTesting(false)
             }
-            // 2. Soft cursor-following specular sheen (Animatable, zero exit twitch)
+            // 2. Soft cursor-following specular sheen locked to unified 60fps physics clock
             .overlay {
                 HoloExpandedGlare(unit: unit, hoverAmount: hoverAmount, isDark: isDark)
                     .clipShape(shape)
                     .allowsHitTesting(false)
             }
-            // 3. Coplanar 3D sparkle & stardust particles (Animatable, zero exit twitch)
+            // 3. Coplanar 3D sparkle & stardust particles locked to unified 60fps physics clock
             .overlay {
                 if tier != .locked {
-                    HoloExpandedParticles(unit: unit, hoverAmount: isCeremonyActive ? 1.0 : hoverAmount)
+                    HoloExpandedParticles(unit: unit, hoverAmount: isCeremonyActive ? 1.0 : hoverAmount, time: time)
                         .opacity(tier == .standard ? 0.38 : (isCeremonyActive ? 0.88 : 0.62))
                         .clipShape(shape)
                         .allowsHitTesting(false)
@@ -5173,61 +5307,8 @@ private struct HoloExpandedAccountCard<Content: View>: View {
             }
             .rotation3DEffect(.degrees(tiltX), axis: (x: 1, y: 0, z: 0), perspective: 0.56)
             .rotation3DEffect(.degrees(tiltY), axis: (x: 0, y: 1, z: 0), perspective: 0.56)
-            .scaleEffect(1.0 + 0.02 * hoverAmount)
-            .offset(y: -3.5 * hoverAmount)
-            .offset(y: (idleFloat ? -1.8 : 1.8) * (1.0 - hoverAmount))
-            .contentShape(shape)
-            .background {
-                GeometryReader { proxy in
-                    Color.clear
-                        .onAppear { cardSize = proxy.size }
-                        .onChange(of: proxy.size) { _, size in cardSize = size }
-                }
-            }
-            .onContinuousHover { phase in
-                switch phase {
-                case .active(let point):
-                    let nextUnit = CGPoint(
-                        x: min(1, max(0, point.x / max(1, cardSize.width))),
-                        y: min(1, max(0, point.y / max(1, cardSize.height)))
-                    )
-                    let targetX = Double(0.5 - nextUnit.y) * 14.5
-                    let targetY = Double(nextUnit.x - 0.5) * 17.5
-                    if !hovered {
-                        hovered = true
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.88)) {
-                            hoverAmount = 1
-                            hoverTiltX = targetX
-                            hoverTiltY = targetY
-                        }
-                        withAnimation(reduceMotion ? nil : .interactiveSpring(response: 0.10, dampingFraction: 0.94)) {
-                            unit = nextUnit
-                        }
-                    } else {
-                        withAnimation(reduceMotion ? nil : .interactiveSpring(response: 0.08, dampingFraction: 0.94)) {
-                            unit = nextUnit
-                        }
-                        withAnimation(reduceMotion ? nil : .interactiveSpring(response: 0.20, dampingFraction: 0.88)) {
-                            hoverTiltX = targetX
-                            hoverTiltY = targetY
-                        }
-                    }
-                case .ended:
-                    hovered = false
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.68, dampingFraction: 0.96)) {
-                        hoverAmount = 0
-                        hoverTiltX = 0
-                        hoverTiltY = 0
-                        unit = CGPoint(x: 0.5, y: 0.5)
-                    }
-                }
-            }
-            .onAppear {
-                guard !reduceMotion else { return }
-                withAnimation(.easeInOut(duration: 3.8).repeatForever(autoreverses: true)) {
-                    idleFloat = true
-                }
-            }
+            .scaleEffect(1.0 + 0.024 * hoverAmount)
+            .offset(y: -3.5 * hoverAmount + idleLiftY)
 
         return cardFace
             // Drifting contact shadow
@@ -5335,55 +5416,45 @@ private struct HoloCompactSatinSheen: View, Animatable {
     }
 }
 
-private struct HoloExpandedFoil: View, Animatable {
+private struct HoloExpandedFoil: View {
     var unit: CGPoint
     var hoverAmount: Double
     var strength: Double
     let isDark: Bool
     var tier: AIAccountCardTier = .plus
+    var time: Double = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<Double, Double>> {
-        get { AnimatablePair(AnimatablePair(unit.x, unit.y), AnimatablePair(hoverAmount, strength)) }
-        set {
-            unit = CGPoint(x: newValue.first.first, y: newValue.first.second)
-            hoverAmount = newValue.second.first
-            strength = newValue.second.second
-        }
-    }
-
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
-            let t = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
-            let idleX = CGFloat(0.5 + 0.34 * sin(t * 0.70))
-            let idleY = CGFloat(0.5 + 0.20 * cos(t * 0.52))
-            let blend = CGFloat(hoverAmount)
-            let autoX = idleX + (unit.x - idleX) * blend
-            let autoY = idleY + (unit.y - idleY) * blend
-            let shift = Double(autoX - 0.5)
-            let diagPos = max(0.10, min(0.90, (autoX + autoY) * 0.5))
+        let t = reduceMotion ? 0 : time
+        let idleX = CGFloat(0.5 + 0.34 * sin(t * 0.70))
+        let idleY = CGFloat(0.5 + 0.20 * cos(t * 0.52))
+        let blend = CGFloat(hoverAmount)
+        let autoX = idleX + (unit.x - idleX) * blend
+        let autoY = idleY + (unit.y - idleY) * blend
+        let shift = Double(autoX - 0.5)
+        let diagPos = max(0.10, min(0.90, (autoX + autoY) * 0.5))
 
-            AngularGradient(
-                colors: tier.foilColors(isDark: isDark),
-                center: UnitPoint(x: autoX, y: autoY),
-                startAngle: .degrees(-45 + shift * 75),
-                endAngle: .degrees(315 + shift * 75)
+        AngularGradient(
+            colors: tier.foilColors(isDark: isDark),
+            center: UnitPoint(x: autoX, y: autoY),
+            startAngle: .degrees(-45 + shift * 75),
+            endAngle: .degrees(315 + shift * 75)
+        )
+        .blur(radius: 10)
+        .mask {
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.0),
+                    .init(color: .white.opacity(0.82), location: max(0.06, min(0.84, diagPos - 0.16))),
+                    .init(color: .white.opacity(0.22), location: min(0.94, diagPos + 0.22)),
+                    .init(color: .clear, location: 1.0),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
             )
-            .blur(radius: 10)
-            .mask {
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0.0),
-                        .init(color: .white.opacity(0.82), location: max(0.06, min(0.84, diagPos - 0.16))),
-                        .init(color: .white.opacity(0.22), location: min(0.94, diagPos + 0.22)),
-                        .init(color: .clear, location: 1.0),
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-            }
-            .opacity((isDark ? 0.52 : 0.44) * strength)
         }
+        .opacity((isDark ? 0.52 : 0.44) * strength)
         .allowsHitTesting(false)
     }
 }
@@ -5612,18 +5683,11 @@ private struct HoloExpandedScanlines: View, Animatable {
     }
 }
 
-private struct HoloExpandedParticles: View, Animatable {
+private struct HoloExpandedParticles: View {
     var unit: CGPoint
     var hoverAmount: Double
+    var time: Double = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, Double> {
-        get { AnimatablePair(AnimatablePair(unit.x, unit.y), hoverAmount) }
-        set {
-            unit = CGPoint(x: newValue.first.first, y: newValue.first.second)
-            hoverAmount = newValue.second
-        }
-    }
 
     private struct Mote {
         let x: CGFloat
@@ -5675,47 +5739,45 @@ private struct HoloExpandedParticles: View, Animatable {
     ]
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 30), paused: reduceMotion)) { timeline in
-            Canvas { context, size in
-                let t = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
-                let dx = CGFloat(unit.x - 0.5) * 22
-                let dy = CGFloat(unit.y - 0.5) * 18
+        Canvas { context, size in
+            let t = reduceMotion ? 0 : time
+            let dx = CGFloat(unit.x - 0.5) * 22
+            let dy = CGFloat(unit.y - 0.5) * 18
 
-                for (index, mote) in Self.particles.enumerated() {
-                    let driftX = sin(t * Double(mote.speed) + Double(mote.phase)) * 0.014
-                    let driftY = cos(t * Double(mote.speed) * 0.85 + Double(mote.phase)) * 0.018
-                    let x = (mote.x + CGFloat(driftX)) * size.width + dx * mote.depth
-                    let y = (mote.y + CGFloat(driftY)) * size.height + dy * mote.depth
-                    let twinkle = 0.55 + 0.45 * sin(t * 2.1 + Double(mote.phase) * 1.4)
-                    let alpha = (0.76 + 0.24 * hoverAmount) * Double(mote.depth) * twinkle
-                    let tint = Self.spectrum[index % Self.spectrum.count]
+            for (index, mote) in Self.particles.enumerated() {
+                let driftX = sin(t * Double(mote.speed) + Double(mote.phase)) * 0.014
+                let driftY = cos(t * Double(mote.speed) * 0.85 + Double(mote.phase)) * 0.018
+                let x = (mote.x + CGFloat(driftX)) * size.width + dx * mote.depth
+                let y = (mote.y + CGFloat(driftY)) * size.height + dy * mote.depth
+                let twinkle = 0.55 + 0.45 * sin(t * 2.1 + Double(mote.phase) * 1.4)
+                let alpha = (0.76 + 0.24 * hoverAmount) * Double(mote.depth) * twinkle
+                let tint = Self.spectrum[index % Self.spectrum.count]
 
-                    if mote.isSparkle {
-                        let r = mote.size * CGFloat(2.8 + 0.6 * hoverAmount) * CGFloat(0.75 + 0.25 * twinkle)
-                        let glowR = r * 1.9
-                        context.fill(
-                            Path(ellipseIn: CGRect(x: x - glowR, y: y - glowR, width: glowR * 2, height: glowR * 2)),
-                            with: .color(tint.opacity(0.16 * alpha))
-                        )
-                        var star = Path()
-                        star.move(to: CGPoint(x: x, y: y - r))
-                        star.addQuadCurve(to: CGPoint(x: x + r, y: y), control: CGPoint(x: x + r * 0.14, y: y - r * 0.14))
-                        star.addQuadCurve(to: CGPoint(x: x, y: y + r), control: CGPoint(x: x + r * 0.14, y: y + r * 0.14))
-                        star.addQuadCurve(to: CGPoint(x: x - r, y: y), control: CGPoint(x: x - r * 0.14, y: y + r * 0.14))
-                        star.addQuadCurve(to: CGPoint(x: x, y: y - r), control: CGPoint(x: x - r * 0.14, y: y - r * 0.14))
-                        star.closeSubpath()
-                        context.fill(star, with: .color(tint.opacity(min(1, 0.95 * alpha))))
-                    } else {
-                        let glowSide = mote.size * 3.8
-                        context.fill(
-                            Path(ellipseIn: CGRect(x: x - glowSide / 2, y: y - glowSide / 2, width: glowSide, height: glowSide)),
-                            with: .color(tint.opacity(0.18 * alpha))
-                        )
-                        context.fill(
-                            Path(ellipseIn: CGRect(x: x - mote.size / 2, y: y - mote.size / 2, width: mote.size, height: mote.size)),
-                            with: .color(tint.opacity(min(1, 1.0 * alpha)))
-                        )
-                    }
+                if mote.isSparkle {
+                    let r = mote.size * CGFloat(2.8 + 0.6 * hoverAmount) * CGFloat(0.75 + 0.25 * twinkle)
+                    let glowR = r * 1.9
+                    context.fill(
+                        Path(ellipseIn: CGRect(x: x - glowR, y: y - glowR, width: glowR * 2, height: glowR * 2)),
+                        with: .color(tint.opacity(0.16 * alpha))
+                    )
+                    var star = Path()
+                    star.move(to: CGPoint(x: x, y: y - r))
+                    star.addQuadCurve(to: CGPoint(x: x + r, y: y), control: CGPoint(x: x + r * 0.14, y: y - r * 0.14))
+                    star.addQuadCurve(to: CGPoint(x: x, y: y + r), control: CGPoint(x: x + r * 0.14, y: y + r * 0.14))
+                    star.addQuadCurve(to: CGPoint(x: x - r, y: y), control: CGPoint(x: x - r * 0.14, y: y + r * 0.14))
+                    star.addQuadCurve(to: CGPoint(x: x, y: y - r), control: CGPoint(x: x - r * 0.14, y: y - r * 0.14))
+                    star.closeSubpath()
+                    context.fill(star, with: .color(tint.opacity(min(1, 0.95 * alpha))))
+                } else {
+                    let glowSide = mote.size * 3.8
+                    context.fill(
+                        Path(ellipseIn: CGRect(x: x - glowSide / 2, y: y - glowSide / 2, width: glowSide, height: glowSide)),
+                        with: .color(tint.opacity(0.18 * alpha))
+                    )
+                    context.fill(
+                        Path(ellipseIn: CGRect(x: x - mote.size / 2, y: y - mote.size / 2, width: mote.size, height: mote.size)),
+                        with: .color(tint.opacity(min(1, 1.0 * alpha)))
+                    )
                 }
             }
         }
