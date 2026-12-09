@@ -1859,6 +1859,11 @@ struct AgentUsagePopover: View {
                         }
                     }
 
+                if let ceremony = activeCardCeremony, !reduceMotion {
+                    HoloCardCelebrationBurst(tier: ceremony.tier, isUpgrade: ceremony.isUpgrade, token: ceremonyGeneration)
+                        .allowsHitTesting(false)
+                }
+
                 VStack(spacing: 12) {
                     if let ceremony = activeCardCeremony {
                         HoloCardCeremonyBanner(ceremony: ceremony, isDark: resolvedScheme == .dark)
@@ -3465,136 +3470,116 @@ enum AIAccountCardTier: String, CaseIterable {
     }
 }
 
-/// Tier-specific geometric / metallic surface engraving so every plan tier has a distinct visual identity.
-private struct HoloTierSurfaceMotif: View {
+/// Festive confetti ribbons, metallic stars & celebration burst on tier upgrade / registration.
+private struct HoloCardCelebrationBurst: View {
     let tier: AIAccountCardTier
-    let isDark: Bool
+    let isUpgrade: Bool
+    let token: Int
+
+    @State private var startDate: Date = .now
+
+    private struct Particle {
+        let angle: Double
+        let speed: Double
+        let size: CGFloat
+        let spin: Double
+        let kind: Int
+        let colorIndex: Int
+        let delay: Double
+    }
+
+    private static let particles: [Particle] = (0..<42).map { i in
+        let golden = Double(i) * 2.399963229728653
+        let angle = golden.truncatingRemainder(dividingBy: .pi * 2)
+        let speed = 95.0 + Double((i * 37) % 145)
+        let size = CGFloat(4.5 + Double((i * 19) % 7))
+        let spin = (i % 2 == 0 ? 1.0 : -1.0) * (120.0 + Double((i * 53) % 240))
+        let kind = i % 5 == 0 ? 1 : (i % 3 == 0 ? 2 : 0)
+        let delay = Double(i % 6) * 0.028
+        return Particle(angle: angle, speed: speed, size: size, spin: spin, kind: kind, colorIndex: i % 5, delay: delay)
+    }
+
+    private var paletteColors: [Color] {
+        [
+            tier.accentGlow,
+            Color(red: 1.0, green: 0.86, blue: 0.42),
+            Color(red: 1.0, green: 0.48, blue: 0.72),
+            Color(red: 0.42, green: 0.92, blue: 0.98),
+            Color.white,
+        ]
+    }
 
     var body: some View {
-        Canvas { ctx, size in
-            let ink = tier.accentGlow.opacity(isDark ? 0.14 : 0.12)
-            let crisp = Color.white.opacity(isDark ? 0.06 : 0.16)
-            switch tier {
-            case .locked:
-                break
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+            let elapsed = timeline.date.timeIntervalSince(startDate)
+            let duration: Double = isUpgrade ? 2.1 : 1.5
+            let activeCount = isUpgrade ? Self.particles.count : 24
+            ZStack {
+                if elapsed < duration {
+                    Canvas { ctx, size in
+                        let origin = CGPoint(x: size.width * 0.5, y: size.height * 0.46)
+                        let colors = paletteColors
+                        for p in Self.particles.prefix(activeCount) {
+                            let t = elapsed - p.delay
+                            guard t > 0, t < duration - 0.15 else { continue }
+                            let progress = t / (duration - 0.15)
+                            let drag = 1.0 - pow(1.0 - progress, 2.4)
+                            let dist = p.speed * drag * 1.35
+                            let gravity = 155.0 * t * t
+                            let x = origin.x + cos(p.angle) * dist
+                            let y = origin.y + sin(p.angle) * dist * 0.82 - 34.0 * sin(min(.pi, progress * .pi)) + gravity
+                            let alpha = progress < 0.12 ? (progress / 0.12) : max(0, 1.0 - pow((progress - 0.12) / 0.88, 1.6))
+                            let color = colors[p.colorIndex].opacity(alpha * 0.95)
+                            let rot = Angle.degrees(p.spin * t)
 
-            case .standard:
-                // Fine horizontal brushed-titanium micro-grain
-                var y: CGFloat = 10
-                while y < size.height {
-                    var path = Path()
-                    path.move(to: CGPoint(x: 0, y: y))
-                    path.addLine(to: CGPoint(x: size.width, y: y))
-                    ctx.stroke(path, with: .color(crisp.opacity(0.65)), lineWidth: 0.5)
-                    y += 12
-                }
-
-            case .api:
-                // Precision circuit-matrix grid + glowing node intersections
-                let step: CGFloat = 22
-                var grid = Path()
-                var x: CGFloat = step
-                while x < size.width {
-                    grid.move(to: CGPoint(x: x, y: 0))
-                    grid.addLine(to: CGPoint(x: x, y: size.height))
-                    x += step
-                }
-                var y: CGFloat = step
-                while y < size.height {
-                    grid.move(to: CGPoint(x: 0, y: y))
-                    grid.addLine(to: CGPoint(x: size.width, y: y))
-                    y += step
-                }
-                ctx.stroke(grid, with: .color(ink.opacity(0.55)), lineWidth: 0.5)
-                var nx: CGFloat = step
-                while nx < size.width {
-                    var ny: CGFloat = step
-                    while ny < size.height {
-                        if Int(nx / step + ny / step) % 3 == 0 {
-                            let dot = CGRect(x: nx - 1.2, y: ny - 1.2, width: 2.4, height: 2.4)
-                            ctx.fill(Path(ellipseIn: dot), with: .color(ink.opacity(1.25)))
+                            ctx.drawLayer { layer in
+                                layer.translateBy(x: x, y: y)
+                                layer.rotate(by: rot)
+                                if p.kind == 0 {
+                                    let ribbon = RoundedRectangle(cornerRadius: 1.5)
+                                        .path(in: CGRect(x: -p.size * 0.85, y: -p.size * 0.34, width: p.size * 1.7, height: p.size * 0.68))
+                                    layer.fill(ribbon, with: .color(color))
+                                } else if p.kind == 1 {
+                                    var star = Path()
+                                    let r = p.size * 0.85
+                                    star.move(to: CGPoint(x: 0, y: -r))
+                                    star.addQuadCurve(to: CGPoint(x: r, y: 0), control: CGPoint(x: r * 0.18, y: -r * 0.18))
+                                    star.addQuadCurve(to: CGPoint(x: 0, y: r), control: CGPoint(x: r * 0.18, y: r * 0.18))
+                                    star.addQuadCurve(to: CGPoint(x: -r, y: 0), control: CGPoint(x: -r * 0.18, y: r * 0.18))
+                                    star.addQuadCurve(to: CGPoint(x: 0, y: -r), control: CGPoint(x: -r * 0.18, y: -r * 0.18))
+                                    layer.fill(star, with: .color(color))
+                                } else {
+                                    let dot = Path(ellipseIn: CGRect(x: -p.size * 0.35, y: -p.size * 0.35, width: p.size * 0.7, height: p.size * 0.7))
+                                    layer.fill(dot, with: .color(color))
+                                }
+                            }
                         }
-                        ny += step
                     }
-                    nx += step
-                }
 
-            case .plus:
-                // Diagonal obsidian carbon-weave stripes
-                let spacing: CGFloat = 14
-                var stripes = Path()
-                var offset: CGFloat = -size.height
-                while offset < size.width + size.height {
-                    stripes.move(to: CGPoint(x: offset, y: size.height))
-                    stripes.addLine(to: CGPoint(x: offset + size.height, y: 0))
-                    offset += spacing
+                    if isUpgrade && elapsed < 1.65 {
+                        let pop = min(1.0, elapsed / 0.28)
+                        let fade = elapsed > 1.1 ? max(0, 1.0 - (elapsed - 1.1) / 0.55) : 1.0
+                        let lift = CGFloat(elapsed * 26.0)
+                        HStack(spacing: 268) {
+                            Text("🎉")
+                                .font(.system(size: 26))
+                                .scaleEffect(0.5 + 0.65 * pop)
+                                .rotationEffect(.degrees(-16 - elapsed * 14))
+                                .offset(y: -lift)
+                            Text("🎉")
+                                .font(.system(size: 26))
+                                .scaleEffect(x: -(0.5 + 0.65 * pop), y: 0.5 + 0.65 * pop)
+                                .rotationEffect(.degrees(16 + elapsed * 14))
+                                .offset(y: -lift)
+                        }
+                        .opacity(fade)
+                        .offset(y: -24)
+                    }
                 }
-                ctx.stroke(stripes, with: .color(ink.opacity(0.7)), lineWidth: 0.65)
-
-            case .pro:
-                // Platinum aurora concentric arcs sweeping from bottom-right
-                let origin = CGPoint(x: size.width * 0.88, y: size.height * 0.92)
-                for i in 1...6 {
-                    let r = CGFloat(i) * 34
-                    let rect = CGRect(x: origin.x - r, y: origin.y - r, width: r * 2, height: r * 2)
-                    ctx.stroke(Path(ellipseIn: rect), with: .color(ink.opacity(0.85)), lineWidth: 0.75)
-                }
-
-            case .team:
-                // Emerald architectural diamond guilloché lattice
-                let step: CGFloat = 26
-                var lattice = Path()
-                var x: CGFloat = -size.height
-                while x < size.width + size.height {
-                    lattice.move(to: CGPoint(x: x, y: 0))
-                    lattice.addLine(to: CGPoint(x: x + size.height, y: size.height))
-                    lattice.move(to: CGPoint(x: x + size.height, y: 0))
-                    lattice.addLine(to: CGPoint(x: x, y: size.height))
-                    x += step
-                }
-                ctx.stroke(lattice, with: .color(ink.opacity(0.75)), lineWidth: 0.6)
-
-            case .max:
-                // Rose-gold radial sunburst rays from upper-right crown
-                let hub = CGPoint(x: size.width * 0.84, y: size.height * 0.16)
-                let radius = max(size.width, size.height) * 1.15
-                for idx in 0..<18 {
-                    let angle = CGFloat(idx) * (.pi / 9)
-                    var ray = Path()
-                    ray.move(to: hub)
-                    ray.addLine(to: CGPoint(x: hub.x + cos(angle) * radius, y: hub.y + sin(angle) * radius))
-                    ctx.stroke(ray, with: .color(ink.opacity(0.72)), lineWidth: 0.7)
-                }
-                let innerR: CGFloat = 46
-                ctx.stroke(
-                    Path(ellipseIn: CGRect(x: hub.x - innerR, y: hub.y - innerR, width: innerR * 2, height: innerR * 2)),
-                    with: .color(ink.opacity(1.0)),
-                    lineWidth: 0.8
-                )
-
-            case .flagship:
-                // 24K black-gold orbital rings + double-line filigree corner rails
-                let center = CGPoint(x: size.width * 0.78, y: size.height * 0.54)
-                for (r, lw) in [(54.0, 0.85), (86.0, 0.65), (122.0, 0.5)] as [(CGFloat, CGFloat)] {
-                    ctx.stroke(
-                        Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)),
-                        with: .color(ink.opacity(1.1)),
-                        lineWidth: lw
-                    )
-                }
-                let inset: CGFloat = 9
-                let arm: CGFloat = 18
-                var corners = Path()
-                // Top-left & bottom-right filigree corners
-                corners.move(to: CGPoint(x: inset, y: inset + arm))
-                corners.addLine(to: CGPoint(x: inset, y: inset))
-                corners.addLine(to: CGPoint(x: inset + arm, y: inset))
-                corners.move(to: CGPoint(x: size.width - inset - arm, y: size.height - inset))
-                corners.addLine(to: CGPoint(x: size.width - inset, y: size.height - inset))
-                corners.addLine(to: CGPoint(x: size.width - inset, y: size.height - inset - arm))
-                ctx.stroke(corners, with: .color(ink.opacity(1.5)), lineWidth: 1.0)
             }
         }
+        .onAppear { startDate = .now }
+        .onChange(of: token) { _, _ in startDate = .now }
     }
 }
 
@@ -4796,15 +4781,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
-                    // Tier-specific engraved geometric motif
-                    HoloTierSurfaceMotif(tier: tier, isDark: isDark)
-                        .allowsHitTesting(false)
-                    if isBackFace {
-                        // Fine architectural guilloché / micro-grid etching on card back
-                        HoloExpandedScanlines(unit: unit, hoverAmount: hoverAmount, isDark: isDark)
-                            .opacity(1.5)
-                            .allowsHitTesting(false)
-                    } else if !dailyActivity.isEmpty {
+                    if !isBackFace && !dailyActivity.isEmpty {
                         // 半隐 Token 活动热力图背景（固定紧凑网格，不随卡片拉伸变形）
                         HoloCardSubtleHeatmap(points: dailyActivity, isDark: isDark)
                             .frame(height: 82)
@@ -4812,53 +4789,86 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                             .offset(x: parallax.width * -0.35, y: 12 + parallax.height * -0.35)
                             .allowsHitTesting(false)
                     }
-                    // 背面展示对应 Agent 的二创人物水印（AGY 用 Gemini 形象）：自动适配纯线稿模板图与彩色插画图
+                    // 背面展示对应 Agent 的二创人物水印：线稿模式带随 3D 倾斜移动的金属烫金反光，彩稿模式保留柔和纸雕质感与高光扫光
                     if isBackFace, let mascotAsset = Self.backMascotAssetName(for: brandID), let nsMascot = NSImage(named: mascotAsset) {
+                        let glintPos = max(0.08, min(0.92, 0.5 + (unit.x - 0.5) * 0.95 + tiltY * 0.025))
+                        let glintBand = max(0.08, 0.18 - 0.04 * hoverAmount)
+                        let baseMetallic: Color = switch tier {
+                        case .flagship: Color(red: 0.96, green: 0.78, blue: 0.36)
+                        case .max: Color(red: 0.98, green: 0.62, blue: 0.68)
+                        case .team: Color(red: 0.44, green: 0.90, blue: 0.72)
+                        case .pro: Color(red: 0.74, green: 0.94, blue: 0.96)
+                        case .plus: Color(red: 0.72, green: 0.74, blue: 1.0)
+                        case .api: Color(red: 0.48, green: 0.80, blue: 1.0)
+                        case .standard, .locked: isDark ? Color(red: 0.80, green: 0.84, blue: 0.90) : Color(red: 0.36, green: 0.40, blue: 0.48)
+                        }
                         if nsMascot.isTemplate {
-                            Image(mascotAsset)
-                                .renderingMode(.template)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: 158, height: 196, alignment: .top)
-                                .foregroundStyle(
-                                    tier == .flagship
-                                        ? Color(red: 1.0, green: 0.88, blue: 0.58)
-                                        : tier == .max
-                                        ? Color(red: 1.0, green: 0.74, blue: 0.78)
-                                        : tier == .team
-                                        ? Color(red: 0.64, green: 0.96, blue: 0.82)
-                                        : (isDark ? Color.white : Color.black)
+                            LinearGradient(
+                                stops: [
+                                    .init(color: baseMetallic.opacity(isDark ? 0.30 : 0.24), location: 0.0),
+                                    .init(color: baseMetallic.opacity(isDark ? 0.46 : 0.36), location: max(0.0, glintPos - glintBand)),
+                                    .init(color: Color.white.opacity(isDark ? (0.82 + 0.16 * hoverAmount) : 0.92), location: glintPos),
+                                    .init(color: baseMetallic.opacity(isDark ? 0.52 : 0.40), location: min(1.0, glintPos + glintBand)),
+                                    .init(color: baseMetallic.opacity(isDark ? 0.26 : 0.20), location: 1.0),
+                                ],
+                                startPoint: UnitPoint(x: 0.0, y: max(0.0, 0.2 - tiltX * 0.02)),
+                                endPoint: UnitPoint(x: 1.0, y: min(1.0, 0.85 + tiltX * 0.02))
+                            )
+                            .frame(width: 158, height: 196)
+                            .mask(
+                                Image(mascotAsset)
+                                    .renderingMode(.template)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(width: 158, height: 196, alignment: .top)
+                            )
+                            .shadow(color: baseMetallic.opacity(isDark ? (0.28 + 0.24 * hoverAmount) : 0.14), radius: 4 + 3 * hoverAmount, x: 0, y: 0)
+                            .mask(
+                                RadialGradient(
+                                    colors: [.white, .white.opacity(0.92), .clear],
+                                    center: UnitPoint(x: 0.52, y: 0.44),
+                                    startRadius: 34,
+                                    endRadius: 102
                                 )
-                                .opacity(isDark ? 0.22 : 0.16)
-                                .mask(
-                                    RadialGradient(
-                                        colors: [.white, .white.opacity(0.88), .clear],
-                                        center: UnitPoint(x: 0.55, y: 0.42),
-                                        startRadius: 28,
-                                        endRadius: 96
-                                    )
-                                )
-                                .offset(x: 76 + parallax.width * -0.7, y: 10 + parallax.height * -0.7)
-                                .allowsHitTesting(false)
+                            )
+                            .offset(x: 74 + parallax.width * -0.7, y: 8 + parallax.height * -0.7)
+                            .allowsHitTesting(false)
                         } else {
-                            Image(mascotAsset)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: 152, height: 196, alignment: .top)
-                                .saturation(0.26)
-                                .contrast(1.06)
-                                .opacity(isDark ? 0.24 : 0.18)
-                                .blendMode(isDark ? .screen : .multiply)
-                                .mask(
-                                    RadialGradient(
-                                        colors: [.white, .white.opacity(0.88), .clear],
-                                        center: UnitPoint(x: 0.56, y: 0.42),
-                                        startRadius: 28,
-                                        endRadius: 96
-                                    )
+                            ZStack {
+                                Image(mascotAsset)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(width: 154, height: 196, alignment: .top)
+                                    .saturation(0.78)
+                                    .contrast(1.05)
+                                    .opacity(isDark ? 0.42 : 0.36)
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: .clear, location: max(0.0, glintPos - glintBand * 1.2)),
+                                        .init(color: Color.white.opacity(0.45 + 0.25 * hoverAmount), location: glintPos),
+                                        .init(color: .clear, location: min(1.0, glintPos + glintBand * 1.2)),
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
                                 )
-                                .offset(x: 78 + parallax.width * -0.7, y: 10 + parallax.height * -0.7)
-                                .allowsHitTesting(false)
+                                .blendMode(.plusLighter)
+                                .mask(
+                                    Image(mascotAsset)
+                                        .resizable()
+                                        .scaledToFit()
+                                        .frame(width: 154, height: 196, alignment: .top)
+                                )
+                            }
+                            .mask(
+                                RadialGradient(
+                                    colors: [.white, .white.opacity(0.90), .clear],
+                                    center: UnitPoint(x: 0.54, y: 0.44),
+                                    startRadius: 34,
+                                    endRadius: 102
+                                )
+                            )
+                            .offset(x: 76 + parallax.width * -0.7, y: 8 + parallax.height * -0.7)
+                            .allowsHitTesting(false)
                         }
                     } else {
                         let isMonoDarkGlyph = isDark && ["codex", "openai", "gpt"].contains(brandID.lowercased())

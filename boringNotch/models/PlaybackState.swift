@@ -99,10 +99,27 @@ enum MusicSourceRouting {
     static func selected(in sources: [Candidate], pinned: String?, previous: String?, preferred: String?) -> Candidate? {
         if let pinned, let choice = sources.first(where: { $0.id == pinned }) { return choice }
         let playing = sources.filter { $0.state.isPlaying }
-        let eligible = playing.isEmpty ? sources : playing
-        return eligible.first { $0.id == previous }
-            ?? eligible.first { $0.id == preferred }
-            ?? eligible.first
+        if !playing.isEmpty {
+            let playingMusic = playing.filter { $0.state.isMusicApp == true || $0.state.isSong }
+            if let prev = playing.first(where: { $0.id == previous }) {
+                return prev
+            }
+            return playingMusic.first { $0.id == preferred }
+                ?? playingMusic.first
+                ?? playing.first { $0.id == preferred }
+                ?? playing.first
+        }
+        // When nothing is currently reported as playing (e.g. a brief browser/voice
+        // interruption just stopped), prefer a music app over a stopped non-music source.
+        let musicSources = sources.filter { $0.state.isMusicApp == true || $0.state.isSong }
+        if !musicSources.isEmpty {
+            return musicSources.first { $0.id == previous }
+                ?? musicSources.first { $0.id == preferred }
+                ?? musicSources.first
+        }
+        return sources.first { $0.id == previous }
+            ?? sources.first { $0.id == preferred }
+            ?? sources.first
     }
 }
 

@@ -202,12 +202,64 @@ final class DesktopLyricsController: NSObject, ObservableObject, NSWindowDelegat
         }
     }
 
+    static func recommendedPanelHeight(font: Int, lineCount: Int, horizontal: Bool, wordPop: Bool, maxAvailable: CGFloat) -> CGFloat {
+        let f = CGFloat(max(14, min(72, font)))
+        let lyricTray: CGFloat = (!wordPop && !horizontal && lineCount >= 2)
+            ? max(196, f * 4.9 + 86)
+            : max(156, f * 3.5 + 72)
+        let maxCap = max(316, min(560, maxAvailable * 0.58))
+        return min(max(280, lyricTray + 116), maxCap)
+    }
+
+    func updateHeightForSettings(animated: Bool = true) {
+        guard let panel else { return }
+        let screen = NSScreen.screens.max { left, right in
+            let l = left.frame.intersection(panel.frame), r = right.frame.intersection(panel.frame)
+            return max(0, l.width) * max(0, l.height) < max(0, r.width) * max(0, r.height)
+        } ?? NSScreen.main
+        guard let screen else { return }
+        let defaults = UserDefaults.standard
+        let font = defaults.object(forKey: "desktopLyricsFont") as? Int ?? 27
+        let lineCount = defaults.object(forKey: Self.lineCountKey) as? Int ?? 2
+        let horizontal = defaults.bool(forKey: "desktopLyricsHorizontal")
+        let wordPop = defaults.bool(forKey: "desktopLyricsPopMode")
+        let available = Self.availableFrame(screen)
+        let targetHeight = Self.recommendedPanelHeight(
+            font: font, lineCount: lineCount, horizontal: horizontal, wordPop: wordPop, maxAvailable: available.height
+        )
+        guard abs(panel.frame.height - targetHeight) > 1.5 else { return }
+        var next = panel.frame
+        let centerY = next.midY
+        next.size.height = targetHeight
+        next.origin.y = centerY - targetHeight / 2
+        next = Self.constrained(next, to: Self.placementFrame(available))
+        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.22
+                ctx.allowsImplicitAnimation = true
+                panel.animator().setFrame(next, display: true)
+            }
+        } else {
+            panel.setFrame(next, display: true)
+        }
+        updateControlsPlacement()
+        defaults.set(NSStringFromPoint(next.origin), forKey: "desktopLyricsWindowOrigin")
+    }
+
     private func show() {
         guard !isVisible else { return }
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
         let frame = Self.availableFrame(screen)
         let width = min(900, max(300, frame.width - 80))
-        var bounds = NSRect(x: frame.midX - width / 2, y: frame.minY + 42, width: width, height: 316)
+        let defaults = UserDefaults.standard
+        let font = defaults.object(forKey: "desktopLyricsFont") as? Int ?? 27
+        let lineCount = defaults.object(forKey: Self.lineCountKey) as? Int ?? 2
+        let horizontal = defaults.bool(forKey: "desktopLyricsHorizontal")
+        let wordPop = defaults.bool(forKey: "desktopLyricsPopMode")
+        let height = Self.recommendedPanelHeight(
+            font: font, lineCount: lineCount, horizontal: horizontal, wordPop: wordPop, maxAvailable: frame.height
+        )
+        var bounds = NSRect(x: frame.midX - width / 2, y: frame.minY + 42, width: width, height: height)
         if let saved = UserDefaults.standard.string(forKey: "desktopLyricsWindowOrigin") {
             let point = NSPointFromString(saved)
             let candidate = NSRect(origin: point, size: bounds.size)
@@ -478,7 +530,7 @@ private struct DesktopLyricsView: View {
           // 未锁定时默认显示液态玻璃托盘，扩大可点击和拖动区域，避免误点到桌面
           let showsGlassTray = controller.isEditing || glassBackdrop
           let showsDisc = showAlbumDisc && (musicManager.hasPanelMedia || controller.isEditing)
-          let discDiameter = min(74, max(48, lyricHeight - 40))
+          let discDiameter = min(84, max(48, lyricHeight - 44))
           ZStack(alignment: .top) {
             HStack(spacing: showsDisc ? 14 : 0) {
                 if showsDisc {
@@ -628,11 +680,23 @@ private struct DesktopLyricsView: View {
         }
         .onChange(of: pinned) { _, value in controller.setPinned(value) }
         .onChange(of: ink) { _, _ in FoliaWebViewHost.desktop.forceSyncOnAttach() }
-        .onChange(of: font) { _, _ in FoliaWebViewHost.desktop.forceSyncOnAttach() }
+        .onChange(of: font) { _, _ in
+            controller.updateHeightForSettings()
+            FoliaWebViewHost.desktop.forceSyncOnAttach()
+        }
         .onChange(of: fontFamily) { _, _ in FoliaWebViewHost.desktop.forceSyncOnAttach() }
-        .onChange(of: count) { _, _ in FoliaWebViewHost.desktop.forceSyncOnAttach() }
-        .onChange(of: horizontal) { _, _ in FoliaWebViewHost.desktop.forceSyncOnAttach() }
-        .onChange(of: wordPop) { _, _ in FoliaWebViewHost.desktop.forceSyncOnAttach() }
+        .onChange(of: count) { _, _ in
+            controller.updateHeightForSettings()
+            FoliaWebViewHost.desktop.forceSyncOnAttach()
+        }
+        .onChange(of: horizontal) { _, _ in
+            controller.updateHeightForSettings()
+            FoliaWebViewHost.desktop.forceSyncOnAttach()
+        }
+        .onChange(of: wordPop) { _, _ in
+            controller.updateHeightForSettings()
+            FoliaWebViewHost.desktop.forceSyncOnAttach()
+        }
     }
 }
 

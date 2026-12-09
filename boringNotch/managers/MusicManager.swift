@@ -56,6 +56,10 @@ class MusicManager: ObservableObject {
     private var pinnedSourceID: String?
     private var controllerGeneration = UUID()
     private var lastAppliedState: PlaybackState?
+    /// Remembers the last actively playing music app so a brief interrupting audio
+    /// (browser video, voice message, etc.) that stops does not strand the music page.
+    private var lastPlayingMusicSource: (state: PlaybackState, observedAt: Date)?
+    private var lastInterruptionRecoveryAt: Date = .distantPast
 
     // Published properties for UI
     @Published var songTitle: String = "I'm Handsome"
@@ -270,7 +274,19 @@ class MusicManager: ObservableObject {
         typealias Candidate = MusicSourceRouting.Candidate
         var routes: [String: any MediaControllerProtocol] = [:]
         var candidates: [Candidate] = []
-        if let systemState { candidates.append(Candidate(state: systemState, direct: false)) }
+        if let systemState {
+            let sysBundle = systemState.bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let isMusic = systemState.isMusicApp == true || systemState.isSong
+            if systemState.isPlaying && isMusic && !sysBundle.isEmpty {
+                lastPlayingMusicSource = (systemState, Date())
+            } else if !systemState.isPlaying,
+                      let cached = lastPlayingMusicSource,
+                      cached.state.bundleIdentifier.lowercased() == sysBundle {
+                // The music app itself explicitly paused/stopped.
+                lastPlayingMusicSource = nil
+            }
+            candidates.append(Candidate(state: systemState, direct: false))
+        }
         if let preferredState, let preferredController {
             let candidate = Candidate(state: preferredState, direct: true)
             candidates.append(candidate)
@@ -280,6 +296,42 @@ class MusicManager: ObservableObject {
             let candidate = Candidate(state: state, direct: true)
             candidates.append(candidate)
             routes[candidate.id] = supplementalControllers[kind]
+        }
+        // If MediaRemote switched to an interrupting audio that has now stopped,
+        // while a previously playing music app is still running in the background,
+        // restore the music app as an active candidate and refresh supplemental sources.
+        if let sys = systemState, !sys.isPlaying,
+           let cached = lastPlayingMusicSource {
+            let cachedBundle = cached.state.bundleIdentifier
+            let cachedID = cachedBundle.lowercased()
+            let sysID = sys.bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let isDifferentSource = !cachedID.isEmpty && cachedID != sysID
+            let stillFresh = Date().timeIntervalSince(cached.observedAt) < 1800
+            let appStillRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: cachedBundle).isEmpty
+            let alreadyInCandidates = candidates.contains { $0.id == cachedID }
+            if isDifferentSource && stillFresh && appStillRunning && !alreadyInCandidates {
+                var restored = cached.state
+                let delta = max(0, Date().timeIntervalSince(restored.lastUpdated))
+                let rate = restored.playbackRate > 0 ? restored.playbackRate : 1.0
+                if restored.duration > 0 {
+                    restored.currentTime = min(restored.duration, restored.currentTime + delta * rate)
+                } else {
+                    restored.currentTime += delta * rate
+                }
+                restored.lastUpdated = Date()
+                restored.isPlaying = true
+                candidates.append(Candidate(state: restored, direct: false))
+                if Date().timeIntervalSince(lastInterruptionRecoveryAt) >= 2.0 {
+                    lastInterruptionRecoveryAt = Date()
+                    refreshSupplementalSources()
+                    let supps = Array(supplementalControllers.values)
+                    Task { @MainActor in
+                        for ctrl in supps { await ctrl.updatePlaybackInfo() }
+                    }
+                }
+            } else if !appStillRunning || !stillFresh {
+                lastPlayingMusicSource = nil
+            }
         }
         let available = MusicSourceRouting.available(candidates)
         let summaries = available.map { Source(id: $0.id, bundleIdentifier: $0.state.bundleIdentifier,
