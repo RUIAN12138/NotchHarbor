@@ -4969,10 +4969,14 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                             .offset(x: parallax.width * -0.35, y: 12 + parallax.height * -0.35)
                             .allowsHitTesting(false)
                     }
-                    // 背面展示对应 Agent 的二创人物水印：贴合卡片右下角自然出血，内敛金属蚀刻反光随 3D 倾斜轻柔扫过
+                    // 背面展示对应 Agent 的二创人物水印：回到最初的右侧居中黄金位，内敛金属蚀刻反光随鼠标与 3D 倾斜轻柔扫过
                     if isBackFace, let mascotAsset = Self.backMascotAssetName(for: brandID), let nsMascot = NSImage(named: mascotAsset) {
-                        let glintPos = max(0.14, min(0.86, 0.48 + (unit.x - 0.5) * 0.92 + tiltY * 0.024))
+                        let glintPos = max(0.14, min(0.86, 0.48 + (unit.x - 0.5) * 0.95 + tiltY * 0.024))
                         let glintBand = 0.20
+                        let localSpot = UnitPoint(
+                            x: max(0.0, min(1.0, (unit.x - 0.42) / 0.58)),
+                            y: max(0.0, min(1.0, unit.y))
+                        )
                         let baseMetallic: Color = switch tier {
                         case .flagship: Color(red: 0.96, green: 0.82, blue: 0.46)
                         case .max: Color(red: 0.98, green: 0.68, blue: 0.72)
@@ -4989,19 +4993,19 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         default: Color.white
                         }
                         let restBase = isDark ? 0.17 : 0.14
-                        let specPeak = isDark ? (0.34 + 0.20 * hoverAmount) : (0.30 + 0.18 * hoverAmount)
-                        Color.clear.overlay(alignment: .bottomTrailing) {
-                            Group {
-                                if nsMascot.isTemplate {
+                        let specPeak = isDark ? (0.34 + 0.22 * hoverAmount) : (0.30 + 0.18 * hoverAmount)
+                        Group {
+                            if nsMascot.isTemplate {
+                                ZStack {
+                                    // 极淡刻蚀凹影，让线稿像压印进卡面金属内部
+                                    Image(mascotAsset)
+                                        .renderingMode(.template)
+                                        .resizable()
+                                        .scaledToFit()
+                                        .frame(width: 174, height: 174)
+                                        .foregroundStyle(Color.black.opacity(isDark ? 0.22 : 0.10))
+                                        .offset(x: CGFloat(-tiltY * 0.04), y: CGFloat(tiltX * 0.04 + 0.5))
                                     ZStack {
-                                        // 极淡刻蚀凹影，让线稿像压印进卡面金属内部
-                                        Image(mascotAsset)
-                                            .renderingMode(.template)
-                                            .resizable()
-                                            .scaledToFit()
-                                            .frame(width: 158, height: 176, alignment: .bottomTrailing)
-                                            .foregroundStyle(Color.black.opacity(isDark ? 0.22 : 0.10))
-                                            .offset(x: CGFloat(-tiltY * 0.04), y: CGFloat(tiltX * 0.04 + 0.5))
                                         LinearGradient(
                                             stops: [
                                                 .init(color: baseMetallic.opacity(restBase * 0.85), location: 0.0),
@@ -5013,69 +5017,58 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                                             startPoint: UnitPoint(x: 0.0, y: max(0.0, 0.16 - tiltX * 0.018)),
                                             endPoint: UnitPoint(x: 1.0, y: min(1.0, 0.84 + tiltX * 0.018))
                                         )
-                                        .frame(width: 158, height: 176)
-                                        .mask(
-                                            Image(mascotAsset)
-                                                .renderingMode(.template)
-                                                .resizable()
-                                                .scaledToFit()
-                                                .frame(width: 158, height: 176, alignment: .bottomTrailing)
+                                        RadialGradient(
+                                            colors: [specTint.opacity(0.24 * hoverAmount), .clear],
+                                            center: localSpot,
+                                            startRadius: 6,
+                                            endRadius: 84
                                         )
                                     }
-                                } else {
-                                    ZStack {
+                                    .frame(width: 174, height: 174)
+                                    .mask(
+                                        Image(mascotAsset)
+                                            .renderingMode(.template)
+                                            .resizable()
+                                            .scaledToFit()
+                                            .frame(width: 174, height: 174)
+                                    )
+                                }
+                            } else {
+                                ZStack {
+                                    Image(mascotAsset)
+                                        .resizable()
+                                        .scaledToFit()
+                                        .frame(width: 174, height: 174)
+                                        .saturation(0.70)
+                                        .opacity(isDark ? 0.26 : 0.22)
+                                    LinearGradient(
+                                        stops: [
+                                            .init(color: .clear, location: max(0.0, glintPos - glintBand)),
+                                            .init(color: specTint.opacity(0.22 + 0.14 * hoverAmount), location: glintPos),
+                                            .init(color: .clear, location: min(1.0, glintPos + glintBand)),
+                                        ],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                    .blendMode(.plusLighter)
+                                    .mask(
                                         Image(mascotAsset)
                                             .resizable()
                                             .scaledToFit()
-                                            .frame(width: 158, height: 176, alignment: .bottomTrailing)
-                                            .saturation(0.70)
-                                            .opacity(isDark ? 0.26 : 0.22)
-                                        LinearGradient(
-                                            stops: [
-                                                .init(color: .clear, location: max(0.0, glintPos - glintBand)),
-                                                .init(color: specTint.opacity(0.22 + 0.14 * hoverAmount), location: glintPos),
-                                                .init(color: .clear, location: min(1.0, glintPos + glintBand)),
-                                            ],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        )
-                                        .blendMode(.plusLighter)
-                                        .mask(
-                                            Image(mascotAsset)
-                                                .resizable()
-                                                .scaledToFit()
-                                                .frame(width: 158, height: 176, alignment: .bottomTrailing)
-                                        )
-                                    }
+                                            .frame(width: 174, height: 174)
+                                    )
                                 }
                             }
-                            // 左缘与底缘柔和过渡，既不遮挡左侧文字，也没有生硬裁切边
-                            .mask(
-                                LinearGradient(
-                                    stops: [
-                                        .init(color: .clear, location: 0.0),
-                                        .init(color: .white.opacity(0.45), location: 0.22),
-                                        .init(color: .white, location: 0.48),
-                                        .init(color: .white, location: 1.0),
-                                    ],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
-                            .mask(
-                                LinearGradient(
-                                    stops: [
-                                        .init(color: .white.opacity(0.78), location: 0.0),
-                                        .init(color: .white, location: 0.22),
-                                        .init(color: .white.opacity(0.88), location: 0.78),
-                                        .init(color: .white.opacity(0.28), location: 1.0),
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                            .offset(x: 10 + parallax.width * -0.52, y: 12 + parallax.height * -0.52)
                         }
+                        .mask(
+                            RadialGradient(
+                                colors: [.white, .white.opacity(0.86), .clear],
+                                center: UnitPoint(x: 0.54, y: 0.44),
+                                startRadius: 28,
+                                endRadius: 94
+                            )
+                        )
+                        .offset(x: 72 + parallax.width * -0.68, y: 10 + parallax.height * -0.68)
                         .allowsHitTesting(false)
                     } else {
                         let isMonoDarkGlyph = isDark && ["codex", "openai", "gpt"].contains(brandID.lowercased())
@@ -5207,24 +5200,49 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                     .scaleEffect(x: 0.94, y: 0.92)
                     .offset(x: -tiltY * 1.5, y: 16 + tiltX * 0.95)
             }
-            // Tiered chromatic aura coplanar behind the floating card
+            // Tiered chromatic aura coplanar behind the floating card, actively tracking cursor position
             .background {
-                shape
-                    .fill(
-                        AngularGradient(
-                            colors: tier.auraColors(isDark: isDark),
-                            center: .center,
-                            startAngle: .degrees(tiltY * 2.2),
-                            endAngle: .degrees(360 + tiltY * 2.2)
+                let cursorAngle = atan2(Double(unit.y - 0.5), Double(unit.x - 0.5)) * 180.0 / .pi
+                let auraAngle = cursorAngle * hoverAmount + tiltY * 4.5
+                let auraCenter = UnitPoint(
+                    x: 0.5 + (unit.x - 0.5) * 0.48 * hoverAmount,
+                    y: 0.5 + (unit.y - 0.5) * 0.48 * hoverAmount
+                )
+                ZStack {
+                    shape
+                        .fill(
+                            AngularGradient(
+                                colors: tier.auraColors(isDark: isDark),
+                                center: auraCenter,
+                                startAngle: .degrees(auraAngle),
+                                endAngle: .degrees(360 + auraAngle)
+                            )
                         )
-                    )
-                    .blur(radius: isCeremonyActive ? 28 : 24)
-                    .opacity((tier == .flagship ? 0.58 : 0.46) * heat * (isCeremonyActive ? 1.24 : 1.0))
-                    .scaleEffect(isCeremonyActive ? 1.06 : (1.01 + 0.03 * hoverAmount))
-                    .rotation3DEffect(.degrees(tiltX), axis: (x: 1, y: 0, z: 0), perspective: 0.56)
-                    .rotation3DEffect(.degrees(tiltY), axis: (x: 0, y: 1, z: 0), perspective: 0.56)
-                    .offset(x: -tiltY * 0.55, y: -tiltX * 0.45)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: isCeremonyActive)
+                    shape
+                        .fill(
+                            RadialGradient(
+                                colors: [
+                                    tier.accentGlow.opacity(isDark ? 0.85 : 0.65),
+                                    tier.accentGlow.opacity(0.28),
+                                    .clear,
+                                ],
+                                center: UnitPoint(x: unit.x, y: unit.y),
+                                startRadius: 8,
+                                endRadius: 170
+                            )
+                        )
+                        .opacity(0.22 + 0.78 * hoverAmount)
+                }
+                .blur(radius: isCeremonyActive ? 28 : (22 + 4 * hoverAmount))
+                .opacity((tier == .flagship ? 0.58 : 0.46) * heat * (isCeremonyActive ? 1.24 : 1.0))
+                .scaleEffect(isCeremonyActive ? 1.06 : (1.01 + 0.035 * hoverAmount))
+                .rotation3DEffect(.degrees(tiltX), axis: (x: 1, y: 0, z: 0), perspective: 0.56)
+                .rotation3DEffect(.degrees(tiltY), axis: (x: 0, y: 1, z: 0), perspective: 0.56)
+                .offset(
+                    x: (unit.x - 0.5) * 18.0 * hoverAmount - tiltY * 0.35,
+                    y: (unit.y - 0.5) * 14.0 * hoverAmount - tiltX * 0.30
+                )
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: isCeremonyActive)
             }
     }
 
