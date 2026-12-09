@@ -343,106 +343,40 @@ struct HarborWaveChart: View {
     @State private var tweenWindow: ClosedRange<Date>?
     @State private var progress: Double = 1
     @State private var revealProgress: CGFloat = 0
+    @State private var hasTriggeredReveal = false
     @State private var ticker: Task<Void, Never>?
 
+    private var hasDrawableData: Bool { points.count > 1 }
+
     var body: some View {
-        Canvas { context, size in
-            guard size.width > 2, size.height > 2 else { return }
-            drawGrid(in: &context, size: size)
-            let frame = currentFrame()
-            let coordinates = HarborWaveGeometry.points(
-                frame.samples, domain: domain, in: size, window: frame.window)
-            guard coordinates.count > 1 else { return }
-            let curve = HarborWaveGeometry.path(coordinates)
-
-            // Peak marker: the highest sample of the window, its time written
-            // next to the dot so a spike can be matched to what happened then.
-            if showsPeak,
-               let peakIndex = frame.samples.indices.max(by: {
-                   frame.samples[$0].value < frame.samples[$1].value
-               }),
-               peakIndex < coordinates.count {
-                let marker = coordinates[peakIndex]
-
-                var level = Path()
-                level.move(to: CGPoint(x: 0, y: marker.y))
-                level.addLine(to: CGPoint(x: size.width, y: marker.y))
-                context.stroke(level, with: .color(tint.opacity(0.16)),
-                               style: StrokeStyle(lineWidth: 0.6, dash: [1.5, 3]))
-
-                var riser = Path()
-                riser.move(to: CGPoint(x: marker.x, y: 0))
-                riser.addLine(to: CGPoint(x: marker.x, y: size.height))
-                context.stroke(riser, with: .color(tint.opacity(0.12)),
-                               style: StrokeStyle(lineWidth: 0.6, dash: [1.5, 3]))
-
-                context.fill(Path(ellipseIn: CGRect(x: marker.x - 2.7, y: marker.y - 2.7,
-                                                   width: 5.4, height: 5.4)),
-                             with: .color(tint.opacity(0.18)))
-                context.fill(Path(ellipseIn: CGRect(x: marker.x - 1.3, y: marker.y - 1.3,
-                                                   width: 2.6, height: 2.6)),
-                             with: .color(tint.opacity(0.92)))
-
-            }
-
-            let top = coordinates.map(\.y).min() ?? 0
-            var area = curve
-            if let last = coordinates.last, let first = coordinates.first {
-                area.addLine(to: CGPoint(x: last.x, y: size.height))
-                area.addLine(to: CGPoint(x: first.x, y: size.height))
-                area.closeSubpath()
-            }
-            // Anchored to the curve's own top rather than the frame's: a low
-            // reading then has a short fill instead of a room-tall colour block.
-            context.fill(area, with: .linearGradient(
-                Gradient(stops: [
-                    .init(color: tint.opacity(0.30), location: 0),
-                    .init(color: tint.opacity(0.10), location: 0.55),
-                    .init(color: tint.opacity(0), location: 1)
-                ]),
-                startPoint: CGPoint(x: 0, y: top),
-                endPoint: CGPoint(x: 0, y: size.height)))
-            if !reduceTransparency {
-                // A wide, faint pass under the crisp stroke: the line sits on
-                // the glass instead of floating above it.
-                context.stroke(curve, with: .color(tint.opacity(0.16)),
-                               style: StrokeStyle(lineWidth: lineWidth + 2.2,
-                                                  lineCap: .round, lineJoin: .round))
-            }
-            context.stroke(curve, with: .color(tint),
-                           style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
-
-            if showsEndDot, let last = coordinates.last {
-                context.fill(Path(ellipseIn: CGRect(x: last.x - 3.2, y: last.y - 3.2, width: 6.4, height: 6.4)),
-                             with: .color(tint.opacity(0.16)))
-                context.fill(Path(ellipseIn: CGRect(x: last.x - 1.5, y: last.y - 1.5, width: 3, height: 3)),
-                             with: .color(tint))
-            }
-        }
+        let frame = currentFrame()
+        HarborWaveCanvas(
+            samples: frame.samples,
+            window: frame.window,
+            domain: domain,
+            tint: tint,
+            lineWidth: lineWidth,
+            showsGrid: showsGrid,
+            showsEndDot: showsEndDot,
+            showsPeak: showsPeak,
+            reduceTransparency: reduceTransparency,
+            reveal: (reduceMotion || !animatesEntrance) ? 1 : revealProgress
+        )
         .mask(
             LinearGradient(stops: [
                 .init(color: .clear, location: 0),
                 .init(color: .black, location: showsEdgeFade ? 0.12 : 0),
                 .init(color: .black, location: 1)
             ], startPoint: .leading, endPoint: .trailing)
-            .mask(
-                Rectangle()
-                    .scaleEffect(x: reduceMotion ? 1 : max(0.001, revealProgress), y: 1, anchor: .leading)
-            )
         )
-        .opacity(reduceMotion ? 1 : (0.15 + 0.85 * Double(revealProgress)))
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .onAppear {
             shown = points
-            if reduceMotion || !animatesEntrance {
-                revealProgress = 1
-            } else {
-                revealProgress = 0
-                withAnimation(.easeOut(duration: 0.54)) {
-                    revealProgress = 1
-                }
-            }
+            triggerRevealIfReady()
+        }
+        .onChange(of: hasDrawableData) { _, ready in
+            if ready { triggerRevealIfReady() }
         }
         .onChange(of: points.last?.date) { _, _ in
             let from = shown.isEmpty ? points : shown
@@ -452,17 +386,18 @@ struct HarborWaveChart: View {
         .onDisappear { ticker?.cancel() }
     }
 
-    private func drawGrid(in context: inout GraphicsContext, size: CGSize) {
-        guard showsGrid else { return }
-        for step in 1...3 {
-            let y = size.height * CGFloat(step) / 4
-            var line = Path()
-            line.move(to: CGPoint(x: 0, y: y))
-            line.addLine(to: CGPoint(x: size.width, y: y))
-            let middle = step == 2
-            context.stroke(line,
-                           with: .color(.primary.opacity(middle ? 0.07 : 0.042)),
-                           style: StrokeStyle(lineWidth: 0.6, dash: middle ? [2, 3] : []))
+    private func triggerRevealIfReady() {
+        guard hasDrawableData, !hasTriggeredReveal else { return }
+        hasTriggeredReveal = true
+        if reduceMotion || !animatesEntrance {
+            revealProgress = 1
+        } else {
+            revealProgress = 0
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+                withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.62)) {
+                    revealProgress = 1
+                }
+            }
         }
     }
 
@@ -514,6 +449,168 @@ struct HarborWaveChart: View {
             }
             tweenWindow = nil
             progress = 1
+        }
+    }
+}
+
+private struct HarborWaveCanvas: View, Animatable {
+    let samples: [HarborWavePoint]
+    let window: ClosedRange<Date>
+    let domain: ClosedRange<Double>
+    let tint: Color
+    let lineWidth: CGFloat
+    let showsGrid: Bool
+    let showsEndDot: Bool
+    let showsPeak: Bool
+    let reduceTransparency: Bool
+    var reveal: CGFloat
+
+    var animatableData: CGFloat {
+        get { reveal }
+        set { reveal = newValue }
+    }
+
+    var body: some View {
+        Canvas { context, size in
+            guard size.width > 2, size.height > 2 else { return }
+            drawGrid(in: &context, size: size)
+
+            let p = max(0, min(1, reveal))
+            guard p > 0.002 else { return }
+
+            let rawCoordinates = HarborWaveGeometry.points(
+                samples, domain: domain, in: size, window: window)
+            guard rawCoordinates.count > 1 else { return }
+
+            let baselineY = size.height - 2
+            let riseT = min(1, p * 1.35)
+            let riseEase = 1 - pow(1 - riseT, 3)
+            let liftFactor = 0.68 + 0.32 * riseEase
+            let coordinates = rawCoordinates.map { pt in
+                CGPoint(x: pt.x, y: baselineY + (pt.y - baselineY) * liftFactor)
+            }
+
+            let fullCurve = HarborWaveGeometry.path(coordinates)
+            let drawCurve = p < 0.999 ? fullCurve.trimmedPath(from: 0, to: p) : fullCurve
+
+            // Peak marker: fades in smoothly once the stroke approaches the peak.
+            if showsPeak,
+               let peakIndex = samples.indices.max(by: {
+                   samples[$0].value < samples[$1].value
+               }),
+               peakIndex < coordinates.count {
+                let peakAlpha = Double(max(0, min(1, (p - 0.42) / 0.42)))
+                if peakAlpha > 0.01 {
+                    let marker = coordinates[peakIndex]
+
+                    var level = Path()
+                    level.move(to: CGPoint(x: 0, y: marker.y))
+                    level.addLine(to: CGPoint(x: size.width, y: marker.y))
+                    context.stroke(level, with: .color(tint.opacity(0.16 * peakAlpha)),
+                                   style: StrokeStyle(lineWidth: 0.6, dash: [1.5, 3]))
+
+                    var riser = Path()
+                    riser.move(to: CGPoint(x: marker.x, y: 0))
+                    riser.addLine(to: CGPoint(x: marker.x, y: size.height))
+                    context.stroke(riser, with: .color(tint.opacity(0.12 * peakAlpha)),
+                                   style: StrokeStyle(lineWidth: 0.6, dash: [1.5, 3]))
+
+                    context.fill(Path(ellipseIn: CGRect(x: marker.x - 2.7, y: marker.y - 2.7,
+                                                       width: 5.4, height: 5.4)),
+                                 with: .color(tint.opacity(0.18 * peakAlpha)))
+                    context.fill(Path(ellipseIn: CGRect(x: marker.x - 1.3, y: marker.y - 1.3,
+                                                       width: 2.6, height: 2.6)),
+                                 with: .color(tint.opacity(0.92 * peakAlpha)))
+                }
+            }
+
+            let top = coordinates.map(\.y).min() ?? 0
+            let firstPt = coordinates.first!
+            let lastPt = coordinates.last!
+            var area = fullCurve
+            area.addLine(to: CGPoint(x: lastPt.x, y: size.height))
+            area.addLine(to: CGPoint(x: firstPt.x, y: size.height))
+            area.closeSubpath()
+
+            let strokeOpacity = Double(min(1, p * 2.4))
+            let areaShading = GraphicsContext.Shading.linearGradient(
+                Gradient(stops: [
+                    .init(color: tint.opacity(0.30 * strokeOpacity), location: 0),
+                    .init(color: tint.opacity(0.10 * strokeOpacity), location: 0.55),
+                    .init(color: tint.opacity(0), location: 1)
+                ]),
+                startPoint: CGPoint(x: 0, y: top),
+                endPoint: CGPoint(x: 0, y: size.height))
+
+            if p < 0.999 {
+                context.drawLayer { layer in
+                    layer.fill(area, with: areaShading)
+                    let w = max(1, size.width)
+                    let headX = firstPt.x + (lastPt.x - firstPt.x) * p
+                    let feather = max(22, w * 0.16)
+                    let loc1 = min(1, max(0, (headX - feather) / w))
+                    let loc2 = min(1, max(loc1, (headX + 3) / w))
+                    layer.blendMode = .destinationIn
+                    layer.fill(
+                        Path(CGRect(origin: .zero, size: size)),
+                        with: .linearGradient(
+                            Gradient(stops: [
+                                .init(color: .black, location: 0),
+                                .init(color: .black, location: loc1),
+                                .init(color: .clear, location: loc2),
+                                .init(color: .clear, location: 1)
+                            ]),
+                            startPoint: .zero,
+                            endPoint: CGPoint(x: size.width, y: 0)
+                        )
+                    )
+                }
+            } else {
+                context.fill(area, with: areaShading)
+            }
+
+            if !reduceTransparency {
+                context.stroke(drawCurve, with: .color(tint.opacity(0.16 * strokeOpacity)),
+                               style: StrokeStyle(lineWidth: lineWidth + 2.2,
+                                                  lineCap: .round, lineJoin: .round))
+            }
+            context.stroke(drawCurve, with: .color(tint.opacity(strokeOpacity)),
+                           style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
+
+            if p > 0.02 && p < 0.99, let tip = drawCurve.currentPoint {
+                let tipFade = Double(min(1, (1 - p) * 5.0) * min(1, p * 4.0))
+                context.fill(Path(ellipseIn: CGRect(x: tip.x - 3.6, y: tip.y - 3.6, width: 7.2, height: 7.2)),
+                             with: .color(tint.opacity(0.22 * tipFade)))
+                context.fill(Path(ellipseIn: CGRect(x: tip.x - 1.6, y: tip.y - 1.6, width: 3.2, height: 3.2)),
+                             with: .color(tint.opacity(0.92 * tipFade)))
+            }
+
+            if showsEndDot {
+                let dotProgress = max(0, min(1, (p - 0.72) / 0.28))
+                if dotProgress > 0.01 {
+                    let scale = 0.4 + 0.6 * dotProgress
+                    let outerR = 3.2 * scale
+                    let innerR = 1.5 * scale
+                    context.fill(Path(ellipseIn: CGRect(x: lastPt.x - outerR, y: lastPt.y - outerR, width: outerR * 2, height: outerR * 2)),
+                                 with: .color(tint.opacity(0.16 * Double(dotProgress))))
+                    context.fill(Path(ellipseIn: CGRect(x: lastPt.x - innerR, y: lastPt.y - innerR, width: innerR * 2, height: innerR * 2)),
+                                 with: .color(tint.opacity(Double(dotProgress))))
+                }
+            }
+        }
+    }
+
+    private func drawGrid(in context: inout GraphicsContext, size: CGSize) {
+        guard showsGrid else { return }
+        for step in 1...3 {
+            let y = size.height * CGFloat(step) / 4
+            var line = Path()
+            line.move(to: CGPoint(x: 0, y: y))
+            line.addLine(to: CGPoint(x: size.width, y: y))
+            let middle = step == 2
+            context.stroke(line,
+                           with: .color(.primary.opacity(middle ? 0.07 : 0.042)),
+                           style: StrokeStyle(lineWidth: 0.6, dash: middle ? [2, 3] : []))
         }
     }
 }

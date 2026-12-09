@@ -6548,28 +6548,31 @@ private struct MenuMemoryTrend: View {
                 }
             }
 
-            if let current = points.last {
-                VStack(alignment: .leading, spacing: 3) {
-                    chart(current)
+            ZStack {
+                if let current = points.last {
+                    VStack(alignment: .leading, spacing: 3) {
+                        chart(current)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 76)
+                            .onHover { chartHovered = $0 }
+                            .accessibilityLabel("最近 60 秒内存趋势")
+                        HStack {
+                            Text("60 秒前")
+                            Spacer()
+                            Text("现在")
+                        }
+                        .harborFont(8.5, weight: .medium)
+                        .foregroundStyle(palette.tertiary)
+                    }
+                    .transition(.opacity)
+                } else {
+                    HarborShimmerBlock(cornerRadius: 8)
                         .frame(maxWidth: .infinity)
                         .frame(height: 76)
-                        .onHover { chartHovered = $0 }
-                        .accessibilityLabel("最近 60 秒内存趋势")
-                    HStack {
-                        Text("60 秒前")
-                        Spacer()
-                        Text("现在")
-                    }
-                    .harborFont(8.5, weight: .medium)
-                    .foregroundStyle(palette.tertiary)
+                        .transition(.opacity)
                 }
-                .transition(.opacity)
-            } else {
-                HarborShimmerBlock(cornerRadius: 8)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 76)
-                    .transition(.opacity)
             }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: points.last != nil)
 
             Rectangle()
                 .fill(palette.hairline)

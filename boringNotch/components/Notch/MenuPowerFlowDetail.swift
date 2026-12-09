@@ -34,7 +34,6 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
     @State private var powerApps = MenuPowerAppPayload.empty
     @State private var measuredPowerApps = false
     @State private var ringsRevealed = false
-    @State private var hasPlayedChartEntrance = false
 
     private let hardwareTabs: [HarborWaveMetric] = [.cpu, .gpu, .temperature, .memory]
     private var focused: HarborWaveMetric { highlighted ?? selected }
@@ -65,7 +64,7 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
             ZStack(alignment: .top) {
                 Group {
                     if focused == .memory {
-                        memoryDetail(!hasPlayedChartEntrance)
+                        memoryDetail(true)
                     } else {
                         detail(focused)
                             .harborLiquidGlassCard(radius: 15)
@@ -104,24 +103,18 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
             history.activate()
             if reduceMotion {
                 ringsRevealed = true
-                hasPlayedChartEntrance = true
             } else {
                 ringsRevealed = false
-                hasPlayedChartEntrance = false
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
                     withAnimation(.spring(response: 0.64, dampingFraction: 0.82)) {
                         ringsRevealed = true
                     }
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.60) {
-                    hasPlayedChartEntrance = true
                 }
             }
         }
         .onDisappear {
             history.deactivate()
             ringsRevealed = false
-            hasPlayedChartEntrance = false
         }
     }
 
@@ -479,7 +472,7 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
                     ink: palette.primary,
                     secondaryInk: palette.secondary,
                     compact: true,
-                    animatesEntrance: !hasPlayedChartEntrance
+                    animatesEntrance: true
                 )
                 .id("system-trend")
                 .frame(height: 82)
@@ -548,7 +541,7 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
                     ink: palette.primary,
                     secondaryInk: palette.secondary,
                     compact: false,
-                    animatesEntrance: !hasPlayedChartEntrance
+                    animatesEntrance: true
                 )
                 .id(metric)
                 .frame(maxHeight: .infinity)
@@ -879,6 +872,9 @@ private struct PowerTrendChart: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hoverFraction: Double?
     @State private var revealProgress: CGFloat = 0
+    @State private var hasTriggeredReveal = false
+
+    private var hasDrawableData: Bool { !samples.isEmpty }
 
     private var domain: ClosedRange<Double> {
         let minimumSpan: Double = metric.isPower ? 6 : metric == .temperature ? 10 : 20
@@ -897,14 +893,16 @@ private struct PowerTrendChart: View {
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 3 : 4) {
             GeometryReader { geometry in
-                Canvas { context, size in
-                    draw(context, size: size)
-                }
-                .mask(
-                    Rectangle()
-                        .scaleEffect(x: (reduceMotion || !animatesEntrance) ? 1 : max(0.001, revealProgress), y: 1, anchor: .leading)
+                PowerTrendCanvas(
+                    samples: samples,
+                    window: window,
+                    domain: domain,
+                    peak: peak,
+                    reading: reading,
+                    ink: ink,
+                    compact: compact,
+                    reveal: (reduceMotion || !animatesEntrance) ? 1 : revealProgress
                 )
-                .opacity((reduceMotion || !animatesEntrance) ? 1 : (0.18 + 0.82 * Double(revealProgress)))
                 .overlay {
                     if samples.isEmpty {
                         PowerWaitingWaveOverlay(ink: secondaryInk, compact: compact)
@@ -921,15 +919,14 @@ private struct PowerTrendChart: View {
                         hoverFraction = nil
                     }
                 }
-                .onAppear {
-                    if reduceMotion || !animatesEntrance {
-                        revealProgress = 1
-                    } else {
-                        revealProgress = 0
-                        withAnimation(.easeOut(duration: 0.54)) {
-                            revealProgress = 1
-                        }
-                    }
+                .onAppear { triggerRevealIfReady() }
+                .onChange(of: hasDrawableData) { _, ready in
+                    if ready { triggerRevealIfReady() }
+                }
+                .onChange(of: metric) { _, _ in
+                    hasTriggeredReveal = false
+                    revealProgress = 0
+                    triggerRevealIfReady()
                 }
                 .accessibilityLabel("最近 60 秒趋势")
             }
@@ -954,6 +951,43 @@ private struct PowerTrendChart: View {
         }
     }
 
+    private func triggerRevealIfReady() {
+        guard hasDrawableData, !hasTriggeredReveal else { return }
+        hasTriggeredReveal = true
+        if reduceMotion || !animatesEntrance {
+            revealProgress = 1
+        } else {
+            revealProgress = 0
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+                withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.62)) {
+                    revealProgress = 1
+                }
+            }
+        }
+    }
+}
+
+private struct PowerTrendCanvas: View, Animatable {
+    let samples: [HarborWavePoint]
+    let window: ClosedRange<Date>
+    let domain: ClosedRange<Double>
+    let peak: HarborWavePoint?
+    let reading: HarborWavePoint?
+    let ink: Color
+    let compact: Bool
+    var reveal: CGFloat
+
+    var animatableData: CGFloat {
+        get { reveal }
+        set { reveal = newValue }
+    }
+
+    var body: some View {
+        Canvas { context, size in
+            draw(context, size: size)
+        }
+    }
+
     private func draw(_ context: GraphicsContext, size: CGSize) {
         let inset: CGFloat = 4
         func horizontal(_ y: CGFloat) -> Path {
@@ -962,6 +996,7 @@ private struct PowerTrendChart: View {
                 path.addLine(to: CGPoint(x: size.width - inset, y: y))
             }
         }
+        // Keep grid lines calm and steady from frame 0 (never clipped by entrance)
         let gridLines = compact ? [0.25, 0.72] : [0.2, 0.5, 0.8]
         for fraction in gridLines {
             context.stroke(horizontal(size.height * fraction), with: .color(ink.opacity(0.08)),
@@ -969,11 +1004,18 @@ private struct PowerTrendChart: View {
         }
 
         let sorted = samples.sorted { $0.date < $1.date }
-        guard !sorted.isEmpty else { return }
+        let p = max(0, min(1, reveal))
+        guard !sorted.isEmpty, p > 0.002 else { return }
+
+        let baselineY = size.height - inset
+        let riseT = min(1, p * 1.35)
+        let riseEase = 1 - pow(1 - riseT, 3)
+        let liftFactor = 0.68 + 0.32 * riseEase
 
         func position(_ point: HarborWavePoint) -> CGPoint {
             let elapsed = min(60, max(0, point.date.timeIntervalSince(window.lowerBound)))
-            let y = HarborWaveGeometry.y(for: point.value, domain: domain, in: size, inset: inset) ?? (size.height / 2)
+            let rawY = HarborWaveGeometry.y(for: point.value, domain: domain, in: size, inset: inset) ?? (size.height / 2)
+            let y = baselineY + (rawY - baselineY) * liftFactor
             return CGPoint(x: inset + CGFloat(elapsed / 60.0) * max(1, size.width - 2 * inset), y: y)
         }
 
@@ -988,9 +1030,15 @@ private struct PowerTrendChart: View {
             }
         }
 
+        let strokeOpacity = Double(min(1, p * 2.4))
+        let areaGradient = GraphicsContext.Shading.linearGradient(
+            Gradient(colors: [ink.opacity(0.20 * strokeOpacity), ink.opacity(0.03 * strokeOpacity), .clear]),
+            startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)
+        )
+
         for segment in segments {
             var coordinates = segment.map(position)
-            guard let start = coordinates.first, let end = coordinates.last else { continue }
+            guard let end = coordinates.last else { continue }
             if coordinates.count == 1 {
                 // Seed a short flat lead-in so a single fresh reading still draws a clean trace
                 let leadX = max(inset, end.x - 14)
@@ -998,36 +1046,79 @@ private struct PowerTrendChart: View {
             }
             let firstPt = coordinates.first!
             let lastPt = coordinates.last!
-            let path = HarborWaveGeometry.path(coordinates, tension: 0.36)
-            var area = path
+            let fullPath = HarborWaveGeometry.path(coordinates, tension: 0.36)
+            let drawPath = p < 0.999 ? fullPath.trimmedPath(from: 0, to: p) : fullPath
+
+            var area = fullPath
             area.addLine(to: CGPoint(x: lastPt.x, y: size.height))
             area.addLine(to: CGPoint(x: firstPt.x, y: size.height))
             area.closeSubpath()
-            context.fill(area, with: .linearGradient(
-                Gradient(colors: [ink.opacity(0.20), ink.opacity(0.03), .clear]),
-                startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)
-            ))
-            context.stroke(path, with: .color(ink.opacity(0.14)),
+
+            if p < 0.999 {
+                context.drawLayer { layer in
+                    layer.fill(area, with: areaGradient)
+                    let w = max(1, size.width)
+                    let headX = firstPt.x + (lastPt.x - firstPt.x) * p
+                    let feather = max(22, w * 0.16)
+                    let loc1 = min(1, max(0, (headX - feather) / w))
+                    let loc2 = min(1, max(loc1, (headX + 3) / w))
+                    layer.blendMode = .destinationIn
+                    layer.fill(
+                        Path(CGRect(origin: .zero, size: size)),
+                        with: .linearGradient(
+                            Gradient(stops: [
+                                .init(color: .black, location: 0),
+                                .init(color: .black, location: loc1),
+                                .init(color: .clear, location: loc2),
+                                .init(color: .clear, location: 1)
+                            ]),
+                            startPoint: .zero,
+                            endPoint: CGPoint(x: size.width, y: 0)
+                        )
+                    )
+                }
+            } else {
+                context.fill(area, with: areaGradient)
+            }
+
+            context.stroke(drawPath, with: .color(ink.opacity(0.14 * strokeOpacity)),
                            style: StrokeStyle(lineWidth: compact ? 4.5 : 5.5, lineCap: .round, lineJoin: .round))
-            context.stroke(path, with: .color(ink.opacity(0.92)),
+            context.stroke(drawPath, with: .color(ink.opacity(0.92 * strokeOpacity)),
                            style: StrokeStyle(lineWidth: compact ? 1.75 : 2.0, lineCap: .round, lineJoin: .round))
 
+            if p > 0.02 && p < 0.99, let tip = drawPath.currentPoint {
+                let tipFade = Double(min(1, (1 - p) * 5.0) * min(1, p * 4.0))
+                context.fill(Path(ellipseIn: CGRect(x: tip.x - 4.2, y: tip.y - 4.2, width: 8.4, height: 8.4)),
+                             with: .color(ink.opacity(0.22 * tipFade)))
+                context.fill(Path(ellipseIn: CGRect(x: tip.x - 1.8, y: tip.y - 1.8, width: 3.6, height: 3.6)),
+                             with: .color(ink.opacity(0.9 * tipFade)))
+            }
+
             if segment.last?.id == sorted.last?.id {
-                let outer = CGRect(x: lastPt.x - 4.5, y: lastPt.y - 4.5, width: 9, height: 9)
-                context.fill(Path(ellipseIn: outer), with: .color(ink.opacity(0.18)))
-                context.fill(Path(ellipseIn: CGRect(x: lastPt.x - 2.1, y: lastPt.y - 2.1, width: 4.2, height: 4.2)),
-                             with: .color(ink))
+                let dotProgress = max(0, min(1, (p - 0.72) / 0.28))
+                if dotProgress > 0.01 {
+                    let scale = 0.4 + 0.6 * dotProgress
+                    let outerR = 4.5 * scale
+                    let innerR = 2.1 * scale
+                    context.fill(Path(ellipseIn: CGRect(x: lastPt.x - outerR, y: lastPt.y - outerR, width: outerR * 2, height: outerR * 2)),
+                                 with: .color(ink.opacity(0.18 * Double(dotProgress))))
+                    context.fill(Path(ellipseIn: CGRect(x: lastPt.x - innerR, y: lastPt.y - innerR, width: innerR * 2, height: innerR * 2)),
+                                 with: .color(ink.opacity(Double(dotProgress))))
+                }
             }
         }
 
         if let peak {
-            let point = position(peak)
-            context.stroke(horizontal(point.y), with: .color(ink.opacity(0.30)),
-                           style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
-            context.stroke(Path(ellipseIn: CGRect(x: point.x - 3.2, y: point.y - 3.2, width: 6.4, height: 6.4)),
-                           with: .color(ink.opacity(0.85)), lineWidth: 1)
+            let peakAlpha = Double(max(0, min(1, (p - 0.45) / 0.40)))
+            if peakAlpha > 0.01 {
+                let point = position(peak)
+                context.stroke(horizontal(point.y), with: .color(ink.opacity(0.30 * peakAlpha)),
+                               style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
+                context.stroke(Path(ellipseIn: CGRect(x: point.x - 3.2, y: point.y - 3.2, width: 6.4, height: 6.4)),
+                               with: .color(ink.opacity(0.85 * peakAlpha)), lineWidth: 1)
+            }
         }
-        if let reading {
+        if let reading, p > 0.85 {
             let point = position(reading)
             let marker = Path { path in
                 path.move(to: CGPoint(x: point.x, y: 0))
