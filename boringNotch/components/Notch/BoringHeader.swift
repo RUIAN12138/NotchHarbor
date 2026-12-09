@@ -418,32 +418,38 @@ struct BoringHeader: View {
         let capacity = max(items.isEmpty ? 0 : 1, Int((availableWidth - 34) / 30))
         return HStack(spacing: 5) {
             if showsPin && !showsTools {
-                Button {
-                    withAnimation(reduceMotion ? nil : HarborMotion.snappy) {
-                        Defaults[.harborPresentationMode] = .floatingDock
+                HStack(spacing: 5) {
+                    Button {
+                        withAnimation(reduceMotion ? nil : HarborMotion.snappy) {
+                            Defaults[.harborPresentationMode] = .floatingDock
+                        }
+                    } label: {
+                        controlLabel("sidebar.right")
+                            .foregroundStyle(Color.primary)
                     }
-                } label: {
-                    controlLabel("sidebar.right")
-                        .foregroundStyle(Color.primary)
-                }
-                .buttonStyle(NotchControlStyle())
-                .help("切换为边缘浮窗")
-                .accessibilityLabel("切换为边缘浮窗")
-                .layoutPriority(1)
+                    .buttonStyle(NotchControlStyle())
+                    .help("切换为边缘浮窗")
+                    .accessibilityLabel("切换为边缘浮窗")
+                    .layoutPriority(1)
 
-                Button {
-                    vm.isPanelPinned.toggle()
-                } label: {
-                    controlLabel(vm.isPanelPinned ? "pin.fill" : "pin")
-                        .foregroundStyle(vm.isPanelPinned ? Color.effectiveAccent : Color.primary)
-                        .contentTransition(.symbolEffect(.replace))
-                        .animation(HarborMotion.snappy, value: vm.isPanelPinned)
+                    Button {
+                        withAnimation(reduceMotion ? nil : HarborMotion.bouncy) {
+                            vm.isPanelPinned.toggle()
+                        }
+                    } label: {
+                        controlLabel(vm.isPanelPinned ? "pin.fill" : "pin")
+                            .foregroundStyle(vm.isPanelPinned ? Color.effectiveAccent : Color.primary)
+                            .rotationEffect(.degrees(vm.isPanelPinned ? -20 : 0))
+                            .contentTransition(.symbolEffect(.replace))
+                            .animation(reduceMotion ? nil : HarborMotion.bouncy, value: vm.isPanelPinned)
+                    }
+                    .buttonStyle(NotchControlStyle())
+                    .help(vm.isPanelPinned ? "取消固定" : "固定面板")
+                    .accessibilityLabel(vm.isPanelPinned ? "取消固定面板" : "固定面板")
+                    .accessibilityAddTraits(vm.isPanelPinned ? .isSelected : [])
+                    .layoutPriority(1)
                 }
-                .buttonStyle(NotchControlStyle())
-                .help(vm.isPanelPinned ? "取消固定" : "固定面板")
-                .accessibilityLabel(vm.isPanelPinned ? "取消固定面板" : "固定面板")
-                .accessibilityAddTraits(vm.isPanelPinned ? .isSelected : [])
-                .layoutPriority(1)
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.78, anchor: .trailing)))
             }
             toolsCluster(items: Array(items.prefix(capacity)),
                          collapsedBattery: showBatteryIndicator && !batteryInMenu,
@@ -455,6 +461,7 @@ struct BoringHeader: View {
         // A tool appearing (AirPods connect, music starts) is a state change
         // like any other: the row re-flows on a spring instead of jumping.
         .animation(reduceMotion ? nil : HarborMotion.snappy, value: items)
+        .animation(reduceMotion ? nil : HarborMotion.morph, value: showsTools)
     }
 
     /// Everything the "•••" used to hide in a popover, in the order it earns
@@ -513,6 +520,8 @@ struct BoringHeader: View {
                         Color.clear
                         HarborIcon(systemName: showsTools ? "xmark" : "ellipsis")
                             .harborFont(13, weight: .bold)
+                            .rotationEffect(.degrees(showsTools ? 90 : 0))
+                            .contentTransition(.symbolEffect(.replace))
                     }
                     .frame(width: closeWidth, height: controlHitHeight)
                     .contentShape(Rectangle())

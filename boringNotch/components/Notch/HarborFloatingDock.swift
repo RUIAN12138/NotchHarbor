@@ -2235,6 +2235,7 @@ private struct HarborFloatingDockView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var albumArtNamespace
+    @Namespace private var dockRailNamespace
     @StateObject private var dockMusicSignal = MusicSpectrumSignal()
     @State private var railClickPulses: [NotchPage: Int] = [:]
     @State private var utilClickPulses: [String: Int] = [:]
@@ -2475,6 +2476,8 @@ private struct HarborFloatingDockView: View {
         .scaleEffect(x: scaleX, y: scaleY, anchor: .center)
         .opacity(1.0 - Double(p) * 0.35)
         .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.70), value: state.notchDragStage)
+        .animation(reduceMotion ? nil : HarborMotion.bouncy, value: state.activePage)
+        .animation(reduceMotion ? nil : HarborMotion.snappy, value: state.isExpanded)
 
         return content
             .background(
@@ -2526,6 +2529,8 @@ private struct HarborFloatingDockView: View {
                 size: 12,
                 trigger: utilClickPulses["pin", default: 0]
             )
+            .rotationEffect(.degrees(state.isPinned ? -22 : 0))
+            .scaleEffect(state.isPinned ? 1.06 : 1.0)
             .frame(width: 26, height: 22)
             .background(
                 state.isPinned
@@ -2534,6 +2539,7 @@ private struct HarborFloatingDockView: View {
                 in: RoundedRectangle(cornerRadius: 7, style: .continuous)
             )
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .animation(reduceMotion ? nil : HarborMotion.bouncy, value: state.isPinned)
         }
         .buttonStyle(.plain)
         .help(state.isPinned ? "取消固定" : "固定保持展开")
@@ -2635,12 +2641,21 @@ private struct HarborFloatingDockView: View {
                     }
                 }
                 .frame(width: 29, height: 29)
-                .background(
-                    RoundedRectangle(cornerRadius: 9.5, style: .continuous)
-                        .fill((isActive || isShelfDragCue)
-                              ? Color.primary.opacity(resolvedScheme == .dark ? 0.24 : 0.14)
-                              : (isHovered ? Color.primary.opacity(0.09) : Color.clear))
-                )
+                .background {
+                    ZStack {
+                        if isActive {
+                            RoundedRectangle(cornerRadius: 9.5, style: .continuous)
+                                .fill(Color.primary.opacity(resolvedScheme == .dark ? 0.24 : 0.14))
+                                .matchedGeometryEffect(id: "dockRailActivePill", in: dockRailNamespace)
+                        } else if isShelfDragCue {
+                            RoundedRectangle(cornerRadius: 9.5, style: .continuous)
+                                .fill(Color.primary.opacity(resolvedScheme == .dark ? 0.24 : 0.14))
+                        } else if isHovered {
+                            RoundedRectangle(cornerRadius: 9.5, style: .continuous)
+                                .fill(Color.primary.opacity(0.09))
+                        }
+                    }
+                }
                 .overlay {
                     if isShelfDragCue {
                         RoundedRectangle(cornerRadius: 9.5, style: .continuous)
@@ -2659,18 +2674,24 @@ private struct HarborFloatingDockView: View {
                         .padding(2.5)
                         .background(Circle().fill(Color.primary))
                         .offset(x: 1, y: -1)
+                        .transition(.scale(scale: 0.25).combined(with: .opacity))
                 } else if page == .shelf && shelfStore.hasFileItems {
                     Circle()
                         .fill(Color.primary.opacity(0.75))
                         .frame(width: 5, height: 5)
                         .offset(x: -2, y: 2)
+                        .transition(.scale(scale: 0.3).combined(with: .opacity))
                 } else if page == .music && musicManager.isPlaying {
                     Circle()
                         .fill(Color.primary.opacity(0.75))
                         .frame(width: 5, height: 5)
                         .offset(x: -2, y: 2)
+                        .transition(.scale(scale: 0.3).combined(with: .opacity))
                 }
             }
+            .animation(reduceMotion ? nil : HarborMotion.bouncy, value: state.clipboardJustCopied)
+            .animation(reduceMotion ? nil : HarborMotion.snappy, value: shelfStore.hasFileItems)
+            .animation(reduceMotion ? nil : HarborMotion.snappy, value: musicManager.isPlaying)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -3184,6 +3205,8 @@ private struct HarborFloatingDockView: View {
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(.primary.opacity(0.86))
                     }
+                    .id(state.activePage)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 3)))
                 }
                 Spacer(minLength: 4)
                 HStack(spacing: 3) {

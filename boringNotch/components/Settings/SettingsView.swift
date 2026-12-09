@@ -170,6 +170,9 @@ struct SettingsView: View {
                         .harborFont(9.5, weight: .medium)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .id(presentationMode)
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 3)))
+                        .animation(reduceMotion ? nil : HarborMotion.snappy, value: presentationMode)
                 }
             }
             .padding(.horizontal, 16)
@@ -284,6 +287,8 @@ struct SettingsView: View {
                     .harborFont(24, weight: .bold)
                     .accessibilityAddTraits(.isHeader)
             }
+            .id(page)
+            .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(x: CGFloat(pageStep) * 8)))
             Spacer()
             if page == .appearance {
                 Picker("主界面形态", selection: $presentationMode) {
@@ -293,6 +298,7 @@ struct SettingsView: View {
                     }
                 }
                 .labelsHidden()
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.94, anchor: .trailing)))
                 .pickerStyle(.segmented)
                 .frame(width: 190)
                 .harborSpotlightTarget(.modeSwitcher, cornerRadius: 8)

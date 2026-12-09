@@ -2304,6 +2304,8 @@ struct AgentUsagePopover: View {
                         .harborFont(13.5, weight: .bold, design: .rounded)
                         .foregroundStyle(palette.primary)
                         .monospacedDigit()
+                        .contentTransition(.numericText())
+                        .animation(reduceMotion ? nil : HarborMotion.snappy, value: cost30Text)
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
                     Text("近1天")
@@ -2313,6 +2315,8 @@ struct AgentUsagePopover: View {
                         .harborFont(12.5, weight: .semibold, design: .rounded)
                         .foregroundStyle(palette.secondary)
                         .monospacedDigit()
+                        .contentTransition(.numericText())
+                        .animation(reduceMotion ? nil : HarborMotion.snappy, value: cost1Text)
                 }
             }
 
@@ -2476,12 +2480,14 @@ struct AgentUsagePopover: View {
                 .harborFont(10.5, weight: .medium)
                 .foregroundStyle(resolvedScheme == .dark ? palette.tertiary : palette.secondary)
                 .monospacedDigit()
+                .contentTransition(.numericText())
+                .animation(reduceMotion ? nil : HarborMotion.snappy, value: updatedText)
 
             Spacer(minLength: 4)
 
             // Quick Appearance Cycle (跟随系统 / 浅色 / 深色)
             Button {
-                harborAnimate(HarborMotion.quick) {
+                harborAnimate(HarborMotion.bouncy) {
                     switch appAppearance {
                     case .system: appAppearance = .dark
                     case .dark: appAppearance = .light
@@ -2489,15 +2495,21 @@ struct AgentUsagePopover: View {
                     }
                 }
             } label: {
-                LucideIcon(glyph: appearanceGlyph, size: 12.5, strokeWidth: 1.75)
-                    .foregroundStyle(palette.secondary)
-                    .frame(width: 26, height: 26)
-                    .background(
-                        Circle()
-                            .fill(palette.subtleFill)
-                            .overlay(Circle().strokeBorder(palette.hairline, lineWidth: 0.8))
-                    )
-                    .contentShape(Circle())
+                ZStack {
+                    LucideIcon(glyph: appearanceGlyph, size: 12.5, strokeWidth: 1.75)
+                        .id(appAppearance)
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.55).combined(with: .opacity))
+                }
+                .rotationEffect(.degrees(appAppearance == .dark ? -16 : (appAppearance == .light ? 16 : 0)))
+                .foregroundStyle(palette.secondary)
+                .frame(width: 26, height: 26)
+                .background(
+                    Circle()
+                        .fill(palette.subtleFill)
+                        .overlay(Circle().strokeBorder(palette.hairline, lineWidth: 0.8))
+                )
+                .contentShape(Circle())
+                .animation(reduceMotion ? nil : HarborMotion.bouncy, value: appAppearance)
             }
             .buttonStyle(HarborJellyButtonStyle())
             .help("切换外观：跟随系统 / 深色 / 浅色")
