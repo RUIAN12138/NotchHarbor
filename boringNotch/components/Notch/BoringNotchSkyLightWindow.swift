@@ -191,16 +191,16 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
                 notchDetachTask?.cancel()
                 notchDetachTask = nil
             }
-            // 水滴拉扯弹性反馈：下拉 3pt~22pt 之间随鼠标柔和拉伸，超过阈值后断离变成悬浮水滴
-            if dy >= 22 || dist >= 28 {
+            // 水滴拉扯弹性反馈：下拉 3pt~16pt 之间随鼠标柔和拉伸，超过阈值后立刻断离变成悬浮水滴
+            if dy >= 16 || dist >= 22 {
                 triggerNotchDetach(at: cur)
                 return true
             } else if dy > 3, let base = notchDetachBaseOrigin {
-                let pullY = min(14.0, (dy - 3.0) * 0.48)
-                let pullX = max(-10.0, min(10.0, dx * 0.24))
+                let pullY = min(11.0, (dy - 3.0) * 0.45)
+                let pullX = max(-8.0, min(8.0, dx * 0.22))
                 setFrameOrigin(NSPoint(x: base.x + pullX, y: base.y - pullY))
             }
-            return false
+            return true
         case .leftMouseUp:
             if notchDetachStartPoint != nil {
                 cancelNotchDetach(restorePosition: true)

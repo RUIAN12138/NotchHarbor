@@ -4786,12 +4786,20 @@ private struct HoloCardMetallicChip: View {
     }
 }
 
-private struct HoloCardSubtleHeatmap: View {
+private struct HoloCardSubtleHeatmap: View, Equatable {
     let points: [AgentDailyUsagePoint]
     let isDark: Bool
 
     private static let weeks = 22
     private static let rows = 7
+    private static var cachedLevels: [String: [[Int]]] = [:]
+
+    static func == (lhs: HoloCardSubtleHeatmap, rhs: HoloCardSubtleHeatmap) -> Bool {
+        lhs.isDark == rhs.isDark
+            && lhs.points.count == rhs.points.count
+            && lhs.points.last?.dayKey == rhs.points.last?.dayKey
+            && lhs.points.last?.tokens == rhs.points.last?.tokens
+    }
 
     private static let dayKeyFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -4801,9 +4809,20 @@ private struct HoloCardSubtleHeatmap: View {
         return f
     }()
 
+    private var cacheKey: String {
+        "\(points.count)|\(points.first?.dayKey ?? "")|\(points.last?.dayKey ?? "")|\(points.last?.tokens ?? 0)"
+    }
+
     var body: some View {
-        let levels = buildLevels()
+        let levels = Self.cachedLevels[cacheKey] ?? {
+            let built = buildLevels()
+            if Self.cachedLevels.count > 16 { Self.cachedLevels.removeAll(keepingCapacity: true) }
+            Self.cachedLevels[cacheKey] = built
+            return built
+        }()
         let ink = isDark ? Color.white : Color(red: 0.08, green: 0.14, blue: 0.24)
+        // 将纵向渐隐直接烘焙进格子透明度 + drawingGroup 离屏缓存，彻底消除 60/120fps 每帧 DateFormatter 与 .mask 开销
+        let rowFade: [Double] = [0.16, 0.48, 0.74, 0.88, 0.92, 0.68, 0.34]
         Canvas { context, size in
             let cols = CGFloat(Self.weeks)
             let rCount = CGFloat(Self.rows)
@@ -4816,13 +4835,14 @@ private struct HoloCardSubtleHeatmap: View {
             let originX = (size.width - totalW) * 0.5
             let originY = (size.height - totalH) * 0.5
             let step = side + gap
+            let globalOpacity = isDark ? 0.42 : 0.34
 
             for col in 0..<Self.weeks {
                 for row in 0..<Self.rows {
                     let lv = levels[col][row]
                     if lv < 0 { continue }
                     let rect = CGRect(x: originX + CGFloat(col) * step, y: originY + CGFloat(row) * step, width: side, height: side)
-                    let alpha: Double = switch lv {
+                    let baseAlpha: Double = switch lv {
                     case 0: isDark ? 0.065 : 0.055
                     case 1: isDark ? 0.20 : 0.16
                     case 2: isDark ? 0.34 : 0.28
@@ -4831,24 +4851,12 @@ private struct HoloCardSubtleHeatmap: View {
                     }
                     context.fill(
                         Path(roundedRect: rect, cornerRadius: 2.0),
-                        with: .color(ink.opacity(alpha))
+                        with: .color(ink.opacity(baseAlpha * rowFade[row] * globalOpacity))
                     )
                 }
             }
         }
-        .mask {
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0.0),
-                    .init(color: .white.opacity(0.65), location: 0.28),
-                    .init(color: .white.opacity(0.92), location: 0.72),
-                    .init(color: .white.opacity(0.28), location: 1.0),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-        .opacity(isDark ? 0.42 : 0.34)
+        .drawingGroup(opaque: false)
         .allowsHitTesting(false)
     }
 
@@ -4945,21 +4953,14 @@ private final class HoloCardPhysicsEngine {
     func setPointer(x: Double, y: Double) {
         let clampedX = min(1.0, max(0.0, x))
         let clampedY = min(1.0, max(0.0, y))
-        if hasPointerSample {
-            let dx = clampedX - lastPointerX
-            let dy = clampedY - lastPointerY
-            // 真实物理动量：快速挥动鼠标会对金属卡产生微小角动量冲击
-            vTiltY = max(-220, min(220, vTiltY + dx * 165.0))
-            vTiltX = max(-220, min(220, vTiltX - dy * 145.0))
-        }
         lastPointerX = clampedX
         lastPointerY = clampedY
         hasPointerSample = true
         targetHovered = 1.0
         targetLightX = clampedX
         targetLightY = clampedY
-        targetTiltX = (0.5 - clampedY) * 15.5
-        targetTiltY = (clampedX - 0.5) * 18.5
+        targetTiltX = (0.5 - clampedY) * 14.5
+        targetTiltY = (clampedX - 0.5) * 17.0
     }
 
     func endPointer() {
@@ -4988,15 +4989,15 @@ private final class HoloCardPhysicsEngine {
         let rawDt = timestamp - lastTimestamp
         lastTimestamp = timestamp
         // 防止切后台或掉帧后数值爆炸，采用子步进积分保证弹簧稳定
-        let dt = min(max(rawDt, 0.001), 0.05)
-        let subSteps = dt > 0.02 ? 2 : 1
+        let dt = min(max(rawDt, 0.001), 0.04)
+        let subSteps = dt > 0.018 ? 2 : 1
         let h = dt / Double(subSteps)
         for _ in 0..<subSteps {
-            integrate(&tiltX, &vTiltX, target: targetTiltX, stiffness: 175.0, damping: 16.5, dt: h)
-            integrate(&tiltY, &vTiltY, target: targetTiltY, stiffness: 175.0, damping: 16.5, dt: h)
-            integrate(&hover, &vHover, target: targetHovered, stiffness: 145.0, damping: 19.0, dt: h)
-            integrate(&lightX, &vLightX, target: targetLightX, stiffness: 460.0, damping: 34.0, dt: h)
-            integrate(&lightY, &vLightY, target: targetLightY, stiffness: 460.0, damping: 34.0, dt: h)
+            integrate(&tiltX, &vTiltX, target: targetTiltX, stiffness: 160.0, damping: 21.5, dt: h)
+            integrate(&tiltY, &vTiltY, target: targetTiltY, stiffness: 160.0, damping: 21.5, dt: h)
+            integrate(&hover, &vHover, target: targetHovered, stiffness: 140.0, damping: 20.0, dt: h)
+            integrate(&lightX, &vLightX, target: targetLightX, stiffness: 320.0, damping: 32.0, dt: h)
+            integrate(&lightY, &vLightY, target: targetLightY, stiffness: 320.0, damping: 32.0, dt: h)
         }
         hover = min(1.0, max(0.0, hover))
         lightX = min(1.0, max(0.0, lightX))
@@ -5055,7 +5056,8 @@ private struct HoloExpandedAccountCard<Content: View>: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion || !isActiveFace)) { timeline in
+        // 对齐原生显示器 VSync（含 ProMotion 120Hz），彻底消除 60Hz/120Hz 节拍错位导致的顿挫感
+        TimelineView(.animation(paused: reduceMotion || !isActiveFace)) { timeline in
             let now = timeline.date.timeIntervalSinceReferenceDate
             let _ = physics.step(at: now, reduceMotion: reduceMotion)
             let hoverAmount = physics.hover
@@ -5129,33 +5131,37 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
-                    // 各等级专属高级微雕底纹（静态离屏缓存 + 轻量 GPU 视差位移，避免每帧重绘上百条矢量路径）
+                    // 各等级专属高级微雕底纹（先遮罩再 drawingGroup 离屏缓存，正面零遮罩、背面单次缓存纹理，杜绝每帧离屏重算）
                     if tier != .locked {
-                        HoloCardTierPattern(tier: tier, unit: CGPoint(x: 0.5, y: 0.5), hoverAmount: 0.5, isDark: isDark)
-                            .drawingGroup(opaque: false)
-                            .opacity(0.84 + 0.16 * hoverAmount)
-                            .offset(x: (unit.x - 0.5) * 3.5 * CGFloat(hoverAmount), y: (unit.y - 0.5) * 2.5 * CGFloat(hoverAmount))
-                            .mask {
-                                if isBackFace {
-                                    LinearGradient(
-                                        stops: [
-                                            .init(color: .white, location: 0.0),
-                                            .init(color: .white.opacity(0.85), location: 0.36),
-                                            .init(color: .white.opacity(0.18), location: 0.56),
-                                            .init(color: .clear, location: 0.72),
-                                        ],
-                                        startPoint: .leading,
-                                        endPoint: .trailing
-                                    )
-                                } else {
-                                    Color.white
-                                }
+                        Group {
+                            if isBackFace {
+                                HoloCardTierPattern(tier: tier, unit: CGPoint(x: 0.5, y: 0.5), hoverAmount: 0.5, isDark: isDark)
+                                    .mask {
+                                        LinearGradient(
+                                            stops: [
+                                                .init(color: .white, location: 0.0),
+                                                .init(color: .white.opacity(0.85), location: 0.36),
+                                                .init(color: .white.opacity(0.18), location: 0.56),
+                                                .init(color: .clear, location: 0.72),
+                                            ],
+                                            startPoint: .leading,
+                                            endPoint: .trailing
+                                        )
+                                    }
+                                    .drawingGroup(opaque: false)
+                            } else {
+                                HoloCardTierPattern(tier: tier, unit: CGPoint(x: 0.5, y: 0.5), hoverAmount: 0.5, isDark: isDark)
+                                    .drawingGroup(opaque: false)
                             }
-                            .allowsHitTesting(false)
+                        }
+                        .opacity(0.84 + 0.16 * hoverAmount)
+                        .offset(x: (unit.x - 0.5) * 3.5 * CGFloat(hoverAmount), y: (unit.y - 0.5) * 2.5 * CGFloat(hoverAmount))
+                        .allowsHitTesting(false)
                     }
                     if !isBackFace && !dailyActivity.isEmpty {
-                        // 半隐 Token 活动热力图背景（固定紧凑网格，不随卡片拉伸变形）
+                        // 半隐 Token 活动热力图背景（Equatable + 静态缓存 + 离屏 Metal 纹理，零每帧 DateFormatter 开销）
                         HoloCardSubtleHeatmap(points: dailyActivity, isDark: isDark)
+                            .equatable()
                             .frame(height: 82)
                             .padding(.horizontal, 14)
                             .offset(x: parallax.width * -0.35, y: 12 + parallax.height * -0.35)

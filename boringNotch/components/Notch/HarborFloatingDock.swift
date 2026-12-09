@@ -64,11 +64,19 @@ private enum HarborNotchIconConvergence {
     }
 }
 
+enum HarborDockDragForm: Equatable {
+    case dock
+    case droplet
+    case edgePreview(HarborFloatingDockEdge)
+    case notchMerge
+}
+
 @MainActor
 final class HarborFloatingDockState: ObservableObject {
     @Published var phase: HarborFloatingDockPhase = Defaults[.floatingDockAutoHide] ? .tucked : .rail
     @Published var isPinned: Bool = false
     @Published var isDraggingDock: Bool = false
+    @Published var dragForm: HarborDockDragForm = .dock
     @Published var activePage: NotchPage = .agent
     @Published var edge: HarborFloatingDockEdge = Defaults[.floatingDockEdge]
     @Published var dynamicAgentHeight: CGFloat = 0
@@ -130,7 +138,7 @@ private final class HarborFloatingDockPanel: NSPanel, NSWindowDelegate, NSDraggi
                 let dy = cur.y - down.y
                 if didDrag || hypot(dx, dy) >= 4.0 {
                     didDrag = true
-                    controller.updateDragPosition(origin: NSPoint(x: panelStartOrigin.x + dx, y: panelStartOrigin.y + dy))
+                    controller.updateDragAtCursor(cur)
                     return
                 }
             }
@@ -264,7 +272,8 @@ final class HarborFloatingDockController: NSObject {
 
         isStarted = true
         state.edge = Defaults[.floatingDockEdge]
-        state.phase = Defaults[.floatingDockAutoHide] ? .tucked : .rail
+        state.phase = (Defaults[.floatingDockAutoHide] && !isDetachingFromNotch) ? .tucked : .rail
+        state.dragForm = isDetachingFromNotch ? .droplet : .dock
         state.hoveredPage = nil
         state.notchDragStage = .inactive
         floatingVM.close(allowDuringGuide: true)
@@ -814,7 +823,7 @@ final class HarborFloatingDockController: NSObject {
 
     // MARK: - 原生 AppKit 拖拽处理
 
-    /// 长按刘海脱出为边缘浮窗，并立即进入跟随光标拖拽态（参考 Agent HUD 双向形态切换）
+    /// 长按/下拉刘海脱出为悬浮液态水滴，靠近任意屏边再舒展为侧边栏（参考 Agent HUD 原生 AppKit 零卡顿拖拽）
     func beginDragFromNotch(at screenPoint: NSPoint) {
         isDetachingFromNotch = true
         suppressNotchPreviewUntilMovedAway = true
@@ -831,6 +840,7 @@ final class HarborFloatingDockController: NSObject {
         state.phase = .rail
         state.hoveredPage = nil
         state.notchDragStage = .inactive
+        state.dragForm = .droplet
         state.isDraggingDock = true
         floatingVM.close(allowDuringGuide: true)
 
@@ -838,21 +848,21 @@ final class HarborFloatingDockController: NSObject {
         let size = envelopeSize(for: state.edge, in: screen.visibleFrame)
         panel.setContentSize(size)
 
-        let centeredOrigin = panelOriginForRailCenter(at: screenPoint, panelSize: size)
+        let centeredOrigin = NSPoint(x: screenPoint.x - size.width / 2, y: screenPoint.y - size.height / 2)
         panel.setFrameOrigin(centeredOrigin)
         dragStartSnapshot = (frame: NSRect(origin: centeredOrigin, size: size), edge: state.edge)
         panel.ignoresMouseEvents = false
         panel.alphaValue = 0
         panel.orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.15
+            ctx.duration = 0.14
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.18, 1.0, 0.32, 1.0)
             panel.animator().alphaValue = 1
         }
 
         let dragMask: NSEvent.EventTypeMask = [.leftMouseDragged, .mouseMoved, .leftMouseUp]
         let processDragEvent: @MainActor (NSEvent) -> Void = { [weak self] event in
-            guard let self, self.isDetachingFromNotch, let panel = self.panel else { return }
+            guard let self, self.isDetachingFromNotch else { return }
             let pt = NSEvent.mouseLocation
             if event.type == .leftMouseUp || (NSEvent.pressedMouseButtons & 1) == 0 {
                 self.isDetachingFromNotch = false
@@ -860,8 +870,7 @@ final class HarborFloatingDockController: NSObject {
                 self.stopExternalNotchDragMonitors()
                 self.finishDragAndSnap()
             } else {
-                let origin = self.panelOriginForRailCenter(at: pt, panelSize: panel.frame.size)
-                self.updateDragPosition(origin: origin)
+                self.updateDragAtCursor(pt)
             }
         }
         let handleEvent: (NSEvent) -> Void = { event in
@@ -878,32 +887,6 @@ final class HarborFloatingDockController: NSObject {
         }
     }
 
-    private func panelOriginForRailCenter(at screenPoint: NSPoint, panelSize: CGSize) -> NSPoint {
-        let rSize = railSize
-        switch state.edge {
-        case .left:
-            return NSPoint(
-                x: screenPoint.x - shadowMargin - rSize.width / 2,
-                y: screenPoint.y - panelSize.height / 2
-            )
-        case .right:
-            return NSPoint(
-                x: screenPoint.x - (panelSize.width - shadowMargin - rSize.width / 2),
-                y: screenPoint.y - panelSize.height / 2
-            )
-        case .top:
-            return NSPoint(
-                x: screenPoint.x - panelSize.width / 2,
-                y: screenPoint.y - (panelSize.height - shadowMargin - rSize.height / 2)
-            )
-        case .bottom:
-            return NSPoint(
-                x: screenPoint.x - panelSize.width / 2,
-                y: screenPoint.y - shadowMargin - rSize.height / 2
-            )
-        }
-    }
-
     private func stopExternalNotchDragMonitors() {
         if let externalDragGlobalMonitor { NSEvent.removeMonitor(externalDragGlobalMonitor) }
         if let externalDragLocalMonitor { NSEvent.removeMonitor(externalDragLocalMonitor) }
@@ -911,69 +894,117 @@ final class HarborFloatingDockController: NSObject {
         externalDragLocalMonitor = nil
     }
 
-    fileprivate func updateDragPosition(origin: NSPoint) {
+    /// 原生 AppKit 1:1 光标跟手拖拽：面板中心直锁鼠标，零每像素 SwiftUI 重排，仅在跨区阈值时平滑变形（水滴 ↔ 侧边栏 ↔ 融入刘海）
+    fileprivate func updateDragAtCursor(_ cursor: NSPoint) {
         guard let panel else { return }
         if !state.isDraggingDock {
             dragStartSnapshot = (frame: panel.frame, edge: state.edge)
             cancelAllTimers()
+            state.phase = .rail
+            state.hoveredPage = nil
+            state.dragForm = .droplet
             state.isDraggingDock = true
-            if state.phase == .tucked {
-                state.phase = .rail
-            } else if state.isExpanded || state.isPreviewing {
-                withAnimation(HarborMotion.quick) {
-                    state.phase = .rail
-                    state.hoveredPage = nil
-                    floatingVM.close(allowDuringGuide: true)
-                }
-            }
+            floatingVM.close(allowDuringGuide: true)
             panel.ignoresMouseEvents = false
         }
-        // 限制拖动时可见侧边栏始终停留在屏幕边界内，不被屏幕截断
-        let activeScreen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? targetScreen()
-        let bounds = activeScreen.visibleFrame
-        let rail = railScreenRect()
-        let dx = rail.minX - panel.frame.minX
-        let dy = rail.minY - panel.frame.minY
-        let minOriginX = bounds.minX - dx + 4
-        let maxOriginX = bounds.maxX - (dx + rail.width) - 4
-        let minOriginY = bounds.minY - dy + 4
-        let maxOriginY = activeScreen.frame.maxY - (dy + rail.height) - 4
-        let clamped = NSPoint(
-            x: minOriginX <= maxOriginX ? min(max(origin.x, minOriginX), maxOriginX) : origin.x,
-            y: minOriginY <= maxOriginY ? min(max(origin.y, minOriginY), maxOriginY) : origin.y
+
+        let activeScreen = NSScreen.screens.first(where: { $0.frame.contains(cursor) }) ?? targetScreen()
+        let clampedX = min(max(cursor.x, activeScreen.frame.minX + 18), activeScreen.frame.maxX - 18)
+        let clampedY = min(max(cursor.y, activeScreen.frame.minY + 18), activeScreen.frame.maxY - 14)
+        let centeredOrigin = NSPoint(x: clampedX - panel.frame.width / 2, y: clampedY - panel.frame.height / 2)
+        panel.setFrameOrigin(centeredOrigin)
+        updateDiscreteDragForm(at: cursor, on: activeScreen)
+    }
+
+    private func updateDiscreteDragForm(at point: NSPoint, on screen: NSScreen) {
+        let notch = physicalNotchRect(for: screen).insetBy(dx: -8, dy: -8)
+        let ndx = max(notch.minX - point.x, 0, point.x - notch.maxX)
+        let ndy = max(notch.minY - point.y, 0, point.y - notch.maxY)
+        let notchDist = hypot(ndx, ndy)
+
+        if suppressNotchPreviewUntilMovedAway {
+            if notchDist > 96 {
+                suppressNotchPreviewUntilMovedAway = false
+            }
+        }
+
+        let inNotchZone: Bool = !suppressNotchPreviewUntilMovedAway && (
+            state.dragForm == .notchMerge ? notchDist <= 96 : notchDist <= 78
         )
-        panel.setFrameOrigin(clamped)
-        updateNotchDragPreview()
+        if inNotchZone {
+            if state.dragForm != .notchMerge {
+                state.dragForm = .notchMerge
+                state.notchDragStage = .primed
+                if Defaults[.enableHaptics] {
+                    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+                }
+            }
+            showNotchDropPreview(.primed, on: screen, notchRect: notch)
+            return
+        }
+
+        if state.notchDragStage != .inactive {
+            state.notchDragStage = .inactive
+            notchPreviewPanel?.orderOut(nil)
+        }
+
+        let visible = screen.visibleFrame
+        let edgeDistances: [(HarborFloatingDockEdge, CGFloat)] = [
+            (.left, abs(point.x - visible.minX)),
+            (.right, abs(visible.maxX - point.x)),
+            (.top, abs(visible.maxY - point.y)),
+            (.bottom, abs(point.y - visible.minY)),
+        ]
+        let nearest = edgeDistances.min(by: { $0.1 < $1.1 }) ?? (state.edge, 999)
+        let enterThreshold: CGFloat = 78
+        let exitThreshold: CGFloat = 94
+        let isCurrentlyEdge: Bool = {
+            if case .edgePreview = state.dragForm { return true }
+            return false
+        }()
+        let nextForm: HarborDockDragForm
+        if nearest.1 <= (isCurrentlyEdge ? exitThreshold : enterThreshold) {
+            nextForm = .edgePreview(nearest.0)
+        } else {
+            nextForm = .droplet
+        }
+        if state.dragForm != nextForm {
+            state.dragForm = nextForm
+            if case .edgePreview = nextForm, Defaults[.enableHaptics] {
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            }
+        }
     }
 
     fileprivate func finishDragAndSnap() {
         guard state.isDraggingDock else { return }
-        if state.notchDragStage.isPrimed {
+        if state.dragForm == .notchMerge || state.notchDragStage.isPrimed {
             commitNotchDrop()
-            return
-        }
-        if state.notchDragStage != .inactive {
-            cancelDragAndRestore()
             return
         }
         hideNotchDropPreview()
         dragStartSnapshot = nil
-        state.isDraggingDock = false
 
-        let rail = railScreenRect()
-        let center = CGPoint(x: rail.midX, y: rail.midY)
-        let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
-            ?? NSScreen.screens.first(where: { $0.frame.contains(center) })
-            ?? targetScreen()
-
+        let cursor = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(cursor) }) ?? targetScreen()
         let visible = screen.visibleFrame
-        let distances: [(HarborFloatingDockEdge, CGFloat)] = [
-            (.left, abs(center.x - visible.minX)),
-            (.right, abs(visible.maxX - center.x)),
-            (.top, abs(visible.maxY - center.y)),
-            (.bottom, abs(center.y - visible.minY)),
-        ]
-        let nearest = distances.min(by: { $0.1 < $1.1 })?.0 ?? state.edge
+
+        let nearest: HarborFloatingDockEdge
+        if case .edgePreview(let previewEdge) = state.dragForm {
+            nearest = previewEdge
+        } else {
+            let distances: [(HarborFloatingDockEdge, CGFloat)] = [
+                (.left, abs(cursor.x - visible.minX)),
+                (.right, abs(visible.maxX - cursor.x)),
+                (.top, abs(visible.maxY - cursor.y)),
+                (.bottom, abs(cursor.y - visible.minY)),
+            ]
+            nearest = distances.min(by: { $0.1 < $1.1 })?.0 ?? state.edge
+        }
+
+        state.dragForm = .dock
+        state.isDraggingDock = false
+        state.phase = .rail
         state.edge = nearest
         Defaults[.floatingDockEdge] = nearest
         if let uuid = screen.displayUUID {
@@ -986,17 +1017,17 @@ final class HarborFloatingDockController: NSObject {
         case .left, .right:
             let minY = visible.minY + edgeInset
             let span = max(1, visible.height - env.height + shadowMargin * 2 - edgeInset * 2)
-            let targetBottomY = center.y - env.height / 2 + shadowMargin
+            let targetBottomY = cursor.y - env.height / 2 + shadowMargin
             ratio = Double(min(1, max(0, (targetBottomY - minY) / span)))
         case .top, .bottom:
             let minX = visible.minX + edgeInset
             let span = max(1, visible.width - env.width + shadowMargin * 2 - edgeInset * 2)
-            let targetLeftX = center.x - env.width / 2 + shadowMargin
+            let targetLeftX = cursor.x - env.width / 2 + shadowMargin
             ratio = Double(min(1, max(0, (targetLeftX - minX) / span)))
         }
         Defaults[.floatingDockOffsetRatio] = ratio
         repositionPanel(animated: true)
-        evaluatePointerState(at: NSEvent.mouseLocation)
+        evaluatePointerState(at: cursor)
     }
 
     // MARK: - 拖近刘海的可取消切换预告
@@ -1118,6 +1149,7 @@ final class HarborFloatingDockController: NSObject {
 
     fileprivate func cancelDragAndRestore() {
         guard state.isDraggingDock else { return }
+        state.dragForm = .dock
         state.isDraggingDock = false
         hideNotchDropPreview()
         defer { dragStartSnapshot = nil }
@@ -1136,6 +1168,7 @@ final class HarborFloatingDockController: NSObject {
     }
 
     private func commitNotchDrop() {
+        state.dragForm = .dock
         state.isDraggingDock = false
         pendingNotchMergeBloom = true
         notchPreviewPanel?.orderOut(nil)
@@ -1311,7 +1344,7 @@ final class HarborFloatingDockController: NSObject {
         globalPointerMonitor = NSEvent.addGlobalMonitorForEvents(matching: moves) { [weak self] event in
             let isDragged = event.type == .leftMouseDragged
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, !self.state.isDraggingDock, !self.isDetachingFromNotch else { return }
                 if isDragged {
                     self.checkGlobalExternalFileDrag()
                 } else if self.state.isExternalFileDragging && (NSEvent.pressedMouseButtons & 1) == 0 {
@@ -1323,7 +1356,7 @@ final class HarborFloatingDockController: NSObject {
         localPointerMonitor = NSEvent.addLocalMonitorForEvents(matching: moves) { [weak self] event in
             let isDragged = event.type == .leftMouseDragged
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, !self.state.isDraggingDock, !self.isDetachingFromNotch else { return }
                 if isDragged {
                     self.checkGlobalExternalFileDrag()
                 } else if self.state.isExternalFileDragging && (NSEvent.pressedMouseButtons & 1) == 0 {
@@ -2263,28 +2296,47 @@ private struct HarborFloatingDockView: View {
     private var isVerticalRail: Bool { state.edge == .left || state.edge == .right }
 
     var body: some View {
-        let anchor: Alignment = switch state.edge {
-        case .left: .leading
-        case .right: .trailing
-        case .top: .top
-        case .bottom: .bottom
-        }
-        let unitAnchor: UnitPoint = switch state.edge {
-        case .left: .leading
-        case .right: .trailing
-        case .top: .top
-        case .bottom: .bottom
-        }
+        let anchor: Alignment = state.isDraggingDock ? .center : {
+            switch state.edge {
+            case .left: return .leading
+            case .right: return .trailing
+            case .top: return .top
+            case .bottom: return .bottom
+            }
+        }()
+        let unitAnchor: UnitPoint = state.isDraggingDock ? .center : {
+            switch state.edge {
+            case .left: return .leading
+            case .right: return .trailing
+            case .top: return .top
+            case .bottom: return .bottom
+            }
+        }()
 
         ZStack(alignment: anchor) {
             Color.clear
-            if state.phase == .tucked {
+            if state.isDraggingDock {
+                Group {
+                    switch state.dragForm {
+                    case .droplet:
+                        liquidDropletView(mergingToNotch: false)
+                            .transition(.scale(scale: 0.72).combined(with: .opacity))
+                    case .notchMerge:
+                        liquidDropletView(mergingToNotch: true)
+                            .transition(.scale(scale: 0.72).combined(with: .opacity))
+                    case .edgePreview(let previewEdge):
+                        edgePreviewRail(for: previewEdge)
+                            .transition(.scale(scale: 0.84).combined(with: .opacity))
+                    case .dock:
+                        dockContainer
+                    }
+                }
+                .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.76), value: state.dragForm)
+            } else if state.phase == .tucked {
                 tuckedEdgeHandle
                     .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: unitAnchor)))
             } else {
                 dockContainer
-                    .scaleEffect(state.isDraggingDock && !reduceMotion ? 1.04 : 1.0, anchor: unitAnchor)
-                    .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.74), value: state.isDraggingDock)
                     .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: unitAnchor)))
             }
         }
@@ -2438,6 +2490,59 @@ private struct HarborFloatingDockView: View {
             FloatingDockCompletionPrismGlow(cornerRadius: 6, active: agentCompletionGlow)
         }
         .shadow(color: Color.black.opacity(isDockBorderless ? 0 : 0.22), radius: 5, x: 0, y: 1)
+    }
+
+    // MARK: - 拖拽中液态水滴形态（从刘海拖出 / 离开屏幕边缘时呈现，靠近屏边才舒展为侧边栏）
+
+    private func liquidDropletView(mergingToNotch: Bool) -> some View {
+        let w: CGFloat = mergingToNotch ? 46 : 52
+        let h: CGFloat = mergingToNotch ? 58 : 52
+        let corner: CGFloat = mergingToNotch ? 23 : 26
+        return ZStack {
+            FloatingDockGlassSurface(cornerRadius: corner, scheme: resolvedScheme)
+            // 顶部液滴高光弧面，强化水珠立体通透感
+            Capsule(style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [Color.white.opacity(resolvedScheme == .dark ? 0.38 : 0.72), .clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .frame(width: w * 0.56, height: h * 0.28)
+                .offset(y: -h * 0.24)
+            Image(systemName: mergingToNotch ? "arrow.up.to.line.compact" : "drop.fill")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Color.primary.opacity(0.88))
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .frame(width: w, height: h)
+        .shadow(color: Color.black.opacity(resolvedScheme == .dark ? 0.38 : 0.16), radius: 14, x: 0, y: 6)
+    }
+
+    private func edgePreviewRail(for previewEdge: HarborFloatingDockEdge) -> some View {
+        let vertical = previewEdge == .left || previewEdge == .right
+        return Group {
+            if vertical {
+                VStack(spacing: 4) {
+                    dragGrip
+                    Divider().frame(width: 18).opacity(0.26)
+                    ForEach(pages) { page in railIconButton(page) }
+                }
+                .padding(.horizontal, 5)
+                .padding(.vertical, 8)
+            } else {
+                HStack(spacing: 4) {
+                    dragGrip
+                    Divider().frame(height: 18).opacity(0.26)
+                    ForEach(pages) { page in railIconButton(page) }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+            }
+        }
+        .background(FloatingDockGlassSurface(cornerRadius: 20, scheme: resolvedScheme))
+        .shadow(color: Color.black.opacity(isDockBorderless ? 0 : (resolvedScheme == .dark ? 0.36 : 0.14)), radius: 14, x: 0, y: 4)
     }
 
     // MARK: - 图标栏（除 Agent 图标外全黑白极简图标）
