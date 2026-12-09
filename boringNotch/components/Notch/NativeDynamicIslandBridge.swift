@@ -53,6 +53,7 @@ final class NativeDynamicIslandController: ObservableObject {
 
     private var startTimesByKey: [String: Date] = [:]
     private var seenStepsByKey: [String: Set<String>] = [:]
+    private var peakAgentProgressByKey: [String: Double] = [:]
     private var previousAgentUrgencyByID: [String: NativeIslandUrgency] = [:]
     private var localAgentCompletionNotices: [String: (item: IslandActivity, expiresAt: Date)] = [:]
     private var dismissedCompletionIDs: Set<String> = []
@@ -62,6 +63,12 @@ final class NativeDynamicIslandController: ObservableObject {
     private var alertedEventKeys: [String: Date] = [:]
     private var weatherWarningShownAt: [String: Date] = [:]
     private var dismissedCalendarEventIDs: Set<String> = []
+
+    private static let hhmmFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
 
     private let agentCompletionRetentionSeconds: TimeInterval = 60
     private let weatherWarningDisplayDuration: TimeInterval = 35
@@ -89,6 +96,8 @@ final class NativeDynamicIslandController: ObservableObject {
 
     #if ENABLE_MACOS_NATIVE_ISLAND
     private var currentActivity: Activity<NotchHarborIslandAttributes>?
+    private var isPushingUpdate = false
+    private var pendingUpdatePayload: (activity: Activity<NotchHarborIslandAttributes>, state: NotchHarborIslandContentState, alert: AlertConfiguration?)?
     #endif
 
     private init() {
@@ -594,11 +603,23 @@ final class NativeDynamicIslandController: ObservableObject {
         lastPushAt = Date()
         statusDescription = "运行中 · \(statusModuleTag(state))"
 
-        Task {
-            await activity.update(
-                ActivityContent(state: state, staleDate: nil),
-                alertConfiguration: alert
-            )
+        let mergedAlert = alert ?? pendingUpdatePayload?.alert
+        pendingUpdatePayload = (activity: activity, state: state, alert: mergedAlert)
+        guard !isPushingUpdate else { return }
+        isPushingUpdate = true
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isPushingUpdate = false }
+            while let next = self.pendingUpdatePayload {
+                self.pendingUpdatePayload = nil
+                guard self.currentActivity?.id == next.activity.id,
+                      next.activity.activityState == .active else { continue }
+                await next.activity.update(
+                    ActivityContent(state: next.state, staleDate: nil),
+                    alertConfiguration: next.alert
+                )
+            }
         }
     }
 
@@ -613,6 +634,7 @@ final class NativeDynamicIslandController: ObservableObject {
     }
 
     private func endAllActivities() async {
+        pendingUpdatePayload = nil
         stateObservationTask?.cancel()
         stateObservationTask = nil
         for old in Activity<NotchHarborIslandAttributes>.activities {
@@ -680,13 +702,15 @@ final class NativeDynamicIslandController: ObservableObject {
 
         if shouldAnimate {
             if animationTimer == nil {
-                animationTimer = Timer.scheduledTimer(withTimeInterval: 0.55, repeats: true) { [weak self] _ in
+                let timer = Timer.scheduledTimer(withTimeInterval: 0.55, repeats: true) { [weak self] _ in
                     Task { @MainActor [weak self] in
                         guard let self, self.isActivityActive else { return }
                         self.animPhase = (self.animPhase + 1) % 36
                         self.syncDemand(allowStart: false, force: false)
                     }
                 }
+                timer.tolerance = 0.08
+                animationTimer = timer
             }
         } else {
             stopAnimationTimer()
@@ -963,6 +987,7 @@ final class NativeDynamicIslandController: ObservableObject {
                 if previousAgentUrgencyByID[item.id]?.isBusy != true {
                     startTimesByKey.removeValue(forKey: item.id)
                     seenStepsByKey.removeValue(forKey: item.id)
+                    peakAgentProgressByKey.removeValue(forKey: item.id)
                 }
                 dismissedCompletionIDs.remove(item.id)
                 localAgentCompletionNotices.removeValue(forKey: item.id)
@@ -994,6 +1019,9 @@ final class NativeDynamicIslandController: ObservableObject {
         }
         if previousAgentUrgencyByID.count > 48 {
             previousAgentUrgencyByID = previousAgentUrgencyByID.filter { activeSeen.contains($0.key) }
+        }
+        if peakAgentProgressByKey.count > 40 {
+            peakAgentProgressByKey = peakAgentProgressByKey.filter { activeSeen.contains($0.key) }
         }
     }
 
@@ -1192,20 +1220,35 @@ final class NativeDynamicIslandController: ObservableObject {
         let steps = stepCount(for: item)
         let agentProgressFraction: Double? = {
             guard kind == .agent else { return nil }
-            switch urgency {
-            case .done:
+            if urgency == .done {
+                peakAgentProgressByKey[item.id] = 1.0
                 return 1.0
-            case .approval, .attention:
-                return max(0.58, min(0.88, 0.50 + Double(steps) * 0.08))
-            case .runningTool:
-                return min(0.90, 0.36 + 0.54 * (1.0 - exp(-Double(max(1, steps)) * 0.30)))
-            case .thinking:
-                return min(0.44, 0.18 + 0.07 * Double(min(steps, 3)))
-            case .playing:
-                return 0.45
-            case .idle:
+            }
+            if urgency == .idle {
                 return nil
             }
+            let recentTools = item.progress?.recentTools ?? []
+            let completionRatio: Double = {
+                guard !recentTools.isEmpty else { return 0 }
+                let completed = recentTools.filter(\.returned).count
+                return Double(completed) / Double(recentTools.count)
+            }()
+            let raw: Double
+            switch urgency {
+            case .approval, .attention:
+                raw = max(0.58, min(0.90, 0.52 + Double(steps) * 0.06 + completionRatio * 0.14))
+            case .runningTool:
+                raw = min(0.92, 0.34 + 0.44 * (1.0 - exp(-Double(max(1, steps)) * 0.32)) + completionRatio * 0.14)
+            case .thinking:
+                raw = min(0.52, 0.18 + 0.08 * Double(min(steps, 3)) + completionRatio * 0.12)
+            case .playing:
+                raw = 0.45
+            case .done, .idle:
+                return nil
+            }
+            let monotonic = min(0.94, max(raw, peakAgentProgressByKey[item.id] ?? 0))
+            peakAgentProgressByKey[item.id] = monotonic
+            return monotonic
         }()
         return NotchHarborIslandContentState(
             activityID: item.id,
@@ -1865,8 +1908,7 @@ final class NativeDynamicIslandController: ObservableObject {
     }
 
     private func buildCalendarState(event: EventModel, now: Date, pinned: NativeIslandPinnedModule) -> NotchHarborIslandContentState {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm"
+        let formatter = Self.hhmmFormatter
         let timeRange = "\(formatter.string(from: event.start))–\(formatter.string(from: event.end))"
         let mins = Int(ceil(event.start.timeIntervalSince(now) / 60))
         let statusTag: String
