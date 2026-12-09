@@ -1222,19 +1222,35 @@ final class UnifiedActivities: ObservableObject {
         completedAgentSessions + recentlyEndedSessions + recentDoubaoSessions
     }
 
+    private static func canonicalAgentKey(for item: IslandActivity) -> String? {
+        guard let rawConv = (item.conversationID ?? item.sessionID)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawConv.isEmpty else { return nil }
+        let rawSrc = (item.source ?? "").lowercased()
+        let brand = (rawSrc == "doubao-desktop" || rawSrc == "doubao") ? "doubao" : rawSrc
+        return "\(brand)|\(rawConv.lowercased())"
+    }
+
     var agentSessions: [IslandActivity] {
         let now = Date().timeIntervalSince1970
         let approvals = liveCommandApprovalActivities
-        let approvalIDs = Set(approvals.map(\.id))
-        let current = approvals + activities.filter {
-            $0.kind == "agent" && !$0.isCompletedAgentSession && $0.expires > now && !approvalIDs.contains($0.id)
+        var seenIDs = Set<String>()
+        var seenConvKeys = Set<String>()
+        var current: [IslandActivity] = []
+        for item in approvals + activities.filter({
+            $0.kind == "agent" && !$0.isCompletedAgentSession && $0.expires > now
+        }) {
+            if !seenIDs.insert(item.id).inserted { continue }
+            if let key = Self.canonicalAgentKey(for: item), !seenConvKeys.insert(key).inserted { continue }
+            current.append(item)
         }
-        let currentIDs = Set(current.map(\.id))
         var inactiveCounts: [String: Int] = [:]
         let retained = Self.recentAgentHistory(agentHistory, now: now).filter { item in
             let provider = item.source ?? ""
-            guard !currentIDs.contains(item.id),
-                  inactiveCounts[provider, default: 0] < Self.retainedAgentSessions else { return false }
+            guard !seenIDs.contains(item.id) else { return false }
+            if let key = Self.canonicalAgentKey(for: item), seenConvKeys.contains(key) { return false }
+            guard inactiveCounts[provider, default: 0] < Self.retainedAgentSessions else { return false }
+            seenIDs.insert(item.id)
+            if let key = Self.canonicalAgentKey(for: item) { seenConvKeys.insert(key) }
             inactiveCounts[provider, default: 0] += 1
             return true
         }

@@ -136,11 +136,12 @@ def normalize(state, now):
             progress['requestID'] = request
         if isinstance(action, str) and action.strip():
             progress['lastTool'] = ' '.join(action.split())[:60]
+    src_norm = source.lower()
     return dict(progress=progress, sessionID=session_id, conversationID=history_id,
-                id=history_id if source.lower() in ('doubao', 'doubao-desktop') and history_id else hashlib.sha256((source+'|'+session).encode()).hexdigest(),
+                id=history_id if src_norm in ('doubao', 'doubao-desktop') and history_id else hashlib.sha256((src_norm+'|'+session).encode()).hexdigest(),
                 sessionTitle=state['session_title'][:80] if isinstance(state.get('session_title'), str) else None, kind='agent',
                 title=agent+' · '+title, detail=detail, symbol='terminal',
-                priority=priority, expires=stamp+lifetime, source=source.lower())
+                priority=priority, expires=stamp+lifetime, source=src_norm)
 
 
 def number_valid(value):
@@ -332,17 +333,73 @@ def collect(directory, now, codex_root=None, doubao_logs=None, doubao_cli_logs=N
             if previous and previous['priority'] == 90 and previous['expires'] > now and item['progress']['phase'] not in ('finished', 'failed'):
                 continue
             result[key] = (stamp, item)
-    active = [(stamp, item) for stamp, item in result.values() if item is not None]
     if doubao_logs is not None:
-        active.extend(doubao_tool_tasks(doubao_logs, now, 'doubao-desktop'))
-    # Completed cards remain in local history. New running sessions get space
-    # in the current snapshot even when many sessions finished together.
+        for stamp, item in doubao_tool_tasks(doubao_logs, now, 'doubao-desktop'):
+            conv_id = item.get('conversationID')
+            if conv_id:
+                number = uuid.UUID(conv_id).int & ((1 << 64) - 1)
+                key = ('doubao', str(number))
+                previous_stamp, previous = result.get(key, (0, None))
+                if previous is not None and previous_stamp >= stamp:
+                    continue
+                result[key] = (stamp, item)
+            else:
+                result[('doubao-desktop', item['id'])] = (stamp, item)
+
+    def canonical_brand(src):
+        s = (src or '').lower()
+        return 'doubao' if s in ('doubao', 'doubao-desktop') else s
+
+    # Deduplicate by (canonical_brand, conversationID/sessionID) and fold fallback
+    # wrapper entries without a conversationID into an active session of the same brand.
+    deduped = []
+    seen_ids = set()
+    seen_conv = {}
+    raw_active = [(stamp, item) for stamp, item in result.values() if item is not None]
+
     def snapshot_order(row):
         stamp, item = row
         terminal_turn = item['progress']['phase'] in ('finished', 'failed')
-        return terminal_turn, 0 if terminal_turn else -item['priority'], -stamp, item['id']
+        has_conv = 0 if (item.get('conversationID') or item.get('sessionID')) else 1
+        return terminal_turn, 0 if terminal_turn else -item['priority'], has_conv, -stamp, item['id']
 
-    return [item for _, item in sorted(active, key=snapshot_order)[:16]]
+    ordered = sorted(raw_active, key=snapshot_order)
+    active_brands_with_conv = {}
+    for stamp, item in ordered:
+        item_id = item['id']
+        if item_id in seen_ids:
+            continue
+        brand = canonical_brand(item.get('source'))
+        conv = (item.get('conversationID') or item.get('sessionID') or '').lower()
+        if conv:
+            conv_key = (brand, conv)
+            if conv_key in seen_conv:
+                existing = seen_conv[conv_key]
+                if not existing['progress'].get('statusText') and item['progress'].get('statusText'):
+                    existing['progress']['statusText'] = item['progress']['statusText']
+                if not existing.get('sessionTitle') and item.get('sessionTitle'):
+                    existing['sessionTitle'] = item['sessionTitle']
+                continue
+            seen_conv[conv_key] = item
+            if item['progress']['phase'] not in ('finished', 'failed'):
+                active_brands_with_conv.setdefault(brand, []).append((stamp, item))
+        else:
+            # Fallback entry without conversationID (e.g. PTY wrapper before ID sync):
+            # merge its live statusText into a concurrently running session of the same brand.
+            peers = active_brands_with_conv.get(brand, [])
+            merged = False
+            for peer_stamp, peer in peers:
+                if abs(stamp - peer_stamp) <= 90 and (peer.get('detail') == item.get('detail') or brand == 'doubao'):
+                    if item['progress'].get('statusText') and not peer['progress'].get('statusText'):
+                        peer['progress']['statusText'] = item['progress']['statusText']
+                    merged = True
+                    break
+            if merged:
+                continue
+        seen_ids.add(item_id)
+        deduped.append(item)
+
+    return deduped[:16]
 
 
 

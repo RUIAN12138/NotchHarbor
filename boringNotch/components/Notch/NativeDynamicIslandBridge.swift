@@ -442,7 +442,17 @@ final class NativeDynamicIslandController: ObservableObject {
 
         if let active = currentActivity, active.activityState == .active {
             isActivityActive = true
+            pruneStrayActivities(keeping: active.id)
             pushState(decision.state, to: active, force: force)
+            return
+        }
+
+        if let existing = Activity<NotchHarborIslandAttributes>.activities.first(where: { $0.activityState == .active }) {
+            currentActivity = existing
+            isActivityActive = true
+            observeActivityLifecycle(existing)
+            pruneStrayActivities(keeping: existing.id)
+            pushState(decision.state, to: existing, force: true)
             return
         }
 
@@ -564,6 +574,16 @@ final class NativeDynamicIslandController: ObservableObject {
                 ActivityContent(state: state, staleDate: nil),
                 alertConfiguration: alert
             )
+        }
+    }
+
+    private func pruneStrayActivities(keeping keepID: String) {
+        let extras = Activity<NotchHarborIslandAttributes>.activities.filter { $0.id != keepID }
+        guard !extras.isEmpty else { return }
+        Task {
+            for extra in extras {
+                await extra.end(nil, dismissalPolicy: .immediate)
+            }
         }
     }
 
@@ -825,25 +845,49 @@ final class NativeDynamicIslandController: ObservableObject {
         item.kind == "agent" || item.kind == "agent-reply-generating"
     }
 
+    private func canonicalAgentIdentity(for item: IslandActivity) -> String? {
+        guard let raw = (item.conversationID ?? item.sessionID)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        let brand = NativeIslandAgentBrand(source: item.source).rawValue
+        return "\(brand)|\(raw.lowercased())"
+    }
+
     private func collectVisibleAgents(
         unified: UnifiedActivities,
         nonMusicAlerts: [IslandActivity],
         now: Date
     ) -> [IslandActivity] {
         var result: [IslandActivity] = []
-        var seen: Set<String> = []
+        var seenIDs: Set<String> = []
+        var seenCanonical: Set<String> = []
         let candidates = nonMusicAlerts.filter { isNonMusicAgent($0) && !dismissedCompletionIDs.contains($0.id) }
             + unified.activities.filter { $0.kind == "agent" }
             + localAgentCompletionNotices.values
                 .filter { $0.expiresAt > now && !dismissedCompletionIDs.contains($0.item.id) }
                 .sorted(by: { $0.expiresAt > $1.expiresAt })
                 .map(\.item)
-        for item in candidates where !seen.contains(item.id) {
+        for item in candidates where !seenIDs.contains(item.id) {
             if item.progress?.islandPhase?.isTerminal == true || item.kind == "agent-completion" {
                 let exp = completionExpiryDate(for: item, now: now)
                 if exp <= now { continue }
             }
-            seen.insert(item.id)
+            if let key = canonicalAgentIdentity(for: item), !seenCanonical.insert(key).inserted {
+                continue
+            }
+            // 若该条目缺少会话 ID（如桌面审批兜底或 PTY 包装器），且同品牌已存在匹配项目/标题的活跃会话，则折叠去重
+            if canonicalAgentIdentity(for: item) == nil {
+                let brand = NativeIslandAgentBrand(source: item.source)
+                let itemObs = item.progress?.observedAt ?? 0
+                let isDuplicateFallback = result.contains { existing in
+                    guard NativeIslandAgentBrand(source: existing.source) == brand else { return false }
+                    let sameDetail = !item.detail.isEmpty && existing.detail == item.detail
+                    let sameTitle = !(item.sessionTitle ?? "").isEmpty && existing.sessionTitle == item.sessionTitle
+                    let closeInTime = abs((existing.progress?.observedAt ?? 0) - itemObs) <= 90
+                    return (sameDetail || sameTitle || brand == .doubao) && closeInTime
+                }
+                if isDuplicateFallback { continue }
+            }
+            seenIDs.insert(item.id)
             result.append(item)
         }
         let activeIDs = Set(result.map(\.id))
