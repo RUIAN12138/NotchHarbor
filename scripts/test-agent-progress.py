@@ -71,3 +71,58 @@ with tempfile.TemporaryDirectory() as directory:
     item = dict(source='codex', sessionID=identity.upper())
     enrich_session_titles([item], index)
     assert item['sessionTitle'] == 'Restored title'
+
+with tempfile.TemporaryDirectory() as directory:
+    import os
+    from unittest.mock import patch
+    from agent_progress import recent_codex_sessions, enrich_antigravity_sessions
+
+    root = Path(directory)
+    brain = root/'.gemini'/'antigravity'/'brain'
+    brain.mkdir(parents=True)
+    ids = [str(uuid.uuid4()) for _ in range(3)]
+    now = time.time()
+    for i, identity in enumerate(ids):
+        folder = brain/identity
+        folder.mkdir()
+        (folder/'metadata.json').write_text(json.dumps({'title': f'Task {i}'}))
+        os.utime(folder, (now-i, now-i))
+    exact = dict(source='antigravity', conversationID=ids[1].upper())
+    with patch('agent_progress._recent_antigravity_dirs', side_effect=AssertionError("unexpected scan")):
+        enrich_antigravity_sessions([exact], root)
+    assert exact['sessionTitle'] == 'Task 1'
+    no_id = [dict(source='antigravity'), dict(source='antigravity')]
+    enrich_antigravity_sessions([exact, *no_id], root)
+    assert [row['sessionTitle'] for row in no_id] == ['Task 0', 'Task 2']
+
+    sessions = root/'sessions'
+    today = sessions/datetime.fromtimestamp(now).strftime('%Y/%m/%d')
+    today.mkdir(parents=True)
+    identity = str(uuid.uuid4())
+    log = today/('rollout-'+identity+'.jsonl')
+    header = dict(type='session_meta', payload=dict(id=identity, source={'subagent': 'worker'}))
+    start = event('task_started', now-2, 'root', 'root')
+    large = json.dumps(dict(type='response_item', payload=dict(output='x' * 2**21)))
+    log.write_text(json.dumps(header)+'\n'+start+'\n'+large+'\n')
+    with patch('agent_progress.latest_codex_lifecycle', side_effect=AssertionError("unexpected log scan")):
+        assert recent_codex_sessions(sessions, time.time()) == []
+    with log.open('rb') as stream:
+        assert latest_codex_lifecycle(stream, log.stat().st_size)[0] == 'task_started'
+
+    log.write_text(json.dumps(dict(payload=dict(type='function_call', name='test.tool'))) + '\n')
+    cache = root/'index.json'
+    item = dict(source='codex', sessionID=identity.upper(), progress={})
+    enrich_progress([item],sessions,cache)
+    assert item['progress']['lastTool'] == 'test.tool'
+    before = cache.stat()
+    with log.open('a') as stream:
+        stream.write(json.dumps(dict(payload=dict(type='function_call', name='fresh.tool'))) + '\n')
+    enrich_progress([item],sessions,cache)
+    assert item['progress']['lastTool'] == 'fresh.tool'
+    unrelated = dict(source='gemini', sessionID=identity.upper(), progress={})
+    enrich_progress([item, unrelated], sessions, cache)
+    assert unrelated['progress'] == {}
+
+    after = cache.stat()
+    assert (before.st_ino, before.st_mtime_ns) == (after.st_ino, after.st_mtime_ns)
+print('PASS: lazy AGY fallback, excluded child logs, multi-megabyte tool output and fresh cached paths')

@@ -1617,7 +1617,7 @@ final class ClipboardHistoryStore: ObservableObject {
             }
         }
 
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return hasher.finalize().clipboardHex
     }
 
     nonisolated static func approximateByteCount(for kind: ClipboardHistoryEntry.Kind) -> Int {

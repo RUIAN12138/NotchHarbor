@@ -113,7 +113,16 @@ enum AgentConversationHistory {
                 matches(candidate, within: resolved, source: source, id: id) ? candidate : nil
             }
             if let file = try verifiedHint ?? find(in: resolved, source: source, id: id) {
-                return (file, try page(file: file, source: source, before: before, limit: limit))
+                var cursor = before
+                while true {
+                    try Task.checkCancellation()
+                    let window = try page(file: file, source: source, before: cursor, limit: limit)
+                    // A bounded window can contain only tool output. Keep moving
+                    // toward the beginning before reporting an empty conversation.
+                    guard window.messages.isEmpty, let next = window.before,
+                          cursor.map({ next < $0 }) ?? true else { return (file, window) }
+                    cursor = next
+                }
             }
         }
         throw AccessError.noSession
@@ -139,21 +148,27 @@ enum AgentConversationHistory {
                                                          options: [.skipsHiddenFiles, .skipsPackageDescendants]) else {
             throw AccessError.noAccess
         }
-        var candidates: [(URL, Date)] = []
+        var newest: (file: URL, modified: Date)?
         for case let file as URL in walk {
             try Task.checkCancellation()
             guard matches(file, within: resolved, source: source, id: id),
                   let info = try? file.resourceValues(forKeys: keys) else { continue }
-            candidates.append((file, info.contentModificationDate ?? .distantPast))
+            let modified = info.contentModificationDate ?? .distantPast
+            if let newest, modified <= newest.modified { continue }
+            newest = (file, modified)
         }
-        return candidates.max { $0.1 < $1.1 }?.0
+        return newest?.file
     }
 
     private static func matches(_ file: URL, within root: URL, source: AgentConversationSource, id: UUID) -> Bool {
-        let expectedAntigravityPath = root.appendingPathComponent(id.uuidString.lowercased())
-            .appendingPathComponent(".system_generated/logs/transcript.jsonl")
-        guard (source == .antigravity ? file.path == expectedAntigravityPath.path : source.matchesFile(file.lastPathComponent, id: id)),
-              let info = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+        if source == .antigravity {
+            let expected = root.appendingPathComponent(id.uuidString.lowercased())
+                .appendingPathComponent(".system_generated/logs/transcript.jsonl")
+            guard file.path == expected.path else { return false }
+        } else if !source.matchesFile(file.lastPathComponent, id: id) {
+            return false
+        }
+        guard let info = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
               info.isRegularFile == true, info.isSymbolicLink != true,
               file.resolvingSymlinksInPath().path.hasPrefix(root.path + "/") else { return false }
         if source == .gemini {
@@ -166,7 +181,7 @@ enum AgentConversationHistory {
         guard let handle = try? FileHandle(forReadingFrom: file) else { return false }
         defer { try? handle.close() }
         guard let header = try? handle.read(upToCount: 131_072) else { return false }
-        for line in header.split(separator: 10).prefix(16) {
+        for line in header.lazy.split(separator: 10).prefix(16) {
             guard let row = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
                   row["type"] as? String == "session_meta",
                   let payload = row["payload"] as? [String: Any],
@@ -181,7 +196,7 @@ enum AgentConversationHistory {
         defer { try? handle.close() }
         guard let data = try? handle.read(upToCount: 131_072) else { return false }
         if file.pathExtension == "jsonl",
-           let first = data.split(separator: 10).first,
+           let first = data.lazy.split(separator: 10).first,
            let row = (try? JSONSerialization.jsonObject(with: Data(first))) as? [String: Any] {
             return (row["sessionId"] as? String).flatMap(UUID.init(uuidString:)) == id
         }
@@ -254,12 +269,16 @@ enum AgentConversationHistory {
         } else if let row = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
             apply(row)
         }
-        let visible = records.enumerated().compactMap { index, row -> AgentConversationMessage? in
-            guard UInt64(index) < (before ?? .max) else { return nil }
-            return geminiMessage(row, offset: UInt64(index))
+        let endIndex = Int(min(before ?? .max, UInt64(records.count)))
+        var latest: [AgentConversationMessage] = []
+        for index in (0..<endIndex).reversed() {
+            guard let message = geminiMessage(records[index], offset: UInt64(index)) else { continue }
+            if latest.count == limit {
+                return AgentConversationPage(messages: latest.reversed(), before: latest.last?.id)
+            }
+            latest.append(message)
         }
-        let page = Array(visible.suffix(limit))
-        return AgentConversationPage(messages: page, before: visible.count > page.count ? page.first?.id : nil)
+        return AgentConversationPage(messages: latest.reversed(), before: nil)
     }
 
     private static func geminiMessage(_ row: [String: Any], offset: UInt64) -> AgentConversationMessage? {
@@ -282,35 +301,78 @@ enum AgentConversationHistory {
     }
 
     static func page(file: URL, source: AgentConversationSource, before: UInt64?, limit: Int = 6) throws -> AgentConversationPage {
+        guard limit > 0 else { return AgentConversationPage(messages: [], before: nil) }
         if source == .gemini { return try geminiPage(file: file, before: before, limit: limit) }
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         let end = try handle.seekToEnd()
-        var upper = min(before ?? end, end)
-        var records: [AgentConversationMessage] = []
-        // A bounded read per page also handles logs ending in many tool rows.
-        for _ in 0..<32 where upper > 0 {
+        let pageEnd = min(before ?? end, end)
+        let floor = pageEnd - min(pageEnd, 8 * 1024 * 1024)
+        var upper = pageEnd
+        var lineEnd = pageEnd
+        var latest: [AgentConversationMessage] = []
+        var blockSize: UInt64 = 8192
+
+        // The normal cursor is a record start. If the bounded scan cut through
+        // an oversized row, discard its fragment on the next page.
+        var skipFragment = false
+        if pageEnd > 0, pageEnd < end {
+            try handle.seek(toOffset: pageEnd - 1)
+            skipFragment = try handle.read(upToCount: 1)?.first != 10
+        }
+
+        while upper > floor {
             try Task.checkCancellation()
-            let start = upper > 262_144 ? upper - 262_144 : 0
+            let start = upper - min(upper - floor, blockSize)
             try handle.seek(toOffset: start)
             let bytes = try handle.read(upToCount: Int(upper - start)) ?? Data()
-            let first = start == 0 ? 0 : bytes.firstIndex(of: 10).map { $0 + 1 } ?? bytes.count
-            var chunk: [AgentConversationMessage] = []
-            var offset = start + UInt64(first)
-            for line in bytes.dropFirst(first).split(separator: 10, omittingEmptySubsequences: false) {
-                if let message = message(from: Data(line), source: source, offset: offset) {
-                    chunk.append(message)
+            guard bytes.count == Int(upper - start) else { throw CocoaError(.fileReadUnknown) }
+            var scan = bytes.count
+            while scan > 0 {
+                let separator = bytes.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Int? in
+                    var index = scan
+                    while index > 0 {
+                        index -= 1
+                        if raw[index] == 10 { return index }
+                    }
+                    return nil
                 }
-                offset += UInt64(line.count) + 1
+                guard separator != nil || start == 0 else { break }
+                let offset = (separator ?? -1) + 1
+                let lineStart = start + UInt64(offset)
+                if !skipFragment, lineStart < lineEnd {
+                    let line: Data
+                    if lineEnd <= upper {
+                        line = bytes[offset..<Int(lineEnd - start)]
+                    } else {
+                        // A row can span blocks. Read it once, after finding
+                        // its real beginning, to preserve its ID and content.
+                        try handle.seek(toOffset: lineStart)
+                        line = try handle.read(upToCount: Int(lineEnd - lineStart)) ?? Data()
+                    }
+                    if let row = message(from: line, source: source, offset: lineStart) {
+                        if latest.count == limit {
+                            return AgentConversationPage(messages: latest.reversed(), before: latest.last?.id)
+                        }
+                        latest.append(row)
+                    }
+                }
+                skipFragment = false
+                scan = separator ?? 0
+                lineEnd = start + UInt64(scan)
             }
-            let previous = first < bytes.count ? start + UInt64(first) : start
-            records.insert(contentsOf: chunk, at: 0)
-            upper = previous
-            if records.count >= limit { break }
+            upper = start
+            // The page is already full. An older block might have more visible
+            // messages, but checking it can wait until the user pages back.
+            if upper > 0, latest.count == limit {
+                return AgentConversationPage(messages: latest.reversed(), before: latest.last?.id)
+            }
+            blockSize = min(blockSize * 2, 262_144)
         }
-        let displayed = Array(records.suffix(limit))
-        let cursor = records.count > displayed.count ? displayed[0].id : upper
-        return AgentConversationPage(messages: displayed, before: cursor > 0 ? cursor : nil)
+        // Resume at a whole record if possible. Always make progress past
+        // a single record that exceeds the entire page budget.
+        let resume = lineEnd + 1 < pageEnd ? lineEnd + 1 : upper
+        return AgentConversationPage(messages: latest.reversed(), before: upper > 0 ? resume : nil)
     }
 
     static func message(from data: Data, source: AgentConversationSource, offset: UInt64) -> AgentConversationMessage? {

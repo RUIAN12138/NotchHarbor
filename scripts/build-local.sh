@@ -203,8 +203,10 @@ codesign --force --sign "$sign_identity" --timestamp=none --preserve-metadata=en
 codesign --verify --deep --strict "$app"
 
 if (( native_island_ready )); then
-  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app" || true
-  pluginkit -a "$widget_appex" 2>/dev/null || true
+  if [[ "${NOTCH_HARBOR_REGISTER_WIDGET:-1}" == "1" ]]; then
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app" || true
+    pluginkit -a "$widget_appex" 2>/dev/null || true
+  fi
   if [[ "$sign_identity" == "-" ]]; then
     echo "⚠️ 提示: 当前使用 ad-hoc 签名，macOS 27.3 原生灵动岛扩展需开发者证书签名 (NOTCH_HARBOR_SIGNING_IDENTITY) 才可被系统加载。"
   fi

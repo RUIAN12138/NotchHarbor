@@ -5,7 +5,7 @@ root = Path(__file__).resolve().parents[1]
 check = r'''
 import Foundation
 @main struct Check {
- static func main() throws {
+ static func main() async throws {
   let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jsonl")
   defer { try? FileManager.default.removeItem(at: file) }
   func visible(_ i: Int) throws -> Data {
@@ -26,11 +26,67 @@ import Foundation
   precondition(Set(recent.messages.map(\.id)).isDisjoint(with:Set(older.messages.map(\.id))))
   let first = try AgentConversationHistory.page(file:file,source:.codex,before:older.before)
   precondition(first.messages.map(\.text) == (0..<4).map { "visible-\($0)" } && first.before == nil)
+  // A multi-block user message, CRLF and an unterminated final message.
+  let longBody = String(repeating: "海", count: 110_000)
+  let wide = try JSONSerialization.data(withJSONObject: ["type":"event_msg", "payload":["type":"agent_message", "message": longBody]])
+  var mixed = try visible(1)
+  let wideID = UInt64(mixed.count)
+  mixed.append(wide + Data([13, 10]))
+  mixed.append(toolLine)
+  mixed.append(try visible(2).dropLast())
+  try mixed.write(to: file)
+  let newest = try AgentConversationHistory.page(file: file, source: .codex, before: nil, limit: 2)
+  precondition(newest.messages.map(\.text) == [longBody, "visible-2"])
+  precondition(newest.before == wideID)
+  let oldest = try AgentConversationHistory.page(file: file, source: .codex, before: newest.before, limit: 2)
+  precondition(oldest.messages.map(\.text) == ["visible-1"] && oldest.before == nil)
+  // No cursor may loop inside a single tool record larger than the scan budget.
+  var oversized = try visible(3)
+  oversized.append(Data(repeating: 120, count: 8 * 1024 * 1024 + 500))
+  oversized.append(10)
+  try oversized.write(to: file)
+  let gap = try AgentConversationHistory.page(file: file, source: .codex, before: nil)
+  precondition(gap.messages.isEmpty && gap.before != nil && gap.before! < UInt64(oversized.count))
+  let resumed = try AgentConversationHistory.page(file: file, source: .codex, before: gap.before)
+  precondition(resumed.messages.map(\.text) == ["visible-3"] && resumed.before == nil)
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: root) }
   let chats = root.appendingPathComponent("test-project/chats")
   try FileManager.default.createDirectory(at: chats, withIntermediateDirectories: true)
   let identity = UUID()
+  let codexFile = root.appendingPathComponent("rollout-test-" + identity.uuidString.lowercased() + ".jsonl")
+  let header = try JSONSerialization.data(withJSONObject: ["type":"session_meta", "payload":["id":identity.uuidString]]) + Data([10])
+  let bookmark = try root.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess])
+  let jumboTool = try JSONSerialization.data(withJSONObject: ["type":"response_item", "payload":["type":"function_call_output", "output":String(repeating:"x", count:8 * 1024 * 1024 + 17)]]) + Data([13, 10])
+  var hidden = header
+  hidden.append(try visible(42))
+  hidden.append(jumboTool)
+  hidden.append(jumboTool)
+  try hidden.write(to: codexFile)
+  let recovered = try AgentConversationHistory.read(bookmark: bookmark, source: .codex, id: identity, before: nil, knownFile: codexFile, limit: 10).page
+  precondition(recovered.messages.map(\.text) == ["visible-42"] && recovered.before == nil)
+  // A full recent page need not scan the distant tool-only gap. Following
+  // its cursor must still recover the single older visible record.
+  let recentStart = UInt64(hidden.count)
+  for i in 50..<60 { hidden.append(try visible(i)) }
+  try hidden.write(to: codexFile)
+  let full = try AgentConversationHistory.read(bookmark: bookmark, source: .codex, id: identity, before: nil, knownFile: codexFile, limit: 10).page
+  precondition(full.messages.map(\.text) == (50..<60).map { "visible-\($0)" } && full.before == recentStart)
+  let back = try AgentConversationHistory.read(bookmark: bookmark, source: .codex, id: identity, before: full.before, knownFile: codexFile, limit: 10).page
+  precondition(back.messages == recovered.messages && back.before == nil)
+  var empty = header
+  empty.append(jumboTool)
+  empty.append(jumboTool)
+  try empty.write(to: codexFile)
+  let none = try AgentConversationHistory.read(bookmark: bookmark, source: .codex, id: identity, before: nil, knownFile: codexFile, limit: 3).page
+  precondition(none.messages.isEmpty && none.before == nil)
+  let cancelled = Task.detached {
+    withUnsafeCurrentTask { $0?.cancel() }
+    return try AgentConversationHistory.read(bookmark: bookmark, source: .codex, id: identity, before: nil, knownFile: codexFile, limit: 3)
+  }
+  do { _ = try await cancelled.value; preconditionFailure("Cancelled history read completed") }
+  catch is CancellationError { }
+  print("PASS: public history read crosses empty windows, stops at EOF, respects cancellation and defers work after a full page")
   let short = identity.uuidString.lowercased().prefix(8)
   let log = chats.appendingPathComponent("session-2026-11-18-" + short + ".jsonl")
   let legacy = chats.appendingPathComponent("session-2026-11-17-" + short + ".json")

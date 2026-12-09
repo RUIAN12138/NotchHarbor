@@ -12,6 +12,20 @@ import Darwin
 import Foundation
 import ImageIO
 
+extension SHA256.Digest {
+    private static let clipboardHexDigits = Array("0123456789abcdef".utf8)
+
+    var clipboardHex: String {
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(64)
+        for byte in self {
+            bytes.append(Self.clipboardHexDigits[Int(byte >> 4)])
+            bytes.append(Self.clipboardHexDigits[Int(byte & 15)])
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+}
+
 enum ClipboardArchiveLoadOutcome: Sendable {
     case empty
     case entries([ClipboardHistoryEntry])
@@ -413,7 +427,7 @@ final class ClipboardHistoryArchive: @unchecked Sendable {
         }
 
         var storedEntries: [StoredEntry] = []
-        var assetPayloads: [(name: String, data: Data)] = []
+        var referenced = Set<String>()
         var skippedFileEntries = 0
         var totalBytes = 0
 
@@ -427,14 +441,10 @@ final class ClipboardHistoryArchive: @unchecked Sendable {
                 continue
             }
             storedEntries.append(converted.entry)
-            assetPayloads.append(contentsOf: converted.assets)
-            totalBytes += max(0, entry.byteCount)
-        }
-
-        for payload in assetPayloads {
-            guard writeAssetLocked(named: payload.name, data: payload.data) else {
-                return .failure
+            for asset in converted.assets where referenced.insert(asset.name).inserted {
+                guard writeAssetLocked(named: asset.name, data: asset.data) else { return .failure }
             }
+            totalBytes += max(0, entry.byteCount)
         }
 
         let index = StoredIndex(formatVersion: Self.formatVersion, entries: storedEntries)
@@ -447,7 +457,7 @@ final class ClipboardHistoryArchive: @unchecked Sendable {
             return .failure
         }
 
-        pruneAssetsLocked(referenced: Set(assetPayloads.map(\.name)))
+        pruneAssetsLocked(referenced: referenced)
 
         return ClipboardArchiveSaveOutcome(
             savedCount: storedEntries.count,
@@ -466,7 +476,8 @@ final class ClipboardHistoryArchive: @unchecked Sendable {
             let body = Data(content.text.utf8)
             guard body.count <= maxReadBytes else { return nil }
 
-            var assets: [(String, Data)] = [(Self.assetName(for: body), body)]
+            let bodyName = Self.assetName(for: body)
+            var assets: [(String, Data)] = [(bodyName, body)]
             var rtfAsset: String?
             var htmlAsset: String?
 
@@ -491,7 +502,7 @@ final class ClipboardHistoryArchive: @unchecked Sendable {
                     capturedAt: entry.capturedAt,
                     isPinned: entry.isPinned ? true : nil,
                     text: StoredText(
-                        bodyAsset: Self.assetName(for: body),
+                        bodyAsset: bodyName,
                         rtfAsset: rtfAsset,
                         htmlAsset: htmlAsset,
                         urlString: urlString
@@ -707,7 +718,7 @@ final class ClipboardHistoryArchive: @unchecked Sendable {
     }
 
     private static func assetName(for data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() + ".blob"
+        SHA256.hash(data: data).clipboardHex + ".blob"
     }
 
     private static func isValidAssetName(_ name: String) -> Bool {

@@ -70,6 +70,27 @@ def remaining_resets(source):
     return None
 
 
+def _recent_quota_lines(stream, size):
+    # Most polls find the limit in the last few KiB. Keep the old 1 MiB
+    # horizon, and reassemble records spanning reads before offering them.
+    minimum = max(0, size - 1_048_576)
+    end, chunk, fragment = size, 8192, b''
+    while end > minimum:
+        start = max(minimum, end - chunk)
+        stream.seek(start)
+        block = stream.read(end - start) + fragment
+        if b'"rate_limits"' in block:
+            lines = block.splitlines(keepends=True)
+            fragment = lines.pop(0) if start and lines else b''
+            yield from reversed(lines)
+        elif start > minimum:
+            # Tool-only spans need no line allocations. Carry just the
+            # unfinished record so a split key or JSON value is still found.
+            delimiter = re.search(rb'[\r\n]', block)
+            fragment = block[:delimiter.end()] if delimiter else block
+        end, chunk = start, 2 * chunk
+
+
 def read_snapshot(path, now):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -77,12 +98,7 @@ def read_snapshot(path, now):
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
                 return None
-            offset = max(0, info.st_size - 1048576)
-            stream.seek(offset)
-            lines = stream.read(1048576).splitlines()
-            if offset and lines:
-                lines.pop(0)
-            for line in reversed(lines):
+            for line in _recent_quota_lines(stream, info.st_size):
                 if b'"rate_limits"' not in line:
                     continue
                 try:
@@ -107,7 +123,7 @@ def read_snapshot(path, now):
                     if count is not None:
                         result['resetCount'] = count
                     return result
-                except (ValueError, TypeError, AttributeError, OverflowError):
+                except (ValueError, TypeError, AttributeError, OverflowError, RecursionError):
                     continue
     except OSError:
         pass
@@ -1315,12 +1331,12 @@ def _load_local_history_cache(home, now):
             info = cache_path.stat()
             if info.st_uid == os.getuid() and info.st_size <= 262_144:
                 cached = json.loads(cache_path.read_text())
-                stamp = number(cached.get('checkedAt'))
-                if isinstance(cached, dict) and cached.get('version') == 8 and stamp is not None and 0 <= now - stamp < HISTORY_CACHE_SECONDS:
+                if isinstance(cached, dict) and cached.get('version') == 8:
+                    stamp = number(cached.get('checkedAt'))
                     data = cached.get('data')
-                    if isinstance(data, dict):
+                    if stamp is not None and 0 <= now - stamp < HISTORY_CACHE_SECONDS and isinstance(data, dict):
                         return data
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, RecursionError):
         pass
 
     data = {}
@@ -1898,6 +1914,10 @@ def _scan_antigravity_history(home, now):
             except OSError:
                 pass
 
+    return _daily_token_summary(day_tokens, day_costs, now)
+
+
+def _daily_token_summary(day_tokens, day_costs, now):
     if not day_tokens:
         return None
     today_dt = datetime.fromtimestamp(now).astimezone()
@@ -1909,13 +1929,12 @@ def _scan_antigravity_history(home, now):
         if k in day_costs and day_costs[k] > 0:
             pt['costUSD'] = round(day_costs[k], 4)
         daily.append(pt)
-    res = dict(
+    return dict(
         tokensAllTime=sum(day_tokens.values()),
         tokens1Day=day_tokens.get(today_key, 0),
         tokens30Days=sum(v for k, v in day_tokens.items() if k >= cutoff_30d),
         daily=daily,
     )
-    return res
 
 
 def _scan_gemini_history(home, now):
@@ -2021,23 +2040,7 @@ def _scan_gemini_history(home, now):
     except OSError:
         pass
 
-    if not day_tokens:
-        return None
-    today_dt = datetime.fromtimestamp(now).astimezone()
-    today_key = today_dt.strftime('%Y-%m-%d')
-    cutoff_30d = (today_dt - timedelta(days=29)).strftime('%Y-%m-%d')
-    daily = []
-    for k in sorted(day_tokens.keys())[-220:]:
-        pt = dict(dayKey=k, tokens=day_tokens[k])
-        if k in day_costs and day_costs[k] > 0:
-            pt['costUSD'] = round(day_costs[k], 4)
-        daily.append(pt)
-    return dict(
-        tokensAllTime=sum(day_tokens.values()),
-        tokens1Day=day_tokens.get(today_key, 0),
-        tokens30Days=sum(v for k, v in day_tokens.items() if k >= cutoff_30d),
-        daily=daily,
-    )
+    return _daily_token_summary(day_tokens, day_costs, now)
 
 
 def _find_zstd_binary():
@@ -2250,23 +2253,7 @@ def _scan_codex_history(home, now):
         except OSError:
             pass
 
-    if not day_tokens and latest_plan is None:
-        return None
-    today_dt = datetime.fromtimestamp(now).astimezone()
-    today_key = today_dt.strftime('%Y-%m-%d')
-    cutoff_30d = (today_dt - timedelta(days=29)).strftime('%Y-%m-%d')
-    daily = []
-    for k in sorted(day_tokens.keys())[-220:]:
-        pt = dict(dayKey=k, tokens=day_tokens[k])
-        if k in day_costs and day_costs[k] > 0:
-            pt['costUSD'] = round(day_costs[k], 4)
-        daily.append(pt)
-    res = {}
-    if daily:
-        res['daily'] = daily
-        res['tokensAllTime'] = sum(day_tokens.values())
-        res['tokens1Day'] = day_tokens.get(today_key, 0)
-        res['tokens30Days'] = sum(v for k, v in day_tokens.items() if k >= cutoff_30d)
+    res = _daily_token_summary(day_tokens, day_costs, now) or {}
     if latest_plan is not None:
         res['planName'] = latest_plan
     return res or None
@@ -2383,27 +2370,8 @@ def _scan_claude_history(home, now):
     except (OSError, ValueError, TypeError):
         pass
 
-    today_dt = datetime.fromtimestamp(now).astimezone()
-    today_key = today_dt.strftime('%Y-%m-%d')
-    cutoff_30d = (today_dt - timedelta(days=29)).strftime('%Y-%m-%d')
-
-    def _finalize(day_tokens, day_costs):
-        if not day_tokens:
-            return None
-        daily = []
-        for k in sorted(day_tokens.keys())[-220:]:
-            pt = dict(dayKey=k, tokens=day_tokens[k])
-            if k in day_costs and day_costs[k] > 0:
-                pt['costUSD'] = round(day_costs[k], 4)
-            daily.append(pt)
-        return dict(
-            tokensAllTime=sum(day_tokens.values()),
-            tokens1Day=day_tokens.get(today_key, 0),
-            tokens30Days=sum(v for k, v in day_tokens.items() if k >= cutoff_30d),
-            daily=daily,
-        )
-
-    return _finalize(*buckets['claude']), _finalize(*buckets['deepseek'])
+    return (_daily_token_summary(*buckets['claude'], now),
+            _daily_token_summary(*buckets['deepseek'], now))
 
 
 def _enrich_local_history(home, now, entries):

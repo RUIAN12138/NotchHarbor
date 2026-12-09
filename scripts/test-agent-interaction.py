@@ -533,6 +533,6 @@ with tempfile.TemporaryDirectory(prefix='notch-agent-reply-') as folder:
              root / 'boringNotch/components/Notch/AgentInteraction.swift',
              folder / 'AgentUsageModel.swift',
              folder / 'AgentReplyModel.swift',
-             root / 'boringNotch/XPCHelperClient/BoringNotchXPCHelperProtocol.swift']
+             root / 'BoringNotchXPCHelper/BoringNotchXPCHelperProtocol.swift']
     subprocess.run(['xcrun', 'swiftc', '-parse-as-library', *map(str, files), '-o', str(folder / 'check')], check=True)
     subprocess.run([str(folder / 'check')], check=True)

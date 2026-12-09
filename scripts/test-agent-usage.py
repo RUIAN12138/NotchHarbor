@@ -26,6 +26,15 @@ with tempfile.TemporaryDirectory() as directory:
     log.write_text(json.dumps(record)+'\n')
     linked = root/'linked.jsonl'; linked.symlink_to(log)
     assert read_snapshot(linked, now) is None
+    # Keep the most recent valid quota even with malformed newer rows, or
+    # when the valid JSON line crosses a block and the file ends without LF.
+    extended = dict(record, padding='x' * 11200)
+    noise = json.dumps({'payload': 'n' * 350})
+    log.write_bytes((json.dumps(extended) + '\r\n' + (noise+'\r\n')*40 +
+                     '{"rate_limits":' + '['*1400 + '0' + ']'*1400+'}').encode())
+    assert read_snapshot(log, now) == snapshot
+    log.write_bytes((json.dumps(extended) + '\n' + 'x'*1_048_576).encode())
+    assert read_snapshot(log, now) is None
     stale = dict(record, timestamp=datetime.fromtimestamp(now-90000, timezone.utc).isoformat())
     log.write_text(json.dumps(stale)+'\n')
     assert read_snapshot(log, now) is None
@@ -500,3 +509,12 @@ with tempfile.TemporaryDirectory(prefix='notch-manual-plan-') as directory:
     assert collected['antigravity'].get('planName') == 'AI Pro', collected['antigravity']
     assert collected['codex'].get('planName') == 'Plus', 'Manual plan must not override automatically detected tier'
 print('PASS: manual provider-plans.json fills missing tier without overriding detected plan')
+
+with tempfile.TemporaryDirectory() as directory:
+    home = Path(directory)
+    cache = home / '.multiagent-notch/token-history-cache.json'
+    cache.parent.mkdir()
+    for invalid in ('null', '[]', '[' * 2000 + '0' + ']' * 2000):
+        cache.write_text(invalid)
+        assert agent_usage._load_local_history_cache(home, now) == {}
+print('PASS: malformed local history cache does not interrupt quota collection')

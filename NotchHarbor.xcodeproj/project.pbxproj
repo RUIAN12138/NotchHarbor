@@ -22,6 +22,7 @@
 		CD0044444444444444444401 /* NotchOpticalSurface.metal in Sources */ = {isa = PBXBuildFile; fileRef = CD0044444444444444444402; };
 		CD0022222222222222222201 /* DeviceActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD0022222222222222222202; };
 		CD12A1100000000000000011 /* AgentUsageMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD12A1100000000000000012; };
+		CE5200000000000000000001 /* SMCReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE5200000000000000000002 /* SMCReader.swift */; };
 		CD12A1100000000000000013 /* MenuPowerTelemetry.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD12A1100000000000000014; };
 		CD12A1100000000000000015 /* MenuPowerFlowDetail.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD12A1100000000000000016; };
 		CD12A11000000000000000A1 /* HardwareMonitorWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD12A11000000000000000A2; };
@@ -217,6 +218,7 @@
 		CD0044444444444444444402 /* NotchOpticalSurface.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = NotchOpticalSurface.metal; sourceTree = "<group>"; };
 		CD0022222222222222222202 /* DeviceActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceActivity.swift; sourceTree = "<group>"; };
 		CD12A1100000000000000012 /* AgentUsageMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentUsageMenu.swift; sourceTree = "<group>"; };
+		CE5200000000000000000002 /* SMCReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoringNotchXPCHelper/SMCReader.swift; sourceTree = SOURCE_ROOT; };
 		CD12A1100000000000000014 /* MenuPowerTelemetry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuPowerTelemetry.swift; sourceTree = "<group>"; };
 		CD12A1100000000000000016 /* MenuPowerFlowDetail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuPowerFlowDetail.swift; sourceTree = "<group>"; };
 		CD12A11000000000000000A2 /* HardwareMonitorWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HardwareMonitorWidgets.swift; sourceTree = "<group>"; };
@@ -287,7 +289,7 @@
 		11EFCD6F2E8E92D600D0B974 /* ShelfItemViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShelfItemViewModel.swift; sourceTree = "<group>"; };
 		11F747CD2EC75CEA00F841DB /* DragPreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DragPreviewView.swift; sourceTree = "<group>"; };
 		11F7484F2EC9AABA00F841DB /* BoringNotchXPCHelper.xpc */ = {isa = PBXFileReference; explicitFileType = "wrapper.xpc-service"; includeInIndex = 0; path = BoringNotchXPCHelper.xpc; sourceTree = BUILT_PRODUCTS_DIR; };
-		11F748652EC9AC9600F841DB /* BoringNotchXPCHelperProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoringNotchXPCHelperProtocol.swift; sourceTree = "<group>"; };
+		11F748652EC9AC9600F841DB /* BoringNotchXPCHelperProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoringNotchXPCHelper/BoringNotchXPCHelperProtocol.swift; sourceTree = SOURCE_ROOT; };
 		11F748662EC9AC9600F841DB /* XPCHelperClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XPCHelperClient.swift; sourceTree = "<group>"; };
 		11F748812ECB07A400F841DB /* MusicControlButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicControlButton.swift; sourceTree = "<group>"; };
 		11F748832ECB27DC00F841DB /* MusicSlotConfigurationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicSlotConfigurationView.swift; sourceTree = "<group>"; };
@@ -758,6 +760,7 @@
 				CD0033333333333333333314 /* NotchCaptureGeometry.swift */,
 				CD0044444444444444444402 /* NotchOpticalSurface.metal */,
 				CD12A1100000000000000012 /* AgentUsageMenu.swift */,
+				CE5200000000000000000002 /* SMCReader.swift */,
 				CD12A1100000000000000014 /* MenuPowerTelemetry.swift */,
 				CD12A1100000000000000016 /* MenuPowerFlowDetail.swift */,
 				CD12A11000000000000000A2 /* HardwareMonitorWidgets.swift */,
@@ -1022,6 +1025,7 @@
 				CD0033333333333333333313 /* NotchCaptureGeometry.swift in Sources */,
 				CD0044444444444444444401 /* NotchOpticalSurface.metal in Sources */,
 				CD12A1100000000000000011 /* AgentUsageMenu.swift in Sources */,
+				CE5200000000000000000001 /* SMCReader.swift in Sources */,
 				CD12A1100000000000000013 /* MenuPowerTelemetry.swift in Sources */,
 				CD12A1100000000000000015 /* MenuPowerFlowDetail.swift in Sources */,
 				CD12A11000000000000000A1 /* HardwareMonitorWidgets.swift in Sources */,
@@ -1129,14 +1133,14 @@
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 293;
+				CURRENT_PROJECT_VERSION = 294;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = BoringNotchXPCHelper/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Notch Harbor Helper";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				MACOSX_DEPLOYMENT_TARGET = 15.5;
-				MARKETING_VERSION = 2.15.1;
+				MARKETING_VERSION = 2.16.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.notchharbor.app.AgentHelper;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -1154,14 +1158,14 @@
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 293;
+				CURRENT_PROJECT_VERSION = 294;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = BoringNotchXPCHelper/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Notch Harbor Helper";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				MACOSX_DEPLOYMENT_TARGET = 15.5;
-				MARKETING_VERSION = 2.15.1;
+				MARKETING_VERSION = 2.16.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.notchharbor.app.AgentHelper;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -1308,7 +1312,7 @@
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 293;
+				CURRENT_PROJECT_VERSION = 294;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_ASSET_PATHS = "\"boringNotch/Preview Content\"";
 				DEVELOPMENT_TEAM = "";
@@ -1337,7 +1341,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 2.15.1;
+				MARKETING_VERSION = 2.16.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.notchharbor.app;
 				PRODUCT_NAME = "Notch Harbor";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -1364,8 +1368,10 @@
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 293;
+				CURRENT_PROJECT_VERSION = 294;
 				DEAD_CODE_STRIPPING = YES;
+				DEPLOYMENT_POSTPROCESSING = YES;
+				STRIP_STYLE = "non-global";
 				DEVELOPMENT_ASSET_PATHS = "\"boringNotch/Preview Content\"";
 				DEVELOPMENT_TEAM = "";
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -1392,7 +1398,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 2.15.1;
+				MARKETING_VERSION = 2.16.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.notchharbor.app;
 				PRODUCT_NAME = "Notch Harbor";
 				PROVISIONING_PROFILE_SPECIFIER = "";
