@@ -1122,11 +1122,12 @@ final class NativeDynamicIslandController: ObservableObject {
             if kind != .agent { return urgency.compactLabel }
             switch urgency {
             case .approval: return "等待审批"
-            case .attention: return "等待输入"
+            case .attention: return "等待确认"
             case .done: return "已完成"
             case .idle: return "待命中"
             case .playing: return "活跃中"
-            case .runningTool, .thinking: return orb.chineseLabel
+            case .runningTool: return "执行中"
+            case .thinking: return orb == .breathing ? "思考中" : orb.chineseLabel
             }
         }()
         let toolText = kind == .agent ? formattedToolSummary(for: item) : ""
@@ -1188,6 +1189,24 @@ final class NativeDynamicIslandController: ObservableObject {
         let totalConcurrentAgents = Set(
             allLiveAgents.map(\.id) + agentPool.filter { $0.kind == "agent" && $0.progress?.islandPhase?.isTerminal == false }.map(\.id)
         ).count
+        let steps = stepCount(for: item)
+        let agentProgressFraction: Double? = {
+            guard kind == .agent else { return nil }
+            switch urgency {
+            case .done:
+                return 1.0
+            case .approval, .attention:
+                return max(0.58, min(0.88, 0.50 + Double(steps) * 0.08))
+            case .runningTool:
+                return min(0.90, 0.36 + 0.54 * (1.0 - exp(-Double(max(1, steps)) * 0.30)))
+            case .thinking:
+                return min(0.44, 0.18 + 0.07 * Double(min(steps, 3)))
+            case .playing:
+                return 0.45
+            case .idle:
+                return nil
+            }
+        }()
         return NotchHarborIslandContentState(
             activityID: item.id,
             targetTab: tab,
@@ -1206,12 +1225,12 @@ final class NativeDynamicIslandController: ObservableObject {
             startDate: start,
             activeCount: kind == .agent ? max(totalConcurrentAgents, max(agentPool.count, 1)) : 1,
             attentionCount: attentionCount,
-            stepCount: stepCount(for: item),
+            stepCount: steps,
             orbDesign: orb,
             quotaPrimaryRemaining: quota.0,
             quotaSecondaryRemaining: quota.1,
             badgeValueText: badgeText,
-            progressFraction: nil,
+            progressFraction: agentProgressFraction,
             approvalRequestID: reqID,
             approvalSessionID: sesID,
             actionURL: "notchharbor://workspace?tab=\(tab)&id=\(encodedID)",

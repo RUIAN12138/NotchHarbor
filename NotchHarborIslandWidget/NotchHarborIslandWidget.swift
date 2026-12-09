@@ -355,109 +355,26 @@ struct NotchHarborLiveActivityWidget: Widget {
                         .padding(.top, 6)
                 }
 
-                // 下半区：极简可视化进度 + 高可读单行信息（彻底去重）
+                // 下半区：统一极简 3 层视觉层级（主标题 + 实时状态/操作 + 紧凑进度条）
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 7) {
-                        if s.kind == .agent {
-                            HStack(alignment: .center, spacing: 10) {
-                                Text(s.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "\(s.brand.shortBrandTitle) 实时会话" : s.title)
-                                    .font(.system(size: 15.5, weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                    .layoutPriority(1)
-
-                                Spacer(minLength: 6)
-
-                                middleRightContextPill(s)
-                            }
-
-                            if s.urgency == .approval,
-                               let reqID = s.approvalRequestID, let sesID = s.approvalSessionID {
-                                approvalActionRow(reqID: reqID, sesID: sesID, state: s)
-                            } else {
-                                agentLiveActionRow(s)
-                                if s.urgency.isBusy && s.secondaryChips.isEmpty {
-                                    agentProgressStepper(s)
-                                        .padding(.top, 2)
-                                }
-                            }
-
-                            if !s.secondaryChips.isEmpty {
-                                concurrentAgentsStrip(s)
-                            }
-                        } else if s.kind == .idle {
-                            HStack(alignment: .center, spacing: 8) {
-                                Circle()
-                                    .fill(Color.white.opacity(0.32))
-                                    .frame(width: 6, height: 6)
-                                Text("暂无运行中任务")
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(.white.opacity(0.76))
-                                    .lineLimit(1)
-                                Spacer(minLength: 6)
-                                if !s.subtitle.isEmpty {
-                                    Text(s.subtitle)
-                                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                                        .foregroundStyle(.white.opacity(0.45))
-                                        .lineLimit(1)
-                                }
-                                if let settingsURL = URL(string: "notchharbor://settings") {
-                                    Link(destination: settingsURL) {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: "gearshape.fill")
-                                                .font(.system(size: 10.5, weight: .semibold))
-                                            Text("设置")
-                                        }
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .foregroundStyle(.white.opacity(0.92))
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 4.5)
-                                        .background(Color.white.opacity(0.14), in: Capsule(style: .continuous))
-                                        .overlay(
-                                            Capsule(style: .continuous)
-                                                .stroke(Color.white.opacity(0.22), lineWidth: 0.7)
-                                        )
-                                    }
-                                }
-                            }
-                        } else if s.kind == .music {
+                    VStack(alignment: .leading, spacing: 8) {
+                        switch s.kind {
+                        case .agent:
+                            agentExpandedBody(s)
+                        case .idle:
+                            idleExpandedBody(s)
+                        case .music:
                             musicExpandedBody(s)
-                        } else if s.kind == .headphones {
+                        case .headphones:
                             headphoneExpandedBody(s)
-                        } else if s.kind == .faceUnlock {
+                        case .faceUnlock:
                             faceUnlockExpandedBody(s)
-                        } else if s.kind == .weather {
+                        case .weather:
                             weatherExpandedBody(s)
-                        } else if s.kind == .calendar {
+                        case .calendar:
                             calendarExpandedBody(s)
-                        } else {
-                            HStack(alignment: .center, spacing: 10) {
-                                Text(s.title)
-                                    .font(.system(size: 16.5, weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                    .layoutPriority(1)
-
-                                Spacer(minLength: 8)
-
-                                middleRightContextPill(s)
-                            }
-
-                            if (s.kind == .battery || s.kind == .hud), let frac = s.progressFraction {
-                                progressBarRow(fraction: frac)
-                            }
-
-                            if !s.subtitle.isEmpty {
-                                Text(s.subtitle)
-                                    .font(.system(size: 13, weight: .regular))
-                                    .foregroundStyle(.white.opacity(0.74))
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                            }
+                        default:
+                            genericExpandedBody(s)
                         }
                     }
                     .padding(.horizontal, 14)
@@ -527,15 +444,37 @@ struct NotchHarborLiveActivityWidget: Widget {
         switch s.kind {
         case .agent:
             if s.urgency == .approval || s.urgency == .attention {
-                Image(systemName: s.urgency == .approval ? "hand.raised.fill" : "exclamationmark.circle.fill")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white)
+                ZStack {
+                    Circle()
+                        .fill(s.urgency.tintColor.opacity(0.20))
+                        .overlay(Circle().stroke(s.urgency.tintColor.opacity(0.60), lineWidth: 1.0))
+                    Image(systemName: s.urgency == .approval ? "hand.raised.fill" : "exclamationmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(s.urgency.tintColor)
+                }
+                .frame(width: 19, height: 19)
             } else if s.urgency.isBusy {
-                HarborOrbIndicator(state: s, size: 19)
+                let frac = max(0.14, min(0.95, s.progressFraction ?? (s.urgency == .runningTool ? 0.56 : 0.28)))
+                ZStack {
+                    Circle()
+                        .stroke(Color.white.opacity(0.14), lineWidth: 1.8)
+                    Circle()
+                        .trim(from: 0, to: frac)
+                        .stroke(s.urgency.tintColor, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    HarborOrbIndicator(state: s, size: 11)
+                }
+                .frame(width: 19, height: 19)
             } else if s.urgency == .done {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 13.5, weight: .bold))
-                    .foregroundStyle(.white)
+                ZStack {
+                    Circle()
+                        .fill(s.urgency.tintColor.opacity(0.18))
+                        .overlay(Circle().stroke(s.urgency.tintColor.opacity(0.65), lineWidth: 1.1))
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(s.urgency.tintColor)
+                }
+                .frame(width: 19, height: 19)
             } else {
                 Circle()
                     .fill(Color.white.opacity(0.32))
@@ -657,18 +596,18 @@ struct NotchHarborLiveActivityWidget: Widget {
                 }
             } else {
                 HStack(spacing: 6) {
-                    AgentHUDIconBadge(state: s, size: 17)
+                    AgentHUDIconBadge(state: s, size: 16)
                     Text(s.brand.shortBrandTitle)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.95))
                         .lineLimit(1)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4.5)
-                .background(Color.white.opacity(0.09), in: Capsule(style: .continuous))
+                .background(Color.white.opacity(0.085), in: Capsule(style: .continuous))
                 .overlay(
                     Capsule(style: .continuous)
-                        .stroke(Color.white.opacity(0.18), lineWidth: 0.75)
+                        .stroke(Color.white.opacity(0.15), lineWidth: 0.65)
                 )
             }
         } else if s.kind == .weather {
@@ -678,22 +617,22 @@ struct NotchHarborLiveActivityWidget: Widget {
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(visual.accent)
                 Text("气象预警")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.92))
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.95))
                     .lineLimit(1)
             }
-            .padding(.horizontal, 9.5)
+            .padding(.horizontal, 10)
             .padding(.vertical, 4.5)
-            .background(Color.white.opacity(0.08), in: Capsule(style: .continuous))
+            .background(Color.white.opacity(0.085), in: Capsule(style: .continuous))
             .overlay(
                 Capsule(style: .continuous)
-                    .stroke(Color.white.opacity(0.16), lineWidth: 0.7)
+                    .stroke(Color.white.opacity(0.15), lineWidth: 0.65)
             )
         } else if s.kind == .headphones {
             HStack(spacing: 5.5) {
                 Image(systemName: "wave.3.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.82))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.84))
                 Text("音频设备")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.95))
@@ -701,25 +640,25 @@ struct NotchHarborLiveActivityWidget: Widget {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 4.5)
-            .background(Color.white.opacity(0.09), in: Capsule(style: .continuous))
+            .background(Color.white.opacity(0.085), in: Capsule(style: .continuous))
             .overlay(
                 Capsule(style: .continuous)
-                    .stroke(Color.white.opacity(0.18), lineWidth: 0.75)
+                    .stroke(Color.white.opacity(0.15), lineWidth: 0.65)
             )
         } else {
             HStack(spacing: 6) {
-                AgentHUDIconBadge(state: s, size: 17)
+                AgentHUDIconBadge(state: s, size: 16)
                 Text(kindHeader(s.kind))
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.95))
                     .lineLimit(1)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 4.5)
-            .background(Color.white.opacity(0.11), in: Capsule(style: .continuous))
+            .background(Color.white.opacity(0.085), in: Capsule(style: .continuous))
             .overlay(
                 Capsule(style: .continuous)
-                    .stroke(Color.white.opacity(0.20), lineWidth: 0.75)
+                    .stroke(Color.white.opacity(0.15), lineWidth: 0.65)
             )
         }
     }
@@ -729,8 +668,7 @@ struct NotchHarborLiveActivityWidget: Widget {
     @ViewBuilder
     private func trailingStatusPill(_ s: NotchHarborIslandContentState) -> some View {
         let weatherVisual = s.kind == .weather ? WeatherAlertVisual.resolve(title: s.title, detail: s.subtitle) : nil
-        let bgColor: Color = Color.white.opacity(0.09)
-        let borderColor: Color = weatherVisual?.accent.opacity(0.35) ?? Color.white.opacity(0.18)
+        let borderColor: Color = weatherVisual?.accent.opacity(0.35) ?? Color.white.opacity(0.15)
 
         HStack(spacing: 5.5) {
             if let weatherVisual {
@@ -738,106 +676,252 @@ struct NotchHarborLiveActivityWidget: Widget {
                     .fill(weatherVisual.accent)
                     .frame(width: 6, height: 6)
                 Text(weatherVisual.levelLabel)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.94))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.95))
                     .lineLimit(1)
-            } else if s.kind == .agent || s.kind == .faceUnlock {
+            } else if s.kind == .agent {
                 if s.urgency == .done {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 11.5, weight: .bold))
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(s.urgency.tintColor)
+                } else if s.urgency.requiresIntervention {
+                    Circle()
+                        .fill(s.urgency.tintColor)
+                        .frame(width: 6.5, height: 6.5)
+                } else if s.urgency.isBusy {
+                    HarborOrbIndicator(state: s, size: 14)
+                } else {
+                    Circle()
+                        .fill(Color.white.opacity(0.35))
+                        .frame(width: 6, height: 6)
+                }
+                Text(s.statusSummaryLabel.isEmpty ? s.urgency.compactLabel : s.statusSummaryLabel)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.95))
+                    .lineLimit(1)
+                if s.urgency.isBusy {
+                    Text("·")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.32))
+                    Text(s.startDate, style: .timer)
+                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.72))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            } else if s.kind == .faceUnlock {
+                if s.urgency == .done {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(.white)
-                } else if s.urgency == .attention && s.kind == .faceUnlock {
+                } else if s.urgency == .attention {
                     Image(systemName: "xmark")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(.white.opacity(0.85))
                 } else {
-                    HarborOrbIndicator(state: s, size: 15)
+                    HarborOrbIndicator(state: s, size: 14)
                 }
                 Text(s.statusSummaryLabel.isEmpty ? s.urgency.compactLabel : s.statusSummaryLabel)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.95))
                     .lineLimit(1)
             } else if s.kind == .clipboard {
                 Image(systemName: "checkmark")
-                    .font(.system(size: 11.5, weight: .bold))
+                    .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(.white)
                 Text("已复制")
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.95))
             } else {
                 Text(s.badgeValueText)
-                    .font(.system(size: 12.5, weight: .bold).monospacedDigit())
+                    .font(.system(size: 12, weight: .bold).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.95))
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 4.5)
-        .background(bgColor, in: Capsule(style: .continuous))
+        .background(Color.white.opacity(0.085), in: Capsule(style: .continuous))
         .overlay(
             Capsule(style: .continuous)
-                .stroke(borderColor, lineWidth: 0.75)
+                .stroke(borderColor, lineWidth: 0.65)
         )
     }
 
-    // MARK: - 中行右侧上下文胶囊（工具名 / 剩余额度 / 操作，彻底去除时间）
+    // MARK: - 统一操作胶囊样式
+
+    private func islandActionPill(
+        _ label: String,
+        systemImage: String? = nil,
+        trailingImage: String? = nil,
+        prominent: Bool = false,
+        accent: Color? = nil
+    ) -> some View {
+        HStack(spacing: 4) {
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .font(.system(size: 10.5, weight: .semibold))
+            }
+            Text(label)
+            if let trailingImage {
+                Image(systemName: trailingImage)
+                    .font(.system(size: 9.5, weight: .bold))
+            }
+        }
+        .font(.system(size: 11.5, weight: .semibold))
+        .foregroundStyle(prominent ? Color.black : Color.white.opacity(0.92))
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 10.5)
+        .padding(.vertical, 5)
+        .background(
+            prominent ? Color.white.opacity(0.92) : Color.white.opacity(0.11),
+            in: Capsule(style: .continuous)
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .stroke(
+                    prominent ? Color.clear : (accent?.opacity(0.45) ?? Color.white.opacity(0.16)),
+                    lineWidth: 0.65
+                )
+        )
+    }
+
+    // MARK: - 各形态统一展开态主体
 
     @ViewBuilder
-    private func middleRightContextPill(_ s: NotchHarborIslandContentState) -> some View {
-        if s.kind == .agent {
-            if !s.currentToolName.isEmpty {
-                HStack(spacing: 5) {
-                    Image(systemName: "wrench.and.screwdriver")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.75))
-                    Text(s.currentToolName)
-                        .foregroundStyle(.white.opacity(0.90))
-                        .lineLimit(1)
-                }
-                .font(.system(size: 12, weight: .medium).monospaced())
-                .padding(.horizontal, 9.5)
-                .padding(.vertical, 4)
-                .background(Color.white.opacity(0.13), in: Capsule(style: .continuous))
-            } else if !s.quotaBadgeText.isEmpty {
+    private func agentExpandedBody(_ s: NotchHarborIslandContentState) -> some View {
+        let displayTitle = s.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        HStack(alignment: .center, spacing: 10) {
+            Text(displayTitle.isEmpty ? "\(s.brand.shortBrandTitle) 实时会话" : displayTitle)
+                .font(.system(size: 15.5, weight: .bold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(1)
+
+            Spacer(minLength: 6)
+
+            if !s.quotaBadgeText.isEmpty {
                 Text(s.quotaBadgeText)
-                    .font(.system(size: 12, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.78))
-                    .padding(.horizontal, 9.5)
-                    .padding(.vertical, 4)
-                    .background(Color.white.opacity(0.12), in: Capsule(style: .continuous))
+                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.76))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3.5)
+                    .background(Color.white.opacity(0.085), in: Capsule(style: .continuous))
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .stroke(Color.white.opacity(0.15), lineWidth: 0.65)
+                    )
+            } else if s.stepCount > 0 {
+                Text("\(s.stepCount) 步")
+                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.76))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3.5)
+                    .background(Color.white.opacity(0.085), in: Capsule(style: .continuous))
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .stroke(Color.white.opacity(0.15), lineWidth: 0.65)
+                    )
             }
-        } else if let actionURLString = s.actionURL, let url = URL(string: actionURLString), let label = s.actionLabel {
-            Link(destination: url) {
-                HStack(spacing: 4) {
-                    Text(label)
-                    Image(systemName: "arrow.up.right")
-                        .font(.system(size: 10, weight: .semibold))
-                }
-                .foregroundStyle(.white.opacity(0.90))
+        }
+
+        if s.urgency == .approval,
+           let reqID = s.approvalRequestID, let sesID = s.approvalSessionID {
+            approvalActionRow(reqID: reqID, sesID: sesID, state: s)
+        } else {
+            agentLiveActionRow(s)
+            if s.urgency != .idle {
+                agentProgressStepper(s)
+                    .padding(.top, 1)
             }
-            .font(.system(size: 12.5, weight: .medium))
-            .padding(.horizontal, 9.5)
-            .padding(.vertical, 4)
-            .background(Color.white.opacity(0.13), in: Capsule(style: .continuous))
+        }
+
+        if !s.secondaryChips.isEmpty {
+            concurrentAgentsStrip(s)
         }
     }
 
-    // MARK: - 实时进度行（进度图标 + 当前实时步骤/工具动作 + 本轮固定宽度计时器）
-
-    private func formattedElapsedDuration(from startDate: Date) -> String {
-        let elapsed = max(0, min(3599, Int(Date().timeIntervalSince(startDate))))
-        return String(format: "%02d:%02d", elapsed / 60, elapsed % 60)
+    @ViewBuilder
+    private func idleExpandedBody(_ s: NotchHarborIslandContentState) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            Circle()
+                .fill(Color.white.opacity(0.32))
+                .frame(width: 6, height: 6)
+            Text("暂无运行中任务")
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.80))
+                .lineLimit(1)
+            Spacer(minLength: 6)
+            if !s.subtitle.isEmpty {
+                Text(s.subtitle)
+                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.45))
+                    .lineLimit(1)
+            }
+            if let settingsURL = URL(string: "notchharbor://settings") {
+                Link(destination: settingsURL) {
+                    islandActionPill("设置", systemImage: "gearshape.fill")
+                }
+            }
+        }
     }
+
+    @ViewBuilder
+    private func genericExpandedBody(_ s: NotchHarborIslandContentState) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Text(s.title)
+                .font(.system(size: 15.5, weight: .bold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(1)
+
+            Spacer(minLength: 8)
+
+            middleRightContextPill(s)
+        }
+
+        if (s.kind == .battery || s.kind == .hud), let frac = s.progressFraction {
+            progressBarRow(fraction: frac)
+        }
+
+        if !s.subtitle.isEmpty {
+            Text(s.subtitle)
+                .font(.system(size: 12.5, weight: .regular))
+                .foregroundStyle(.white.opacity(0.68))
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+    }
+
+    // MARK: - 中行右侧上下文胶囊
+
+    @ViewBuilder
+    private func middleRightContextPill(_ s: NotchHarborIslandContentState) -> some View {
+        if let actionURLString = s.actionURL, let url = URL(string: actionURLString), let label = s.actionLabel {
+            Link(destination: url) {
+                islandActionPill(label, trailingImage: "arrow.up.right")
+            }
+        }
+    }
+
+    // MARK: - Agent 实时动作行（去重简洁，展示当前工具/动作）
 
     @ViewBuilder
     private func agentLiveActionRow(_ s: NotchHarborIslandContentState) -> some View {
         let trimmedSub = s.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedTitle = s.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let lineText: String = {
+            if !s.currentToolName.isEmpty {
+                return !trimmedSub.isEmpty && trimmedSub != trimmedTitle ? "\(s.currentToolName) · \(trimmedSub)" : "正在执行 \(s.currentToolName)…"
+            }
             if !trimmedSub.isEmpty && trimmedSub != trimmedTitle {
                 return trimmedSub
-            }
-            if !s.currentToolName.isEmpty {
-                return "正在执行 \(s.currentToolName)…"
             }
             if s.urgency.isBusy {
                 return "正在思考并生成回复…"
@@ -846,23 +930,19 @@ struct NotchHarborLiveActivityWidget: Widget {
         }()
         let leadingSymbol: String = {
             switch s.urgency {
-            case .runningTool: return "terminal"
+            case .runningTool: return "wrench.and.screwdriver.fill"
             case .thinking: return "sparkles"
             case .done: return "checkmark.circle.fill"
-            case .attention: return "exclamationmark.circle"
+            case .attention: return "exclamationmark.circle.fill"
             case .approval: return "hand.raised.fill"
             default: return "sparkles"
             }
         }()
 
         HStack(alignment: .center, spacing: 7) {
-            if s.urgency.isBusy && s.currentToolName.isEmpty {
-                HarborOrbIndicator(state: s, size: 14)
-            } else {
-                Image(systemName: leadingSymbol)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white.opacity(s.urgency.isBusy ? 0.68 : 0.54))
-            }
+            Image(systemName: leadingSymbol)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(s.urgency.tintColor.opacity(s.urgency == .idle ? 0.55 : 0.92))
             Text(lineText)
                 .font(.system(size: 12.5, weight: .regular))
                 .foregroundStyle(.white.opacity(0.84))
@@ -870,33 +950,19 @@ struct NotchHarborLiveActivityWidget: Widget {
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .layoutPriority(1)
-            if s.urgency.isBusy {
-                HStack(spacing: 4) {
-                    if s.stepCount > 0 {
-                        Text("\(s.stepCount)步")
-                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.46))
-                        Text("·")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.28))
-                    }
-                    Text(formattedElapsedDuration(from: s.startDate))
-                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.76))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.white.opacity(0.10), in: Capsule())
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.36))
-                }
-                .fixedSize(horizontal: true, vertical: false)
-            } else if !s.currentToolName.isEmpty && !s.quotaBadgeText.isEmpty {
-                Text(s.quotaBadgeText)
-                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.44))
+            if !s.currentToolName.isEmpty {
+                Text(s.currentToolName)
+                    .font(.system(size: 10.5, weight: .medium).monospaced())
+                    .foregroundStyle(.white.opacity(0.68))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(Color.white.opacity(0.085), in: Capsule(style: .continuous))
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .stroke(Color.white.opacity(0.14), lineWidth: 0.6)
+                    )
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -926,7 +992,7 @@ struct NotchHarborLiveActivityWidget: Widget {
                             if chip.isAlert {
                                 Image(systemName: "hand.raised.fill")
                                     .font(.system(size: 9.5, weight: .bold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(chip.urgency.tintColor)
                             } else if chip.urgency.isBusy {
                                 ThinkingOrbStaticView(
                                     design: chip.orbDesign,
@@ -939,7 +1005,7 @@ struct NotchHarborLiveActivityWidget: Widget {
                             } else if chip.urgency == .done {
                                 Image(systemName: "checkmark")
                                     .font(.system(size: 9, weight: .bold))
-                                    .foregroundStyle(.white.opacity(0.75))
+                                    .foregroundStyle(chip.urgency.tintColor)
                             }
                             Text(s.secondaryChips.count <= 2 && !chip.subtitle.isEmpty ? chip.subtitle : chip.shortBadge)
                                 .font(.system(size: 10, weight: .medium))
@@ -950,12 +1016,12 @@ struct NotchHarborLiveActivityWidget: Widget {
                         .padding(.horizontal, 7.5)
                         .padding(.vertical, 4)
                         .background(
-                            Color.white.opacity(chip.isAlert ? 0.18 : 0.08),
+                            Color.white.opacity(chip.isAlert ? 0.16 : 0.085),
                             in: Capsule(style: .continuous)
                         )
                         .overlay(
                             Capsule(style: .continuous)
-                                .stroke(Color.white.opacity(chip.isAlert ? 0.40 : 0.15), lineWidth: 0.65)
+                                .stroke(Color.white.opacity(chip.isAlert ? 0.36 : 0.15), lineWidth: 0.65)
                         )
                     }
                     .buttonStyle(.plain)
@@ -965,7 +1031,7 @@ struct NotchHarborLiveActivityWidget: Widget {
         }
     }
 
-    // MARK: - Agent 极简黑白 3 阶段进度条（思考 → 执行 → 完成）
+    // MARK: - Agent 实时进度条 + 阶段标签（思考 · 执行 · 完成）
 
     @ViewBuilder
     private func agentProgressStepper(_ s: NotchHarborIslandContentState) -> some View {
@@ -982,55 +1048,56 @@ struct NotchHarborLiveActivityWidget: Widget {
             s.urgency == .approval ? "待审批" : (s.urgency == .attention ? "待确认" : "执行"),
             "完成",
         ]
-
-        let pulse = 0.68 + 0.28 * (0.5 + 0.5 * sin(Double(s.animPhase) * 0.9))
-        let footerHint: String = {
-            if s.activeCount > 1 { return "实时同步中 · \(s.activeCount) 个会话活跃" }
-            if !s.currentToolName.isEmpty && !s.quotaBadgeText.isEmpty {
-                return "实时同步中 · \(s.quotaBadgeText)"
+        let defaultFraction: Double = {
+            switch s.urgency {
+            case .idle: return 0.0
+            case .thinking: return 0.25
+            case .runningTool, .playing: return 0.58
+            case .approval, .attention: return 0.68
+            case .done: return 1.0
             }
-            return s.urgency == .thinking ? "实时同步中 · 等待模型输出" : "实时同步中"
         }()
+        let fraction = max(0.06, min(1.0, s.progressFraction ?? defaultFraction))
+        let pctText = "\(Int((fraction * 100).rounded()))%"
+        let rightMetricText = s.stepCount > 0 ? "\(pctText) · \(s.stepCount) 步" : pctText
 
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 5) {
-                ForEach(1...3, id: \.self) { step in
-                    let isLit = step <= activeStage
-                    let opacity: Double = isLit ? (step == activeStage ? pulse : 0.45) : 0.12
+        VStack(alignment: .leading, spacing: 5) {
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
                     Capsule()
-                        .fill(Color.white.opacity(opacity))
-                        .frame(height: 3)
+                        .fill(Color.white.opacity(0.12))
+                    Capsule()
+                        .fill(s.urgency.tintColor.opacity(0.92))
+                        .frame(width: max(8, geo.size.width * fraction))
                 }
             }
-            HStack {
+            .frame(height: 3.5)
+
+            HStack(spacing: 6) {
                 ForEach(Array(labels.enumerated()), id: \.offset) { idx, label in
                     let step = idx + 1
                     let isCurrent = step == activeStage
-                    Text(label)
-                        .font(.system(size: 9.5, weight: isCurrent ? .semibold : .medium))
-                        .foregroundStyle(isCurrent ? .white.opacity(0.88) : .white.opacity(step < activeStage ? 0.52 : 0.30))
-                    if idx < labels.count - 1 {
-                        Spacer(minLength: 0)
+                    if idx > 0 {
+                        Text("·")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.24))
                     }
+                    Text(label)
+                        .font(.system(size: 10, weight: isCurrent ? .semibold : .medium))
+                        .foregroundStyle(
+                            isCurrent ? .white.opacity(0.90) : .white.opacity(step < activeStage ? 0.54 : 0.30)
+                        )
                 }
-            }
-            if s.secondaryChips.isEmpty {
-                HStack(spacing: 6) {
-                    Text(footerHint)
-                        .font(.system(size: 10, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.42))
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text("打开工作台 ↗")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.42))
-                }
-                .padding(.top, 2)
+                Spacer(minLength: 6)
+                Text(rightMetricText)
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.58))
+                    .lineLimit(1)
             }
         }
     }
 
-    // MARK: - 简约黑白进度条
+    // MARK: - 简约进度条
 
     @ViewBuilder
     private func progressBarRow(fraction: Double) -> some View {
@@ -1038,48 +1105,13 @@ struct NotchHarborLiveActivityWidget: Widget {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(Color.white.opacity(0.16))
+                    .fill(Color.white.opacity(0.14))
                 Capsule()
                     .fill(Color.white.opacity(0.92))
                     .frame(width: max(8, geo.size.width * clamped))
             }
         }
-        .frame(height: 5)
-    }
-
-    // MARK: - 高价值单行元信息（最多三项，不重复主行内容）
-
-    private func agentMetadataItems(_ s: NotchHarborIslandContentState) -> [String] {
-        guard s.kind == .agent else { return [] }
-        var items: [String] = []
-        if s.activeCount > 1 { items.append("\(s.activeCount) 运行") }
-        if s.attentionCount > 0 { items.append("\(s.attentionCount) 待处理") }
-        if s.stepCount > 0 { items.append("\(s.stepCount) 步") }
-        if !s.currentToolName.isEmpty && !s.quotaBadgeText.isEmpty {
-            items.append(s.quotaBadgeText)
-        }
-        return Array(items.prefix(3))
-    }
-
-    @ViewBuilder
-    private func agentMetadataRow(_ s: NotchHarborIslandContentState) -> some View {
-        let items = agentMetadataItems(s)
-        if !items.isEmpty {
-            HStack(spacing: 8) {
-                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
-                    if index > 0 {
-                        Text("·")
-                            .foregroundStyle(.white.opacity(0.28))
-                    }
-                    Text(item)
-                        .lineLimit(1)
-                }
-            }
-            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-            .foregroundStyle(.white.opacity(0.58))
-            .frame(height: 16, alignment: .leading)
-            .accessibilityLabel(items.joined(separator: "，"))
-        }
+        .frame(height: 4)
     }
 
     // MARK: - 审批快捷按钮行
@@ -1090,33 +1122,18 @@ struct NotchHarborLiveActivityWidget: Widget {
         HStack(spacing: 8) {
             if let allowURL = URL(string: "notchharbor://approve?req=\(reqID)&session=\(sesID)&choice=allow") {
                 Link(destination: allowURL) {
-                    Label("允许执行", systemImage: "checkmark")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
-                        .background(Color.white.opacity(0.92), in: Capsule())
+                    islandActionPill("允许执行", systemImage: "checkmark", prominent: true)
                 }
             }
             if let denyURL = URL(string: "notchharbor://approve?req=\(reqID)&session=\(sesID)&choice=deny") {
                 Link(destination: denyURL) {
-                    Label("拒绝", systemImage: "xmark")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.88))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
-                        .background(Color.white.opacity(0.14), in: Capsule())
+                    islandActionPill("拒绝", systemImage: "xmark")
                 }
             }
             Spacer(minLength: 0)
             if let detailURL = URL(string: "notchharbor://workspace?tab=agent&id=\(encodedID)") {
                 Link(destination: detailURL) {
-                    Text("详情")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.82))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color.white.opacity(0.14), in: Capsule())
+                    islandActionPill("详情", trailingImage: "arrow.up.right")
                 }
             }
         }
@@ -1158,34 +1175,12 @@ struct NotchHarborLiveActivityWidget: Widget {
                 Spacer(minLength: 6)
                 if let dismissURL = URL(string: "notchharbor://island?action=dismiss") {
                     Link(destination: dismissURL) {
-                        Text("知道了")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.88))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 5)
-                            .background(Color.white.opacity(0.12), in: Capsule(style: .continuous))
+                        islandActionPill("知道了")
                     }
                 }
                 if let actionURLString = s.actionURL, let url = URL(string: actionURLString) {
                     Link(destination: url) {
-                        HStack(spacing: 3.5) {
-                            Text("查看详情")
-                            Image(systemName: "arrow.up.right")
-                                .font(.system(size: 9.5, weight: .bold))
-                        }
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 5)
-                        .background(Color.white.opacity(0.16), in: Capsule(style: .continuous))
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .stroke(visual.accent.opacity(0.55), lineWidth: 0.75)
-                        )
+                        islandActionPill("查看详情", trailingImage: "arrow.up.right", accent: visual.accent)
                     }
                 }
             }
@@ -1210,10 +1205,10 @@ struct NotchHarborLiveActivityWidget: Widget {
                         .monospacedDigit()
                 }
                 .frame(width: 34, height: 34)
-                .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .background(Color.white.opacity(0.085), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .stroke(Color.white.opacity(0.18), lineWidth: 0.7)
+                        .stroke(Color.white.opacity(0.15), lineWidth: 0.65)
                 )
 
                 VStack(alignment: .leading, spacing: 2.5) {
@@ -1241,34 +1236,12 @@ struct NotchHarborLiveActivityWidget: Widget {
                 Spacer(minLength: 6)
                 if let dismissURL = URL(string: "notchharbor://island?action=dismiss") {
                     Link(destination: dismissURL) {
-                        Text("知道了")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.88))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 5)
-                            .background(Color.white.opacity(0.12), in: Capsule(style: .continuous))
+                        islandActionPill("知道了")
                     }
                 }
                 if let actionURLString = s.actionURL, let url = URL(string: actionURLString), let label = s.actionLabel {
                     Link(destination: url) {
-                        HStack(spacing: 3.5) {
-                            Text(label)
-                            Image(systemName: "arrow.up.right")
-                                .font(.system(size: 9.5, weight: .bold))
-                        }
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 5)
-                        .background(Color.white.opacity(0.18), in: Capsule(style: .continuous))
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .stroke(Color.white.opacity(0.28), lineWidth: 0.7)
-                        )
+                        islandActionPill(label, trailingImage: "arrow.up.right")
                     }
                 }
             }
@@ -1460,18 +1433,7 @@ struct NotchHarborLiveActivityWidget: Widget {
 
                 if let actionURLString = s.actionURL, let url = URL(string: actionURLString) {
                     Link(destination: url) {
-                        HStack(spacing: 3.5) {
-                            Text("播放器")
-                            Image(systemName: "arrow.up.right")
-                                .font(.system(size: 9.5, weight: .bold))
-                        }
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color.white.opacity(0.14), in: Capsule(style: .continuous))
+                        islandActionPill("播放器", trailingImage: "arrow.up.right")
                     }
                 }
             }
