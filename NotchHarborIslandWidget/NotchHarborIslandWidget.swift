@@ -756,34 +756,46 @@ struct NotchHarborLiveActivityWidget: Widget {
         prominent: Bool = false,
         accent: Color? = nil
     ) -> some View {
-        HStack(spacing: 4) {
-            if let systemImage {
-                Image(systemName: systemImage)
-                    .font(.system(size: 10.5, weight: .semibold))
-            }
+        let foregroundColor: Color = prominent ? Color.black : Color.white.opacity(0.92)
+        let fillColor: Color = prominent ? Color.white.opacity(0.92) : Color.white.opacity(0.11)
+        let borderColor: Color = {
+            if prominent { return Color.clear }
+            if let accent { return accent.opacity(0.45) }
+            return Color.white.opacity(0.16)
+        }()
+
+        return HStack(spacing: 4) {
+            islandActionPillLeadingIcon(systemImage)
             Text(label)
-            if let trailingImage {
-                Image(systemName: trailingImage)
-                    .font(.system(size: 9.5, weight: .bold))
-            }
+            islandActionPillTrailingIcon(trailingImage)
         }
         .font(.system(size: 11.5, weight: .semibold))
-        .foregroundStyle(prominent ? Color.black : Color.white.opacity(0.92))
+        .foregroundStyle(foregroundColor)
         .lineLimit(1)
         .fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, 10.5)
         .padding(.vertical, 5)
-        .background(
-            prominent ? Color.white.opacity(0.92) : Color.white.opacity(0.11),
-            in: Capsule(style: .continuous)
-        )
+        .background(fillColor, in: Capsule(style: .continuous))
         .overlay(
             Capsule(style: .continuous)
-                .stroke(
-                    prominent ? Color.clear : (accent?.opacity(0.45) ?? Color.white.opacity(0.16)),
-                    lineWidth: 0.65
-                )
+                .stroke(borderColor, lineWidth: 0.65)
         )
+    }
+
+    @ViewBuilder
+    private func islandActionPillLeadingIcon(_ name: String?) -> some View {
+        if let name {
+            Image(systemName: name)
+                .font(.system(size: 10.5, weight: .semibold))
+        }
+    }
+
+    @ViewBuilder
+    private func islandActionPillTrailingIcon(_ name: String?) -> some View {
+        if let name {
+            Image(systemName: name)
+                .font(.system(size: 9.5, weight: .bold))
+        }
     }
 
     // MARK: - 各形态统一展开态主体
