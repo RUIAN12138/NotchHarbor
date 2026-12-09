@@ -1977,6 +1977,7 @@ struct AgentUsagePopover: View {
             brandID: provider.id,
             tier: tier,
             isBackFace: false,
+            isActiveFace: !isAccountCardFlipped,
             dailyActivity: isLocked ? [] : (provider.dailyActivity ?? []),
             sheenToken: sheenToken,
             ceremonyTiltX: ceremonyTiltX,
@@ -2153,6 +2154,7 @@ struct AgentUsagePopover: View {
             brandID: provider.id,
             tier: tier,
             isBackFace: true,
+            isActiveFace: isAccountCardFlipped,
             dailyActivity: [],
             sheenToken: sheenToken,
             ceremonyTiltX: ceremonyTiltX,
@@ -4980,6 +4982,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
     let brandID: String
     let tier: AIAccountCardTier
     let isBackFace: Bool
+    let isActiveFace: Bool
     let dailyActivity: [AgentDailyUsagePoint]
     let sheenToken: Int
     let ceremonyTiltX: Double
@@ -4995,6 +4998,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
         brandID: String,
         tier: AIAccountCardTier = .plus,
         isBackFace: Bool = false,
+        isActiveFace: Bool = true,
         dailyActivity: [AgentDailyUsagePoint] = [],
         sheenToken: Int = 0,
         ceremonyTiltX: Double = 0,
@@ -5005,6 +5009,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
         self.brandID = brandID
         self.tier = tier
         self.isBackFace = isBackFace
+        self.isActiveFace = isActiveFace
         self.dailyActivity = dailyActivity
         self.sheenToken = sheenToken
         self.ceremonyTiltX = ceremonyTiltX
@@ -5017,7 +5022,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion || !isActiveFace)) { timeline in
             let now = timeline.date.timeIntervalSinceReferenceDate
             let _ = physics.step(at: now, reduceMotion: reduceMotion)
             let hoverAmount = physics.hover
@@ -5073,11 +5078,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
             .padding(16)
             .background {
                 ZStack {
-                    if #available(macOS 26.0, *) {
-                        Color.clear
-                            .glassEffect(.clear, in: shape)
-                    }
-                    // Tiered luxury material base gradient
+                    // Tiered luxury material base gradient（移除 60fps 3D 旋转层内的实时 Liquid Glass 折射模糊以消除掉帧）
                     shape.fill(
                         LinearGradient(
                             stops: tier.surfaceStops(isDark: isDark, isBackFace: isBackFace),
@@ -5277,6 +5278,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         .allowsHitTesting(false)
                     }
                 }
+                .drawingGroup(opaque: false)
             }
             .clipShape(shape)
             // 1. Soft holographic diffraction foil locked to unified 60fps physics clock
@@ -5326,15 +5328,15 @@ private struct HoloExpandedAccountCard<Content: View>: View {
             .offset(y: -3.5 * hoverAmount + idleLiftY)
 
         return cardFace
-            // Drifting contact shadow
+            // Drifting contact shadow（固定模糊半径，避免每帧重建 Metal 高斯核）
             .background {
                 shape
-                    .fill(Color.black.opacity(isDark ? 0.54 : 0.22))
-                    .blur(radius: 15 + 5 * hoverAmount)
-                    .scaleEffect(x: 0.94, y: 0.92)
-                    .offset(x: -tiltY * 1.5, y: 16 + tiltX * 0.95)
+                    .fill(Color.black.opacity((isDark ? 0.50 : 0.20) + 0.08 * hoverAmount))
+                    .blur(radius: 16)
+                    .scaleEffect(x: 0.94 + 0.02 * hoverAmount, y: 0.92 + 0.02 * hoverAmount)
+                    .offset(x: -tiltY * 1.4, y: 15 + tiltX * 0.90)
             }
-            // Tiered chromatic aura coplanar behind the floating card: 1:1 cursor-locked backlight with zero X/Y cancellation
+            // Tiered chromatic aura behind the floating card（固定模糊 + 2D 位移缩放，避免对 22pt 大模糊层做 3D 透视重栅格化）
             .background {
                 let smoothAngle = tiltY * 2.4 - tiltX * 1.2
                 let spotlightCenter = UnitPoint(x: unit.x, y: unit.y)
@@ -5364,16 +5366,13 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         )
                         .opacity(0.16 + 0.78 * hoverAmount)
                 }
-                .blur(radius: isCeremonyActive ? 28 : 22)
-                .opacity((tier == .flagship ? 0.58 : 0.46) * heat * (isCeremonyActive ? 1.24 : 1.0))
-                .scaleEffect(isCeremonyActive ? 1.06 : (1.01 + 0.03 * hoverAmount))
-                .rotation3DEffect(.degrees(tiltX), axis: (x: 1, y: 0, z: 0), perspective: 0.56)
-                .rotation3DEffect(.degrees(tiltY), axis: (x: 0, y: 1, z: 0), perspective: 0.56)
+                .blur(radius: 22)
+                .opacity((tier == .flagship ? 0.58 : 0.46) * heat * (isCeremonyActive ? 1.22 : 1.0))
+                .scaleEffect(isCeremonyActive ? 1.07 : (1.01 + 0.03 * hoverAmount))
                 .offset(
                     x: (unit.x - 0.5) * 14.0 * hoverAmount,
                     y: (unit.y - 0.5) * 10.0 * hoverAmount
                 )
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: isCeremonyActive)
             }
     }
 
@@ -5456,7 +5455,6 @@ private struct HoloExpandedFoil: View {
             startAngle: .degrees(-45 + shift * 75),
             endAngle: .degrees(315 + shift * 75)
         )
-        .blur(radius: 10)
         .mask {
             LinearGradient(
                 stops: [
