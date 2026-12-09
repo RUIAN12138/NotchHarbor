@@ -81,8 +81,8 @@ def normalize(state, now):
         priority, lifetime = 90, 1200
     elif status in ('processing', 'running_tool', 'compacting'):
         title = {'running_tool': '正在调用工具', 'compacting': '正在整理上下文'}.get(status, '正在处理')
-        # When pid is verified alive via os.kill(pid, 0), allow long thinking/build turns.
-        priority, lifetime = 20, 900 if has_pid else 120
+        # Allow long thinking, tool execution, and build turns even when hook payloads omit pid.
+        priority, lifetime = 20, 900
     else:
         return None
     is_terminal_turn = event in ('Stop', 'StopFailure')
@@ -161,7 +161,7 @@ def doubao_tool_tasks(directory, now, source):
     latest = {}
     for path in sorted(directory.glob('agent_infra_*.log'), reverse=True)[:2]:
         try:
-            if path.stat().st_mtime < now - 120:
+            if path.stat().st_mtime < now - 600:
                 continue
             with path.open('rb') as stream:
                 stream.seek(max(0, path.stat().st_size - 262144))
@@ -183,7 +183,7 @@ def doubao_tool_tasks(directory, now, source):
                 continue
             if not action or not isinstance(session, str) or not re.fullmatch(r'[0-9]{1,20}', session):
                 continue
-            if -5 <= now - stamp < 120 and stamp > latest.get(session, (0,))[0]:
+            if -5 <= now - stamp < 600 and stamp > latest.get(session, (0,))[0]:
                 latest[session] = (stamp, action)
     for session, (stamp, action) in latest.items():
         if source in ('doubao', 'doubao-desktop') and not 0 < int(session) < 2**64:

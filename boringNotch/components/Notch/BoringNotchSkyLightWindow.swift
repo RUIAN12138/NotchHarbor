@@ -61,6 +61,7 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
     weak var shelfViewModel: BoringViewModel?
     private var notchDetachTask: Task<Void, Never>?
     private var notchDetachStartPoint: NSPoint?
+    private var notchDetachBaseOrigin: NSPoint?
 
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
         // The built-in notch straddles the menu bar's safe area, even when
@@ -118,10 +119,12 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
                                             .leftMouseDown, .rightMouseDown, .otherMouseDown]
         globalPointerMonitor = NSEvent.addGlobalMonitorForEvents(matching: events) { [weak self] event in
             self?.observeOutsideCompactAlertClick(event)
+            self?.handleNotchDetachPointerEvent(event)
             self?.refreshMouseRouting()
         }
         localPointerMonitor = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self] event in
             self?.observeOutsideCompactAlertClick(event)
+            self?.handleNotchDetachPointerEvent(event)
             self?.refreshMouseRouting()
             return event
         }
@@ -152,45 +155,68 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
         switch event.type {
         case .leftMouseDown:
             pressedInPanel = true
-            scheduleNotchDetachIfEligible()
+            handleNotchDetachPointerEvent(event)
         case .leftMouseDragged:
-            if let start = notchDetachStartPoint,
-               let model = shelfViewModel,
-               Defaults[.harborPresentationMode] == .notch,
-               panelTextInput == nil,
-               !model.windowDropTargeting {
-                let cur = NSEvent.mouseLocation
-                let dx = cur.x - start.x
-                let dy = start.y - cur.y // 向下拖拽距离
-                let dist = hypot(dx, dy)
-                if model.notchState == .open {
-                    // 展开刘海时：顶部区域轻拖超过 14pt 即刻丝滑脱离转为悬浮窗模式
-                    if dist > 14 && (dy > 6 || abs(dx) > 16) {
-                        triggerNotchDetach(at: cur)
-                        return
-                    }
-                } else if dy > 14 || dist > 18 {
-                    // 收起态刘海：向下轻拉即可立刻脱离为悬浮窗，无需用力猛拖
-                    triggerNotchDetach(at: cur)
-                    return
-                } else if dist > 8 {
-                    notchDetachTask?.cancel()
-                    notchDetachTask = nil
-                }
-            }
+            if handleNotchDetachPointerEvent(event) { return }
         case .leftMouseUp:
-            cancelNotchDetach()
+            handleNotchDetachPointerEvent(event)
         case .rightMouseDown, .otherMouseDown:
             pressedInPanel = true
-            cancelNotchDetach()
+            cancelNotchDetach(restorePosition: true)
         default: break
         }
         super.sendEvent(event)
         refreshMouseRouting()
     }
 
+    @discardableResult
+    private func handleNotchDetachPointerEvent(_ event: NSEvent) -> Bool {
+        switch event.type {
+        case .leftMouseDown:
+            if notchDetachStartPoint == nil {
+                scheduleNotchDetachIfEligible()
+            }
+            return false
+        case .leftMouseDragged:
+            guard let start = notchDetachStartPoint,
+                  let model = shelfViewModel,
+                  Defaults[.harborPresentationMode] == .notch,
+                  panelTextInput == nil,
+                  !model.windowDropTargeting else { return false }
+            let cur = NSEvent.mouseLocation
+            let dx = cur.x - start.x
+            let dy = start.y - cur.y
+            let dist = hypot(dx, dy)
+            if dist > 10 {
+                notchDetachTask?.cancel()
+                notchDetachTask = nil
+            }
+            // 水滴拉扯弹性反馈：下拉 3pt~22pt 之间随鼠标柔和拉伸，超过阈值后断离变成悬浮水滴
+            if dy >= 22 || dist >= 28 {
+                triggerNotchDetach(at: cur)
+                return true
+            } else if dy > 3, let base = notchDetachBaseOrigin {
+                let pullY = min(14.0, (dy - 3.0) * 0.48)
+                let pullX = max(-10.0, min(10.0, dx * 0.24))
+                setFrameOrigin(NSPoint(x: base.x + pullX, y: base.y - pullY))
+            }
+            return false
+        case .leftMouseUp:
+            if notchDetachStartPoint != nil {
+                cancelNotchDetach(restorePosition: true)
+            }
+            return false
+        default:
+            return false
+        }
+    }
+
     private func triggerNotchDetach(at cursor: NSPoint) {
-        cancelNotchDetach()
+        let base = notchDetachBaseOrigin
+        cancelNotchDetach(restorePosition: false)
+        if let base, frame.origin != base {
+            setFrameOrigin(base)
+        }
         pressedInPanel = false
         if Defaults[.enableHaptics] {
             NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
@@ -200,45 +226,60 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
     }
 
     private func scheduleNotchDetachIfEligible() {
-        cancelNotchDetach()
+        cancelNotchDetach(restorePosition: false)
         guard Defaults[.harborPresentationMode] == .notch,
               panelTextInput == nil,
               let model = shelfViewModel,
-              !model.systemIslandPresentationActive,
               !model.compactAlertPresented else { return }
         let pt = NSEvent.mouseLocation
+        let activeScreen = self.screen ?? NSScreen.screens.first(where: { $0.frame.contains(pt) }) ?? NSScreen.main
         let eligible: Bool = {
             if model.notchState == .closed {
-                return model.acceptsWindowPointer(at: pt)
+                if model.acceptsWindowPointer(at: pt) { return true }
+                if let activeScreen {
+                    let halfW = max(120, model.closedNotchSize.width * 0.65)
+                    let topBand = max(44, model.closedNotchSize.height + 12)
+                    return abs(pt.x - activeScreen.frame.midX) <= halfW && pt.y >= activeScreen.frame.maxY - topBand
+                }
+                return false
             }
-            if let screen = self.screen ?? NSScreen.main {
-                // 扩大展开刘海顶部的可拖拽抓手高度，方便直接顺手拖出
-                return pt.y >= screen.frame.maxY - max(model.expandedHeaderSize.height + 36, 72)
+            if let activeScreen {
+                let inHorizontal = pt.x >= frame.minX - 8 && pt.x <= frame.maxX + 8
+                return inHorizontal && pt.y >= activeScreen.frame.maxY - max(model.expandedHeaderSize.height + 44, 82)
             }
             return false
         }()
         guard eligible else { return }
         notchDetachStartPoint = pt
-        // 仅在收起态保留原地长按 380ms 脱出；展开态则通过自然拖拽触发，避免长按顶部按钮误触
-        if model.notchState == .closed {
-            notchDetachTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(380))
-                guard !Task.isCancelled, let self else { return }
-                guard (NSEvent.pressedMouseButtons & 1) != 0,
-                      Defaults[.harborPresentationMode] == .notch,
-                      self.panelTextInput == nil else {
-                    self.cancelNotchDetach()
-                    return
-                }
-                self.triggerNotchDetach(at: NSEvent.mouseLocation)
+        notchDetachBaseOrigin = frame.origin
+        // 收起态与展开态顶部均支持原地长按 320ms 像水滴般脱离并跟随鼠标拖动
+        notchDetachTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(320))
+            guard !Task.isCancelled, let self else { return }
+            let cur = NSEvent.mouseLocation
+            guard (NSEvent.pressedMouseButtons & 1) != 0,
+                  Defaults[.harborPresentationMode] == .notch,
+                  self.panelTextInput == nil,
+                  let start = self.notchDetachStartPoint,
+                  hypot(cur.x - start.x, cur.y - start.y) <= 14 else {
+                return
             }
+            self.triggerNotchDetach(at: cur)
         }
     }
 
-    private func cancelNotchDetach() {
+    private func cancelNotchDetach(restorePosition: Bool) {
         notchDetachTask?.cancel()
         notchDetachTask = nil
         notchDetachStartPoint = nil
+        if restorePosition, let base = notchDetachBaseOrigin, frame.origin != base {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.22
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                animator().setFrameOrigin(base)
+            }
+        }
+        notchDetachBaseOrigin = nil
     }
 
     func refreshMouseRouting() {

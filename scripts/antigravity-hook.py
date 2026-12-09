@@ -54,6 +54,13 @@ def record(payload, event, directory, now, source="antigravity"):
             if status == "waiting_for_approval":
                 approval_action = short_tool_name(payload.get("tool_name"))
                 request_id = payload.get("tool_use_id")
+            elif event == "Stop" and (
+                payload.get("stop_hook_active") is True
+                or payload.get("subagent") is True
+                or bool(payload.get("agent_id"))
+            ):
+                # Do not mark the root agent finished when a subagent stops or a stop hook re-enters.
+                return False
     else:
         identity = str(uuid.UUID(payload["conversationId"]))
         workspaces = payload.get("workspacePaths") or []
@@ -63,7 +70,7 @@ def record(payload, event, directory, now, source="antigravity"):
             "PostToolUse": ("PostToolUse", "processing"),
             "Stop": ("Stop", "finished"),
         }[event]
-        if event == "Stop" and payload.get("fullyIdle") is False:
+        if event == "Stop" and (payload.get("fullyIdle") is False or payload.get("stop_hook_active") is True):
             event, status = "PostToolUse", "processing"
         elif event == "Stop" and payload.get("terminationReason") == "error":
             event, status = "StopFailure", "finished"

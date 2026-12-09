@@ -448,6 +448,7 @@ private final class HarborStatusPopover: NSObject {
         )
         panel.isOpaque = false
         panel.backgroundColor = .clear
+        panel.ignoresMouseEvents = false
         panel.hasShadow = true
         panel.level = .popUpMenu
         panel.hidesOnDeactivate = false

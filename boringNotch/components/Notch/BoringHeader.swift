@@ -145,9 +145,9 @@ struct BoringHeader: View {
     var headerHeight: CGFloat = 32
     var previewPage: Binding<NotchPage>?
 
-    /// Hit target stays inside the header row and never exceeds 36 pt.
+    /// Hit target leaves top/bottom breathing room inside the header row so circular glass buttons are never clipped by the top screen edge.
     private var controlHitHeight: CGFloat {
-        min(30, max(0, headerHeight))
+        min(26, max(20, headerHeight - 6))
     }
 
     /// The glass fills the hit area. It used to be inset 3 pt top and bottom,
@@ -365,7 +365,8 @@ struct BoringHeader: View {
                     .accessibilityHidden(true)
                 tools(availableWidth: wing).frame(width: wing, alignment: .trailing)
             }
-            .frame(height: headerHeight)
+            .padding(.top, 3)
+            .frame(height: headerHeight, alignment: .center)
         }
         .frame(height: headerHeight)
         .onChange(of: showsTools) { _, open in

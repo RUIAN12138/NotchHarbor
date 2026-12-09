@@ -839,15 +839,17 @@ final class HarborFloatingDockController: NSObject {
         panel.setContentSize(size)
 
         let centeredOrigin = panelOriginForRailCenter(at: screenPoint, panelSize: size)
-        panel.setFrameOrigin(centeredOrigin)
-        dragStartSnapshot = (frame: panel.frame, edge: state.edge)
+        let launchOrigin = NSPoint(x: centeredOrigin.x, y: centeredOrigin.y + 12)
+        panel.setFrameOrigin(launchOrigin)
+        dragStartSnapshot = (frame: NSRect(origin: centeredOrigin, size: size), edge: state.edge)
         panel.ignoresMouseEvents = false
         panel.alphaValue = 0
         panel.orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.18
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            ctx.duration = 0.20
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.18, 1.0, 0.32, 1.0)
             panel.animator().alphaValue = 1
+            panel.animator().setFrameOrigin(centeredOrigin)
         }
 
         let dragMask: NSEvent.EventTypeMask = [.leftMouseDragged, .mouseMoved, .leftMouseUp]

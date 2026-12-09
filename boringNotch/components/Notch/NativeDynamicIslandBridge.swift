@@ -65,6 +65,9 @@ final class NativeDynamicIslandController: ObservableObject {
 
     private let agentCompletionRetentionSeconds: TimeInterval = 60
     private let weatherWarningDisplayDuration: TimeInterval = 35
+    private let busyAgentDismissGraceSeconds: TimeInterval = 5.0
+    private var pendingAgentDismissTask: Task<Void, Never>?
+    private var lastBusyAgentShownAt: Date = .distantPast
 
     private var isModePermitted: Bool {
         Defaults[.harborPresentationMode] == .floatingDock
@@ -429,7 +432,29 @@ final class NativeDynamicIslandController: ObservableObject {
         scheduleTransientExpiry(until: decision.nextExpiry)
 
         #if ENABLE_MACOS_NATIVE_ISLAND
-        guard decision.shouldBeActive else {
+        if decision.shouldBeActive {
+            pendingAgentDismissTask?.cancel()
+            pendingAgentDismissTask = nil
+            if decision.state.kind == .agent && decision.state.urgency.isBusy {
+                lastBusyAgentShownAt = Date()
+            }
+        } else {
+            // 若刚才仍在展示活跃运行中的 Agent，给 5 秒宽限期再收起，避免单次桥接轮询抖动导致灵动岛中途突然消失
+            let elapsedSinceBusy = Date().timeIntervalSince(lastBusyAgentShownAt)
+            if currentActivity?.activityState == .active && elapsedSinceBusy < busyAgentDismissGraceSeconds {
+                if pendingAgentDismissTask == nil {
+                    let remaining = max(0.3, busyAgentDismissGraceSeconds - elapsedSinceBusy)
+                    pendingAgentDismissTask = Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: .seconds(remaining))
+                        guard !Task.isCancelled, let self else { return }
+                        self.pendingAgentDismissTask = nil
+                        self.syncDemand(allowStart: false, force: true)
+                    }
+                }
+                return
+            }
+            pendingAgentDismissTask?.cancel()
+            pendingAgentDismissTask = nil
             stopAnimationTimer()
             if currentActivity != nil || !Activity<NotchHarborIslandAttributes>.activities.isEmpty {
                 Task { await self.stopAsync() }
@@ -2279,13 +2304,17 @@ final class NativeDynamicIslandController: ObservableObject {
         if item.kind == "weather-warning" || item.kind == "calendar" { return .attention }
         if item.kind == "clipboard-copy" || item.kind == "headphones" || item.kind == "headphone-lid" { return .done }
         if item.kind == "agent-completion" || item.kind == "agent-quota-reset" { return .done }
+        let hasActiveChildren = item.progress?.children.contains(where: \.active) == true
+        let hasPendingTool = item.progress?.recentTools?.contains(where: { !$0.returned }) == true
         if let phase = item.progress?.islandPhase {
             switch phase {
             case .waitingForApproval: return .approval
             case .waitingForInput: return .attention
             case .runningTool: return .runningTool
             case .processing, .compacting: return .thinking
-            case .finished: return .done
+            case .finished:
+                // 若仍有活跃子 Agent 或未返回的工具调用，绝不提前标记为“已完成”
+                return (hasActiveChildren || hasPendingTool) ? .runningTool : .done
             case .failed: return .attention
             }
         }

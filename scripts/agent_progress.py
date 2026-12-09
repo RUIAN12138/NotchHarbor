@@ -55,9 +55,11 @@ def enrich_session_titles(items, index):
         return
 
 
+SESSION_UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+
+
 def matches_session(name, identity):
-    return name.endswith('.jsonl') and identity in re.findall(
-        r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', name.lower())
+    return name.endswith('.jsonl') and identity.lower() in SESSION_UUID.findall(name.lower())
 
 
 def is_root_lifecycle(payload):
@@ -169,7 +171,9 @@ def latest_codex_lifecycle(stream, size):
     minimum = max(0, size - 8 * 1024 * 1024)
     fragment = b''
     while end > minimum:
-        start = max(minimum, end - 64 * 1024)
+        # A tool can emit megabytes on one line. Grow with the unfinished line
+        # to keep the total copying and scanning linear when walking past it.
+        start = max(minimum, end - max(64 * 1024, len(fragment)))
         stream.seek(start)
         lines = (stream.read(end - start) + fragment).split(b'\n')
         fragment = lines.pop(0) if start > 0 else b''
@@ -190,7 +194,7 @@ def latest_codex_lifecycle(stream, size):
 
 
 RECENT_SESSION_LIFETIME = 15 * 60
-CODEX_RUNNING_LIFETIME = 12 * 60
+CODEX_RUNNING_LIFETIME = 20 * 60
 
 
 def indexed_codex_paths(root, now):
@@ -247,17 +251,17 @@ def recent_codex_sessions(root, now):
                 if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
                     continue
                 row = _read_json(stream.readline(131072))
+                if row.get('type') != 'session_meta':
+                    continue
+                meta = row['payload']
+                identity = str(uuid.UUID(meta['id']))
+                if identity in found or not matches_session(path.name, identity):
+                    continue
+                if isinstance(meta.get('source'), dict) and 'subagent' in meta['source']:
+                    continue
+                if '/.cache/boringnotch-agent-suggestions/' in str(meta.get('cwd', '')):
+                    continue
                 lifecycle = latest_codex_lifecycle(stream, info.st_size)
-            if row.get('type') != 'session_meta':
-                continue
-            meta = row['payload']
-            identity = str(uuid.UUID(meta['id']))
-            if identity in found or not matches_session(path.name, identity):
-                continue
-            if isinstance(meta.get('source'), dict) and 'subagent' in meta['source']:
-                continue
-            if '/.cache/boringnotch-agent-suggestions/' in str(meta.get('cwd', '')):
-                continue
             if lifecycle and lifecycle[1] <= now+5:
                 kind, started = lifecycle
                 # Preserve the latest file for a thread even when that file is
@@ -277,7 +281,9 @@ def enrich_progress(items, root, cache):
     root = Path(root)
     if root.is_symlink() or not root.is_dir():
         return
-    ids = {item['sessionID'] for item in items if item.get('source') == 'codex' and item.get('sessionID')}
+    codex_items = [item for item in items if item.get('source') == 'codex'
+                   and isinstance(item.get('sessionID'), str) and item['sessionID']]
+    ids = {item['sessionID'].lower() for item in codex_items}
     if not ids:
         return
     paths = {}
@@ -303,31 +309,35 @@ def enrich_progress(items, root, cache):
         checked_at = time.time()
         deadline = time.monotonic()+0.3
         for directory, dirs, files in os.walk(root, followlinks=False):
-            dirs[:] = sorted((d for d in dirs if not (Path(directory)/d).is_symlink()), reverse=True)
+            dirs.sort(reverse=True)  # os.walk already excludes symlinks during descent.
             for name in files:
-                for identity in tuple(needed):
-                    if matches_session(name, identity):
-                        candidate = Path(directory)/name
-                        try:
-                            if identity not in paths or candidate.stat().st_mtime > paths[identity].stat().st_mtime:
-                                paths[identity] = candidate
-                        except OSError:
-                            continue
+                if not name.endswith('.jsonl'):
+                    continue
+                for identity in needed.intersection(SESSION_UUID.findall(name.lower())):
+                    candidate = Path(directory)/name
+                    try:
+                        if identity not in paths or candidate.stat().st_mtime > paths[identity].stat().st_mtime:
+                            paths[identity] = candidate
+                    except OSError:
+                        continue
             if time.monotonic() > deadline:
                 break
-    for item in items:
-        path = paths.get(item.get('sessionID'))
+    for item in codex_items:
+        path = paths.get(item['sessionID'].lower())
         if path and isinstance(item.get('progress'), dict):
             lifecycle = []
             meta = {}
             tool, steps, tokens = activity_details(path, lifecycle, meta=meta)
             progress = item['progress']
             observed = progress.get('observedAt')
-            if lifecycle and type(observed) in (float, int) and progress.get('phase') in (
+            has_pending_tool = any(not step.get('returned', False) for step in steps)
+            if lifecycle and not has_pending_tool and type(observed) in (float, int) and progress.get('phase') in (
                 'processing', 'running_tool', 'compacting'
             ):
                 kind, timestamp = lifecycle[-1]
-                if kind != 'task_started' and observed <= timestamp <= time.time() + 5:
+                # Require strictly newer terminal timestamp (> observed + 1.0s) so clock skew or
+                # a prior turn's task_complete never prematurely marks an active turn as finished.
+                if kind != 'task_started' and (observed + 1.0) < timestamp <= time.time() + 5:
                     progress.update(phase='finished', observedAt=timestamp, children=[])
                     item.update(title='Codex · ' + ('本轮已停止' if kind == 'turn_aborted' else '本轮回复结束'),
                                 priority=50, expires=timestamp + 20)
@@ -341,6 +351,8 @@ def enrich_progress(items, root, cache):
                 item['progress']['turnStartedAt'] = meta['turnStartedAt']
             if meta.get('statusText') and progress.get('phase') in ('processing', 'running_tool', 'compacting'):
                 item['progress']['statusText'] = meta['statusText']
+    if not needed:
+        return  # The existing index already covers every requested session.
     temporary = cache.with_name(cache.name+'.'+uuid.uuid4().hex+'.tmp')
     try:
         cache.parent.mkdir(parents=True, exist_ok=True)
@@ -535,6 +547,31 @@ def _extract_antigravity_brain_info(brain_dir):
     return title, status_text, tool_name, turn_started_at
 
 
+def _recent_antigravity_dirs(valid_roots):
+    now = time.time()
+    recent_dirs = []
+    for brain_root in valid_roots:
+        try:
+            for child in brain_root.iterdir():
+                try:
+                    st = child.lstat()
+                    if stat.S_ISDIR(st.st_mode):
+                        latest_mtime = st.st_mtime
+                        for probe in (child / 'task.md', child / '.system_generated' / 'logs' / 'transcript.jsonl'):
+                            try:
+                                latest_mtime = max(latest_mtime, probe.stat().st_mtime)
+                            except OSError:
+                                continue
+                        if now - latest_mtime <= 3600:
+                            recent_dirs.append((latest_mtime, child))
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    recent_dirs.sort(key=lambda row: row[0], reverse=True)
+    return (directory for _, directory in recent_dirs)
+
+
 def enrich_antigravity_sessions(items, home):
     """Fill missing Antigravity sessionTitle, live statusText, active tool and turn start from brain dirs."""
     agy_items = [item for item in items if item.get('source') == 'antigravity']
@@ -547,44 +584,22 @@ def enrich_antigravity_sessions(items, home):
     valid_roots = [r for r in brain_roots if not r.is_symlink() and r.is_dir()]
     if not valid_roots:
         return
-    now = time.time()
-    recent_dirs = []
-    for brain_root in valid_roots:
-        try:
-            for child in brain_root.iterdir():
-                try:
-                    st = child.lstat()
-                    if stat.S_ISDIR(st.st_mode) and not child.is_symlink():
-                        latest_mtime = st.st_mtime
-                        for probe in (child / 'task.md', child / '.system_generated' / 'logs' / 'transcript.jsonl'):
-                            try:
-                                if probe.exists():
-                                    latest_mtime = max(latest_mtime, probe.stat().st_mtime)
-                            except OSError:
-                                continue
-                        if now - latest_mtime <= 3600:
-                            recent_dirs.append((latest_mtime, child))
-                except OSError:
-                    continue
-        except OSError:
-            continue
-    recent_dirs.sort(key=lambda row: row[0], reverse=True)
+    recent_dirs = None
     used_dirs = set()
 
     for item in agy_items:
         conv_id = item.get('conversationID')
         target_dir = None
-        if isinstance(conv_id, str) and conv_id:
+        if isinstance(conv_id, str) and conv_id not in ('', '.', '..') and Path(conv_id).name == conv_id:
             for brain_root in valid_roots:
                 exact = brain_root / conv_id.lower()
                 if exact.is_dir() and not exact.is_symlink():
                     target_dir = exact
                     break
         if target_dir is None:
-            for _, candidate in recent_dirs:
-                if candidate not in used_dirs:
-                    target_dir = candidate
-                    break
+            if recent_dirs is None:
+                recent_dirs = _recent_antigravity_dirs(valid_roots)
+            target_dir = next((candidate for candidate in recent_dirs if candidate not in used_dirs), None)
         if target_dir is None:
             continue
         used_dirs.add(target_dir)

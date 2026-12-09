@@ -683,7 +683,17 @@ struct AgentUsagePopover: View {
         }
         .padding(11)
         .frame(width: 332, height: 632, alignment: .top)
-        .background(HarborPopoverLiquidGlassBackground(scheme: resolvedScheme))
+        .background {
+            let radius = CGFloat(Defaults[.liquidGlassCornerRadius])
+            let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+            ZStack {
+                // 极低不透明度命中吸收层（约 1.3/255 肉眼不可见，彻底阻断 macOS 透明窗口点击穿透到后方应用）
+                shape.fill(Color.black.opacity(0.005))
+                HarborPopoverLiquidGlassBackground(scheme: resolvedScheme)
+            }
+            .contentShape(shape)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: CGFloat(Defaults[.liquidGlassCornerRadius]), style: .continuous))
         .overlay { expandedAccountOverlay }
         .environment(\.colorScheme, resolvedScheme)
         .preferredColorScheme(appAppearance.colorScheme)
@@ -4412,13 +4422,22 @@ private struct HoloFloatAccountCard<Content: View>: View {
             }
 
         return card
-            // 精致克制的接触软阴影
+            // 零模糊开销的柔焦接触阴影（消除每帧动态高斯核重建导致的悬浮掉帧）
             .background {
-                shape
-                    .fill(Color.black.opacity(isDark ? (0.28 + 0.12 * hoverAmount) : (0.09 + 0.05 * hoverAmount)))
-                    .blur(radius: 6 + 3.5 * hoverAmount)
-                    .scaleEffect(x: 0.97, y: 0.92)
-                    .offset(x: -tiltY * 0.9, y: 4.5 + tiltX * 0.6 + hoverAmount * 1.5)
+                EllipticalGradient(
+                    stops: [
+                        .init(color: Color.black.opacity(isDark ? (0.34 + 0.14 * hoverAmount) : (0.11 + 0.06 * hoverAmount)), location: 0.0),
+                        .init(color: Color.black.opacity(isDark ? (0.14 + 0.06 * hoverAmount) : (0.04 + 0.02 * hoverAmount)), location: 0.58),
+                        .init(color: .clear, location: 1.0),
+                    ],
+                    center: .center,
+                    startRadiusFraction: 0.05,
+                    endRadiusFraction: 0.58
+                )
+                .padding(-12)
+                .scaleEffect(x: 0.98 + 0.02 * hoverAmount, y: 0.94 + 0.02 * hoverAmount)
+                .offset(x: -tiltY * 0.9, y: 5.5 + tiltX * 0.6 + hoverAmount * 1.5)
+                .allowsHitTesting(false)
             }
             .accessibilityElement(children: .contain)
     }
@@ -5096,9 +5115,12 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
-                    // 各等级专属高级微雕底纹（背面自动在右侧人物区完全淡出，绝不与人物线稿冲突）
+                    // 各等级专属高级微雕底纹（静态离屏缓存 + 轻量 GPU 视差位移，避免每帧重绘上百条矢量路径）
                     if tier != .locked {
-                        HoloCardTierPattern(tier: tier, unit: unit, hoverAmount: hoverAmount, isDark: isDark)
+                        HoloCardTierPattern(tier: tier, unit: CGPoint(x: 0.5, y: 0.5), hoverAmount: 0.5, isDark: isDark)
+                            .drawingGroup(opaque: false)
+                            .opacity(0.84 + 0.16 * hoverAmount)
+                            .offset(x: (unit.x - 0.5) * 3.5 * CGFloat(hoverAmount), y: (unit.y - 0.5) * 2.5 * CGFloat(hoverAmount))
                             .mask {
                                 if isBackFace {
                                     LinearGradient(
@@ -5125,10 +5147,12 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                             .offset(x: parallax.width * -0.35, y: 12 + parallax.height * -0.35)
                             .allowsHitTesting(false)
                     }
-                    // 背面展示对应 Agent 的二创人物水印：以鼠标为真实点光源，精确投影到人物自身坐标系，照到哪里哪里反光并透出原色
-                    if isBackFace, let mascotAsset = Self.backMascotAssetName(for: brandID), let nsMascot = NSImage(named: mascotAsset) {
-                        let colorAssetName = "\(mascotAsset)Color"
-                        let hasColorUnderlay = NSImage(named: colorAssetName) != nil
+                    // 背面展示对应 Agent 的二创人物水印：缓存资源元信息（零每帧磁盘查询），点光源精确投影到人物坐标系
+                    if isBackFace, let mascotMeta = Self.cachedMascotMeta(for: brandID) {
+                        let mascotAsset = mascotMeta.assetName
+                        let colorAssetName = mascotMeta.colorAssetName
+                        let hasColorUnderlay = mascotMeta.hasColorUnderlay
+                        let mascotIsTemplate = mascotMeta.isTemplate
                         let mascotW: CGFloat = 186
                         let mascotH: CGFloat = 204
                         let mascotOffsetX = 72.0 + parallax.width * -0.68
@@ -5164,7 +5188,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         let softFalloff = isDark ? (0.24 * hoverAmount) : (0.20 * hoverAmount)
 
                         Group {
-                            if nsMascot.isTemplate {
+                            if mascotIsTemplate {
                                 ZStack {
                                     // 原画色彩底层：未受光时保持克制暗透，鼠标光团照到的区域柔和唤醒原画色彩
                                     if hasColorUnderlay {
@@ -5278,7 +5302,6 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         .allowsHitTesting(false)
                     }
                 }
-                .drawingGroup(opaque: false)
             }
             .clipShape(shape)
             // 1. Soft holographic diffraction foil locked to unified 60fps physics clock
@@ -5328,52 +5351,85 @@ private struct HoloExpandedAccountCard<Content: View>: View {
             .offset(y: -3.5 * hoverAmount + idleLiftY)
 
         return cardFace
-            // Drifting contact shadow（固定模糊半径，避免每帧重建 Metal 高斯核）
+            // 零高斯模糊开销的柔和接触阴影（纯 GPU 椭圆渐变，60fps 丝滑无掉帧）
             .background {
-                shape
-                    .fill(Color.black.opacity((isDark ? 0.50 : 0.20) + 0.08 * hoverAmount))
-                    .blur(radius: 16)
-                    .scaleEffect(x: 0.94 + 0.02 * hoverAmount, y: 0.92 + 0.02 * hoverAmount)
-                    .offset(x: -tiltY * 1.4, y: 15 + tiltX * 0.90)
+                EllipticalGradient(
+                    stops: [
+                        .init(color: Color.black.opacity((isDark ? 0.52 : 0.22) + 0.08 * hoverAmount), location: 0.0),
+                        .init(color: Color.black.opacity((isDark ? 0.28 : 0.10) + 0.05 * hoverAmount), location: 0.52),
+                        .init(color: .clear, location: 1.0),
+                    ],
+                    center: .center,
+                    startRadiusFraction: 0.04,
+                    endRadiusFraction: 0.56
+                )
+                .padding(-28)
+                .scaleEffect(x: 0.96 + 0.02 * hoverAmount, y: 0.94 + 0.02 * hoverAmount)
+                .offset(x: -tiltY * 1.4, y: 15 + tiltX * 0.90)
+                .allowsHitTesting(false)
             }
-            // Tiered chromatic aura behind the floating card（固定模糊 + 2D 位移缩放，避免对 22pt 大模糊层做 3D 透视重栅格化）
+            // 零高斯模糊开销的柔和分层霓虹背光（纯 GPU 径向/椭圆渐变，与鼠标点光源 1:1 丝滑联动）
             .background {
-                let smoothAngle = tiltY * 2.4 - tiltX * 1.2
-                let spotlightCenter = UnitPoint(x: unit.x, y: unit.y)
+                let spotlightCenter = UnitPoint(x: 0.15 + unit.x * 0.70, y: 0.15 + unit.y * 0.70)
                 ZStack {
-                    shape
-                        .fill(
-                            AngularGradient(
-                                colors: tier.auraColors(isDark: isDark),
-                                center: .center,
-                                startAngle: .degrees(smoothAngle),
-                                endAngle: .degrees(360 + smoothAngle)
-                            )
-                        )
-                        .opacity(0.62)
-                    shape
-                        .fill(
-                            RadialGradient(
-                                colors: [
-                                    tier.accentGlow.opacity(isDark ? 0.72 : 0.55),
-                                    tier.accentGlow.opacity(0.24),
-                                    .clear,
-                                ],
-                                center: spotlightCenter,
-                                startRadius: 10,
-                                endRadius: 185
-                            )
-                        )
-                        .opacity(0.16 + 0.78 * hoverAmount)
+                    EllipticalGradient(
+                        stops: [
+                            .init(color: tier.accentGlow.opacity(isDark ? 0.34 : 0.24), location: 0.0),
+                            .init(color: tier.accentGlow.opacity(isDark ? 0.14 : 0.09), location: 0.56),
+                            .init(color: .clear, location: 1.0),
+                        ],
+                        center: .center,
+                        startRadiusFraction: 0.06,
+                        endRadiusFraction: 0.54
+                    )
+                    RadialGradient(
+                        stops: [
+                            .init(color: tier.accentGlow.opacity(isDark ? 0.62 : 0.44), location: 0.0),
+                            .init(color: tier.accentGlow.opacity(isDark ? 0.22 : 0.14), location: 0.42),
+                            .init(color: .clear, location: 1.0),
+                        ],
+                        center: spotlightCenter,
+                        startRadius: 8,
+                        endRadius: 175
+                    )
+                    .opacity(0.18 + 0.78 * hoverAmount)
                 }
-                .blur(radius: 22)
-                .opacity((tier == .flagship ? 0.58 : 0.46) * heat * (isCeremonyActive ? 1.22 : 1.0))
+                .padding(-36)
+                .opacity((tier == .flagship ? 0.62 : 0.50) * heat * (isCeremonyActive ? 1.22 : 1.0))
                 .scaleEffect(isCeremonyActive ? 1.07 : (1.01 + 0.03 * hoverAmount))
                 .offset(
                     x: (unit.x - 0.5) * 14.0 * hoverAmount,
                     y: (unit.y - 0.5) * 10.0 * hoverAmount
                 )
+                .allowsHitTesting(false)
             }
+    }
+
+    private struct MascotAssetMeta {
+        let assetName: String
+        let colorAssetName: String
+        let isTemplate: Bool
+        let hasColorUnderlay: Bool
+    }
+
+    private static var mascotMetaCache: [String: MascotAssetMeta?] = [:]
+
+    private static func cachedMascotMeta(for brandID: String) -> MascotAssetMeta? {
+        let key = brandID.lowercased()
+        if let cached = mascotMetaCache[key] { return cached }
+        guard let assetName = backMascotAssetName(for: key), let img = NSImage(named: assetName) else {
+            mascotMetaCache[key] = nil
+            return nil
+        }
+        let colorName = "\(assetName)Color"
+        let meta = MascotAssetMeta(
+            assetName: assetName,
+            colorAssetName: colorName,
+            isTemplate: img.isTemplate,
+            hasColorUnderlay: NSImage(named: colorName) != nil
+        )
+        mascotMetaCache[key] = meta
+        return meta
     }
 
     private static func backMascotAssetName(for brandID: String) -> String? {
