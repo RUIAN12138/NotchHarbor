@@ -276,21 +276,26 @@ final class HarborFloatingDockController: NSObject {
 
         if let panel {
             if animated {
-                let targetFrame = panel.frame
+                let targetOrigin = panel.frame.origin
                 let entryOffset: NSPoint = switch state.edge {
-                case .left: NSPoint(x: -52, y: 36)
-                case .right: NSPoint(x: 52, y: 36)
-                case .top: NSPoint(x: 0, y: 42)
-                case .bottom: NSPoint(x: 0, y: -42)
+                case .left: NSPoint(x: -44, y: 24)
+                case .right: NSPoint(x: 44, y: 24)
+                case .top: NSPoint(x: 0, y: 32)
+                case .bottom: NSPoint(x: 0, y: -32)
                 }
-                panel.setFrameOrigin(NSPoint(x: targetFrame.origin.x + entryOffset.x, y: targetFrame.origin.y + entryOffset.y))
+                panel.setFrameOrigin(NSPoint(x: targetOrigin.x + entryOffset.x, y: targetOrigin.y + entryOffset.y))
                 panel.alphaValue = 0
                 panel.orderFrontRegardless()
-                NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = 0.38
-                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-                    panel.animator().alphaValue = 1
-                    panel.animator().setFrame(targetFrame, display: true)
+                panel.layoutIfNeeded()
+                DispatchQueue.main.async { [weak self, weak panel] in
+                    guard let self, let panel, self.isStarted, self.panel === panel else { return }
+                    NSAnimationContext.runAnimationGroup { ctx in
+                        ctx.duration = 0.26
+                        ctx.allowsImplicitAnimation = true
+                        ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                        panel.animator().alphaValue = 1
+                        panel.animator().setFrameOrigin(targetOrigin)
+                    }
                 }
             } else {
                 panel.alphaValue = 1
@@ -348,7 +353,8 @@ final class HarborFloatingDockController: NSObject {
                 targetOrigin = NSPoint(x: activePanel.frame.origin.x + notchPullX, y: activePanel.frame.origin.y + notchPullY)
             }
             NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = mergingDroplet ? 0.20 : 0.28
+                ctx.duration = mergingDroplet ? 0.16 : 0.20
+                ctx.allowsImplicitAnimation = true
                 ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0.0, 0.18, 1.0)
                 activePanel.animator().alphaValue = 0
                 activePanel.animator().setFrameOrigin(targetOrigin)

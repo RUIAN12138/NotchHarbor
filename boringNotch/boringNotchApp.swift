@@ -1359,13 +1359,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 : (window.map { [$0] } ?? [])
             if !fadingWindows.isEmpty {
                 NSAnimationContext.runAnimationGroup({ ctx in
-                    ctx.duration = isDetaching ? 0.22 : 0.28
+                    ctx.duration = isDetaching ? 0.18 : 0.22
+                    ctx.allowsImplicitAnimation = true
                     ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                     for w in fadingWindows {
-                        var dest = w.frame
-                        dest.origin.y += isDetaching ? -10 : 24
+                        let dest = NSPoint(x: w.frame.origin.x, y: w.frame.origin.y + (isDetaching ? -10 : 22))
                         w.animator().alphaValue = 0
-                        w.animator().setFrame(dest, display: true)
+                        w.animator().setFrameOrigin(dest)
                     }
                 }, completionHandler: { [weak self] in
                     Task { @MainActor [weak self] in
@@ -1385,41 +1385,48 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             NativeDynamicIslandController.shared.setEnabled(false)
             let mergedFromDroplet = HarborFloatingDockController.shared.consumeNotchMergeFlag()
 
-            HarborFloatingDockController.shared.stop(animated: true) { [weak self] in
+            // Pre-create and lay out the notch window at alpha 0 BEFORE animating,
+            // so SwiftUI/glass initialization never stalls the transition frames.
+            self.adjustWindowPosition(changeAlpha: true)
+            let newWindows: [NSWindow] = Defaults[.showOnAllDisplays]
+                ? Array(self.windows.values)
+                : (self.window.map { [$0] } ?? [])
+            var targetOrigins: [ObjectIdentifier: NSPoint] = [:]
+            for w in newWindows {
+                let finalOrigin = w.frame.origin
+                targetOrigins[ObjectIdentifier(w)] = finalOrigin
+                w.setFrameOrigin(NSPoint(x: finalOrigin.x, y: finalOrigin.y + (mergedFromDroplet ? 10 : 22)))
+                w.alphaValue = 0
+                w.layoutIfNeeded()
+            }
+            self.setupDragDetectors()
+            if self.isSystemIslandCompanion && self.companionTrackingTimer == nil {
+                self.startCompanionTracking()
+            }
+
+            // Overlap Dock exit and Notch entrance on the next runloop tick for silky 120Hz handoff.
+            HarborFloatingDockController.shared.stop(animated: true)
+            DispatchQueue.main.async { [weak self] in
                 guard let self, !self.isFloatingDockMode else { return }
-                self.adjustWindowPosition(changeAlpha: true)
-                let newWindows: [NSWindow] = Defaults[.showOnAllDisplays]
-                    ? Array(self.windows.values)
-                    : (self.window.map { [$0] } ?? [])
-                var targetFrames: [ObjectIdentifier: NSRect] = [:]
-                for w in newWindows {
-                    let finalFrame = w.frame
-                    targetFrames[ObjectIdentifier(w)] = finalFrame
-                    w.setFrameOrigin(NSPoint(x: finalFrame.origin.x, y: finalFrame.origin.y + (mergedFromDroplet ? 10 : 26)))
-                    w.alphaValue = 0
-                }
                 NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = mergedFromDroplet ? 0.30 : 0.34
+                    ctx.duration = mergedFromDroplet ? 0.24 : 0.28
+                    ctx.allowsImplicitAnimation = true
                     ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                     for w in newWindows {
                         w.animator().alphaValue = 1
-                        if let finalFrame = targetFrames[ObjectIdentifier(w)] {
-                            w.animator().setFrame(finalFrame, display: true)
+                        if let finalOrigin = targetOrigins[ObjectIdentifier(w)] {
+                            w.animator().setFrameOrigin(finalOrigin)
                         }
                     }
                 }
                 if mergedFromDroplet, let (_, model) = self.primaryNotchContext {
                     Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(60))
+                        try? await Task.sleep(for: .milliseconds(50))
                         guard !self.isFloatingDockMode else { return }
                         withAnimation(NotchPanelMotion.spring(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)) {
                             model.open()
                         }
                     }
-                }
-                self.setupDragDetectors()
-                if self.isSystemIslandCompanion && self.companionTrackingTimer == nil {
-                    self.startCompanionTracking()
                 }
             }
         }

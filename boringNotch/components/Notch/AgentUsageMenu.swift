@@ -3519,61 +3519,64 @@ private struct HoloCardCelebrationBurst: View {
                     Canvas { ctx, size in
                         let origin = CGPoint(x: size.width * 0.5, y: size.height * 0.46)
                         let colors = paletteColors
+                        if isUpgrade && elapsed < 0.95 {
+                            let ringP = elapsed / 0.95
+                            let easeOut = 1.0 - pow(1.0 - ringP, 3.0)
+                            let r = 64.0 + 185.0 * easeOut
+                            let ringAlpha = (1.0 - ringP) * 0.52
+                            let ringRect = CGRect(x: origin.x - r, y: origin.y - r * 0.78, width: r * 2, height: r * 1.56)
+                            ctx.stroke(
+                                Path(ellipseIn: ringRect),
+                                with: .color(tier.accentGlow.opacity(ringAlpha)),
+                                lineWidth: max(0.8, 3.2 * (1.0 - ringP))
+                            )
+                            if ringP > 0.14 {
+                                let r2 = 42.0 + 150.0 * (1.0 - pow(1.0 - min(1.0, (ringP - 0.14) / 0.86), 2.5))
+                                let ring2 = CGRect(x: origin.x - r2, y: origin.y - r2 * 0.78, width: r2 * 2, height: r2 * 1.56)
+                                ctx.stroke(
+                                    Path(ellipseIn: ring2),
+                                    with: .color(Color.white.opacity(ringAlpha * 0.65)),
+                                    lineWidth: max(0.5, 1.6 * (1.0 - ringP))
+                                )
+                            }
+                        }
                         for p in Self.particles.prefix(activeCount) {
                             let t = elapsed - p.delay
                             guard t > 0, t < duration - 0.15 else { continue }
                             let progress = t / (duration - 0.15)
                             let drag = 1.0 - pow(1.0 - progress, 2.4)
-                            let dist = p.speed * drag * 1.35
-                            let gravity = 155.0 * t * t
+                            let dist = p.speed * drag * (isUpgrade ? 1.48 : 1.28)
+                            let gravity = 148.0 * t * t
+                            let shimmer = 0.68 + 0.32 * abs(cos(t * 9.0 + p.angle))
                             let x = origin.x + cos(p.angle) * dist
-                            let y = origin.y + sin(p.angle) * dist * 0.82 - 34.0 * sin(min(.pi, progress * .pi)) + gravity
-                            let alpha = progress < 0.12 ? (progress / 0.12) : max(0, 1.0 - pow((progress - 0.12) / 0.88, 1.6))
+                            let y = origin.y + sin(p.angle) * dist * 0.82 - 38.0 * sin(min(.pi, progress * .pi)) + gravity
+                            let alpha = (progress < 0.10 ? (progress / 0.10) : max(0, 1.0 - pow((progress - 0.10) / 0.90, 1.55))) * shimmer
                             let color = colors[p.colorIndex].opacity(alpha * 0.95)
                             let rot = Angle.degrees(p.spin * t)
+                            let tiltScale = max(0.28, abs(cos(t * 6.5 + p.angle)))
 
                             ctx.drawLayer { layer in
                                 layer.translateBy(x: x, y: y)
                                 layer.rotate(by: rot)
                                 if p.kind == 0 {
                                     let ribbon = RoundedRectangle(cornerRadius: 1.5)
-                                        .path(in: CGRect(x: -p.size * 0.85, y: -p.size * 0.34, width: p.size * 1.7, height: p.size * 0.68))
+                                        .path(in: CGRect(x: -p.size * 0.92, y: -p.size * 0.34 * tiltScale, width: p.size * 1.84, height: p.size * 0.68 * tiltScale))
                                     layer.fill(ribbon, with: .color(color))
                                 } else if p.kind == 1 {
                                     var star = Path()
-                                    let r = p.size * 0.85
+                                    let r = p.size * 1.05
                                     star.move(to: CGPoint(x: 0, y: -r))
-                                    star.addQuadCurve(to: CGPoint(x: r, y: 0), control: CGPoint(x: r * 0.18, y: -r * 0.18))
-                                    star.addQuadCurve(to: CGPoint(x: 0, y: r), control: CGPoint(x: r * 0.18, y: r * 0.18))
-                                    star.addQuadCurve(to: CGPoint(x: -r, y: 0), control: CGPoint(x: -r * 0.18, y: r * 0.18))
-                                    star.addQuadCurve(to: CGPoint(x: 0, y: -r), control: CGPoint(x: -r * 0.18, y: -r * 0.18))
+                                    star.addQuadCurve(to: CGPoint(x: r, y: 0), control: CGPoint(x: r * 0.16, y: -r * 0.16))
+                                    star.addQuadCurve(to: CGPoint(x: 0, y: r), control: CGPoint(x: r * 0.16, y: r * 0.16))
+                                    star.addQuadCurve(to: CGPoint(x: -r, y: 0), control: CGPoint(x: -r * 0.16, y: r * 0.16))
+                                    star.addQuadCurve(to: CGPoint(x: 0, y: -r), control: CGPoint(x: -r * 0.16, y: -r * 0.16))
                                     layer.fill(star, with: .color(color))
                                 } else {
-                                    let dot = Path(ellipseIn: CGRect(x: -p.size * 0.35, y: -p.size * 0.35, width: p.size * 0.7, height: p.size * 0.7))
+                                    let dot = Path(ellipseIn: CGRect(x: -p.size * 0.36, y: -p.size * 0.36, width: p.size * 0.72, height: p.size * 0.72))
                                     layer.fill(dot, with: .color(color))
                                 }
                             }
                         }
-                    }
-
-                    if isUpgrade && elapsed < 1.65 {
-                        let pop = min(1.0, elapsed / 0.28)
-                        let fade = elapsed > 1.1 ? max(0, 1.0 - (elapsed - 1.1) / 0.55) : 1.0
-                        let lift = CGFloat(elapsed * 26.0)
-                        HStack(spacing: 268) {
-                            Text("🎉")
-                                .font(.system(size: 26))
-                                .scaleEffect(0.5 + 0.65 * pop)
-                                .rotationEffect(.degrees(-16 - elapsed * 14))
-                                .offset(y: -lift)
-                            Text("🎉")
-                                .font(.system(size: 26))
-                                .scaleEffect(x: -(0.5 + 0.65 * pop), y: 0.5 + 0.65 * pop)
-                                .rotationEffect(.degrees(16 + elapsed * 14))
-                                .offset(y: -lift)
-                        }
-                        .opacity(fade)
-                        .offset(y: -24)
                     }
                 }
             }
@@ -4791,38 +4794,58 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                     }
                     // 背面展示对应 Agent 的二创人物水印：线稿模式带随 3D 倾斜移动的金属烫金反光，彩稿模式保留柔和纸雕质感与高光扫光
                     if isBackFace, let mascotAsset = Self.backMascotAssetName(for: brandID), let nsMascot = NSImage(named: mascotAsset) {
-                        let glintPos = max(0.08, min(0.92, 0.5 + (unit.x - 0.5) * 0.95 + tiltY * 0.025))
-                        let glintBand = max(0.08, 0.18 - 0.04 * hoverAmount)
+                        let glintPos = max(0.10, min(0.90, 0.5 + (unit.x - 0.5) * 1.15 + tiltY * 0.032))
+                        let glintBand = max(0.055, 0.13 - 0.035 * hoverAmount)
+                        let secondaryPos = max(0.06, min(0.94, 1.0 - glintPos * 0.85))
                         let baseMetallic: Color = switch tier {
-                        case .flagship: Color(red: 0.96, green: 0.78, blue: 0.36)
-                        case .max: Color(red: 0.98, green: 0.62, blue: 0.68)
-                        case .team: Color(red: 0.44, green: 0.90, blue: 0.72)
-                        case .pro: Color(red: 0.74, green: 0.94, blue: 0.96)
-                        case .plus: Color(red: 0.72, green: 0.74, blue: 1.0)
-                        case .api: Color(red: 0.48, green: 0.80, blue: 1.0)
-                        case .standard, .locked: isDark ? Color(red: 0.80, green: 0.84, blue: 0.90) : Color(red: 0.36, green: 0.40, blue: 0.48)
+                        case .flagship: Color(red: 0.98, green: 0.80, blue: 0.36)
+                        case .max: Color(red: 0.99, green: 0.62, blue: 0.68)
+                        case .team: Color(red: 0.42, green: 0.92, blue: 0.72)
+                        case .pro: Color(red: 0.76, green: 0.95, blue: 0.98)
+                        case .plus: Color(red: 0.72, green: 0.76, blue: 1.0)
+                        case .api: Color(red: 0.46, green: 0.82, blue: 1.0)
+                        case .standard, .locked: isDark ? Color(red: 0.82, green: 0.86, blue: 0.92) : Color(red: 0.34, green: 0.38, blue: 0.46)
+                        }
+                        let deepMetallic: Color = switch tier {
+                        case .flagship: Color(red: 0.52, green: 0.36, blue: 0.10)
+                        case .max: Color(red: 0.56, green: 0.22, blue: 0.30)
+                        case .team: Color(red: 0.12, green: 0.44, blue: 0.32)
+                        case .pro: Color(red: 0.30, green: 0.48, blue: 0.54)
+                        case .plus: Color(red: 0.30, green: 0.32, blue: 0.62)
+                        case .api: Color(red: 0.14, green: 0.36, blue: 0.64)
+                        case .standard, .locked: isDark ? Color(red: 0.38, green: 0.42, blue: 0.48) : Color(red: 0.18, green: 0.20, blue: 0.26)
                         }
                         if nsMascot.isTemplate {
-                            LinearGradient(
-                                stops: [
-                                    .init(color: baseMetallic.opacity(isDark ? 0.30 : 0.24), location: 0.0),
-                                    .init(color: baseMetallic.opacity(isDark ? 0.46 : 0.36), location: max(0.0, glintPos - glintBand)),
-                                    .init(color: Color.white.opacity(isDark ? (0.82 + 0.16 * hoverAmount) : 0.92), location: glintPos),
-                                    .init(color: baseMetallic.opacity(isDark ? 0.52 : 0.40), location: min(1.0, glintPos + glintBand)),
-                                    .init(color: baseMetallic.opacity(isDark ? 0.26 : 0.20), location: 1.0),
-                                ],
-                                startPoint: UnitPoint(x: 0.0, y: max(0.0, 0.2 - tiltX * 0.02)),
-                                endPoint: UnitPoint(x: 1.0, y: min(1.0, 0.85 + tiltX * 0.02))
-                            )
-                            .frame(width: 158, height: 196)
-                            .mask(
+                            ZStack {
                                 Image(mascotAsset)
                                     .renderingMode(.template)
                                     .resizable()
                                     .scaledToFit()
                                     .frame(width: 158, height: 196, alignment: .top)
-                            )
-                            .shadow(color: baseMetallic.opacity(isDark ? (0.28 + 0.24 * hoverAmount) : 0.14), radius: 4 + 3 * hoverAmount, x: 0, y: 0)
+                                    .foregroundStyle(Color.black.opacity(isDark ? 0.55 : 0.22))
+                                    .offset(x: CGFloat(-tiltY * 0.08), y: CGFloat(tiltX * 0.08 + 0.7))
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: deepMetallic.opacity(isDark ? 0.48 : 0.38), location: 0.0),
+                                        .init(color: baseMetallic.opacity(isDark ? 0.54 : 0.44), location: max(0.0, glintPos - glintBand * 1.8)),
+                                        .init(color: Color.white.opacity(isDark ? (0.94 + 0.06 * hoverAmount) : 0.98), location: glintPos),
+                                        .init(color: baseMetallic.opacity(isDark ? 0.74 : 0.58), location: min(1.0, glintPos + glintBand * 0.9)),
+                                        .init(color: deepMetallic.opacity(isDark ? 0.42 : 0.32), location: min(1.0, max(glintPos + glintBand * 1.8, secondaryPos))),
+                                        .init(color: baseMetallic.opacity(isDark ? 0.56 : 0.42), location: 1.0),
+                                    ],
+                                    startPoint: UnitPoint(x: 0.0, y: max(0.0, 0.12 - tiltX * 0.025)),
+                                    endPoint: UnitPoint(x: 1.0, y: min(1.0, 0.88 + tiltX * 0.025))
+                                )
+                                .frame(width: 158, height: 196)
+                                .mask(
+                                    Image(mascotAsset)
+                                        .renderingMode(.template)
+                                        .resizable()
+                                        .scaledToFit()
+                                        .frame(width: 158, height: 196, alignment: .top)
+                                )
+                            }
+                            .shadow(color: baseMetallic.opacity(isDark ? (0.34 + 0.28 * hoverAmount) : 0.16), radius: 3.5 + 3.5 * hoverAmount, x: 0, y: 0)
                             .mask(
                                 RadialGradient(
                                     colors: [.white, .white.opacity(0.92), .clear],
