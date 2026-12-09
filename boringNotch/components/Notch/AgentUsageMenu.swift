@@ -4969,8 +4969,10 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                             .offset(x: parallax.width * -0.35, y: 12 + parallax.height * -0.35)
                             .allowsHitTesting(false)
                     }
-                    // 背面展示对应 Agent 的二创人物水印：回到最初的右侧居中黄金位，内敛金属蚀刻反光随鼠标与 3D 倾斜轻柔扫过
+                    // 背面展示对应 Agent 的二创人物水印：右侧居中黄金位，微微透出原画色彩，叠加内敛金属蚀刻线稿反光
                     if isBackFace, let mascotAsset = Self.backMascotAssetName(for: brandID), let nsMascot = NSImage(named: mascotAsset) {
+                        let colorAssetName = "\(mascotAsset)Color"
+                        let hasColorUnderlay = NSImage(named: colorAssetName) != nil
                         let glintPos = max(0.14, min(0.86, 0.48 + (unit.x - 0.5) * 0.95 + tiltY * 0.024))
                         let glintBand = 0.20
                         let localSpot = UnitPoint(
@@ -4994,15 +4996,26 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         }
                         let restBase = isDark ? 0.17 : 0.14
                         let specPeak = isDark ? (0.34 + 0.22 * hoverAmount) : (0.30 + 0.18 * hoverAmount)
+                        let mascotW: CGFloat = 186
+                        let mascotH: CGFloat = 204
                         Group {
                             if nsMascot.isTemplate {
                                 ZStack {
+                                    // 微微透出的原画色彩底图：常态克制半透，鼠标划过时柔和唤醒角色原色
+                                    if hasColorUnderlay {
+                                        Image(colorAssetName)
+                                            .resizable()
+                                            .scaledToFit()
+                                            .frame(width: mascotW, height: mascotH, alignment: .top)
+                                            .saturation(0.72 + 0.18 * hoverAmount)
+                                            .opacity(isDark ? (0.17 + 0.11 * hoverAmount) : (0.14 + 0.10 * hoverAmount))
+                                    }
                                     // 极淡刻蚀凹影，让线稿像压印进卡面金属内部
                                     Image(mascotAsset)
                                         .renderingMode(.template)
                                         .resizable()
                                         .scaledToFit()
-                                        .frame(width: 174, height: 174)
+                                        .frame(width: mascotW, height: mascotH, alignment: .top)
                                         .foregroundStyle(Color.black.opacity(isDark ? 0.22 : 0.10))
                                         .offset(x: CGFloat(-tiltY * 0.04), y: CGFloat(tiltX * 0.04 + 0.5))
                                     ZStack {
@@ -5021,16 +5034,16 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                                             colors: [specTint.opacity(0.24 * hoverAmount), .clear],
                                             center: localSpot,
                                             startRadius: 6,
-                                            endRadius: 84
+                                            endRadius: 88
                                         )
                                     }
-                                    .frame(width: 174, height: 174)
+                                    .frame(width: mascotW, height: mascotH)
                                     .mask(
                                         Image(mascotAsset)
                                             .renderingMode(.template)
                                             .resizable()
                                             .scaledToFit()
-                                            .frame(width: 174, height: 174)
+                                            .frame(width: mascotW, height: mascotH, alignment: .top)
                                     )
                                 }
                             } else {
@@ -5038,9 +5051,9 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                                     Image(mascotAsset)
                                         .resizable()
                                         .scaledToFit()
-                                        .frame(width: 174, height: 174)
-                                        .saturation(0.70)
-                                        .opacity(isDark ? 0.26 : 0.22)
+                                        .frame(width: mascotW, height: mascotH, alignment: .top)
+                                        .saturation(0.72 + 0.16 * hoverAmount)
+                                        .opacity(isDark ? (0.24 + 0.10 * hoverAmount) : (0.20 + 0.08 * hoverAmount))
                                     LinearGradient(
                                         stops: [
                                             .init(color: .clear, location: max(0.0, glintPos - glintBand)),
@@ -5055,20 +5068,20 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                                         Image(mascotAsset)
                                             .resizable()
                                             .scaledToFit()
-                                            .frame(width: 174, height: 174)
+                                            .frame(width: mascotW, height: mascotH, alignment: .top)
                                     )
                                 }
                             }
                         }
                         .mask(
                             RadialGradient(
-                                colors: [.white, .white.opacity(0.86), .clear],
-                                center: UnitPoint(x: 0.54, y: 0.44),
-                                startRadius: 28,
-                                endRadius: 94
+                                colors: [.white, .white.opacity(0.88), .clear],
+                                center: UnitPoint(x: 0.54, y: 0.42),
+                                startRadius: 34,
+                                endRadius: 108
                             )
                         )
-                        .offset(x: 72 + parallax.width * -0.68, y: 10 + parallax.height * -0.68)
+                        .offset(x: 72 + parallax.width * -0.68, y: 12 + parallax.height * -0.68)
                         .allowsHitTesting(false)
                     } else {
                         let isMonoDarkGlyph = isDark && ["codex", "openai", "gpt"].contains(brandID.lowercased())
@@ -5200,47 +5213,46 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                     .scaleEffect(x: 0.94, y: 0.92)
                     .offset(x: -tiltY * 1.5, y: 16 + tiltX * 0.95)
             }
-            // Tiered chromatic aura coplanar behind the floating card, actively tracking cursor position
+            // Tiered chromatic aura coplanar behind the floating card: smooth continuous tilt + soft cursor-following backlight
             .background {
-                let cursorAngle = atan2(Double(unit.y - 0.5), Double(unit.x - 0.5)) * 180.0 / .pi
-                let auraAngle = cursorAngle * hoverAmount + tiltY * 4.5
-                let auraCenter = UnitPoint(
-                    x: 0.5 + (unit.x - 0.5) * 0.48 * hoverAmount,
-                    y: 0.5 + (unit.y - 0.5) * 0.48 * hoverAmount
+                let smoothAngle = tiltY * 3.2 - tiltX * 1.4
+                let spotlightCenter = UnitPoint(
+                    x: 0.5 + (unit.x - 0.5) * 0.85 * hoverAmount,
+                    y: 0.5 + (unit.y - 0.5) * 0.85 * hoverAmount
                 )
                 ZStack {
                     shape
                         .fill(
                             AngularGradient(
                                 colors: tier.auraColors(isDark: isDark),
-                                center: auraCenter,
-                                startAngle: .degrees(auraAngle),
-                                endAngle: .degrees(360 + auraAngle)
+                                center: .center,
+                                startAngle: .degrees(smoothAngle),
+                                endAngle: .degrees(360 + smoothAngle)
                             )
                         )
                     shape
                         .fill(
                             RadialGradient(
                                 colors: [
-                                    tier.accentGlow.opacity(isDark ? 0.85 : 0.65),
-                                    tier.accentGlow.opacity(0.28),
+                                    tier.accentGlow.opacity(isDark ? 0.55 : 0.42),
+                                    tier.accentGlow.opacity(0.16),
                                     .clear,
                                 ],
-                                center: UnitPoint(x: unit.x, y: unit.y),
-                                startRadius: 8,
-                                endRadius: 170
+                                center: spotlightCenter,
+                                startRadius: 14,
+                                endRadius: 210
                             )
                         )
-                        .opacity(0.22 + 0.78 * hoverAmount)
+                        .opacity(0.18 + 0.52 * hoverAmount)
                 }
-                .blur(radius: isCeremonyActive ? 28 : (22 + 4 * hoverAmount))
-                .opacity((tier == .flagship ? 0.58 : 0.46) * heat * (isCeremonyActive ? 1.24 : 1.0))
-                .scaleEffect(isCeremonyActive ? 1.06 : (1.01 + 0.035 * hoverAmount))
+                .blur(radius: isCeremonyActive ? 28 : 24)
+                .opacity((tier == .flagship ? 0.56 : 0.44) * heat * (isCeremonyActive ? 1.24 : 1.0))
+                .scaleEffect(isCeremonyActive ? 1.06 : (1.01 + 0.03 * hoverAmount))
                 .rotation3DEffect(.degrees(tiltX), axis: (x: 1, y: 0, z: 0), perspective: 0.56)
                 .rotation3DEffect(.degrees(tiltY), axis: (x: 0, y: 1, z: 0), perspective: 0.56)
                 .offset(
-                    x: (unit.x - 0.5) * 18.0 * hoverAmount - tiltY * 0.35,
-                    y: (unit.y - 0.5) * 14.0 * hoverAmount - tiltX * 0.30
+                    x: (unit.x - 0.5) * 12.0 * hoverAmount - tiltY * 0.45,
+                    y: (unit.y - 0.5) * 9.0 * hoverAmount - tiltX * 0.35
                 )
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: isCeremonyActive)
             }

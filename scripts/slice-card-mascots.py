@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
-"""Slice a 4-character horizontal sprite sheet (Codex, Claude, Gemini, DeepSeek)
-into upper-body transparent PNGs for NotchHarbor's Assets.xcassets CardMascot imagesets.
+"""Slice 4-character horizontal sprite sheets (Codex, Claude, Gemini, DeepSeek)
+into aligned line-art + optional subtle color PNGs for NotchHarbor's Assets.xcassets.
 
 Usage:
-  python3 scripts/slice-card-mascots.py /path/to/四人纯白漫画线稿.png
-  python3 scripts/slice-card-mascots.py /path/to/sheet.png --upper-ratio 0.62
-  python3 scripts/slice-card-mascots.py /path/to/sheet.png --full-body
-  python3 scripts/slice-card-mascots.py /path/to/sheet.png --color
+  # Recommended: paired line-art + color sheets (pixel-aligned, subtle color tint under metallic lines)
+  python3 scripts/slice-card-mascots.py "/path/to/lineart.png" --color-sheet "/path/to/color.png"
+
+  # Line-art only (default 78% upper+mid body):
+  python3 scripts/slice-card-mascots.py "/path/to/lineart.png"
+
+  # Color only:
+  python3 scripts/slice-card-mascots.py "/path/to/color.png" --color
 """
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import json
 from pathlib import Path
 import sys
@@ -48,24 +53,66 @@ def remove_white_bg_to_template(img: Image.Image) -> Image.Image:
     return rgba
 
 
-def remove_white_bg_color(img: Image.Image) -> Image.Image:
-    """Remove near-white studio background while preserving soft colors."""
+def remove_outer_white_bg_color(img: Image.Image) -> Image.Image:
+    """Remove exterior white studio background via border flood-fill, preserving white clothes/details inside."""
     rgba = img.convert("RGBA")
-    px = rgba.load()
     w, h = rgba.size
+    px = rgba.load()
+
+    def is_bg_like(x: int, y: int) -> bool:
+        r, g, b, a = px[x, y]
+        if a < 16:
+            return True
+        return r >= 238 and g >= 238 and b >= 238
+
+    visited = bytearray(w * h)
+    q: deque[tuple[int, int]] = deque()
+
+    for x in range(w):
+        for y in (0, h - 1):
+            if is_bg_like(x, y) and not visited[y * w + x]:
+                visited[y * w + x] = 1
+                q.append((x, y))
     for y in range(h):
-        for x in range(w):
+        for x in (0, w - 1):
+            if is_bg_like(x, y) and not visited[y * w + x]:
+                visited[y * w + x] = 1
+                q.append((x, y))
+
+    while q:
+        cx, cy = q.popleft()
+        r, g, b, _ = px[cx, cy]
+        px[cx, cy] = (r, g, b, 0)
+        for nx, ny in ((cx - 1, cy), (cx + 1, cy), (cx, cy - 1), (cx, cy + 1)):
+            if 0 <= nx < w and 0 <= ny < h:
+                idx = ny * w + nx
+                if not visited[idx] and is_bg_like(nx, ny):
+                    visited[idx] = 1
+                    q.append((nx, ny))
+
+    # Soften 1px halo adjacent to removed background
+    for y in range(1, h - 1):
+        for x in range(1, w - 1):
+            if visited[y * w + x]:
+                continue
             r, g, b, a = px[x, y]
-            if r >= 248 and g >= 248 and b >= 248:
-                px[x, y] = (r, g, b, 0)
-            elif r >= 238 and g >= 238 and b >= 238:
-                dist = (248 - min(r, g, b)) / 10.0
-                px[x, y] = (r, g, b, int(a * min(1.0, max(0.0, dist))))
+            if a == 0:
+                continue
+            if r >= 224 and g >= 224 and b >= 224:
+                if (
+                    visited[y * w + (x - 1)]
+                    or visited[y * w + (x + 1)]
+                    or visited[(y - 1) * w + x]
+                    or visited[(y + 1) * w + x]
+                ):
+                    lum = (0.299 * r + 0.587 * g + 0.114 * b)
+                    keep = max(0.0, min(1.0, (244.0 - lum) / 24.0))
+                    px[x, y] = (r, g, b, int(round(a * keep)))
     return rgba
 
 
-def apply_bottom_feather(rgba: Image.Image, fade_fraction: float = 0.18) -> Image.Image:
-    """Softly dissolve the bottom edge of an upper-body bust so it blends seamlessly into the card."""
+def apply_bottom_feather(rgba: Image.Image, fade_fraction: float = 0.16) -> Image.Image:
+    """Softly dissolve the bottom edge so the portrait blends seamlessly into the card."""
     if fade_fraction <= 0.0:
         return rgba
     out = rgba.copy()
@@ -75,7 +122,6 @@ def apply_bottom_feather(rgba: Image.Image, fade_fraction: float = 0.18) -> Imag
     fade_start = h - fade_h
     for y in range(fade_start, h):
         t = (y - fade_start) / float(fade_h)
-        # Smoothstep falloff from 1.0 -> 0.0
         keep = 1.0 - (t * t * (3.0 - 2.0 * t))
         for x in range(w):
             r, g, b, a = px[x, y]
@@ -84,8 +130,8 @@ def apply_bottom_feather(rgba: Image.Image, fade_fraction: float = 0.18) -> Imag
     return out
 
 
-def find_four_slices(rgba: Image.Image, upper_body: bool, upper_ratio: float) -> list[Image.Image]:
-    """Split into 4 vertical regions using alpha projections (falls back to equal quarters)."""
+def find_four_crop_boxes(rgba: Image.Image, upper_body: bool, upper_ratio: float) -> list[tuple[int, int, int, int]]:
+    """Compute exact (x0, y0, x1, y1) crop boxes for the 4 characters on the sheet."""
     w, h = rgba.size
     alpha = rgba.getchannel("A")
     px = alpha.load()
@@ -103,7 +149,6 @@ def find_four_slices(rgba: Image.Image, upper_body: bool, upper_ratio: float) ->
     if start is not None and w - start >= max(20, w // 25):
         spans.append((start, w))
 
-    # Merge tiny gaps inside a character until we have <= 4 spans
     while len(spans) > 4:
         best_i = min(range(len(spans) - 1), key=lambda i: spans[i + 1][0] - spans[i][1])
         spans[best_i : best_i + 2] = [(spans[best_i][0], spans[best_i + 1][1])]
@@ -112,45 +157,69 @@ def find_four_slices(rgba: Image.Image, upper_body: bool, upper_ratio: float) ->
         q = w / 4.0
         spans = [(int(i * q), int((i + 1) * q)) for i in range(4)]
 
-    results: list[Image.Image] = []
-    for x0, x1 in spans:
-        crop = rgba.crop((x0, 0, x1, h))
-        bbox = crop.getbbox()
+    boxes: list[tuple[int, int, int, int]] = []
+    for sx0, sx1 in spans:
+        sub = rgba.crop((sx0, 0, sx1, h))
+        bbox = sub.getbbox()
         if bbox:
             pad = 8
-            bx0 = max(0, bbox[0] - pad)
+            bx0 = max(0, sx0 + bbox[0] - pad)
             by0 = max(0, bbox[1] - pad)
-            bx1 = min(crop.width, bbox[2] + pad)
-            by1 = min(crop.height, bbox[3] + pad)
-            crop = crop.crop((bx0, by0, bx1, by1))
+            bx1 = min(w, sx0 + bbox[2] + pad)
+            by1 = min(h, bbox[3] + pad)
+        else:
+            bx0, by0, bx1, by1 = sx0, 0, sx1, h
 
         if upper_body:
-            # Keep the top portion (head, shoulders, upper torso & iconic hand props)
-            bust_h = max(64, int(round(crop.height * upper_ratio)))
-            crop = crop.crop((0, 0, crop.width, min(crop.height, bust_h)))
-            # Re-tighten horizontally after removing lower skirt/hair width
-            ubox = crop.getbbox()
+            bust_h = max(64, int(round((by1 - by0) * upper_ratio)))
+            by1 = min(by1, by0 + bust_h)
+            ubox = rgba.crop((bx0, by0, bx1, by1)).getbbox()
             if ubox:
                 pad_x = 6
-                crop = crop.crop((max(0, ubox[0] - pad_x), 0, min(crop.width, ubox[2] + pad_x), crop.height))
-            crop = apply_bottom_feather(crop, fade_fraction=0.18)
+                nbx0 = max(bx0, bx0 + ubox[0] - pad_x)
+                nbx1 = min(bx1, bx0 + ubox[2] + pad_x)
+                bx0, bx1 = nbx0, nbx1
 
-        # Normalize to crisp Retina width (~560px)
-        target_w = 560
-        if crop.width > target_w:
-            target_h = max(1, int(round(crop.height * (target_w / float(crop.width)))))
-            crop = crop.resize((target_w, target_h), Image.Resampling.LANCZOS)
+        boxes.append((bx0, by0, bx1, by1))
+    return boxes
 
-        results.append(crop)
-    return results
+
+def crop_and_finalize(rgba: Image.Image, box: tuple[int, int, int, int], feather: bool) -> Image.Image:
+    piece = rgba.crop(box)
+    if feather:
+        piece = apply_bottom_feather(piece, fade_fraction=0.16)
+    target_w = 560
+    if piece.width > target_w:
+        target_h = max(1, int(round(piece.height * (target_w / float(piece.width)))))
+        piece = piece.resize((target_w, target_h), Image.Resampling.LANCZOS)
+    return piece
+
+
+def write_imageset(assets_root: Path, name: str, piece: Image.Image, is_template: bool) -> Path:
+    imageset = assets_root / f"{name}.imageset"
+    imageset.mkdir(parents=True, exist_ok=True)
+    out_png = imageset / f"{name}.png"
+    piece.save(out_png, "PNG")
+    contents = {
+        "images": [{"filename": f"{name}.png", "idiom": "universal"}],
+        "info": {"author": "xcode", "version": 1},
+        "properties": {
+            "template-rendering-intent": "template" if is_template else "original"
+        },
+    }
+    (imageset / "Contents.json").write_text(
+        json.dumps(contents, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    return out_png
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Slice 4-character sheet into NotchHarbor CardMascot assets.")
-    parser.add_argument("sheet", help="Path to the 4-character horizontal PNG sheet")
-    parser.add_argument("--color", action="store_true", help="Keep original colors instead of template line-art")
-    parser.add_argument("--full-body", action="store_true", help="Keep full height instead of upper-body bust crop")
-    parser.add_argument("--upper-ratio", type=float, default=0.62, help="Upper-body height ratio (default: 0.62)")
+    parser = argparse.ArgumentParser(description="Slice 4-character sheet(s) into NotchHarbor CardMascot assets.")
+    parser.add_argument("sheet", help="Path to the primary 4-character PNG sheet (line-art by default)")
+    parser.add_argument("--color-sheet", default=None, help="Optional paired color sheet to export aligned CardMascot*Color assets")
+    parser.add_argument("--color", action="store_true", help="Treat primary sheet as color-only instead of template line-art")
+    parser.add_argument("--full-body", action="store_true", help="Keep full height instead of upper+mid body crop")
+    parser.add_argument("--upper-ratio", type=float, default=0.78, help="Body height ratio to keep from top (default: 0.78)")
     args = parser.parse_args()
 
     src = Path(args.sheet).expanduser().resolve()
@@ -161,29 +230,34 @@ def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
     assets_root = repo_root / "boringNotch" / "Assets.xcassets"
 
-    img = Image.open(src)
-    processed = remove_white_bg_color(img) if args.color else remove_white_bg_to_template(img)
-    slices = find_four_slices(processed, upper_body=not args.full_body, upper_ratio=max(0.35, min(0.95, args.upper_ratio)))
+    upper_body = not args.full_body
+    ratio = max(0.35, min(1.0, args.upper_ratio))
 
-    for name, piece in zip(TARGETS, slices):
-        imageset = assets_root / f"{name}.imageset"
-        imageset.mkdir(parents=True, exist_ok=True)
-        out_png = imageset / f"{name}.png"
-        piece.save(out_png, "PNG")
+    primary_img = Image.open(src)
+    primary_rgba = remove_outer_white_bg_color(primary_img) if args.color else remove_white_bg_to_template(primary_img)
+    boxes = find_four_crop_boxes(primary_rgba, upper_body=upper_body, upper_ratio=ratio)
 
-        contents = {
-            "images": [{"filename": f"{name}.png", "idiom": "universal"}],
-            "info": {"author": "xcode", "version": 1},
-            "properties": {
-                "template-rendering-intent": "original" if args.color else "template"
-            },
-        }
-        (imageset / "Contents.json").write_text(
-            json.dumps(contents, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-        )
+    for name, box in zip(TARGETS, boxes):
+        piece = crop_and_finalize(primary_rgba, box, feather=upper_body)
+        out_png = write_imageset(assets_root, name, piece, is_template=not args.color)
         mode_tag = "color" if args.color else "template"
-        crop_tag = "full" if args.full_body else f"upper({args.upper_ratio:.2f})"
+        crop_tag = "full" if args.full_body else f"body({ratio:.2f})"
         print(f"Wrote {out_png} ({piece.width}x{piece.height}, mode={mode_tag}, crop={crop_tag})")
+
+    if args.color_sheet:
+        color_src = Path(args.color_sheet).expanduser().resolve()
+        if not color_src.is_file():
+            sys.stderr.write(f"Color sheet not found: {color_src}\n")
+            return 1
+        color_img = Image.open(color_src)
+        if color_img.size != primary_img.size:
+            color_img = color_img.resize(primary_img.size, Image.Resampling.LANCZOS)
+        color_rgba = remove_outer_white_bg_color(color_img)
+        for name, box in zip(TARGETS, boxes):
+            piece = crop_and_finalize(color_rgba, box, feather=upper_body)
+            out_png = write_imageset(assets_root, f"{name}Color", piece, is_template=False)
+            print(f"Wrote {out_png} ({piece.width}x{piece.height}, mode=color-underlay, crop=aligned)")
+
     return 0
 
 
