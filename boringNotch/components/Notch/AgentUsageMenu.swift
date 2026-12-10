@@ -5419,7 +5419,7 @@ private struct HoloCardGPUFloatContainer<Content: View>: NSViewRepresentable {
             layer?.masksToBounds = false
             hostingView.wantsLayer = true
             hostingView.layer?.masksToBounds = false
-            hostingView.sizingOptions = [.intrinsicContentSize]
+            hostingView.sizingOptions = []
             hostingView.translatesAutoresizingMaskIntoConstraints = false
             addSubview(hostingView)
             NSLayoutConstraint.activate([
@@ -5491,15 +5491,12 @@ private struct HoloCardGPUFloatContainer<Content: View>: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: ContainerView, context: Context) -> CGSize? {
+        // 纯几何返回（卡面固定 292×202，内容高 170 + 上下各 16pt 内边距）：
+        // 绝不可在 SwiftUI sizeThatFits 布局阶段修改 hostingView.rootView 或调用 layoutSubtreeIfNeeded()，
+        // 否则会触发 AttributeGraph 重入断言直接闪退。
         let targetWidth = proposal.width ?? 292
-        nsView.hostingView.rootView = content
-        if let proposedHeight = proposal.height {
-            return CGSize(width: targetWidth, height: proposedHeight)
-        }
-        nsView.hostingView.setFrameSize(NSSize(width: targetWidth, height: 1000))
-        nsView.hostingView.layoutSubtreeIfNeeded()
-        let fitting = nsView.hostingView.fittingSize
-        return CGSize(width: targetWidth, height: max(180, fitting.height))
+        let targetHeight = proposal.height ?? 202
+        return CGSize(width: targetWidth, height: targetHeight)
     }
 
     func updateNSView(_ nsView: ContainerView, context: Context) {
