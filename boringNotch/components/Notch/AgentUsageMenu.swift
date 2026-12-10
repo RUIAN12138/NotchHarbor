@@ -1274,6 +1274,9 @@ struct AgentUsagePopover: View {
                     let title = quotaDisplayName(for: live)
                     items.append(.init(id: live.id, title: title, shortTitle: shortQuotaTitle(for: live.id, fallback: title)))
                 }
+            } else if cid == "codex" {
+                seen.insert("codex")
+                items.append(.init(id: "codex", title: "Codex", shortTitle: "Codex"))
             } else if cid == "antigravity" {
                 seen.insert("antigravity")
                 items.append(.init(id: "antigravity", title: "Antigravity", shortTitle: "AGY"))

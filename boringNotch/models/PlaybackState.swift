@@ -170,6 +170,21 @@ enum PlaybackPositionClock {
                 repeatOne: previous.repeatMode == .one,
                 now: now
             )
+            // A single-track loop or backward seek (especially from third-party players
+            // whose MediaRemote timestamp stays stale) must re-anchor to `now` rather
+            // than clamping forever at `duration`.
+            let freshStamp: Date? = stamp.flatMap {
+                let clamped = min($0, now)
+                return now.timeIntervalSince(clamped) <= 3.0 ? clamped : nil
+            }
+            let loopedToStart = sameTrack && playing
+                && previous.duration.isFinite && previous.duration > 5
+                && previousEstimated >= previous.duration - 3.0
+                && elapsed <= 5.0
+            let jumpedBackward = sameTrack && elapsed + 5.0 < previousEstimated
+            if loopedToStart || jumpedBackward {
+                return (elapsed, freshStamp ?? now)
+            }
             // Only suppress a repeated untimed sample when the clock is still near
             // that same elapsed value; a single-track loop jumping from the end
             // back to 0:00 must always re-anchor the clock.
