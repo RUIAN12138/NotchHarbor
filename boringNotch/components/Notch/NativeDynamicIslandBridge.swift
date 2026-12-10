@@ -115,22 +115,27 @@ final class NativeDynamicIslandController: ObservableObject {
     func bootstrapOnLaunch() {
         guard isModePermitted else {
             statusDescription = "刘海模式下已暂停"
+            NativeAgentStepWatcher.shared.stop()
             Task { await stopAsync() }
             return
         }
         guard Defaults[.nativeDynamicIslandEnabled] else {
             statusDescription = "扩展未开启"
+            NativeAgentStepWatcher.shared.stop()
             Task { await stopAsync() }
             return
         }
+        NativeAgentStepWatcher.shared.start()
         syncDemand(allowStart: true, force: true)
     }
 
     func setEnabled(_ enabled: Bool) {
         if enabled && isModePermitted {
             nextRetryAfter = .distantPast
+            NativeAgentStepWatcher.shared.start()
             syncDemand(allowStart: true, force: true)
         } else {
+            NativeAgentStepWatcher.shared.stop()
             Task { await stopAsync() }
         }
     }
@@ -231,6 +236,7 @@ final class NativeDynamicIslandController: ObservableObject {
     }
 
     func stopSync() {
+        NativeAgentStepWatcher.shared.stop()
         animationTimer?.invalidate()
         animationTimer = nil
         scheduledPushTask?.cancel()
@@ -254,6 +260,9 @@ final class NativeDynamicIslandController: ObservableObject {
     }
 
     func stopAsync() async {
+        if !isModePermitted || !Defaults[.nativeDynamicIslandEnabled] {
+            NativeAgentStepWatcher.shared.stop()
+        }
         animationTimer?.invalidate()
         animationTimer = nil
         scheduledPushTask?.cancel()
@@ -346,6 +355,7 @@ final class NativeDynamicIslandController: ObservableObject {
             unified.$weatherWarnings.map { _ in () }.eraseToAnyPublisher(),
             unified.$currentWeather.map { _ in () }.eraseToAnyPublisher(),
             calendar.$events.map { _ in () }.eraseToAnyPublisher(),
+            NativeAgentStepWatcher.shared.$revision.map { _ in () }.eraseToAnyPublisher(),
             Defaults.publisher(.nativeDynamicIslandEnabled).map { _ in () }.eraseToAnyPublisher(),
         ])
         .debounce(for: .milliseconds(220), scheduler: RunLoop.main)
@@ -1404,10 +1414,17 @@ final class NativeDynamicIslandController: ObservableObject {
             )
         }
 
+        let watchSnapshot: AgentWatchSessionSnapshot? = kind == .agent
+            ? NativeAgentStepWatcher.shared.snapshot(for: brand, sessionID: item.sessionID, conversationID: item.conversationID)
+            : nil
         let quota = kind == .agent ? resolveQuotaLevels(for: brand) : (nil, nil)
         let orb = resolveOrbDesign(for: item, urgency: urgency)
         let statusLabel: String = {
             if kind != .agent { return urgency.compactLabel }
+            if urgency.isBusy {
+                if watchSnapshot?.stuckLoopWarning != nil { return "疑似循环" }
+                if watchSnapshot?.isCompacting == true { return "压缩上下文" }
+            }
             switch urgency {
             case .approval: return "等待审批"
             case .attention: return "等待确认"
@@ -1418,7 +1435,10 @@ final class NativeDynamicIslandController: ObservableObject {
             case .thinking: return orb == .breathing ? "思考中" : orb.chineseLabel
             }
         }()
-        let toolText = kind == .agent ? formattedToolSummary(for: item) : ""
+        let rawToolText = kind == .agent ? formattedToolSummary(for: item) : ""
+        let toolText = (rawToolText.isEmpty && kind == .agent)
+            ? (watchSnapshot?.latestToolSummary ?? "")
+            : rawToolText
         let contextText: String = {
             guard kind == .agent, let tokens = item.progress?.tokenUsage, tokens.total > 0 else { return "" }
             let total = tokens.total
@@ -1461,7 +1481,7 @@ final class NativeDynamicIslandController: ObservableObject {
 
         if kind == .agent {
             title = cleanAgentTitle(for: item, brand: brand).islandClipped(24)
-            subtitle = cleanAgentSubtitle(for: item, urgency: urgency, statusLabel: statusLabel, toolText: toolText, detail: detailTrimmed)
+            subtitle = cleanAgentSubtitle(for: item, urgency: urgency, statusLabel: statusLabel, toolText: toolText, detail: detailTrimmed, watchSnapshot: watchSnapshot)
                 .islandClipped(64)
             if urgency == .approval, let req = unified.codexApproval(for: item) {
                 reqID = req.id.uuidString
@@ -1489,7 +1509,7 @@ final class NativeDynamicIslandController: ObservableObject {
         let totalConcurrentAgents = Set(
             allLiveAgents.map(\.id) + agentPool.filter { $0.kind == "agent" && $0.progress?.islandPhase?.isTerminal == false }.map(\.id)
         ).count
-        let steps = stepCount(for: item)
+        let steps = max(stepCount(for: item), watchSnapshot?.totalStepCount ?? 0)
         let agentProgressFraction: Double? = {
             guard kind == .agent else { return nil }
             if urgency == .done {
@@ -1498,6 +1518,12 @@ final class NativeDynamicIslandController: ObservableObject {
             }
             if urgency == .idle {
                 return nil
+            }
+            if let todo = watchSnapshot?.todoProgress, todo.total > 0 {
+                let todoRatio = max(0.12, min(0.95, Double(todo.completed) / Double(todo.total)))
+                let monotonic = min(0.95, max(todoRatio, peakAgentProgressByKey[item.id] ?? 0))
+                peakAgentProgressByKey[item.id] = monotonic
+                return monotonic
             }
             let recentTools = item.progress?.recentTools ?? []
             let completionRatio: Double = {
@@ -1523,7 +1549,7 @@ final class NativeDynamicIslandController: ObservableObject {
             return monotonic
         }()
         let actionLogs = kind == .agent
-            ? recordAndCollectActionLogs(for: item, currentSubtitle: subtitle, urgency: urgency)
+            ? recordAndCollectActionLogs(for: item, currentSubtitle: subtitle, urgency: urgency, watchSnapshot: watchSnapshot)
             : []
         return NotchHarborIslandContentState(
             activityID: item.id,
@@ -1611,8 +1637,40 @@ final class NativeDynamicIslandController: ObservableObject {
     private func recordAndCollectActionLogs(
         for item: IslandActivity,
         currentSubtitle: String,
-        urgency: NativeIslandUrgency
+        urgency: NativeIslandUrgency,
+        watchSnapshot: AgentWatchSessionSnapshot? = nil
     ) -> [String] {
+        // 优先使用 FSEvents 原生步骤流（含精确动词、安全目标文件名/命令头、耗时、清单进度与循环告警）
+        if let snap = watchSnapshot, !snap.recentSteps.isEmpty || snap.todoProgress != nil || snap.isCompacting {
+            var lines: [String] = []
+            for step in snap.recentSteps.suffix(3) {
+                let line = step.formattedLine.islandClipped(46)
+                if !line.isEmpty && lines.last != line {
+                    lines.append(line)
+                }
+            }
+            if let todo = snap.todoProgress {
+                let todoLine = todo.formattedLine.islandClipped(46)
+                if !lines.contains(todoLine) {
+                    lines.append(todoLine)
+                }
+            }
+            if snap.isCompacting && urgency.isBusy {
+                lines.append("正在压缩整理上下文窗口")
+            }
+            if let warning = snap.stuckLoopWarning, urgency.isBusy {
+                lines.append("⚠ \(warning)".islandClipped(46))
+            }
+            if urgency == .done, let last = lines.last, last.hasPrefix("正在") {
+                lines.append("本轮任务已完成")
+            }
+            if !lines.isEmpty {
+                let trimmed = Array(lines.suffix(3))
+                recentActionHistoryByKey[item.id] = trimmed
+                return trimmed
+            }
+        }
+
         var history = recentActionHistoryByKey[item.id] ?? []
         let boilerplate: Set<String> = [
             "思考中", "正在思考", "执行中", "正在处理", "正在处理任务", "正在调用工具", "工具调用中",
@@ -1966,7 +2024,8 @@ final class NativeDynamicIslandController: ObservableObject {
         urgency: NativeIslandUrgency,
         statusLabel: String,
         toolText: String,
-        detail: String
+        detail: String,
+        watchSnapshot: AgentWatchSessionSnapshot? = nil
     ) -> String {
         let cleanDetail = detail
             .replacingOccurrences(of: "本轮回复结束", with: "")
@@ -1980,13 +2039,34 @@ final class NativeDynamicIslandController: ObservableObject {
 
         // 运行中（思考/调用工具/整理上下文）优先展示具体在做什么，消除“执行中 + 正在调用工具”这类空泛重复
         if urgency.isBusy {
+            if let warning = watchSnapshot?.stuckLoopWarning {
+                return "⚠ \(warning)"
+            }
+            if watchSnapshot?.isCompacting == true {
+                return "正在压缩整理上下文窗口"
+            }
+            let watchSubagents = watchSnapshot?.activeSubagentCount ?? 0
+            let activeChildren = max(item.progress?.children.filter(\.active).count ?? 0, watchSubagents)
+            if let latestStep = watchSnapshot?.latestStep {
+                let line = latestStep.formattedLine
+                if activeChildren > 0 {
+                    return "\(line) · \(activeChildren) 个子任务并行"
+                }
+                return line
+            }
+            if let todo = watchSnapshot?.todoProgress {
+                return todo.formattedLine
+            }
+            if let heading = watchSnapshot?.latestReasoningHeading, !heading.isEmpty {
+                return heading
+            }
+
             if let liveStatus = item.progress?.statusText?.trimmingCharacters(in: .whitespacesAndNewlines),
                !liveStatus.isEmpty,
                !generic.contains(liveStatus) {
                 return liveStatus
             }
 
-            let activeChildren = item.progress?.children.filter(\.active).count ?? 0
             let action = item.agentCurrentAction.trimmingCharacters(in: .whitespacesAndNewlines)
             let baseProgress: String = {
                 if !cleanDetail.isEmpty && !generic.contains(cleanDetail) {
