@@ -3527,6 +3527,7 @@ private struct HoloCardCelebrationBurst: View {
     private var duration: Double {
         let base: Double = {
             switch tier {
+            case .locked: return 0.95
             case .standard: return 1.15
             case .api: return 1.35
             case .plus: return 1.65
@@ -3541,6 +3542,13 @@ private struct HoloCardCelebrationBurst: View {
 
     private var rarityPalette: (core: Color, primary: Color, secondary: Color, accent: Color) {
         switch tier {
+        case .locked:
+            return (
+                Color.white,
+                Color(red: 0.80, green: 0.87, blue: 0.94),
+                Color(red: 0.62, green: 0.72, blue: 0.84),
+                Color(red: 0.90, green: 0.95, blue: 1.00)
+            )
         case .standard:
             return (
                 Color.white,
@@ -3605,6 +3613,8 @@ private struct HoloCardCelebrationBurst: View {
                     let p = rarityPalette
 
                     switch tier {
+                    case .locked:
+                        drawFrostSealReveal(ctx: &ctx, center: center, maxR: maxR * 0.82, t: t, p: p)
                     case .standard:
                         draw3StarReveal(ctx: &ctx, center: center, maxR: maxR, t: t, p: p)
                     case .api:
@@ -3626,6 +3636,20 @@ private struct HoloCardCelebrationBurst: View {
         .allowsHitTesting(false)
         .onAppear { startDate = .now }
         .onChange(of: token) { _, _ in startDate = .now }
+    }
+
+    // MARK: - Locked: Frost Mist Seal Reveal（霜雾封缄 — 信息未读全，仅做点破冰）
+
+    private func drawFrostSealReveal(
+        ctx: inout GraphicsContext,
+        center: CGPoint,
+        maxR: CGFloat,
+        t: Double,
+        p: (core: Color, primary: Color, secondary: Color, accent: Color)
+    ) {
+        drawImpactBloom(ctx: &ctx, center: center, radius: maxR * 0.66, t: t, peak: 0.30, core: p.core, outer: p.primary)
+        drawShockwaveRing(ctx: &ctx, center: center, maxR: maxR * 0.72, t: t, delay: 0.06, color: p.primary, width: 1.8, alpha: 0.32)
+        drawSparkEmbers(ctx: &ctx, center: center, maxR: maxR * 0.70, t: t, count: 14, colors: [p.core, p.primary, p.accent], starRatio: 0.0)
     }
 
     // MARK: - 3★ Standard: Clean Silver Impact Bloom + Crisp Starlight Ring

@@ -1813,30 +1813,30 @@ final class NativeDynamicIslandController: ObservableObject {
             let idx = (brandCounts[b] ?? 1) > 1 ? (brandSeen[b] ?? 1) : 0
             return NativeIslandAgentSwitcherItem(
                 id: item.id,
+                kind: .agent,
                 brand: b,
                 sessionIndex: idx,
+                symbolName: b.taskSymbolName,
+                shortLabel: b.shortBrandTitle,
                 urgency: mapUrgency(item),
                 quotaPrimaryRemaining: q.0,
                 quotaSecondaryRemaining: q.1,
-                isFocused: item.id == focusedID,
-                kind: .agent,
-                symbolName: b.taskSymbolName,
-                shortLabel: b.shortBrandTitle
+                isFocused: item.id == focusedID
             )
         }
         for notif in queuedNotifications where !items.contains(where: { $0.id == notif.id }) {
             items.append(
                 NativeIslandAgentSwitcherItem(
                     id: notif.id,
+                    kind: notif.kind,
                     brand: .generic,
                     sessionIndex: 0,
+                    symbolName: notif.symbolName,
+                    shortLabel: notif.shortLabel,
                     urgency: .attention,
                     quotaPrimaryRemaining: nil,
                     quotaSecondaryRemaining: nil,
-                    isFocused: notif.id == focusedID,
-                    kind: notif.kind,
-                    symbolName: notif.symbolName,
-                    shortLabel: notif.shortLabel
+                    isFocused: notif.id == focusedID
                 )
             )
         }
