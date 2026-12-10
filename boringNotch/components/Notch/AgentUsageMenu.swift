@@ -4267,6 +4267,27 @@ private struct HoloCardInSurfaceSheen: View {
 
 // MARK: - Holographic Floating Account Card
 
+private struct HoloCompactBrushedLines: View, Equatable {
+    let isDark: Bool
+
+    var body: some View {
+        Canvas { context, size in
+            let step: CGFloat = 6.5
+            let diag = size.width + size.height
+            var x: CGFloat = -size.height
+            let lineColor = (isDark ? Color.white : Color.black).opacity(isDark ? 0.028 : 0.024)
+            while x < diag {
+                var p = Path()
+                p.move(to: CGPoint(x: x, y: 0))
+                p.addLine(to: CGPoint(x: x + size.height, y: size.height))
+                context.stroke(p, with: .color(lineColor), lineWidth: 0.5)
+                x += step
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
 /// A native SwiftUI take on holo-card-studio's layered card language:
 /// a receding sanctuary backdrop, a drifting contact shadow, a lifted subject
 /// with a lit rim, plus rainbow diffraction and foreground star dust.
@@ -4309,25 +4330,13 @@ private struct HoloFloatAccountCard<Content: View>: View {
                             endPoint: .bottomTrailing
                         )
                     )
-                    // 2. 精密 45° 建筑感微拉丝暗纹（克制高级，不花哨）
-                    Canvas { context, size in
-                        let step: CGFloat = 6.5
-                        let diag = size.width + size.height
-                        var x: CGFloat = -size.height
-                        let lineColor = (isDark ? Color.white : Color.black).opacity(isDark ? 0.028 : 0.024)
-                        while x < diag {
-                            var p = Path()
-                            p.move(to: CGPoint(x: x, y: 0))
-                            p.addLine(to: CGPoint(x: x + size.height, y: size.height))
-                            context.stroke(p, with: .color(lineColor), lineWidth: 0.5)
-                            x += step
-                        }
-                    }
-                    .allowsHitTesting(false)
+                    // 2. 精密 45° 建筑感微拉丝暗纹（Equatable 静态隔离，避免每帧重绘路径）
+                    HoloCompactBrushedLines(isDark: isDark)
+                        .equatable()
                     // 3. 阳极氧化金属斜向绸缎光带（单色柔光，随鼠标轻盈流动且无抽动）
                     HoloCompactSatinSheen(unit: unit, hoverAmount: hoverAmount, tier: tier, isDark: isDark)
                         .allowsHitTesting(false)
-                    // 4. 右侧极克制的半隐品牌几何暗纹（留白构图，提升金融卡级精致度）
+                    // 4. 右侧极克制的半隐品牌几何暗纹（移除离屏遮罩，降低每帧 GPU 合成开销）
                     if !brandID.isEmpty && tier != .locked {
                         let isMonoDarkGlyph = isDark && ["codex", "openai", "gpt"].contains(brandID.lowercased())
                         QuotaBrandGlyph(
@@ -4339,15 +4348,8 @@ private struct HoloFloatAccountCard<Content: View>: View {
                         )
                         .modifier(ConditionalColorInvert(enabled: isMonoDarkGlyph && tier != .flagship))
                         .saturation(0)
-                        .opacity(isDark ? 0.065 : 0.055)
+                        .opacity(isDark ? 0.055 : 0.045)
                         .offset(x: 82 - CGFloat(tiltY) * 0.55, y: 14 + CGFloat(tiltX) * 0.45)
-                        .mask(
-                            LinearGradient(
-                                colors: [.clear, .white.opacity(0.6), .white],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
                         .allowsHitTesting(false)
                     }
                 }
@@ -4385,6 +4387,8 @@ private struct HoloFloatAccountCard<Content: View>: View {
                         lineWidth: tier == .flagship ? 1.05 : 0.85
                     )
             }
+            // 在 3D 透视旋转前将整卡拍平为单张 Metal 纹理，彻底消除多图层 3D 变换掉帧
+            .drawingGroup(opaque: false)
             // 单次合成 3D 倾角变换（合并双轴 rotation3DEffect，减少每帧 CoreAnimation 矩阵开销）
             .rotation3DEffect(
                 .degrees(hypot(tiltX, tiltY)),
@@ -4963,6 +4967,21 @@ private final class HoloCardPhysicsEngine {
         targetTiltY = (clampedX - 0.5) * 17.0
     }
 
+    var isSettled: Bool {
+        abs(tiltX - targetTiltX) < 0.02
+            && abs(tiltY - targetTiltY) < 0.02
+            && abs(vTiltX) < 0.05
+            && abs(vTiltY) < 0.05
+            && abs(hover - targetHovered) < 0.004
+            && abs(vHover) < 0.02
+            && abs(lightX - targetLightX) < 0.002
+            && abs(lightY - targetLightY) < 0.002
+    }
+
+    func resetClock() {
+        lastTimestamp = 0
+    }
+
     func endPointer() {
         hasPointerSample = false
         targetHovered = 0.0
@@ -5026,6 +5045,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var physics = HoloCardPhysicsEngine()
     @State private var cardSize = CGSize(width: 292, height: 206)
+    @State private var isHovering = false
     private let content: (CGSize) -> Content
 
     init(
@@ -5056,25 +5076,23 @@ private struct HoloExpandedAccountCard<Content: View>: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        // 对齐原生显示器 VSync（含 ProMotion 120Hz），彻底消除 60Hz/120Hz 节拍错位导致的顿挫感
-        TimelineView(.animation(paused: reduceMotion || !isActiveFace)) { timeline in
+        let shouldTick = !reduceMotion && isActiveFace && (isHovering || isCeremonyActive || !physics.isSettled)
+        // 仅在悬浮/仪式/回弹阶段按显示器 VSync 全速驱动，静止时完全暂停零 GPU 占用
+        TimelineView(.animation(paused: !shouldTick)) { timeline in
             let now = timeline.date.timeIntervalSinceReferenceDate
             let _ = physics.step(at: now, reduceMotion: reduceMotion)
             let hoverAmount = physics.hover
             let unit = CGPoint(x: physics.lightX, y: physics.lightY)
             let idleWeight = 1.0 - hoverAmount
-            let idleTiltX = reduceMotion ? 0.0 : sin(now * 1.15) * 1.15 * idleWeight
-            let idleTiltY = reduceMotion ? 0.0 : cos(now * 0.88) * 1.35 * idleWeight
-            let idleLiftY = reduceMotion ? 0.0 : sin(now * 1.25) * 1.7 * idleWeight
-            let tiltX = idleTiltX + physics.tiltX + ceremonyTiltX
-            let tiltY = idleTiltY + physics.tiltY + ceremonyTiltY
+            let tiltX = physics.tiltX + ceremonyTiltX
+            let tiltY = physics.tiltY + ceremonyTiltY
             let parallax = CGSize(
                 width: CGFloat(physics.tiltY) * 0.48 + CGFloat(ceremonyTiltY) * 0.35 * idleWeight,
                 height: CGFloat(-physics.tiltX) * 0.44 + CGFloat(-ceremonyTiltX) * 0.35 * idleWeight
             )
             let heat = isCeremonyActive ? 1.0 : (0.66 + 0.34 * hoverAmount)
 
-            renderCard(shape: shape, time: now, unit: unit, hoverAmount: hoverAmount, tiltX: tiltX, tiltY: tiltY, idleLiftY: idleLiftY, parallax: parallax, heat: heat)
+            renderCard(shape: shape, time: now, unit: unit, hoverAmount: hoverAmount, tiltX: tiltX, tiltY: tiltY, idleLiftY: 0, parallax: parallax, heat: heat)
         }
         .background {
             GeometryReader { proxy in
@@ -5087,11 +5105,16 @@ private struct HoloExpandedAccountCard<Content: View>: View {
         .onContinuousHover { phase in
             switch phase {
             case .active(let point):
+                if !isHovering {
+                    physics.resetClock()
+                    isHovering = true
+                }
                 physics.setPointer(
                     x: Double(point.x / max(1, cardSize.width)),
                     y: Double(point.y / max(1, cardSize.height))
                 )
             case .ended:
+                isHovering = false
                 physics.endPointer()
             }
         }
@@ -5131,7 +5154,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
-                    // 各等级专属高级微雕底纹（先遮罩再 drawingGroup 离屏缓存，正面零遮罩、背面单次缓存纹理，杜绝每帧离屏重算）
+                    // 各等级专属高级微雕底纹（由外层 cardFace 统一单次 Metal 拍平，避免嵌套离屏渲染）
                     if tier != .locked {
                         Group {
                             if isBackFace {
@@ -5148,10 +5171,8 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                                             endPoint: .trailing
                                         )
                                     }
-                                    .drawingGroup(opaque: false)
                             } else {
                                 HoloCardTierPattern(tier: tier, unit: CGPoint(x: 0.5, y: 0.5), hoverAmount: 0.5, isDark: isDark)
-                                    .drawingGroup(opaque: false)
                             }
                         }
                         .opacity(0.84 + 0.16 * hoverAmount)
@@ -5328,7 +5349,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                 ZStack {
                     HoloExpandedFoil(unit: unit, hoverAmount: hoverAmount, strength: heat, isDark: isDark, tier: tier, time: time)
                     HoloExpandedGlare(unit: unit, hoverAmount: hoverAmount, isDark: isDark)
-                    if tier != .locked {
+                    if tier != .locked && (hoverAmount > 0.02 || isCeremonyActive) {
                         HoloExpandedParticles(unit: unit, hoverAmount: isCeremonyActive ? 1.0 : hoverAmount, time: time)
                             .opacity(tier == .standard ? 0.38 : (isCeremonyActive ? 0.88 : 0.62))
                     }
@@ -5352,7 +5373,9 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         lineWidth: (tier == .flagship || tier == .max) ? 1.3 : (tier == .team ? 1.18 : 1.05)
                     )
             }
-            // 单次合成 3D 变换（合并双轴 rotation3DEffect，保证 60fps 丝滑跟手）
+            // 在 3D 透视旋转前将整个卡片面拍平为单张 Metal 纹理，彻底消除悬浮掉帧
+            .drawingGroup(opaque: false)
+            // 单次合成 3D 变换（合并双轴 rotation3DEffect，保证 60/120fps 丝滑跟手）
             .rotation3DEffect(
                 .degrees(hypot(tiltX, tiltY)),
                 axis: (x: abs(tiltX) + abs(tiltY) > 0.001 ? tiltX : 1, y: tiltY, z: 0),

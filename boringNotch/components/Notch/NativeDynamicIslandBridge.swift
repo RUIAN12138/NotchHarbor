@@ -75,7 +75,7 @@ final class NativeDynamicIslandController: ObservableObject {
     private let agentCompletionRetentionSeconds: TimeInterval = 60
     private let weatherWarningDisplayDuration: TimeInterval = 35
     private let busyAgentDismissGraceSeconds: TimeInterval = 5.0
-    private let minRoutinePushInterval: TimeInterval = 0.65
+    private let minRoutinePushInterval: TimeInterval = 1.25
     private var pendingAgentDismissTask: Task<Void, Never>?
     private var scheduledPushTask: Task<Void, Never>?
     private var lastBusyAgentShownAt: Date = .distantPast
@@ -619,14 +619,9 @@ final class NativeDynamicIslandController: ObservableObject {
         scheduledPushTask?.cancel()
         scheduledPushTask = nil
 
-        var stateToSend = state
-        if semanticChanged && state.kind == .agent && state.urgency.isBusy {
-            animPhase = (animPhase + 1) % 36
-            stateToSend.animPhase = animPhase
-        }
-
+        let stateToSend = state
         lastSemanticKey = sem
-        lastSentFingerprint = fingerprint(stateToSend, includePhase: true)
+        lastSentFingerprint = sem
         lastPushAt = Date()
         statusDescription = "运行中 · \(statusModuleTag(stateToSend))"
 
@@ -2577,9 +2572,9 @@ final class NativeDynamicIslandController: ObservableObject {
         let switchers = s.agentSwitchers.map { "\($0.id):\($0.sessionIndex):\($0.isFocused ? 1 : 0):\($0.urgency.rawValue)" }.joined(separator: ",")
         let hpSig = s.headphonePayload.map { "\($0.battery ?? -1):\($0.leftBattery ?? -1):\($0.rightBattery ?? -1):\($0.caseBattery ?? -1):\($0.status)" } ?? ""
         let artSig = s.albumArtJPEGData?.count ?? 0
-        let q1 = s.quotaPrimaryRemaining.map { Int(($0 * 100).rounded()) } ?? -1
-        let q2 = s.quotaSecondaryRemaining.map { Int(($0 * 100).rounded()) } ?? -1
-        let prog = s.progressFraction.map { Int(($0 * 50).rounded()) } ?? -1
+        let q1 = s.quotaPrimaryRemaining.map { Int(($0 * 20).rounded()) } ?? -1
+        let q2 = s.quotaSecondaryRemaining.map { Int(($0 * 20).rounded()) } ?? -1
+        let prog = s.progressFraction.map { Int(($0 * 20).rounded()) } ?? -1
         let logsSig = s.recentActionLogs.joined(separator: ";")
         let base = "\(s.activityID)|\(s.kind.rawValue)|\(s.brand.rawValue)|\(s.urgency.rawValue)|\(s.title)|\(s.subtitle)|\(s.currentToolName)|\(s.statusSummaryLabel)|\(s.quotaBadgeText)|\(s.activeCount)|\(s.attentionCount)|\(s.stepCount)|\(s.orbDesign.rawValue)|\(q1)|\(q2)|\(s.badgeValueText)|\(prog)|\(s.pinnedModule.rawValue)|\(groups)|\(switchers)|\(hpSig)|\(artSig)|\(logsSig)"
         return includePhase ? "\(base)|\(s.animPhase)" : base
