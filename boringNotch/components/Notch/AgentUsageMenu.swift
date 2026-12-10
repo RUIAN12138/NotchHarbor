@@ -25,44 +25,115 @@ final class DeepSeekBalanceStore: ObservableObject {
          kSecAttrAccount as String: account]
     }
 
+    private var keyFileURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+        return base
+            .appendingPathComponent("NotchHarbor", isDirectory: true)
+            .appendingPathComponent("deepseek-api-key")
+    }
+
     private init() {
-        // Only metadata is read at launch. Touching the secret data here makes
-        // macOS put up a keychain password sheet before the menu bar even
-        // appears, and an ad-hoc signed build changes identity on every build
-        // so that sheet would come back each launch. The real read happens when
-        // the user explicitly asks for a balance refresh.
+        // Only lightweight file/env/metadata checks run at launch. Ad-hoc
+        // signed builds change CDHash on every rebuild, which breaks Login
+        // Keychain ACL reads; storing the key in a private 0600 file inside
+        // Application Support avoids repeated Keychain failures across builds.
         hasKey = keyExists()
         status = hasKey ? "打开 Agent 页面可查询余额" : "请在设置 → Agent 中添加 DeepSeek API 密钥"
     }
 
-    private func keyExists() -> Bool {
+    private func readKeyFromFile() -> String? {
+        guard let raw = try? String(contentsOf: keyFileURL, encoding: .utf8) else { return nil }
+        let key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return key.isEmpty ? nil : key
+    }
+
+    @discardableResult
+    private func writeKeyToFile(_ value: String) -> Bool {
+        let fm = FileManager.default
+        let dir = keyFileURL.deletingLastPathComponent()
+        do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            guard let data = value.data(using: .utf8) else { return false }
+            try data.write(to: keyFileURL, options: .atomic)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyFileURL.path)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func readKeyFromEnvironmentOrSettings() -> String? {
+        if let envKey = ProcessInfo.processInfo.environment["DEEPSEEK_API_KEY"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !envKey.isEmpty {
+            return envKey
+        }
+        let settingsURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".claude/settings.json")
+        guard let data = try? Data(contentsOf: settingsURL),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let env = json["env"] as? [String: Any],
+              let baseURL = env["ANTHROPIC_BASE_URL"] as? String,
+              baseURL.localizedCaseInsensitiveContains("deepseek.com"),
+              let token = (env["ANTHROPIC_AUTH_TOKEN"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !token.isEmpty else {
+            return nil
+        }
+        return token
+    }
+
+    private func keychainKeyExists() -> Bool {
         var request = query
         request[kSecReturnAttributes as String] = true
         var result: CFTypeRef?
         return SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess
     }
 
-    private func readKey() -> String? {
+    private func readKeyFromKeychain() -> String? {
         var request = query
         request[kSecReturnData as String] = true
         var result: CFTypeRef?
         guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data, let key = String(data: data, encoding: .utf8),
-              !key.isEmpty else { return nil }
-        return key
+              let data = result as? Data, let key = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private func keyExists() -> Bool {
+        readKeyFromFile() != nil || readKeyFromEnvironmentOrSettings() != nil || keychainKeyExists()
+    }
+
+    private func readKey() -> String? {
+        if let fileKey = readKeyFromFile() {
+            return fileKey
+        }
+        if let envKey = readKeyFromEnvironmentOrSettings() {
+            return envKey
+        }
+        if let keychainKey = readKeyFromKeychain() {
+            _ = writeKeyToFile(keychainKey)
+            return keychainKey
+        }
+        return nil
     }
 
     @discardableResult
     func saveKey(_ value: String) -> Bool {
         let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, let data = value.data(using: .utf8) else { return false }
+        let fileSaved = writeKeyToFile(value)
+        var keychainSaved = false
         let code = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-        if code != errSecSuccess {
-            guard code == errSecItemNotFound else { return false }
+        if code == errSecSuccess {
+            keychainSaved = true
+        } else if code == errSecItemNotFound {
             var item = query
             item[kSecValueData as String] = data
-            guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { return false }
+            keychainSaved = SecItemAdd(item as CFDictionary, nil) == errSecSuccess
         }
+        guard fileSaved || keychainSaved else { return false }
         hasKey = true
         restart()
         return true
@@ -70,9 +141,15 @@ final class DeepSeekBalanceStore: ObservableObject {
 
     @discardableResult
     func removeKey() -> Bool {
+        let fm = FileManager.default
+        var fileRemoved = true
+        if fm.fileExists(atPath: keyFileURL.path) {
+            do { try fm.removeItem(at: keyFileURL) } catch { fileRemoved = false }
+        }
         let code = SecItemDelete(query as CFDictionary)
-        guard code == errSecSuccess || code == errSecItemNotFound else { return false }
-        hasKey = false
+        let keychainRemoved = (code == errSecSuccess || code == errSecItemNotFound)
+        guard fileRemoved || keychainRemoved else { return false }
+        hasKey = keyExists()
         restart()
         return true
     }
@@ -119,7 +196,9 @@ final class DeepSeekBalanceStore: ObservableObject {
         defer { isLoading = false }
         guard let key = readKey(), let url = URL(string: "https://api.deepseek.com/user/balance") else {
             snapshot = nil
-            status = "无法读取 DeepSeek 密钥"
+            status = keychainKeyExists()
+                ? "旧版钥匙串密钥因重新编译失效，请在设置 → Agent 重新保存一次"
+                : "无法读取 DeepSeek 密钥"
             return
         }
         var request = URLRequest(url: url, timeoutInterval: 12)
@@ -1949,12 +2028,6 @@ struct AgentUsagePopover: View {
                 .allowsHitTesting(isAccountCardFlipped)
         }
         .scaleEffect(ceremonyLiftScale)
-        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .onTapGesture {
-            withAnimation(reduceMotion ? nil : .spring(response: 0.58, dampingFraction: 0.80)) {
-                isAccountCardFlipped.toggle()
-            }
-        }
         .onDisappear {
             showResetExpiryDetail = false
             isAccountCardFlipped = false
@@ -1995,7 +2068,12 @@ struct AgentUsagePopover: View {
             sheenToken: sheenToken,
             ceremonyTiltX: ceremonyTiltX,
             ceremonyTiltY: ceremonyTiltY,
-            isCeremonyActive: activeCardCeremony != nil
+            isCeremonyActive: activeCardCeremony != nil,
+            onFlip: {
+                withAnimation(reduceMotion ? nil : .spring(response: 0.58, dampingFraction: 0.80)) {
+                    isAccountCardFlipped.toggle()
+                }
+            }
         ) { parallax in
             VStack(alignment: .leading, spacing: 14) {
                 // 1. Header: Brand Badge + Name + Edition Pill + Chip / Lock Emblem
@@ -2172,7 +2250,12 @@ struct AgentUsagePopover: View {
             sheenToken: sheenToken,
             ceremonyTiltX: ceremonyTiltX,
             ceremonyTiltY: ceremonyTiltY,
-            isCeremonyActive: activeCardCeremony != nil
+            isCeremonyActive: activeCardCeremony != nil,
+            onFlip: {
+                withAnimation(reduceMotion ? nil : .spring(response: 0.58, dampingFraction: 0.80)) {
+                    isAccountCardFlipped.toggle()
+                }
+            }
         ) { parallax in
             VStack(alignment: .leading, spacing: 0) {
                 // 1. Minimal Architectural Top Bar
@@ -5514,6 +5597,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
     let ceremonyTiltX: Double
     let ceremonyTiltY: Double
     let isCeremonyActive: Bool
+    let onFlip: (() -> Void)?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var physics = HoloCardPhysicsEngine()
@@ -5532,6 +5616,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
         ceremonyTiltX: Double = 0,
         ceremonyTiltY: Double = 0,
         isCeremonyActive: Bool = false,
+        onFlip: (() -> Void)? = nil,
         @ViewBuilder content: @escaping (CGSize) -> Content
     ) {
         self.brandID = brandID
@@ -5543,6 +5628,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
         self.ceremonyTiltX = ceremonyTiltX
         self.ceremonyTiltY = ceremonyTiltY
         self.isCeremonyActive = isCeremonyActive
+        self.onFlip = onFlip
         self.content = content
     }
 
@@ -5836,6 +5922,10 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         .allowsHitTesting(false)
                     }
                 }
+                .contentShape(shape)
+                .onTapGesture {
+                    onFlip?()
+                }
             }
             // 将 4 层光效合并进单次 overlay，只做一次外部 clipShape，大幅降低每帧离屏裁剪开销
             .overlay {
@@ -5870,6 +5960,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         ),
                         lineWidth: (tier == .flagship || tier == .max) ? 1.3 : (tier == .team ? 1.18 : 1.05)
                     )
+                    .allowsHitTesting(false)
             }
             // 单次合成 3D 变换（底层重型微雕与热力图已静态离屏缓存，外层直出 CoreAnimation 零每帧重栅格化）
             .rotation3DEffect(
