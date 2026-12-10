@@ -1343,11 +1343,16 @@ final class ClipboardHistoryStore: ObservableObject {
             return pasteboard.changeCount == before ? .empty : nil
         }
 
+        // The advertised types belong to this change count. Read each item's
+        // metadata once and reuse it when trying file, image and text formats.
+        let eligibleItems = pasteboardItems.compactMap { item -> (NSPasteboardItem, Set<NSPasteboard.PasteboardType>)? in
+            let types = Set(item.types)
+            return types.isDisjoint(with: clipboardIgnoredPasteboardTypes) ? (item, types) : nil
+        }
+
         // File groups win over any image or text that travelled with them.
         var fileURLs: [URL] = []
-        for item in pasteboardItems {
-            let types = Set(item.types)
-            guard types.isDisjoint(with: clipboardIgnoredPasteboardTypes) else { continue }
+        for (item, types) in eligibleItems {
             guard types.contains(.fileURL),
                   let rawValue = item.string(forType: .fileURL),
                   let url = parseFileURL(rawValue)
@@ -1366,9 +1371,7 @@ final class ClipboardHistoryStore: ObservableObject {
 
         // Images, in the same priority order used by Maccy.
         for type in clipboardImageTypesInPriorityOrder {
-            for item in pasteboardItems {
-                let types = Set(item.types)
-                guard types.isDisjoint(with: clipboardIgnoredPasteboardTypes) else { continue }
+            for (item, types) in eligibleItems {
                 guard types.contains(type), let data = item.data(forType: type) else { continue }
 
                 guard data.count <= limits.maxReadBytes else { return .tooLarge }
@@ -1388,30 +1391,24 @@ final class ClipboardHistoryStore: ObservableObject {
         }
 
         // Text: string > RTF (extracted, never rendered from HTML) > URL.
-        for item in pasteboardItems {
-            let types = Set(item.types)
-            guard types.isDisjoint(with: clipboardIgnoredPasteboardTypes) else { continue }
-
+        for (item, _) in eligibleItems {
             let rtf = item.data(forType: .rtf)
             let html = item.data(forType: .html)
             let plain = item.string(forType: .string)
             let urlString = item.string(forType: .URL)
 
-            var text = plain
-            if text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false,
-               let rtf,
-               let attributed = NSAttributedString(rtf: rtf, documentAttributes: nil),
-               !attributed.string.isEmpty
-            {
-                text = attributed.string
+            let finalText: String
+            if let plain, hasNonWhitespace(plain) {
+                finalText = plain
+            } else if let rtf,
+                      let richText = NSAttributedString(rtf: rtf, documentAttributes: nil)?.string,
+                      hasNonWhitespace(richText) {
+                finalText = richText
+            } else if let urlString, hasNonWhitespace(urlString) {
+                finalText = urlString
+            } else {
+                continue
             }
-            if text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
-                text = urlString
-            }
-
-            guard let finalText = text,
-                  !finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            else { continue }
 
             guard finalText.utf8.count <= limits.maxReadBytes else { return .tooLarge }
 
@@ -1429,6 +1426,11 @@ final class ClipboardHistoryStore: ObservableObject {
         }
 
         return pasteboard.changeCount == before ? .empty : nil
+    }
+
+    nonisolated private static func hasNonWhitespace(_ text: String) -> Bool {
+        let whitespace = CharacterSet.whitespacesAndNewlines
+        return text.unicodeScalars.contains { !whitespace.contains($0) }
     }
 
     nonisolated private static func parseFileURL(_ rawValue: String) -> URL? {

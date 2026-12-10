@@ -17,8 +17,8 @@ assert b.normalize(dict(base, event='PermissionRequest', status='waiting_for_app
 assert b.normalize(dict(base, event='PermissionRequest', status='waiting_for_approval', approval_request_id=request_id, pid=2147483647), 1001) is None
 assert 'PRIVATE' not in json.dumps(b.normalize(base, 1001))
 active = dict(base, source='antigravity', event='PreInvocation', status='processing')
-assert b.normalize(active, 1119)['progress']['phase'] == 'processing'
-assert b.normalize(active, 1120) is None
+assert b.normalize(active, 1899)['progress']['phase'] == 'processing'
+assert b.normalize(active, 1900) is None
 assert b.normalize(dict(active, pid=2147483647), 1001) is None
 assert b.normalize(dict(base, event='StopFailure'), 1001)['title'].endswith('异常结束')
 with tempfile.TemporaryDirectory() as d:
@@ -236,3 +236,133 @@ with tempfile.TemporaryDirectory() as directory:
             assert ([i['title'].split(' · ')[-1] for i in items]
                     == ([expected] if expected else [])), (expected, items)
 print('PASS: confirmed approvals and terminal events survive duplicate hook ordering')
+
+# Desktop and CLI observe the same numeric Doubao conversation. An older tool
+# write must not revive an ended task or replace a pending decision.
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    states, desktop, native = root/'states', root/'desktop', root/'cli'/'native'
+    for folder in (states, desktop, native):
+        folder.mkdir(parents=True)
+    now = int(b.time.time())
+    def write_tool(stamp):
+        instant = datetime.fromtimestamp(stamp, timezone.utc).isoformat()
+        (desktop/'agent_infra_1.log').write_text(
+            f'[{instant}] INFO agent_infra invoke, method=local_runtime:file_tool:read, '
+            'sdk_call_id={"conversation_id":"42"}, task_id=1\n')
+    def write_hook(source, event, status, stamp):
+        (states/'hook.json').write_text(json.dumps(dict(source=source, session_id='42',
+            observed_at=stamp, event=event, status=status, session_title='test title', approval_request_id=request_id)))
+    def gather():
+        return b.collect(states, now, doubao_logs=desktop, doubao_cli_logs=root/'cli')
+    write_tool(now - 3)
+    write_hook('doubao-desktop', 'SessionEnd', 'ended', now - 2)
+    assert gather() == []
+    write_hook('doubao', 'PermissionRequest', 'waiting_for_approval', now - 4)
+    pending, = gather()
+    assert pending['progress']['requestID'] == request_id and pending['priority'] == 90
+    row = {'eventName':'im_task_finished', 'meta':{'agent_type':'main','conversation_id':'42'}}
+    local = datetime.fromtimestamp(now - 3)
+    (native/f'doubao-{local:%Y%m%d}.log').write_text(f'[1:2:{local:%m%d/%H%M%S.%f}:x] [cli-chat] '+json.dumps(row)+'\n')
+    done, = gather()
+    assert done['progress']['phase'] == 'finished' and done['sessionTitle'] == 'test title'
+    write_hook('doubao-desktop', 'SessionEnd', 'ended', now - 2)
+    write_tool(now - 1)
+    resumed, = gather()
+    assert resumed['source'] == 'doubao-desktop' and resumed['progress']['phase'] == 'running_tool'
+
+former = {f'old-{i}': {'active': False, 'observed_at': 905} for i in range(20)}
+current = {f'live-{i}': {'active': True, 'observed_at': 955} for i in range(18)}
+with_children = b.normalize(dict(turn, subagent_agents=former | current), 1001)
+assert with_children['detail'].endswith('18 个子 Agent 运行中')
+assert len(with_children['progress']['children']) == 16
+assert not b.normalize(dict(turn, event='Stop'), 1001)['progress']['children']
+print('PASS: Doubao desktop/CLI terminal, approval, title and resume ordering; live child list after inactive siblings')
+
+with tempfile.TemporaryDirectory() as directory:
+    folder = Path(directory)
+    log = folder / 'tail.log'
+    log.write_bytes(b'first\r\nsecond\nthird')
+    assert b.recent_log_tail(log, 0, 12) == b'second\nthird'
+    assert b.recent_log_tail(log, 0, 9) == b'third'
+    assert b.recent_log_tail(log, 0, 4) == b''
+    assert not b.recent_log_tail(log, log.stat().st_mtime + 1, 1024)
+    link = folder / 'link.log'
+    link.symlink_to(log)
+    pipe = folder / 'pipe.log'
+    os.mkfifo(pipe)
+    assert not any(b.recent_log_tail(path, 0, 1024) for path in (link, pipe, folder))
+
+# Exercise macOS delivery under a private name so a developer's running app never sees test data.
+import select
+import subprocess
+with tempfile.TemporaryDirectory() as directory:
+    folder = Path(directory)
+    channel = 'local.notchharbor.test.' + uuid4().hex
+    source = Path(__file__).with_name('activity-notify.swift').read_text().replace('local.boringnotch', channel)
+    listener = '''
+if CommandLine.arguments.contains("--listen-test") {
+    let name = Notification.Name("CHANNEL.agent-usage")
+    let observer = DistributedNotificationCenter.default().addObserver(forName: name, object: nil, queue: nil) { event in
+        FileHandle.standardOutput.write(Data((event.object as? String ?? "").utf8))
+        exit(0)
+    }
+    FileHandle.standardOutput.write(Data("ready\\n".utf8))
+    withExtendedLifetime(observer) { RunLoop.main.run(until: Date().addingTimeInterval(8)) }
+    exit(1)
+}
+'''.replace('CHANNEL', channel)
+    swift = folder / 'main.swift'
+    swift.write_text(source.replace('import Foundation', 'import Foundation\n' + listener, 1))
+    binary = folder / 'notify'
+    subprocess.run(['xcrun', 'swiftc', str(swift), '-o', str(binary)], check=True)
+    payload = json.dumps(['额' * 80_000], ensure_ascii=False).encode()
+    with subprocess.Popen([str(binary), '--listen-test'], stdout=subprocess.PIPE) as receiver:
+        try:
+            assert select.select([receiver.stdout], [], [], 8)[0] and receiver.stdout.readline() == b'ready\n'
+            subprocess.run([str(binary), '--usage'], input=payload, timeout=6, check=True)
+            assert receiver.communicate(timeout=8)[0] == payload and receiver.returncode == 0
+        finally:
+            if receiver.poll() is None:
+                receiver.kill()
+    for args, invalid in [([], payload), (['--usage'], b'x' * 262144), (['--usage'], b'\xff')]:
+        assert subprocess.run([str(binary), *args], input=invalid, stderr=subprocess.DEVNULL, timeout=5).returncode == 65
+    invalid_fd = os.open(folder, os.O_RDONLY)
+    try:
+        assert subprocess.run([str(binary)], stdin=invalid_fd, stderr=subprocess.DEVNULL, timeout=5).returncode == 65
+    finally:
+        os.close(invalid_fd)
+print('PASS: intact log tails, private nonblocking reads and byte-exact macOS delivery of large usage snapshots')
+
+# A state delivery failure must not suppress the independently consumable quota snapshot.
+from contextlib import ExitStack, redirect_stderr
+from io import StringIO
+from unittest.mock import patch
+with tempfile.TemporaryDirectory() as temp, ExitStack() as patches:
+    home = Path(temp)
+    cache = home / 'state.json'
+    patches.enter_context(patch.object(b.Path, 'home', return_value=home))
+    patches.enter_context(patch.object(b, 'BRIDGE_STATE_CACHE', cache))
+    for name in ('collect', 'enrich_session_titles', 'enrich_progress', 'enrich_claude_progress', 'enrich_antigravity_sessions', 'collect_usage', 'collect_provider_usage'):
+        patches.enter_context(patch.object(b, name, return_value=[{'title': 'PRIVATE'}]))
+    for state_ok, usage_ok in ((False, True), (True, False), (True, True)):
+        cache.write_text('{}')
+        failure = subprocess.CalledProcessError(65, ['notify'])
+        deliveries = [None if ok else failure for ok in (state_ok, usage_ok)]
+        errors = StringIO()
+        with patch.object(b.subprocess, 'run', side_effect=deliveries) as sender, redirect_stderr(errors):
+            assert b.publish_snapshots(Path('/unused')) is (state_ok and usage_ok)
+        assert [call.args[0][1:] for call in sender.call_args_list] == [[], ['--usage']]
+        assert 'PRIVATE' not in errors.getvalue()
+    # An unchanged tick never rewrites the cache. Corrupt/future times force a refresh.
+    assert not b._due({'t': 100}, 't', 110, 30)
+    for stamp in (None, 'broken', {'old': 1}, float('nan'), 115, 10**500, 80):
+        assert b._due({'t': stamp}, 't', 110, 30)
+    with patch.object(b, 'notify') as sender, patch.object(b, '_save_bridge_state') as writer:
+        assert b.publish_snapshots(home) and not sender.called and not writer.called
+    with patch.object(b, 'notify', return_value=False):
+        assert not b.publish_snapshots(home, force_usage=True)
+    with patch.object(b, 'notify', return_value=True) as sender:
+        assert b.publish_snapshots(home)
+        assert [c.kwargs for c in sender.call_args_list] == [{'usage': True}]
+print('PASS: independent channels, immediate retry on next poll, idle cache and invalid clocks')

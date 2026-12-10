@@ -92,6 +92,7 @@ enum AgentConversationHistory {
     static func read(
         bookmark: Data?, source: AgentConversationSource, id: UUID, before: UInt64?, knownFile: URL?, limit: Int = 6
     ) throws -> (file: URL, page: AgentConversationPage) {
+        try Task.checkCancellation()
         var roots: [URL] = []
         var scopedRoot: URL?
         if let bookmark {
@@ -113,16 +114,9 @@ enum AgentConversationHistory {
                 matches(candidate, within: resolved, source: source, id: id) ? candidate : nil
             }
             if let file = try verifiedHint ?? find(in: resolved, source: source, id: id) {
-                var cursor = before
-                while true {
-                    try Task.checkCancellation()
-                    let window = try page(file: file, source: source, before: cursor, limit: limit)
-                    // A bounded window can contain only tool output. Keep moving
-                    // toward the beginning before reporting an empty conversation.
-                    guard window.messages.isEmpty, let next = window.before,
-                          cursor.map({ next < $0 }) ?? true else { return (file, window) }
-                    cursor = next
-                }
+                // The detail view needs a logical page of messages. Keep one
+                // file snapshot while crossing sparse stretches of tool output.
+                return (file, try page(file: file, source: source, before: before, limit: limit, scanToStart: true))
             }
         }
         throw AccessError.noSession
@@ -143,16 +137,21 @@ enum AgentConversationHistory {
                 .appendingPathComponent(".system_generated/logs/transcript.jsonl")
             return matches(file, within: resolved, source: source, id: id) ? file : nil
         }
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey]
-        guard let walk = FileManager.default.enumerator(at: resolved, includingPropertiesForKeys: Array(keys),
+        // Gemini also uses filenames containing just the first eight UUID characters.
+        let needle = source == .gemini ? String(id.uuidString.prefix(8)) : id.uuidString
+        guard let walk = FileManager.default.enumerator(at: resolved, includingPropertiesForKeys: [],
                                                          options: [.skipsHiddenFiles, .skipsPackageDescendants]) else {
             throw AccessError.noAccess
         }
         var newest: (file: URL, modified: Date)?
-        for case let file as URL in walk {
+        for case let candidate as NSURL in walk {
             try Task.checkCancellation()
+            // Screen the enumerator's native path before bridging to URL and reading attributes.
+            // A UUID in a parent directory still goes through the full identity and containment checks.
+            guard strcasestr(candidate.fileSystemRepresentation, needle) != nil else { continue }
+            let file = candidate as URL
             guard matches(file, within: resolved, source: source, id: id),
-                  let info = try? file.resourceValues(forKeys: keys) else { continue }
+                  let info = try? file.resourceValues(forKeys: [.contentModificationDateKey]) else { continue }
             let modified = info.contentModificationDate ?? .distantPast
             if let newest, modified <= newest.modified { continue }
             newest = (file, modified)
@@ -301,17 +300,25 @@ enum AgentConversationHistory {
     }
 
     static func page(file: URL, source: AgentConversationSource, before: UInt64?, limit: Int = 6) throws -> AgentConversationPage {
+        try page(file: file, source: source, before: before, limit: limit, scanToStart: false)
+    }
+
+    private static func page(file: URL, source: AgentConversationSource, before: UInt64?, limit: Int,
+                             scanToStart: Bool) throws -> AgentConversationPage {
+        try Task.checkCancellation()
         guard limit > 0 else { return AgentConversationPage(messages: [], before: nil) }
         if source == .gemini { return try geminiPage(file: file, before: before, limit: limit) }
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         let end = try handle.seekToEnd()
         let pageEnd = min(before ?? end, end)
-        let floor = pageEnd - min(pageEnd, 8 * 1024 * 1024)
+        let windowSize: UInt64 = 8 * 1024 * 1024
+        let floor = scanToStart ? 0 : pageEnd - min(pageEnd, windowSize)
         var upper = pageEnd
         var lineEnd = pageEnd
         var latest: [AgentConversationMessage] = []
-        var blockSize: UInt64 = 8192
+        let firstBlockSize: UInt64 = 8192
+        var blockSize = firstBlockSize
 
         // The normal cursor is a record start. If the bounded scan cut through
         // an oversized row, discard its fragment on the next page.
@@ -327,8 +334,14 @@ enum AgentConversationHistory {
             try handle.seek(toOffset: start)
             let bytes = try handle.read(upToCount: Int(upper - start)) ?? Data()
             guard bytes.count == Int(upper - start) else { throw CocoaError(.fileReadUnknown) }
-            var scan = bytes.count
+            // Long single-line tool results often occupy entire blocks.
+            // libc can rule those blocks out without a byte-by-byte Swift scan.
+            let hasSeparator = bytes.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+                memchr(raw.baseAddress!, 10, raw.count) != nil
+            }
+            var scan = hasSeparator || start == 0 ? bytes.count : 0
             while scan > 0 {
+                try Task.checkCancellation()
                 let separator = bytes.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Int? in
                     var index = scan
                     while index > 0 {
@@ -340,7 +353,9 @@ enum AgentConversationHistory {
                 guard separator != nil || start == 0 else { break }
                 let offset = (separator ?? -1) + 1
                 let lineStart = start + UInt64(offset)
-                if !skipFragment, lineStart < lineEnd {
+                // The bounded reader never decoded rows larger than its window.
+                // Retain that memory bound even when scanning all the way back.
+                if !skipFragment, lineStart < lineEnd, lineEnd - lineStart <= windowSize {
                     let line: Data
                     if lineEnd <= upper {
                         line = bytes[offset..<Int(lineEnd - start)]
@@ -351,10 +366,21 @@ enum AgentConversationHistory {
                         line = try handle.read(upToCount: Int(lineEnd - lineStart)) ?? Data()
                     }
                     if let row = message(from: line, source: source, offset: lineStart) {
-                        if latest.count == limit {
-                            return AgentConversationPage(messages: latest.reversed(), before: latest.last?.id)
-                        }
                         latest.append(row)
+                        if latest.count == limit {
+                            // An exclusive cursor lets the next request examine
+                            // older bytes without decoding more tool results now.
+                            var cursor: UInt64? = lineStart == 0 ? nil : lineStart
+                            if start == 0, offset > 0, lineStart <= firstBlockSize {
+                                // A small session often starts with one metadata
+                                // row. If only that row remains, report EOF now.
+                                let prefix = bytes[..<(offset - 1)]
+                                if !prefix.contains(10), message(from: prefix, source: source, offset: 0) == nil {
+                                    cursor = nil
+                                }
+                            }
+                            return AgentConversationPage(messages: latest.reversed(), before: cursor)
+                        }
                     }
                 }
                 skipFragment = false
@@ -362,11 +388,6 @@ enum AgentConversationHistory {
                 lineEnd = start + UInt64(scan)
             }
             upper = start
-            // The page is already full. An older block might have more visible
-            // messages, but checking it can wait until the user pages back.
-            if upper > 0, latest.count == limit {
-                return AgentConversationPage(messages: latest.reversed(), before: latest.last?.id)
-            }
             blockSize = min(blockSize * 2, 262_144)
         }
         // Resume at a whole record if possible. Always make progress past

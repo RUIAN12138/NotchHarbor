@@ -74,6 +74,38 @@ import Foundation
   precondition(full.messages.map(\.text) == (50..<60).map { "visible-\($0)" } && full.before == recentStart)
   let back = try AgentConversationHistory.read(bookmark: bookmark, source: .codex, id: identity, before: full.before, knownFile: codexFile, limit: 10).page
   precondition(back.messages == recovered.messages && back.before == nil)
+  // The detail entry point promises up to 'limit' visible messages even if
+  // one byte window ends after only part of the page. Use two gaps and verify
+  // the actual fallback lookup, chronology, cursor, and the following page.
+  var sparse = header
+  var offsets: [UInt64] = []
+  for i in 0..<8 {
+   if i == 5 || i == 6 { sparse.append(jumboTool) }
+   offsets.append(UInt64(sparse.count))
+   sparse.append(try visible(i))
+  }
+  try sparse.write(to: codexFile)
+  let detail = try AgentConversationHistory.read(bookmark: bookmark, source: .codex, id: identity, before: nil, knownFile: nil, limit: 5).page
+  precondition(detail.messages.map(\.text) == (3..<8).map { "visible-\($0)" })
+  precondition(detail.messages.map(\.id) == Array(offsets[3..<8]) && detail.before == offsets[3])
+  let earlier = try AgentConversationHistory.read(bookmark: bookmark, source: .codex, id: identity, before: detail.before, knownFile: codexFile, limit: 5).page
+  precondition(earlier.messages.map(\.id) == Array(offsets[..<3]) && earlier.before == nil)
+  // A short file with exactly enough messages and one metadata row is exhausted.
+  var exact = header
+  for i in 0..<5 { exact.append(try visible(i)) }
+  try exact.write(to: codexFile)
+  let atStart = try AgentConversationHistory.read(bookmark: bookmark, source: .codex, id: identity, before: nil, knownFile: codexFile, limit: 5).page
+  precondition(atStart.messages.map(\.text) == (0..<5).map { "visible-\($0)" } && atStart.before == nil)
+  // An existing same-name hint outside the selected directory cannot override
+  // the approved root. Resolve the in-root session and retain its messages.
+  let outside = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: outside) }
+  let outsideFile = outside.appendingPathComponent(codexFile.lastPathComponent)
+  try (header + visible(999)).write(to: outsideFile)
+  let checkedHint = try AgentConversationHistory.read(bookmark: bookmark, source: .codex, id: identity, before: nil, knownFile: outsideFile, limit: 5)
+  precondition(checkedHint.file.resolvingSymlinksInPath() == codexFile.resolvingSymlinksInPath() && checkedHint.page.messages == atStart.messages)
+  print("PASS: detail fills partial pages across 2 long tool rows, preserves IDs and EOF, rejects out-of-root hints")
   var empty = header
   empty.append(jumboTool)
   empty.append(jumboTool)

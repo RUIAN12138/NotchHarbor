@@ -27,8 +27,10 @@ with tempfile.TemporaryDirectory() as directory:
     def lifecycle_event(kind, timestamp):
         return json.dumps(dict(type='event_msg', payload=dict(type=kind),
             timestamp=datetime.fromtimestamp(timestamp, timezone.utc).isoformat()))
-    log.write_text(lifecycle_event('task_started', now - 3) + '\n' +
-                   lifecycle_event('turn_aborted', now - 1) + '\n')
+    pending_tool = json.dumps(dict(type='response_item', payload=dict(type='function_call',
+                                    name='test.tool', call_id='pending')))
+    log.write_text(lifecycle_event('task_started', now - 3) + '\n' + pending_tool + '\n'
+                   + lifecycle_event('turn_aborted', now - 1) + '\n')
     active = dict(source='codex', sessionID=identity, priority=20,
                   progress=dict(phase='running_tool', observedAt=now - 2, children=['old']))
     enrich_progress([active],root,cache)
@@ -126,3 +128,44 @@ with tempfile.TemporaryDirectory() as directory:
     after = cache.stat()
     assert (before.st_ino, before.st_mtime_ns) == (after.st_ino, after.st_mtime_ns)
 print('PASS: lazy AGY fallback, excluded child logs, multi-megabyte tool output and fresh cached paths')
+
+with tempfile.TemporaryDirectory() as directory:
+    from unittest.mock import call
+    root = Path(directory).resolve()
+    sessions = root/'sessions'
+    now = time.time()
+    today = sessions/datetime.fromtimestamp(now).strftime('%Y/%m/%d')
+    today.mkdir(parents=True)
+    ids = [str(uuid.uuid4()) for _ in range(4)]
+    logs = []
+    for i, identity in enumerate(ids):
+        path = today/('rollout-'+identity+'.jsonl')
+        header = dict(type='session_meta', payload=dict(id=identity, source='cli'))
+        tool = dict(type='response_item', payload=dict(type='function_call', name=f'tools.t{i}'))
+        path.write_text(json.dumps(header)+'\n'+event('task_started', now-2, 'r', 'r')+'\n'+json.dumps(tool)+'\n')
+        os.utime(path, (now, now))
+        logs.append(path)
+    # Equal mtimes retain the original index order even when the day glob overlaps.
+    with patch('agent_progress.indexed_codex_paths', return_value=list(reversed(logs))), \
+            patch.object(Path, 'lstat', autospec=True, side_effect=Path.lstat) as lstat:
+        found = recent_codex_sessions(sessions, now)
+    assert [row[0] for row in found] == ids[::-1]
+    assert all(lstat.call_args_list.count(call(path)) == 1 for path in logs)
+
+    items = [dict(source='codex', sessionID=identity, progress={}) for identity in ids]
+    cache = root/'index.json'
+    enrich_progress(items, sessions, cache)
+    outside = root/logs[0].name
+    logs[0].rename(outside)
+    outside.write_text(json.dumps(dict(payload=dict(type='function_call', name='outside.tool')))+'\n')
+    saved = json.loads(cache.read_text())
+    saved['paths'][ids[0]] = str(outside)
+    cache.write_text(json.dumps(saved))
+    for item in items:
+        item['progress'].clear()
+    with patch.object(Path, 'resolve', autospec=True, side_effect=Path.resolve) as resolve:
+        enrich_progress(items, sessions, cache)
+    assert resolve.call_args_list.count(call(sessions)) == 1
+    assert 'lastTool' not in items[0]['progress']
+    assert [item['progress']['lastTool'] for item in items[1:]] == [f'tools.t{i}' for i in range(1, 4)]
+print('PASS: overlapping Codex discovery checks each path once, preserves tie order and confines cached lookups')

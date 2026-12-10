@@ -130,6 +130,10 @@ def activity_details(path, lifecycle=None, tail_bytes=131072, meta=None):
                     identity = payload.get('call_id')
                     if kind in ('function_call', 'custom_tool_call') and isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,96}', name):
                         latest_tool = name
+                        if meta is not None and name == 'update_plan':
+                            plan_label = _extract_plan_progress(payload.get('arguments'))
+                            if plan_label:
+                                meta['statusText'] = plan_label
                         if isinstance(identity, str) and 0 < len(identity) <= 150:
                             step = dict(id=hashlib.sha256(identity.encode()).hexdigest()[:16],
                                         tool=name, returned=False)
@@ -233,7 +237,9 @@ def recent_codex_sessions(root, now):
         day = root / (today - timedelta(days=delta)).strftime('%Y/%m/%d')
         if day.resolve().is_relative_to(root):
             paths.extend(day.glob('rollout-*.jsonl'))
-    for path in paths:
+    # The index and the date folders often point at the same rollout. Keep
+    # their original order for ties and check each pathname only once.
+    for path in dict.fromkeys(paths):
         try:
             meta = path.lstat()
             if (stat.S_ISREG(meta.st_mode) and meta.st_uid == os.getuid()
@@ -289,18 +295,21 @@ def enrich_progress(items, root, cache):
     paths = {}
     checked_at = time.time()
     try:
-        if not cache.is_symlink() and cache.stat().st_uid == os.getuid() and cache.stat().st_size < 32768:
+        cache_info = cache.lstat()
+        if (stat.S_ISREG(cache_info.st_mode) and cache_info.st_uid == os.getuid()
+                and cache_info.st_size < 32768):
             saved = _read_json(cache.read_text())
             if isinstance(saved, dict) and type(saved.get('checkedAt')) in (int, float) and 0 <= time.time()-saved['checkedAt'] < 20:
                 checked_at = saved['checkedAt']
                 saved = saved.get('paths', {})
                 if not isinstance(saved, dict):
                     saved = {}
+                resolved_root = root.resolve()
                 for identity in ids:
                     candidate = saved.get(identity)
                     if isinstance(candidate, str):
                         path = Path(candidate)
-                        if path.resolve().is_relative_to(root.resolve()) and matches_session(path.name, identity) and path.exists():
+                        if path.resolve().is_relative_to(resolved_root) and matches_session(path.name, identity) and path.exists():
                             paths[identity] = path
     except (OSError, ValueError, TypeError):
         pass
@@ -330,14 +339,16 @@ def enrich_progress(items, root, cache):
             tool, steps, tokens = activity_details(path, lifecycle, meta=meta)
             progress = item['progress']
             observed = progress.get('observedAt')
-            has_pending_tool = any(not step.get('returned', False) for step in steps)
-            if lifecycle and not has_pending_tool and type(observed) in (float, int) and progress.get('phase') in (
+            if lifecycle and type(observed) in (float, int) and progress.get('phase') in (
                 'processing', 'running_tool', 'compacting'
             ):
                 kind, timestamp = lifecycle[-1]
-                # Require strictly newer terminal timestamp (> observed + 1.0s) so clock skew or
-                # a prior turn's task_complete never prematurely marks an active turn as finished.
-                if kind != 'task_started' and (observed + 1.0) < timestamp <= time.time() + 5:
+                # An explicit root abort can leave tools without a return record. Keep the
+                # completion grace period for ordinary results from a different clock.
+                aborted = kind == 'turn_aborted' and timestamp > observed
+                completed = (kind == 'task_complete' and timestamp > observed + 1.0
+                             and all(step.get('returned', False) for step in steps))
+                if (aborted or completed) and timestamp <= time.time() + 5:
                     progress.update(phase='finished', observedAt=timestamp, children=[])
                     item.update(title='Codex · ' + ('本轮已停止' if kind == 'turn_aborted' else '本轮回复结束'),
                                 priority=50, expires=timestamp + 20)
@@ -617,4 +628,178 @@ def enrich_antigravity_sessions(items, home):
             generic_details = {'project', '本地会话', '最近会话', ''}
             if status_text and str(item.get('detail') or '').strip().lower() in generic_details:
                 item['detail'] = status_text
+
+
+def _format_todo_progress(rows, *, text_keys=('activeForm', 'step', 'content')):
+    if not isinstance(rows, list) or not rows:
+        return None
+    total = 0
+    done = 0
+    active_text = None
+    fallback_text = None
+    for entry in rows[:32]:
+        if not isinstance(entry, dict):
+            continue
+        status = str(entry.get('status') or '').strip().lower()
+        total += 1
+        if status == 'completed':
+            done += 1
+            continue
+        label = None
+        for key in text_keys:
+            val = entry.get(key)
+            if isinstance(val, str) and val.strip():
+                label = ' '.join(val.split())[:72]
+                break
+        if status == 'in_progress' and label and active_text is None:
+            active_text = label
+        elif label and fallback_text is None:
+            fallback_text = label
+    if total <= 0:
+        return None
+    headline = active_text or fallback_text
+    if headline:
+        return f'{done}/{total} · {headline}'[:96]
+    return f'{done}/{total} 已完成'
+
+
+def _extract_plan_progress(raw_args):
+    if isinstance(raw_args, str) and len(raw_args) <= 32768:
+        try:
+            parsed = _read_json(raw_args)
+        except ValueError:
+            return None
+    elif isinstance(raw_args, dict):
+        parsed = raw_args
+    else:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    return _format_todo_progress(parsed.get('plan'), text_keys=('step', 'content'))
+
+
+def _claude_session_details(path, tail_bytes=131072):
+    steps = {}
+    latest_tool = None
+    todo_status = None
+    input_tokens = 0
+    output_tokens = 0
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                return None, [], None, None
+            offset = max(0, info.st_size - tail_bytes)
+            stream.seek(offset)
+            lines = stream.read(tail_bytes).splitlines()
+            if offset and lines:
+                lines = lines[1:]
+            for line in lines:
+                if not any(m in line for m in (b'"tool_use"', b'"tool_result"', b'"usage"')):
+                    continue
+                try:
+                    row = _read_json(line)
+                except (ValueError, UnicodeError):
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                msg = row.get('message')
+                if not isinstance(msg, dict):
+                    continue
+                usage = msg.get('usage')
+                if isinstance(usage, dict):
+                    inp = usage.get('input_tokens')
+                    out = usage.get('output_tokens')
+                    if type(inp) is int and 0 <= inp <= 10_000_000_000:
+                        input_tokens += inp
+                    if type(out) is int and 0 <= out <= 10_000_000_000:
+                        output_tokens += out
+                content = msg.get('content')
+                if not isinstance(content, list):
+                    continue
+                timestamp = row.get('timestamp')
+                started_at = None
+                if isinstance(timestamp, str):
+                    try:
+                        dt = datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
+                        if dt.tzinfo:
+                            started_at = dt.timestamp()
+                    except (ValueError, OverflowError):
+                        pass
+                for block in content[:24]:
+                    if not isinstance(block, dict):
+                        continue
+                    btype = block.get('type')
+                    if btype == 'tool_use':
+                        name = block.get('name')
+                        tid = block.get('id')
+                        if isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,96}', name):
+                            latest_tool = name
+                            if name == 'TodoWrite' and isinstance(block.get('input'), dict):
+                                label = _format_todo_progress(block['input'].get('todos'))
+                                if label:
+                                    todo_status = label
+                            if isinstance(tid, str) and 0 < len(tid) <= 150:
+                                step = dict(id=hashlib.sha256(tid.encode()).hexdigest()[:16],
+                                            tool=name, returned=False)
+                                if started_at is not None:
+                                    step['startedAt'] = started_at
+                                steps[tid] = step
+                    elif btype == 'tool_result':
+                        tid = block.get('tool_use_id')
+                        if isinstance(tid, str) and tid in steps:
+                            steps[tid]['returned'] = True
+    except OSError:
+        return None, [], None, None
+    total = input_tokens + output_tokens
+    tokens = dict(total=total, input=input_tokens, output=output_tokens) if total > 0 else None
+    return latest_tool, list(steps.values())[-6:], tokens, todo_status
+
+
+def enrich_claude_progress(items, projects_root):
+    """Enrich Claude Code items with bounded tool-step timeline and TodoWrite progress."""
+    root = Path(projects_root)
+    if root.is_symlink() or not root.is_dir():
+        return
+    claude_items = [
+        item for item in items
+        if str(item.get('source') or '').lower() == 'claude'
+        and isinstance(item.get('conversationID'), str) and item['conversationID']
+    ]
+    if not claude_items:
+        return
+    needed = {item['conversationID'].lower() for item in claude_items}
+    found = {}
+    deadline = time.monotonic() + 0.15
+    try:
+        for project_dir in root.iterdir():
+            if time.monotonic() > deadline or len(found) == len(needed):
+                break
+            if project_dir.is_symlink() or not project_dir.is_dir():
+                continue
+            for cid in needed - found.keys():
+                candidate = project_dir / f'{cid}.jsonl'
+                try:
+                    st = candidate.lstat()
+                    if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid():
+                        found[cid] = candidate
+                except OSError:
+                    continue
+    except OSError:
+        return
+    for item in claude_items:
+        path = found.get(item['conversationID'].lower())
+        if not path or not isinstance(item.get('progress'), dict):
+            continue
+        tool, steps, tokens, todo_status = _claude_session_details(path)
+        progress = item['progress']
+        if tool and not progress.get('lastTool'):
+            progress['lastTool'] = tool
+        if steps:
+            progress['recentTools'] = steps
+        if tokens and not progress.get('tokenUsage'):
+            progress['tokenUsage'] = tokens
+        if todo_status and progress.get('phase') in ('processing', 'running_tool', 'compacting'):
+            progress['statusText'] = todo_status
 

@@ -129,6 +129,13 @@ print("PASS: distinct sources, same-app deduplication, manual selection, pause a
 assert(PlaybackState(bundleIdentifier: "com.apple.Safari", mediaType: "MRMediaRemoteMediaTypeMusic").isSong)
 assert(abs(PlaybackPositionClock.timestamp("2026-11-16T02:00:00.125Z")!
     .timeIntervalSince(PlaybackPositionClock.timestamp("2026-11-16T02:00:00Z")!) - 0.125) < 0.0001)
+let sameInstant = "2026-11-15T21:00:00.125-05:00"
+let utc = PlaybackPositionClock.timestamp("2026-11-16T02:00:00.125Z")!
+assert(PlaybackPositionClock.timestamp(nil) == nil && PlaybackPositionClock.timestamp("invalid") == nil)
+DispatchQueue.concurrentPerform(iterations: 128) { i in
+    if i.isMultiple(of: 2) { assert(PlaybackPositionClock.timestamp(sameInstant) == utc) }
+    else { assert(PlaybackPositionClock.timestamp("2026-11-16T02:00:00Z") == utc.addingTimeInterval(-0.125)) }
+}
 var a=PlaybackState(bundleIdentifier:"synthetic")
 var b=a;b.playbackRate=2;assert(a != b)
 b=a;b.lastUpdated=Date();assert(a != b)

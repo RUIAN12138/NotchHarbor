@@ -5,6 +5,7 @@ import subprocess
 import sys
 import os
 import time
+import tempfile
 from pathlib import Path
 from agent_usage import WIDGET_SNAPSHOT
 label='local.boringnotch.activity-bridge'
@@ -12,7 +13,7 @@ path=Path.home()/'Library/LaunchAgents'/f'{label}.plist'
 root=Path(__file__).resolve().parent
 payload={'Label':label,'ProgramArguments':[sys.executable,str(root/'activity-bridge.py')],
          'WatchPaths':[str(Path.home()/'.multiagent-notch/session-state')],
-         'RunAtLoad':True,'StartInterval':8,'ThrottleInterval':2,'ProcessType':'Background'}
+         'RunAtLoad':True,'StartInterval':15,'ThrottleInterval':2,'ProcessType':'Background'}
 widget_directory = (Path.home() / WIDGET_SNAPSHOT).parent
 if widget_directory.is_dir():
     # Atomic replacements change the directory entry, not the original inode.
@@ -21,7 +22,11 @@ if path.exists():
     old=plistlib.loads(path.read_bytes())
     if old.get('Label') != label or old.get('ProgramArguments',[])[-1:] != [str(root/'activity-bridge.py')]:
         raise SystemExit('Existing configuration differs; review it before replacing.')
-subprocess.run(['xcrun','swiftc',str(root/'activity-notify.swift'),'-o',str(root/'activity-notify')],check=True)
+# A running watcher can use the previous executable until the replacement is ready.
+with tempfile.TemporaryDirectory(dir=root, prefix='.notify-build-') as build:
+    binary = Path(build) / 'activity-notify'
+    subprocess.run(['xcrun', 'swiftc', '-O', str(root/'activity-notify.swift'), '-o', str(binary)], check=True)
+    os.replace(binary, root/'activity-notify')
 path.parent.mkdir(exist_ok=True)
 path.write_bytes(plistlib.dumps(payload))
 subprocess.run(['launchctl','bootout',f'gui/{os.getuid()}/{label}'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)

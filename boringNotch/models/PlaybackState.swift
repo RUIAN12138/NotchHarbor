@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import os
 
 enum RepeatMode: Int, Codable {
     case off = 1
@@ -146,13 +147,19 @@ extension PlaybackState: Equatable {
 
 /// The media timestamp is an anchor, not a timer that resets on metadata updates.
 enum PlaybackPositionClock {
+    private static let timestampFormats = {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let wholeSeconds = ISO8601DateFormatter()
+        wholeSeconds.formatOptions = [.withInternetDateTime]
+        return OSAllocatedUnfairLock(uncheckedState: (fractional, wholeSeconds))
+    }()
+
     static func timestamp(_ value: String?) -> Date? {
         guard let value else { return nil }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: value) { return date }
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: value)
+        return timestampFormats.withLockUnchecked { formats in
+            formats.0.date(from: value) ?? formats.1.date(from: value)
+        }
     }
     /// Elapsed time and media timestamp are one sample. A standalone
     /// timestamp must not move the read head or rewind it on pause/resume.

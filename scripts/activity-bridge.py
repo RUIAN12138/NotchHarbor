@@ -4,6 +4,7 @@ No hooks, credentials, approval sockets or network access. Only bounded session
 titles, tool names and rate-limit metadata are emitted, with no transcript content.
 """
 from datetime import datetime
+from itertools import chain
 import re
 import argparse
 import hashlib
@@ -16,11 +17,12 @@ import subprocess
 import sys
 import time
 import uuid
-from agent_usage import collect_provider_usage, collect_usage
+from agent_usage import WIDGET_SNAPSHOT, collect_provider_usage, collect_usage
 from agent_progress import (
     CODEX_RUNNING_LIFETIME,
     RECENT_SESSION_LIFETIME,
     enrich_antigravity_sessions,
+    enrich_claude_progress,
     enrich_progress,
     enrich_session_titles,
     recent_codex_sessions,
@@ -33,10 +35,10 @@ def active_children(state, now):
     stop = state.get('subagent_root_stopped_at')
     if (state.get('subagent_turn_had_agents') is not True or not isinstance(records, dict)
             or not number_valid(start) or (number_valid(stop) and stop >= start)):
-        return 0
-    return sum(1 for row in records.values()
-               if isinstance(row, dict) and row.get('active') is True
-               and number_valid(row.get('observed_at')) and start <= row['observed_at'] <= now + 5)
+        return []
+    return [identity for identity, row in records.items()
+            if isinstance(row, dict) and row.get('active') is True
+            and number_valid(row.get('observed_at')) and start <= row['observed_at'] <= now + 5]
 
 
 def normalize(state, now):
@@ -94,8 +96,9 @@ def normalize(state, now):
     cwd = state.get('cwd', '')
     project = Path(cwd).name[:60] if isinstance(cwd, str) else ''
     detail = project or '本地会话'
-    if priority in (20, 90) and (children := active_children(state, now)):
-        detail += f' · {children} 个子 Agent 运行中'
+    children = active_children(state, now) if priority in (20, 90) else []
+    if children:
+        detail += f' · {len(children)} 个子 Agent 运行中'
     session_id = None
     history_id = None
     if source.lower() in ('codex', 'claude', 'gemini', 'antigravity'):
@@ -109,15 +112,10 @@ def normalize(state, now):
         number = int(session)
         if 0 < number <= 2**64 - 1:
             history_id = str(uuid.UUID(int=(0xd0ba << 64) | number))
-    children = []
-    records = state.get('subagent_agents', {})
-    start = state.get('subagent_turn_started_at')
-    if isinstance(records, dict) and number_valid(start) and active_children(state, now):
-        for identity, row in list(records.items())[:16]:
-            if isinstance(row, dict) and row.get('active') is True and number_valid(row.get('observed_at')) and start <= row['observed_at'] <= now + 5:
-                children.append(dict(id=hashlib.sha256(str(identity).encode()).hexdigest()[:12], active=True))
     phase = 'failed' if event == 'StopFailure' else 'finished' if event == 'Stop' else status
-    progress = dict(phase=phase, observedAt=stamp, children=children)
+    progress = dict(phase=phase, observedAt=stamp, children=[
+        dict(id=hashlib.sha256(str(identity).encode()).hexdigest()[:12], active=True) for identity in children[:16]
+    ])
     for tool_key in ('last_tool', 'tool_name', 'current_tool', 'current_step'):
         tool_val = state.get(tool_key)
         if isinstance(tool_val, str) and tool_val.strip():
@@ -149,6 +147,25 @@ def number_valid(value):
             or (type(value) is int and value.bit_length() <= 63))
 
 
+def recent_log_tail(path, cutoff, limit):
+    try:
+        with open(path, 'rb', opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mtime < cutoff:
+                return b''
+            start = max(0, info.st_size - limit)
+            if start:
+                stream.seek(start - 1)
+                begins_midline = stream.read(1) not in (b'\n', b'\r')
+            data = stream.read(limit)
+            if start and begins_midline:
+                boundary = re.search(rb'[\r\n]', data)
+                return data[boundary.end():] if boundary else b''
+            return data
+    except OSError:
+        return b''
+
+
 def doubao_tool_tasks(directory, now, source):
     """Read conversation-bound tool invocations only. Background polling shares this log."""
     operations = {
@@ -160,15 +177,13 @@ def doubao_tool_tasks(directory, now, source):
     }
     latest = {}
     for path in sorted(directory.glob('agent_infra_*.log'), reverse=True)[:2]:
-        try:
-            if path.stat().st_mtime < now - 600:
-                continue
-            with path.open('rb') as stream:
-                stream.seek(max(0, path.stat().st_size - 262144))
-                lines = stream.read(262144).splitlines()
-        except OSError:
+        data = recent_log_tail(path, now - 600, 262144)
+        marker = b' agent_infra invoke, method=local_runtime:'
+        if marker not in data:
             continue
-        for raw in lines:
+        for raw in data.splitlines():
+            if marker not in raw:
+                continue
             match = re.search(rb'^\[([^]]+)\].*? agent_infra invoke, method=local_runtime:([^, ]+), sdk_call_id=(\{[^}]+\}), task_id=\d+', raw)
             if not match:
                 continue
@@ -200,15 +215,10 @@ def doubao_cli_events(directory, now):
     yield from doubao_tool_tasks(directory / 'agent_infra', now, 'doubao')
     events = {b'im_task_started', b'SSE_FULL_MSG_NOTIFY', b'SSE_STREAM_MSG_NOTIFY', b'im_task_finished'}
     for path in sorted((directory / 'native').glob('doubao-????????.log'), reverse=True)[:2]:
-        try:
-            if path.stat().st_mtime < now - RECENT_SESSION_LIFETIME:
-                continue
-            with path.open('rb') as stream:
-                stream.seek(max(0, path.stat().st_size - 1048576))
-                lines = stream.read(1048576).splitlines()
-        except OSError:
+        data = recent_log_tail(path, now - RECENT_SESSION_LIFETIME, 1048576)
+        if b'[cli-chat] ' not in data:
             continue
-        for raw in lines:
+        for raw in data.splitlines():
             prefix, marker, payload = raw.partition(b'[cli-chat] ')
             if not marker or not any(event in payload for event in events):
                 continue
@@ -245,20 +255,29 @@ def collect(directory, now, codex_root=None, doubao_logs=None, doubao_cli_logs=N
     terminal = {}
     hook_order = {}
     candidates = []
-    for path in (() if directory.is_symlink() else directory.glob('*.json')):
+    owner = os.getuid()
+    if not directory.is_symlink():
         try:
-            info = path.lstat()
-            if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_size <= 65536:
-                candidates.append((info.st_mtime_ns, path))
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if not entry.name.endswith('.json'):
+                        continue
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if stat.S_ISREG(info.st_mode) and info.st_uid == owner and info.st_size <= 65536:
+                        candidates.append((-info.st_mtime_ns, entry.name))
         except OSError:
-            continue
-    candidates.sort(key=lambda entry: (-entry[0], entry[1].name))
-    for _, path in candidates[:256]:
+            pass
+    candidates.sort()
+    for _, name in candidates[:256]:
+        path = directory / name
         try:
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with os.fdopen(fd, 'r') as stream:
                 info = os.fstat(stream.fileno())
-                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > 65536:
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_size > 65536:
                     continue
                 state = json.loads(stream.read(65537))
                 item = normalize(state, now)
@@ -270,7 +289,10 @@ def collect(directory, now, codex_root=None, doubao_logs=None, doubao_cli_logs=N
                         or stamp > now + 5):
                     continue
                 # An end record must also win over an older duplicate activity.
-                key = (source.lower(), session.lower() if source.lower() == 'codex' else session)
+                provider = source.lower()
+                key = (provider, session.lower() if provider == 'codex' else session)
+                if provider in ('doubao', 'doubao-desktop') and session.isascii() and session.isdecimal() and len(session) <= 20:
+                    key = ('doubao', str(int(session)))
                 event = state.get('event')
                 ended = event in ('SessionEnd', 'SessionExpired') or state.get('status') == 'ended'
                 stopped = event in ('Stop', 'StopFailure')
@@ -313,38 +335,31 @@ def collect(directory, now, codex_root=None, doubao_logs=None, doubao_cli_logs=N
                 item['progress']['observedAt'] = event_time
                 item['expires'] = stamp + CODEX_RUNNING_LIFETIME
                 result[key] = (event_time, item)
+    streams = []
     if doubao_cli_logs is not None:
-        for stamp, item in doubao_cli_events(doubao_cli_logs, now):
-            number = uuid.UUID(item['conversationID']).int & ((1 << 64) - 1)
-            key = ('doubao', str(number))
-            previous_stamp, previous = result.get(key, (0, None))
-            if previous and not item.get('sessionTitle') and previous.get('sessionTitle'):
-                item['sessionTitle'] = previous['sessionTitle']
-            if (previous and isinstance(previous.get('progress'), dict)
-                    and previous['progress'].get('statusText')
-                    and item['progress'].get('phase') not in ('finished', 'failed')
-                    and not item['progress'].get('statusText')
-                    and abs(stamp - previous_stamp) <= 90):
-                item['progress']['statusText'] = previous['progress']['statusText']
-            if stamp <= max(previous_stamp, terminal.get(key, 0)):
-                if (previous and not previous.get('sessionTitle') and item.get('sessionTitle')):
-                    previous['sessionTitle'] = item['sessionTitle']
-                continue
-            if previous and previous['priority'] == 90 and previous['expires'] > now and item['progress']['phase'] not in ('finished', 'failed'):
-                continue
-            result[key] = (stamp, item)
+        streams.append(doubao_cli_events(doubao_cli_logs, now))
     if doubao_logs is not None:
-        for stamp, item in doubao_tool_tasks(doubao_logs, now, 'doubao-desktop'):
-            conv_id = item.get('conversationID')
-            if conv_id:
-                number = uuid.UUID(conv_id).int & ((1 << 64) - 1)
-                key = ('doubao', str(number))
-                previous_stamp, previous = result.get(key, (0, None))
-                if previous is not None and previous_stamp >= stamp:
-                    continue
-                result[key] = (stamp, item)
-            else:
-                result[('doubao-desktop', item['id'])] = (stamp, item)
+        streams.append(doubao_tool_tasks(doubao_logs, now, 'doubao-desktop'))
+    for stamp, item in chain.from_iterable(streams):
+        number = uuid.UUID(item['conversationID']).int & ((1 << 64) - 1)
+        key = ('doubao', str(number))
+        previous_stamp, previous = result.get(key, (0, None))
+        finished = item['progress']['phase'] in ('finished', 'failed')
+        if previous and not previous.get('sessionTitle') and item.get('sessionTitle'):
+            previous['sessionTitle'] = item['sessionTitle']
+        if stamp <= terminal.get(key, 0) or stamp < previous_stamp:
+            continue
+        if stamp == previous_stamp and (not finished or previous and previous['progress']['phase'] in ('finished', 'failed')):
+            continue
+        if previous:
+            if not finished and previous['priority'] == 90 and previous['expires'] > now:
+                continue
+            if not item.get('sessionTitle'):
+                item['sessionTitle'] = previous.get('sessionTitle')
+            if (not finished and not item['progress'].get('statusText')
+                    and previous['progress'].get('statusText') and stamp - previous_stamp <= 90):
+                item['progress']['statusText'] = previous['progress']['statusText']
+        result[key] = (stamp, item)
 
     def canonical_brand(src):
         s = (src or '').lower()
@@ -403,23 +418,121 @@ def collect(directory, now, codex_root=None, doubao_logs=None, doubao_cli_logs=N
 
 
 
+def notify(helper, payload, *, usage=False):
+    command = [str(helper), '--usage'] if usage else [str(helper)]
+    try:
+        encoded = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode()
+        subprocess.run(command, input=encoded, check=True, timeout=5)
+    except (OSError, subprocess.SubprocessError, UnicodeError) as error:
+        # Never log the snapshot; titles and provider metadata belong to the user.
+        print(f"{'Usage' if usage else 'Activity'} delivery failed ({type(error).__name__})", file=sys.stderr)
+        return False
+    return True
+
+
+BRIDGE_STATE_CACHE = Path.home() / '.cache/boringnotch-bridge-state.json'
+USAGE_REFRESH_INTERVAL = 30.0
+ACTIVITY_HEARTBEAT_INTERVAL = 60.0
+USAGE_HEARTBEAT_INTERVAL = 120.0
+
+
+def _payload_hash(payload):
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8', 'backslashreplace')
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _load_bridge_state(path):
+    try:
+        st = path.lstat()
+        if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_size <= 8192:
+            data = json.loads(path.read_text())
+            if isinstance(data, dict):
+                return data
+    except (OSError, ValueError, TypeError):
+        pass
+    return {}
+
+
+def _save_bridge_state(path, state):
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'w') as stream:
+            json.dump(state, stream)
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
+def _due(state, key, now, interval):
+    stamp = state.get(key)
+    return not number_valid(stamp) or not 0 <= now - stamp < interval
+
+
+def _widget_snapshot_mtime(home):
+    try:
+        return (home / WIDGET_SNAPSHOT).stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def publish_snapshots(directory, *, force_usage=False):
+    helper = Path(__file__).with_name('activity-notify')
+    home = Path.home()
+    now = time.time()
+    bridge_state = _load_bridge_state(BRIDGE_STATE_CACHE)
+    prior_state = bridge_state.copy()
+
+    items = collect(directory, now, home/'.codex/sessions',
+                    home/'Library/Application Support/Doubao/sdk_storage/log/agent_infra',
+                    home/'Library/Application Support/doubao_cli/logs')
+    enrich_session_titles(items, home/'.codex/session_index.jsonl')
+    enrich_progress(items, home/'.codex/sessions', home/'.cache/boringnotch-agent-log-index.json')
+    enrich_claude_progress(items, home/'.claude/projects')
+    enrich_antigravity_sessions(items, home)
+
+    activity_hash = _payload_hash(items)
+    if activity_hash != bridge_state.get('activityHash') or _due(bridge_state, 'activitySentAt', now, ACTIVITY_HEARTBEAT_INTERVAL):
+        state_sent = notify(helper, items)
+        if state_sent:
+            bridge_state['activityHash'] = activity_hash
+            bridge_state['activitySentAt'] = now
+    else:
+        state_sent = True
+
+    now = time.time()
+    widget_mtime = _widget_snapshot_mtime(home)
+    should_refresh_usage = (
+        force_usage
+        or _due(bridge_state, 'usageCheckedAt', now, USAGE_REFRESH_INTERVAL)
+        or widget_mtime != bridge_state.get('widgetMtime', 0)
+    )
+    usage_sent = True
+    if should_refresh_usage:
+        usage = collect_usage(home/'.codex/sessions', now, home/'.cache/boringnotch-agent-usage.json')
+        usage = collect_provider_usage(home, now, usage)
+        usage_hash = _payload_hash(usage)
+        if force_usage or usage_hash != bridge_state.get('usageHash') or _due(bridge_state, 'usageSentAt', now, USAGE_HEARTBEAT_INTERVAL):
+            usage_sent = notify(helper, usage, usage=True)
+            if usage_sent:
+                bridge_state['usageHash'] = usage_hash
+                bridge_state['usageSentAt'] = now
+
+        if usage_sent:
+            bridge_state['usageCheckedAt'] = now
+            bridge_state['widgetMtime'] = widget_mtime
+        else:
+            bridge_state.pop('usageCheckedAt', None)
+
+    if bridge_state != prior_state:
+        _save_bridge_state(BRIDGE_STATE_CACHE, bridge_state)
+    return state_sent and usage_sent
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--source', type=Path, default=Path.home()/'.multiagent-notch/session-state')
+    parser.add_argument('--force-usage', action='store_true')
     args = parser.parse_args()
-    helper = Path(__file__).with_name('activity-notify')
-    items = collect(args.source, time.time(), Path.home()/'.codex/sessions',
-                    Path.home()/'Library/Application Support/Doubao/sdk_storage/log/agent_infra',
-                    Path.home()/'Library/Application Support/doubao_cli/logs')
-    enrich_session_titles(items, Path.home()/'.codex/session_index.jsonl')
-    enrich_progress(items, Path.home()/'.codex/sessions', Path.home()/'.cache/boringnotch-agent-log-index.json')
-    enrich_antigravity_sessions(items, Path.home())
-    subprocess.run([str(helper)], input=json.dumps(items, ensure_ascii=False).encode(), check=True, timeout=5)
-
-    now = time.time()
-    usage = collect_usage(Path.home()/'.codex/sessions', now, Path.home()/'.cache/boringnotch-agent-usage.json')
-    usage = collect_provider_usage(Path.home(), now, usage)
-    try:
-        subprocess.run([str(helper), '--usage'], input=json.dumps(usage, ensure_ascii=False).encode(), check=True, timeout=5)
-    except (OSError, subprocess.SubprocessError) as error:
-        print(f'Usage delivery failed: {error}', file=sys.stderr)
+    sys.exit(0 if publish_snapshots(args.source, force_usage=args.force_usage) else 1)

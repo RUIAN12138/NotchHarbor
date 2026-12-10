@@ -91,13 +91,22 @@ def _recent_quota_lines(stream, size):
         end, chunk = start, 2 * chunk
 
 
-def read_snapshot(path, now):
+def _quota_file_version(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def read_snapshot(path, now, *, previous_empty=(), current_empty=None):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, 'rb') as stream:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
                 return None
+            version = _quota_file_version(info)
+            if current_empty is not None and version in previous_empty:
+                current_empty.add(version)
+                return None
+            cacheable = True
             for line in _recent_quota_lines(stream, info.st_size):
                 if b'"rate_limits"' not in line:
                     continue
@@ -113,8 +122,13 @@ def read_snapshot(path, now):
                     if primary is None and secondary is None:
                         continue
                     timestamp = record.get('timestamp')
-                    updated = datetime.fromisoformat(timestamp.replace('Z', '+00:00')).timestamp() if isinstance(timestamp, str) else info.st_mtime
+                    date = datetime.fromisoformat(timestamp.replace('Z', '+00:00')) if isinstance(timestamp, str) else None
+                    updated = date.timestamp() if date is not None else info.st_mtime
                     if not now - 86400 <= updated <= now + 5:
+                        # A future record can become valid without a write. A naive
+                        # date can change meaning if the system timezone changes.
+                        if updated > now + 5 or (date is not None and date.tzinfo is None):
+                            cacheable = False
                         continue
                     plan = limits.get('plan_type')
                     plan = plan[:32] if isinstance(plan, str) and all(c.isalnum() or c in '_- ' for c in plan) else None
@@ -125,6 +139,8 @@ def read_snapshot(path, now):
                     return result
                 except (ValueError, TypeError, AttributeError, OverflowError, RecursionError):
                     continue
+            if current_empty is not None and cacheable and version == _quota_file_version(os.fstat(stream.fileno())):
+                current_empty.add(version)
     except OSError:
         pass
     return None
@@ -154,16 +170,30 @@ def collect_usage(root, now, cache=None):
     root = Path(root)
     if root.is_symlink() or not root.is_dir():
         return None
+    previous_empty = set()
     if cache is not None:
         try:
-            if not cache.is_symlink() and cache.stat().st_uid == os.getuid() and cache.stat().st_size < 16384:
-                stored = json.loads(cache.read_text())
-                if not isinstance(stored, dict):
-                    stored = {}
-                stamp = number(stored.get('checkedAt'))
-                if stamp is not None and 0 <= now - stamp < USAGE_CACHE_SECONDS:
-                    return validate_cached(stored.get('snapshot'), now)
-        except (OSError, ValueError, TypeError):
+            fd = os.open(cache, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'rb') as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                    cache = None
+                elif info.st_size < 16384:
+                    stored = json.loads(stream.read(16384))
+                    if isinstance(stored, dict):
+                        stamp = number(stored.get('checkedAt'))
+                        if stamp is not None and stamp <= now:
+                            if now - stamp < USAGE_CACHE_SECONDS:
+                                return validate_cached(stored.get('snapshot'), now)
+                            versions = stored.get('filesWithoutQuota')
+                            if isinstance(versions, list) and len(versions) <= 8:
+                                previous_empty = {tuple(v) for v in versions if isinstance(v, list)
+                                                  and len(v) == 5 and all(type(n) is int for n in v)}
+        except FileNotFoundError:
+            pass
+        except OSError:
+            cache = None
+        except (ValueError, RecursionError):
             pass
     candidates = []
     deadline = time.monotonic() + 0.3
@@ -182,8 +212,9 @@ def collect_usage(root, now, cache=None):
         if time.monotonic() > deadline or len(candidates) >= 4096:
             break
     snapshot = None
+    current_empty = set() if cache is not None else None
     for _, path in sorted(candidates, reverse=True)[:8]:
-        candidate = read_snapshot(path, now)
+        candidate = read_snapshot(path, now, previous_empty=previous_empty, current_empty=current_empty)
         if candidate is not None and (snapshot is None or candidate['updatedAt'] > snapshot['updatedAt']):
             snapshot = candidate
     if cache is not None:
@@ -192,7 +223,7 @@ def collect_usage(root, now, cache=None):
             cache.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             with os.fdopen(fd, 'w') as stream:
-                json.dump(dict(checkedAt=now, snapshot=snapshot), stream)
+                json.dump(dict(checkedAt=now, snapshot=snapshot, filesWithoutQuota=sorted(current_empty)), stream)
             temporary.replace(cache)
         except OSError:
             temporary.unlink(missing_ok=True)
@@ -573,11 +604,15 @@ def _system_proxy_env():
 
 
 def _codexbar_antigravity(home, now):
-    bundled = Path('/Applications/Notch Harbor.app/Contents/Helpers/CodexBarCLI')
-    local = home / 'Library/Application Support/Notch Harbor/Helpers/CodexBarCLI'
-    binary = bundled if bundled.is_file() else local
-    if not binary.is_file():
+    candidates = (
+        Path('/Applications/Notch Harbor.app/Contents/Helpers/CodexBarCLI'),
+        home / 'Library/Application Support/Notch Harbor/Helpers/CodexBarCLI',
+        Path('/Applications/CodexBar.app/Contents/Helpers/CodexBarCLI'),
+    )
+    binary = next((p for p in candidates if p.is_file()), None)
+    if binary is None:
         return None
+    bundled = candidates[0]
     profile = AGY_NO_BROWSER_PROFILE
     if binary == bundled:
         profile = profile.replace('(subpath "/Applications")',
@@ -931,25 +966,36 @@ def _claude_subscription(home, now):
         return None
     if base and base.rstrip('/') != 'https://api.anthropic.com':
         return None
-    # Restrict Keychain lookup to this provider and disallow background prompts.
-    import ctypes as ct
-    sec = ct.CDLL('/System/Library/Frameworks/Security.framework/Security')
-    previous = ct.c_ubyte()
-    if sec.SecKeychainGetUserInteractionAllowed(ct.byref(previous)) or sec.SecKeychainSetUserInteractionAllowed(0):
-        return None
-    ptr = ct.c_void_p()
-    size = ct.c_uint32()
-    service = b'Claude Code-credentials'
+    # Prefer local ~/.claude/.credentials.json (zero Keychain overhead), then fall
+    # back to a silent Keychain lookup that never triggers a background prompt.
+    creds = {}
+    cred_file = home / '.claude/.credentials.json'
     try:
-        status = sec.SecKeychainFindGenericPassword(None, len(service), service, 0, None,
-                                                    ct.byref(size), ct.byref(ptr), None)
-        if status or not 0 < size.value <= 65536:
+        if not cred_file.is_symlink() and cred_file.is_file() and cred_file.stat().st_size <= 65536:
+            parsed = json.loads(cred_file.read_text())
+            if isinstance(parsed, dict) and isinstance(parsed.get('claudeAiOauth'), dict):
+                creds = parsed['claudeAiOauth']
+    except (OSError, ValueError, TypeError):
+        creds = {}
+    if not creds.get('accessToken'):
+        import ctypes as ct
+        sec = ct.CDLL('/System/Library/Frameworks/Security.framework/Security')
+        previous = ct.c_ubyte()
+        if sec.SecKeychainGetUserInteractionAllowed(ct.byref(previous)) or sec.SecKeychainSetUserInteractionAllowed(0):
             return None
-        creds = json.loads(ct.string_at(ptr, size.value)).get('claudeAiOauth') or {}
-    finally:
-        if ptr.value:
-            sec.SecKeychainItemFreeContent(None, ptr)
-        sec.SecKeychainSetUserInteractionAllowed(previous.value)
+        ptr = ct.c_void_p()
+        size = ct.c_uint32()
+        service = b'Claude Code-credentials'
+        try:
+            status = sec.SecKeychainFindGenericPassword(None, len(service), service, 0, None,
+                                                        ct.byref(size), ct.byref(ptr), None)
+            if status or not 0 < size.value <= 65536:
+                return None
+            creds = json.loads(ct.string_at(ptr, size.value)).get('claudeAiOauth') or {}
+        finally:
+            if ptr.value:
+                sec.SecKeychainItemFreeContent(None, ptr)
+            sec.SecKeychainSetUserInteractionAllowed(previous.value)
     result = _quota_json('https://api.anthropic.com/api/oauth/usage', creds.get('accessToken'),
                          extra_header='anthropic-beta: oauth-2025-04-20')
     if not isinstance(result, dict):
@@ -962,9 +1008,21 @@ def _claude_subscription(home, now):
             windows.append(dict(usedPercent=used, windowMinutes=minutes, resetsAt=snapshot_time(item.get('resets_at'))))
     if windows:
         entry = dict(id='claude', updatedAt=now, windows=windows)
-        plan = _normalize_plan_name(creds.get('subscriptionType'))
+        plan = _normalize_plan_name(creds.get('rateLimitTier')) or _normalize_plan_name(creds.get('subscriptionType'))
         if plan:
             entry['planName'] = plan
+        extra = result.get('extra_usage')
+        if isinstance(extra, dict) and extra.get('is_enabled') is True:
+            used_credits = number(extra.get('used_credits'))
+            monthly_limit = number(extra.get('monthly_limit'))
+            currency = extra.get('currency') if isinstance(extra.get('currency'), str) and len(extra.get('currency')) == 3 else 'USD'
+            if used_credits is not None or monthly_limit is not None:
+                billing = dict(currencyCode=currency.upper())
+                if used_credits is not None:
+                    billing['used'] = round(used_credits / 100.0, 2)
+                if monthly_limit is not None and monthly_limit > 0:
+                    billing['limit'] = round(monthly_limit / 100.0, 2)
+                entry['billing'] = billing
         return entry
 
 
@@ -1235,30 +1293,37 @@ def collect_provider_usage(home, now, codex_snapshot):
         if pid not in entries or parsed['updatedAt'] >= entries[pid]['updatedAt']:
             entries[pid] = parsed
 
-    cli = _cached_native_snapshot(home, now, 'antigravity-cli', _codexbar_antigravity)
-    if cli and cli['updatedAt'] >= entries.get('antigravity', {}).get('updatedAt', 0):
-        entries['antigravity'] = dict(entries.get('antigravity', {}), **cli)
+    # Dual-Fetch priority (antigravity-usage style):
+    # 1. Local Antigravity Language Server first (fast, offline, exact IDE tier + pools, zero 46MB CLI).
+    def _collect_antigravity_local(h, ts):
+        rows = _probe_antigravity_local_server(h, ts)
+        return rows[0] if rows else None
 
-    # Probe running Antigravity IDE language server directly (exact quota + membership tier)
-    if 'antigravity' not in entries or not entries['antigravity'].get('planName') or not entries['antigravity'].get('windows'):
-        for parsed in _probe_antigravity_local_server(home, now):
-            pid = parsed['id']
-            existing = entries.get(pid)
-            if existing is None:
-                entries[pid] = parsed
-            else:
-                if parsed.get('windows') and not existing.get('windows'):
-                    existing['windows'] = parsed['windows']
-                    existing['updatedAt'] = max(existing.get('updatedAt', 0), parsed['updatedAt'])
-                if parsed.get('planName') and not existing.get('planName'):
-                    existing['planName'] = parsed['planName']
-                _merge_profile(existing, parsed)
+    local_agy = _cached_native_snapshot(home, now, 'antigravity-ls', _collect_antigravity_local)
+    if local_agy and local_agy.get('windows'):
+        existing = entries.get('antigravity')
+        if existing is None or local_agy['updatedAt'] >= existing.get('updatedAt', 0):
+            merged = dict(existing or {}, **local_agy)
+            if existing:
+                _merge_profile(merged, existing)
+            entries['antigravity'] = merged
+        else:
+            if local_agy.get('planName') and not existing.get('planName'):
+                existing['planName'] = local_agy['planName']
+            _merge_profile(existing, local_agy)
 
-    if 'antigravity' not in entries:
+    # 2. Headless `agy /usage` fallback when IDE is not running.
+    if 'antigravity' not in entries or not entries['antigravity'].get('windows'):
         for parsed in _poll_codexbar_gemini(home, now):
             pid = parsed['id']
             if pid not in entries or parsed['updatedAt'] >= entries[pid]['updatedAt']:
                 entries[pid] = parsed
+
+    # 3. Last-resort external CodexBarCLI fallback if neither Local LS nor agy succeeded.
+    if 'antigravity' not in entries or not entries['antigravity'].get('windows'):
+        cli = _cached_native_snapshot(home, now, 'antigravity-cli', _codexbar_antigravity)
+        if cli and cli['updatedAt'] >= entries.get('antigravity', {}).get('updatedAt', 0):
+            entries['antigravity'] = dict(entries.get('antigravity', {}), **cli)
 
     # A selected web account has its own windows, tier and freshness.
     web_path = home / '.multiagent-notch/gemini-web.json'
@@ -1326,6 +1391,7 @@ def collect_provider_usage(home, now, codex_snapshot):
 
 def _load_local_history_cache(home, now):
     cache_path = home / '.multiagent-notch/token-history-cache.json'
+    previous_empty = set()
     try:
         if not cache_path.is_symlink() and cache_path.is_file():
             info = cache_path.stat()
@@ -1334,8 +1400,11 @@ def _load_local_history_cache(home, now):
                 if isinstance(cached, dict) and cached.get('version') == 8:
                     stamp = number(cached.get('checkedAt'))
                     data = cached.get('data')
-                    if stamp is not None and 0 <= now - stamp < HISTORY_CACHE_SECONDS and isinstance(data, dict):
+                    if stamp is not None and 0 <= now - stamp < HISTORY_CACHE_SECONDS and isinstance(data, dict) and data:
                         return data
+                    empty = cached.get('claudeFilesWithoutUsage')
+                    if isinstance(empty, list) and len(empty) <= 1500:
+                        previous_empty = {v for v in empty if isinstance(v, str) and len(v) <= 128}
     except (OSError, ValueError, TypeError, RecursionError):
         pass
 
@@ -1426,7 +1495,8 @@ def _load_local_history_cache(home, now):
 
     # 2. Claude CodexBar cost-usage report memo + local ~/.claude/projects jsonl & stats-cache rollup
     claude_hist = _read_codexbar_memo('claude-')
-    local_claude_hist, local_deepseek_hist = _scan_claude_history(home, now)
+    current_empty = set()
+    local_claude_hist, local_deepseek_hist = _scan_claude_history(home, now, previous_empty, current_empty)
     claude_hist = _merge_daily_hist(claude_hist, local_claude_hist)
     if claude_hist:
         data['claude'] = claude_hist
@@ -1458,13 +1528,14 @@ def _load_local_history_cache(home, now):
     if agy_hist:
         data['antigravity'] = agy_hist
 
-    if data:
+    if data or current_empty:
         try:
             cache_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             tmp = cache_path.with_name(cache_path.name + '.' + uuid.uuid4().hex + '.tmp')
             fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             with os.fdopen(fd, 'w') as stream:
-                json.dump({'version': 8, 'checkedAt': now, 'data': data}, stream)
+                json.dump({'version': 8, 'checkedAt': now, 'data': data,
+                           'claudeFilesWithoutUsage': sorted(current_empty)}, stream)
             tmp.replace(cache_path)
         except OSError:
             pass
@@ -2259,7 +2330,12 @@ def _scan_codex_history(home, now):
     return res or None
 
 
-def _scan_claude_history(home, now):
+def _claude_file_version(st):
+    # Filesystem metadata only. Replacements, writes and truncations invalidate the entry.
+    return f'{st.st_dev}/{st.st_ino}/{st.st_ctime_ns}/{st.st_mtime_ns}/{st.st_size}'
+
+
+def _scan_claude_history(home, now, previous_empty=(), current_empty=None):
     """Scan local ~/.claude/projects/**/*.jsonl and ~/.claude/stats-cache.json for full daily token & cost rollup.
 
     Splits records by model so deepseek* calls routed through Claude Code are attributed
@@ -2283,25 +2359,31 @@ def _scan_claude_history(home, now):
                     try:
                         st = p.lstat()
                         if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_mtime >= cutoff and st.st_size <= 67_108_864:
-                            candidates.append((st.st_mtime, p))
+                            candidates.append((st.st_mtime, p, _claude_file_version(st)))
                     except OSError:
                         continue
         except OSError:
             pass
         candidates.sort(key=lambda item: item[0], reverse=True)
         seen_ids = set()
-        for mtime, p in candidates[:1500]:
+        for mtime, p, version in candidates[:1500]:
             if time.monotonic() > deadline:
                 break
+            if version in previous_empty:
+                if current_empty is not None:
+                    current_empty.add(version)
+                continue
             try:
                 fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                 with os.fdopen(fd, 'rb') as stream:
+                    saw_marker = False
                     for line in stream:
                         if b'"usage"' not in line:
                             continue
+                        saw_marker = True
                         try:
                             row = json.loads(line)
-                        except (ValueError, UnicodeError):
+                        except (ValueError, RecursionError):
                             continue
                         if not isinstance(row, dict):
                             continue
@@ -2335,6 +2417,10 @@ def _scan_claude_history(home, now):
                         cost = _estimate_model_cost_usd(model if target == 'deepseek' else (model or 'claude-sonnet'), inp, out, cache_read_tokens=cr, cache_write_tokens=cw)
                         if cost is not None and cost >= 0:
                             day_costs[dk] = min(1e9, day_costs.get(dk, 0.0) + cost)
+                    # Only an uninterrupted read to EOF can prove the marker is absent.
+                    # Files containing any marker always participate in global request deduplication.
+                    if not saw_marker and current_empty is not None and _claude_file_version(os.fstat(fd)) == version:
+                        current_empty.add(version)
             except OSError:
                 continue
 
