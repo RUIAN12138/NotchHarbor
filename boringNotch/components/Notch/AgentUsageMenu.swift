@@ -1888,7 +1888,7 @@ struct AgentUsagePopover: View {
                     }
 
                     expandedAccountCardView(for: provider, tier: cardTier, tierLabel: tierLabel, now: now)
-                        .frame(width: 292)
+                        .frame(width: 292, height: 202)
 
                     if provider.planName == nil && provider.id != "deepseek" {
                         manualTierSelectorStrip(for: provider)
@@ -5491,12 +5491,11 @@ private struct HoloCardGPUFloatContainer<Content: View>: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: ContainerView, context: Context) -> CGSize? {
-        // 纯几何返回（卡面固定 292×202，内容高 170 + 上下各 16pt 内边距）：
-        // 绝不可在 SwiftUI sizeThatFits 布局阶段修改 hostingView.rootView 或调用 layoutSubtreeIfNeeded()，
-        // 否则会触发 AttributeGraph 重入断言直接闪退。
+        // 严格锁定卡面物理尺寸 292×202（内容高 170 + 上下各 16pt 内边距）：
+        // VStack 会把剩余高度（~580pt）传给 proposal.height，不能直接采纳 proposal.height，
+        // 否则会把卡片热区撑满整页、并把下方方案选择条顶到窗口最底端。
         let targetWidth = proposal.width ?? 292
-        let targetHeight = proposal.height ?? 202
-        return CGSize(width: targetWidth, height: targetHeight)
+        return CGSize(width: targetWidth, height: 202)
     }
 
     func updateNSView(_ nsView: ContainerView, context: Context) {
