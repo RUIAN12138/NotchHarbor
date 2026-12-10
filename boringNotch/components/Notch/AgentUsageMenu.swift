@@ -5802,14 +5802,17 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         case .team: Color(red: 0.86, green: 1.0, blue: 0.93)
                         default: Color.white
                         }
-                        let ambientLine = isDark ? 0.16 : 0.13
-                        let specPeak = isDark ? (0.54 * hoverAmount) : (0.46 * hoverAmount)
-                        let softFalloff = isDark ? (0.24 * hoverAmount) : (0.20 * hoverAmount)
+                        let restBase = isDark ? 0.26 : 0.22
+                        let sheenPeak = isDark ? (0.62 + 0.26 * hoverAmount) : (0.52 + 0.22 * hoverAmount)
+                        let spotPeak = isDark ? (0.68 * hoverAmount) : (0.56 * hoverAmount)
+                        let softFalloff = isDark ? (0.30 * hoverAmount) : (0.24 * hoverAmount)
+                        let glintPos = max(0.14, min(0.86, 0.48 + (unit.x - 0.5) * 0.92 + tiltY * 0.022))
+                        let glintBand = 0.22
 
                         Group {
                             if mascotIsTemplate {
                                 ZStack {
-                                    // 原画色彩底层：未受光时保持克制暗透，鼠标光团照到的区域柔和唤醒原画色彩（闲置态跳过零不透明度的重型遮罩绘制）
+                                    // 原画色彩底层：未受光时保持克制暗透，鼠标光团照到的区域柔和唤醒原画色彩
                                     if hasColorUnderlay {
                                         Image(colorAssetName)
                                             .resizable()
@@ -5834,21 +5837,31 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                                                 )
                                         }
                                     }
-                                    // 随光源方向背向偏移的极淡刻蚀凹影
+                                    // 随光源方向背向偏移的金属刻蚀凹影，增强线稿压印立体感
                                     Image(mascotAsset)
                                         .renderingMode(.template)
                                         .resizable()
                                         .scaledToFit()
                                         .frame(width: mascotW, height: mascotH, alignment: .top)
-                                        .foregroundStyle(Color.black.opacity(isDark ? 0.22 : 0.10))
+                                        .foregroundStyle(Color.black.opacity(isDark ? 0.30 : 0.14))
                                         .offset(x: shadowDx, y: shadowDy)
-                                    // 纯物理点光源金属线稿着色：环境金属底色 + 悬停态精确跟手点光源镜面反光
+                                    // 常态金属拉丝反光带 + 悬停态精确跟手点光源镜面高光
                                     ZStack {
-                                        baseMetallic.opacity(ambientLine)
+                                        LinearGradient(
+                                            stops: [
+                                                .init(color: baseMetallic.opacity(restBase * 0.85), location: 0.0),
+                                                .init(color: baseMetallic.opacity(restBase), location: max(0.0, glintPos - glintBand)),
+                                                .init(color: specTint.opacity(sheenPeak), location: glintPos),
+                                                .init(color: baseMetallic.opacity(restBase * 1.18), location: min(1.0, glintPos + glintBand)),
+                                                .init(color: baseMetallic.opacity(restBase * 0.80), location: 1.0),
+                                            ],
+                                            startPoint: UnitPoint(x: 0.0, y: max(0.0, 0.16 - tiltX * 0.018)),
+                                            endPoint: UnitPoint(x: 1.0, y: min(1.0, 0.84 + tiltX * 0.018))
+                                        )
                                         if hoverAmount > 0.005 {
                                             RadialGradient(
                                                 stops: [
-                                                    .init(color: specTint.opacity(specPeak), location: 0.0),
+                                                    .init(color: specTint.opacity(spotPeak), location: 0.0),
                                                     .init(color: baseMetallic.opacity(softFalloff), location: 0.45),
                                                     .init(color: .clear, location: 1.0),
                                                 ],
@@ -5856,6 +5869,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                                                 startRadius: 2,
                                                 endRadius: 118
                                             )
+                                            .blendMode(.plusLighter)
                                         }
                                     }
                                     .frame(width: mascotW, height: mascotH)
