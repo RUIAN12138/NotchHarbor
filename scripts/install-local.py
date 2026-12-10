@@ -125,7 +125,12 @@ updated['ProgramArguments'] = ['/usr/bin/open', '-g', '-a', str(new), '--args', 
 updated.pop('KeepAlive', None)
 backup = artifact/'Before-Notch-Harbor.zip'
 if backup.exists():
-    raise SystemExit(f"Backup already exists: {backup}")
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    backup = artifact/f'Before-Notch-Harbor-{stamp}.zip'
+    suffix = 1
+    while backup.exists():
+        backup = artifact/f'Before-Notch-Harbor-{stamp}-{suffix}.zip'
+        suffix += 1
 run('ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', str(old), str(backup))
 run('unzip', '-tq', str(backup), stdout=subprocess.DEVNULL)
 
