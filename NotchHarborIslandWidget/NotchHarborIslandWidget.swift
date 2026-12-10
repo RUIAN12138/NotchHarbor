@@ -820,12 +820,13 @@ struct NotchHarborLiveActivityWidget: Widget {
             }
         }
 
+        let timelineLimit = (s.urgency == .approval || !s.secondaryChips.isEmpty) ? 2 : 3
         if s.urgency == .approval,
            let reqID = s.approvalRequestID, let sesID = s.approvalSessionID {
-            agentLiveActionRow(s)
+            agentLiveActionRow(s, maxLines: timelineLimit)
             approvalActionRow(reqID: reqID, sesID: sesID, state: s)
         } else {
-            agentLiveActionRow(s)
+            agentLiveActionRow(s, maxLines: timelineLimit)
             if s.urgency != .idle {
                 agentProgressStepper(s)
                     .padding(.top, 1)
@@ -904,7 +905,7 @@ struct NotchHarborLiveActivityWidget: Widget {
     // MARK: - Agent 实时动作行（去重简洁，展示当前工具/动作）
 
     @ViewBuilder
-    private func agentLiveActionRow(_ s: NotchHarborIslandContentState) -> some View {
+    private func agentLiveActionRow(_ s: NotchHarborIslandContentState, maxLines: Int = 3) -> some View {
         let trimmedSub = s.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedTitle = s.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let fallbackLine: String = {
@@ -924,27 +925,40 @@ struct NotchHarborLiveActivityWidget: Widget {
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
             if raw.isEmpty { return [fallbackLine] }
-            return Array(raw.suffix(3))
+            return Array(raw.suffix(max(1, maxLines)))
         }()
+        let latestToolToken = s.currentToolName
+            .components(separatedBy: " → ").last?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
         HStack(alignment: .top, spacing: 9) {
             Capsule(style: .continuous)
-                .fill(Color.white.opacity(0.16))
+                .fill(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.08), Color.white.opacity(0.28)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
                 .frame(width: 1.5)
                 .padding(.vertical, 2)
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3.5) {
                 ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
                     let isLatest = idx == lines.count - 1
                     let lineOpacity: Double = {
-                        if lines.count == 1 { return 0.88 }
-                        if lines.count == 2 { return isLatest ? 0.92 : 0.44 }
+                        if lines.count == 1 { return 0.90 }
+                        if lines.count == 2 { return isLatest ? 0.94 : 0.44 }
                         switch idx {
-                        case 0: return 0.32
-                        case 1: return 0.58
-                        default: return 0.92
+                        case 0: return 0.30
+                        case 1: return 0.56
+                        default: return 0.94
                         }
                     }()
+                    let showToolPill = isLatest
+                        && !s.currentToolName.isEmpty
+                        && !line.contains(s.currentToolName)
+                        && (latestToolToken.isEmpty || !line.contains(latestToolToken))
                     HStack(alignment: .center, spacing: 6) {
                         Text(line)
                             .font(.system(size: 12, weight: isLatest ? .medium : .regular))
@@ -953,10 +967,10 @@ struct NotchHarborLiveActivityWidget: Widget {
                             .truncationMode(.tail)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .layoutPriority(1)
-                        if isLatest && !s.currentToolName.isEmpty && !line.contains(s.currentToolName) {
+                        if showToolPill {
                             Text(s.currentToolName)
                                 .font(.system(size: 10, weight: .medium).monospaced())
-                                .foregroundStyle(.white.opacity(0.62))
+                                .foregroundStyle(.white.opacity(0.60))
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 6.5)
@@ -1454,7 +1468,19 @@ struct NotchHarborLiveActivityWidget: Widget {
 private struct HarborBannerCard: View {
     let state: NotchHarborIslandContentState
 
+    private var bannerTimelineLines: [String] {
+        guard state.kind == .agent else { return [] }
+        return Array(
+            state.recentActionLogs
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .suffix(2)
+        )
+    }
+
     var body: some View {
+        let timeline = bannerTimelineLines
+        let showTimeline = timeline.count >= 2
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 12) {
                 AgentHUDIconBadge(state: state, size: 34)
@@ -1463,10 +1489,17 @@ private struct HarborBannerCard: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                    Text(state.subtitle)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.white.opacity(0.68))
-                        .lineLimit(1)
+                    if !showTimeline {
+                        Text(state.subtitle)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.white.opacity(0.68))
+                            .lineLimit(1)
+                    } else if !state.quotaBadgeText.isEmpty {
+                        Text(state.quotaBadgeText)
+                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.54))
+                            .lineLimit(1)
+                    }
                 }
                 Spacer(minLength: 8)
                 if state.kind == .agent {
@@ -1498,6 +1531,31 @@ private struct HarborBannerCard: View {
                     Image(systemName: "checkmark")
                         .font(.system(size: 13.5, weight: .bold))
                         .foregroundStyle(.white)
+                }
+            }
+
+            if showTimeline {
+                HStack(alignment: .top, spacing: 9) {
+                    Capsule(style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.08), Color.white.opacity(0.28)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .frame(width: 1.5)
+                        .padding(.vertical, 2)
+                    VStack(alignment: .leading, spacing: 3.5) {
+                        ForEach(Array(timeline.enumerated()), id: \.offset) { idx, line in
+                            let isLatest = idx == timeline.count - 1
+                            Text(line)
+                                .font(.system(size: 12, weight: isLatest ? .medium : .regular))
+                                .foregroundStyle(Color.white.opacity(isLatest ? 0.92 : 0.44))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
                 }
             }
 

@@ -1297,6 +1297,51 @@ final class NativeDynamicIslandController: ObservableObject {
         )
     }
 
+    private func semanticToolActionLine(_ rawTool: String, completed: Bool) -> (toolTag: String, text: String)? {
+        let readable = shortReadableToolName(rawTool)
+        guard !readable.isEmpty else { return nil }
+        let lower = rawTool.lowercased()
+        let action: String? = {
+            if lower.contains("apply_patch") || lower.contains("replace_file") || lower.contains("write_to_file")
+                || lower.contains("multiedit") || lower.contains("str_replace_editor")
+                || lower == "edit" || lower == "write" {
+                return completed ? "已修改代码文件" : "正在修改代码文件"
+            }
+            if lower.contains("run_command") || lower.contains("exec_command") || lower.contains("command_status")
+                || lower == "bash" || lower == "shell" || lower.contains("terminal") {
+                return completed ? "已执行终端命令" : "正在执行终端命令"
+            }
+            if lower.contains("grep") || lower.contains("glob") || lower == "rg"
+                || lower.contains("find_by_name") || lower.contains("search_files") {
+                return completed ? "已完成代码检索" : "正在检索代码与文件"
+            }
+            if lower.contains("read_file") || lower.contains("view_file") || lower.contains("open_file") || lower == "read" {
+                return completed ? "已读取文件内容" : "正在读取文件内容"
+            }
+            if lower.contains("list_dir") || lower == "ls" {
+                return completed ? "已浏览目录结构" : "正在浏览目录结构"
+            }
+            if lower.contains("browser") || lower.contains("fetch") || lower.contains("web") || lower.contains("search") {
+                return completed ? "已检索网页资料" : "正在检索网页资料"
+            }
+            if lower.contains("spawn_agent") || lower.contains("invoke_subagent") {
+                return completed ? "已启动子 Agent" : "正在启动子 Agent"
+            }
+            if lower.contains("wait_agent") {
+                return completed ? "已完成子 Agent 协同" : "正在等待子 Agent"
+            }
+            return nil
+        }()
+
+        let text: String
+        if let action {
+            text = "\(action) · \(readable)"
+        } else {
+            text = completed ? "已完成 \(readable)" : "正在执行 \(readable)"
+        }
+        return (toolTag: readable, text: text)
+    }
+
     private func recordAndCollectActionLogs(
         for item: IslandActivity,
         currentSubtitle: String,
@@ -1304,38 +1349,60 @@ final class NativeDynamicIslandController: ObservableObject {
     ) -> [String] {
         var history = recentActionHistoryByKey[item.id] ?? []
         let boilerplate: Set<String> = [
-            "思考中", "正在处理", "正在处理任务", "状态尚未更新", "本地会话", "最近会话"
+            "思考中", "正在处理", "正在处理任务", "状态尚未更新",
+            "本地会话", "最近会话", "正在分析上下文，等待模型输出…"
         ]
 
-        func appendUnique(_ raw: String) {
+        func upsertLine(_ raw: String, replacingToolTag toolTag: String? = nil) {
             let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).islandClipped(46)
             guard !cleaned.isEmpty, !boilerplate.contains(cleaned) else { return }
-            if history.last != cleaned {
-                history.removeAll { $0 == cleaned }
-                history.append(cleaned)
+
+            // 同一个工具从“正在执行”转为“已完成”时原地替换，避免占据两条历史
+            if let tag = toolTag, !tag.isEmpty {
+                let suffix = " · \(tag)"
+                history.removeAll { existing in
+                    existing.hasSuffix(suffix)
+                        || existing == "正在执行 \(tag)"
+                        || existing == "已完成 \(tag)"
+                }
             }
+
+            // 去掉与当前更具体描述存在前后缀重叠的泛化行，保持 3 行全高信噪比
+            if let last = history.last {
+                if last == cleaned { return }
+                if last.contains(cleaned) { return }
+                if cleaned.contains(last) {
+                    history.removeLast()
+                }
+            }
+
+            history.removeAll { $0 == cleaned }
+            history.append(cleaned)
         }
 
         if let tools = item.progress?.recentTools {
             for tool in tools.suffix(4) {
-                let readable = shortReadableToolName(tool.tool)
-                guard !readable.isEmpty else { continue }
-                let verb = tool.returned ? "已完成" : "正在执行"
-                appendUnique("\(verb) \(readable)")
+                if let semantic = semanticToolActionLine(tool.tool, completed: tool.returned) {
+                    upsertLine(semantic.text, replacingToolTag: semantic.toolTag)
+                }
             }
         }
 
         if let statusText = item.progress?.statusText {
-            appendUnique(statusText)
+            upsertLine(statusText)
         }
 
         let liveAction = item.agentCurrentAction.trimmingCharacters(in: .whitespacesAndNewlines)
         if !liveAction.isEmpty {
-            appendUnique(liveAction)
+            upsertLine(liveAction)
         }
 
         if !currentSubtitle.isEmpty {
-            appendUnique(currentSubtitle)
+            upsertLine(currentSubtitle)
+        }
+
+        if urgency == .done, let last = history.last, last.hasPrefix("正在") {
+            upsertLine("本轮任务已完成")
         }
 
         if history.count > 3 {
