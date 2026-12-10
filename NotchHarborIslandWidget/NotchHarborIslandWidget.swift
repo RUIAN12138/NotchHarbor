@@ -268,7 +268,6 @@ private struct NativeIslandRotatingAlbumDisc: View {
                     .frame(width: size, height: size)
                     .clipShape(Circle())
                     .rotationEffect(.degrees(angle))
-                    .animation(.linear(duration: 0.55), value: animPhase)
             } else {
                 Circle()
                     .fill(Color.white.opacity(0.16))
@@ -279,7 +278,6 @@ private struct NativeIslandRotatingAlbumDisc: View {
                             .foregroundStyle(.white)
                     )
                     .rotationEffect(.degrees(angle))
-                    .animation(.linear(duration: 0.55), value: animPhase)
             }
 
             Circle()
@@ -333,6 +331,8 @@ struct NotchHarborLiveActivityWidget: Widget {
                     leadSwitcherHeader(s)
                         .padding(.leading, 8)
                         .padding(.top, 6)
+                        .contentTransition(.identity)
+                        .transaction { $0.animation = nil }
                 }
 
                 // 顶部右侧：唯一状态标识胶囊（思考动画/对勾 + 一眼看懂的清晰状态词）
@@ -340,6 +340,8 @@ struct NotchHarborLiveActivityWidget: Widget {
                     trailingStatusPill(s)
                         .padding(.trailing, 8)
                         .padding(.top, 6)
+                        .contentTransition(.identity)
+                        .transaction { $0.animation = nil }
                 }
 
                 // 下半区：统一极简 3 层视觉层级（主标题 + 实时状态/操作 + 紧凑进度条）
@@ -368,17 +370,25 @@ struct NotchHarborLiveActivityWidget: Widget {
                     .padding(.top, 2)
                     .padding(.bottom, 10)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
+                    .contentTransition(.identity)
+                    .transaction { $0.animation = nil }
                 }
             } compactLeading: {
                 // 紧凑态左侧：不同工具叠加，同一工具多会话数字下标
                 compactLeadingAgents(s)
                     .padding(.leading, 2)
+                    .contentTransition(.identity)
+                    .transaction { $0.animation = nil }
             } compactTrailing: {
                 // 紧凑态右侧：Agent 思考动画 / 完成勾；剪贴板完成打勾；其他全黑白极简
                 compactTrailingView(s)
                     .padding(.trailing, 2)
+                    .contentTransition(.identity)
+                    .transaction { $0.animation = nil }
             } minimal: {
                 AgentHUDIconBadge(state: s, size: 19)
+                    .contentTransition(.identity)
+                    .transaction { $0.animation = nil }
             }
             .widgetURL(deepLink(for: s))
             .keylineTint(accent)
@@ -1574,6 +1584,8 @@ private struct HarborBannerCard: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+        .contentTransition(.identity)
+        .transaction { $0.animation = nil }
         .activityBackgroundTint(Color.black.opacity(0.92))
         .activitySystemActionForegroundColor(.white)
     }

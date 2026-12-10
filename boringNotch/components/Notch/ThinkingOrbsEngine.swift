@@ -68,10 +68,11 @@ private struct OrbCanvasRenderer: View {
     let t: Double
     let tint: Color
     let darkBackground: Bool
+    var rendersAsynchronously: Bool = false
 
     var body: some View {
         let frame = resolved.frame(size: orbSize.length, t: t)
-        Canvas(opaque: false, rendersAsynchronously: true) { context, size in
+        Canvas(opaque: false, rendersAsynchronously: rendersAsynchronously) { context, size in
             let side = orbSize.length
             let sx = size.width / side
             let sy = size.height / side
@@ -126,7 +127,8 @@ struct ThinkingOrbStaticView: View {
             orbSize: size,
             t: time * resolved.speed,
             tint: tint,
-            darkBackground: darkBackground
+            darkBackground: darkBackground,
+            rendersAsynchronously: false
         )
         .frame(width: side, height: side)
         .accessibilityLabel(design.accessibilityLabel)
@@ -155,7 +157,8 @@ struct ThinkingOrbLiveView: View {
                     orbSize: size,
                     t: 0.6 * resolved.speed,
                     tint: tint,
-                    darkBackground: darkBackground
+                    darkBackground: darkBackground,
+                    rendersAsynchronously: false
                 )
             } else {
                 TimelineView(.animation) { timeline in
@@ -165,7 +168,8 @@ struct ThinkingOrbLiveView: View {
                         orbSize: size,
                         t: elapsed * resolved.speed * speed,
                         tint: tint,
-                        darkBackground: darkBackground
+                        darkBackground: darkBackground,
+                        rendersAsynchronously: true
                     )
                 }
             }

@@ -60,6 +60,7 @@ final class NativeDynamicIslandController: ObservableObject {
     private var dismissedCompletionIDs: Set<String> = []
     private var focusedAgentID: String?
     private var focusedAgentSetAt: Date = .distantPast
+    private var lastAutoFocusedAgentID: String?
     private var stableAgentOrder: [String] = []
     private var alertedEventKeys: [String: Date] = [:]
     private var weatherWarningShownAt: [String: Date] = [:]
@@ -74,7 +75,9 @@ final class NativeDynamicIslandController: ObservableObject {
     private let agentCompletionRetentionSeconds: TimeInterval = 60
     private let weatherWarningDisplayDuration: TimeInterval = 35
     private let busyAgentDismissGraceSeconds: TimeInterval = 5.0
+    private let minRoutinePushInterval: TimeInterval = 0.65
     private var pendingAgentDismissTask: Task<Void, Never>?
+    private var scheduledPushTask: Task<Void, Never>?
     private var lastBusyAgentShownAt: Date = .distantPast
 
     private var isModePermitted: Bool {
@@ -201,6 +204,8 @@ final class NativeDynamicIslandController: ObservableObject {
     func stopSync() {
         animationTimer?.invalidate()
         animationTimer = nil
+        scheduledPushTask?.cancel()
+        scheduledPushTask = nil
         transientExpiryTask?.cancel()
         transientExpiryTask = nil
         stateObservationTask?.cancel()
@@ -222,6 +227,8 @@ final class NativeDynamicIslandController: ObservableObject {
     func stopAsync() async {
         animationTimer?.invalidate()
         animationTimer = nil
+        scheduledPushTask?.cancel()
+        scheduledPushTask = nil
         transientExpiryTask?.cancel()
         transientExpiryTask = nil
         stateObservationTask?.cancel()
@@ -312,7 +319,7 @@ final class NativeDynamicIslandController: ObservableObject {
             calendar.$events.map { _ in () }.eraseToAnyPublisher(),
             Defaults.publisher(.nativeDynamicIslandEnabled).map { _ in () }.eraseToAnyPublisher(),
         ])
-        .debounce(for: .milliseconds(60), scheduler: RunLoop.main)
+        .debounce(for: .milliseconds(220), scheduler: RunLoop.main)
         .sink { [weak self] _ in
             self?.syncDemand(allowStart: true, force: false)
         }
@@ -590,22 +597,41 @@ final class NativeDynamicIslandController: ObservableObject {
     ) {
         refreshAnimationTimer(for: state)
         let sem = fingerprint(state, includePhase: false)
-        let full = fingerprint(state, includePhase: true)
         let alert = pendingAlertConfiguration(for: state)
 
-        if !force && alert == nil && full == lastSentFingerprint { return }
+        // 仅在语义内容真实变化、强制刷新或有提醒时才推送，彻底消除无意义的整岛重绘闪烁
         let semanticChanged = sem != lastSemanticKey
-        if !force && alert == nil && !semanticChanged && Date().timeIntervalSince(lastPushAt) < 1.10 {
+        if !force && alert == nil && !semanticChanged { return }
+
+        let isUrgent = force || alert != nil || state.urgency.requiresIntervention || state.urgency == .done
+        let elapsed = Date().timeIntervalSince(lastPushAt)
+        if !isUrgent && elapsed < minRoutinePushInterval {
+            let delay = max(0.08, minRoutinePushInterval - elapsed)
+            scheduledPushTask?.cancel()
+            scheduledPushTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled, let self else { return }
+                self.scheduledPushTask = nil
+                self.syncDemand(allowStart: false, force: false)
+            }
             return
+        }
+        scheduledPushTask?.cancel()
+        scheduledPushTask = nil
+
+        var stateToSend = state
+        if semanticChanged && state.kind == .agent && state.urgency.isBusy {
+            animPhase = (animPhase + 1) % 36
+            stateToSend.animPhase = animPhase
         }
 
         lastSemanticKey = sem
-        lastSentFingerprint = full
+        lastSentFingerprint = fingerprint(stateToSend, includePhase: true)
         lastPushAt = Date()
-        statusDescription = "运行中 · \(statusModuleTag(state))"
+        statusDescription = "运行中 · \(statusModuleTag(stateToSend))"
 
         let mergedAlert = alert ?? pendingUpdatePayload?.alert
-        pendingUpdatePayload = (activity: activity, state: state, alert: mergedAlert)
+        pendingUpdatePayload = (activity: activity, state: stateToSend, alert: mergedAlert)
         guard !isPushingUpdate else { return }
         isPushingUpdate = true
 
@@ -635,6 +661,8 @@ final class NativeDynamicIslandController: ObservableObject {
     }
 
     private func endAllActivities() async {
+        scheduledPushTask?.cancel()
+        scheduledPushTask = nil
         pendingUpdatePayload = nil
         stateObservationTask?.cancel()
         stateObservationTask = nil
@@ -696,27 +724,8 @@ final class NativeDynamicIslandController: ObservableObject {
     // MARK: - 动画时钟 & TTL 自动收回调度
 
     private func refreshAnimationTimer(for state: NotchHarborIslandContentState) {
-        // 仅在思考/执行/面容扫描时以低频温和推进动画，审批与静态态完全停表，避免高频 IPC 导致 WidgetKit 展开区渲染抖动或空白
-        let shouldAnimate = isActivityActive
-            && !isSystemSuspended
-            && ((state.kind == .agent && state.urgency.isBusy)
-                || (state.kind == .faceUnlock && state.urgency.isBusy))
-
-        if shouldAnimate {
-            if animationTimer == nil {
-                let timer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
-                    Task { @MainActor [weak self] in
-                        guard let self, self.isActivityActive else { return }
-                        self.animPhase = (self.animPhase + 1) % 36
-                        self.syncDemand(allowStart: false, force: false)
-                    }
-                }
-                timer.tolerance = 0.20
-                animationTimer = timer
-            }
-        } else {
-            stopAnimationTimer()
-        }
+        // ActivityKit 每次 update 都会触发系统级快照重绘；彻底停用定时空推，仅由真实状态变化驱动更新以保证画面零闪烁
+        stopAnimationTimer()
     }
 
     private func stopAnimationTimer() {
@@ -805,12 +814,18 @@ final class NativeDynamicIslandController: ObservableObject {
         let busyAgent = visiblePool.first { $0.progress?.islandPhase?.isTerminal == false }
 
         if let focused = focusedCandidate {
+            lastAutoFocusedAgentID = focused.id
             let isLive = focused.progress?.islandPhase?.isTerminal == false && focused.kind != "agent-completion"
             let exp: Date? = isLive ? nil : completionExpiryDate(for: focused, now: now)
             return DesiredDecision(state: buildActivityState(for: focused, pinned: .auto, visibleAgents: visiblePool), shouldBeActive: true, nextExpiry: exp)
         }
 
-        if let agentFocus = wingAgent ?? primaryAgent ?? busyAgent {
+        // 若上次自动聚焦的 Agent 仍在活跃运行，则优先保持锁定，避免多会话轮询抖动导致焦点来回跳变
+        let stickyAutoAgent = lastAutoFocusedAgentID.flatMap { id in
+            visiblePool.first { $0.id == id && $0.progress?.islandPhase?.isTerminal == false }
+        }
+        if let agentFocus = stickyAutoAgent ?? wingAgent ?? primaryAgent ?? busyAgent {
+            lastAutoFocusedAgentID = agentFocus.id
             return DesiredDecision(state: buildActivityState(for: agentFocus, pinned: .auto, visibleAgents: visiblePool), shouldBeActive: true, nextExpiry: nil)
         }
 
@@ -2564,7 +2579,7 @@ final class NativeDynamicIslandController: ObservableObject {
         let artSig = s.albumArtJPEGData?.count ?? 0
         let q1 = s.quotaPrimaryRemaining.map { Int(($0 * 100).rounded()) } ?? -1
         let q2 = s.quotaSecondaryRemaining.map { Int(($0 * 100).rounded()) } ?? -1
-        let prog = s.progressFraction.map { Int(($0 * 100).rounded()) } ?? -1
+        let prog = s.progressFraction.map { Int(($0 * 50).rounded()) } ?? -1
         let logsSig = s.recentActionLogs.joined(separator: ";")
         let base = "\(s.activityID)|\(s.kind.rawValue)|\(s.brand.rawValue)|\(s.urgency.rawValue)|\(s.title)|\(s.subtitle)|\(s.currentToolName)|\(s.statusSummaryLabel)|\(s.quotaBadgeText)|\(s.activeCount)|\(s.attentionCount)|\(s.stepCount)|\(s.orbDesign.rawValue)|\(q1)|\(q2)|\(s.badgeValueText)|\(prog)|\(s.pinnedModule.rawValue)|\(groups)|\(switchers)|\(hpSig)|\(artSig)|\(logsSig)"
         return includePhase ? "\(base)|\(s.animPhase)" : base
