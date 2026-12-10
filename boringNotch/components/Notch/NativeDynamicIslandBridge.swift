@@ -1554,7 +1554,7 @@ final class NativeDynamicIslandController: ObservableObject {
             actionURL: "notchharbor://workspace?tab=\(tab)&id=\(encodedID)",
             actionLabel: "打开工作台",
             pinnedModule: pinned,
-            secondaryChips: chips,
+            secondaryChips: (kind == .agent || switchers.count > 1) ? [] : chips,
             agentBrandGroups: brandGroups,
             agentSwitchers: switchers,
             headphonePayload: kind == .headphones ? unified.headphoneAlert.map(makeHeadphonePayload) : nil,
@@ -1615,8 +1615,8 @@ final class NativeDynamicIslandController: ObservableObject {
     ) -> [String] {
         var history = recentActionHistoryByKey[item.id] ?? []
         let boilerplate: Set<String> = [
-            "思考中", "正在处理", "正在处理任务", "状态尚未更新",
-            "本地会话", "最近会话", "正在分析上下文，等待模型输出…"
+            "思考中", "正在思考", "执行中", "正在处理", "正在处理任务", "正在调用工具", "工具调用中",
+            "正在整理上下文", "状态尚未更新", "本地会话", "最近会话", "正在分析上下文，等待模型输出…"
         ]
 
         func upsertLine(_ raw: String, replacingToolTag toolTag: String? = nil) {

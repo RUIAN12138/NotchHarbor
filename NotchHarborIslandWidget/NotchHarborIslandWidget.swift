@@ -802,10 +802,7 @@ struct NotchHarborLiveActivityWidget: Widget {
             .padding(.top, 1)
         }
 
-        // 顶部已有切换栏时不再在底部重复渲染切换胶囊，保持上下结构唯一清晰
-        if s.agentSwitchers.count <= 1 && !s.secondaryChips.isEmpty {
-            concurrentAgentsStrip(s)
-        }
+        // 顶部已有切换栏，底部不再重复渲染同源切换胶囊
     }
 
     @ViewBuilder

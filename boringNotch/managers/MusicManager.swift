@@ -409,8 +409,8 @@ class MusicManager: ObservableObject {
 
             if artworkChanged, let artwork = state.artwork {
                 self.updateArtwork(artwork)
-            } else if state.artwork == nil {
-                // Try to use app icon if no artwork but track changed
+            } else if state.artwork == nil || ((titleChanged || bundleChanged) && !artworkChanged && (state.isMusicApp == false || bundleChanged)) {
+                // 切歌或切换浏览器标签页后若无新封面（或浏览器沿用上一个视频的缓存封面字节），回退为应用图标避免封面错位
                 self.usingAppIconForArtwork = true
                 self.updateAlbumArt(newAlbumArt: AppIconAsNSImage(for: state.bundleIdentifier) ?? defaultImage)
             }

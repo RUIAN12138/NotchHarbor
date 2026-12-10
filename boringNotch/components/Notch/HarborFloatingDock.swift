@@ -271,7 +271,7 @@ private final class HarborDragDropletProxyPanel: NSPanel {
         shadowLayer.endPoint = CGPoint(x: 1.0, y: 1.0)
         root.layer?.addSublayer(shadowLayer)
 
-        // 液态玻璃水滴容器（macOS 26+ 使用原生 NSGlassEffectView 真实光学折射，旧系统回退 HUD 毛玻璃）
+        // 真正通透的液态玻璃水珠容器（macOS 26+ 原生 NSGlassEffectView .clear 光学折射，无暗黑底色、无水滴图标）
         dropletHostView.frame = NSRect(x: mid - half, y: mid - half, width: d, height: d)
         dropletHostView.wantsLayer = true
         dropletHostView.layer?.cornerRadius = half
@@ -283,7 +283,7 @@ private final class HarborDragDropletProxyPanel: NSPanel {
             glassView.autoresizingMask = [.width, .height]
             glassView.style = .clear
             glassView.cornerRadius = half
-            glassView.tintColor = NSColor(calibratedRed: 0.12, green: 0.15, blue: 0.22, alpha: 0.24)
+            glassView.tintColor = NSColor.white.withAlphaComponent(0.06)
             dropletHostView.addSubview(glassView)
         } else {
             let blurView = NSVisualEffectView(frame: dropletHostView.bounds)
@@ -297,35 +297,38 @@ private final class HarborDragDropletProxyPanel: NSPanel {
             dropletHostView.addSubview(blurView)
         }
 
-        // 顶部柔和液态半月高光
-        specularLayer.frame = CGRect(x: 6, y: d * 0.48, width: d - 12, height: d * 0.46)
-        specularLayer.cornerRadius = (d - 12) * 0.38
+        // 真实水珠顶部斜向折射高光（左上到右下柔光弧）
+        specularLayer.type = .radial
+        specularLayer.frame = CGRect(x: 7, y: d * 0.46, width: d * 0.56, height: d * 0.42)
+        specularLayer.cornerRadius = d * 0.21
         specularLayer.colors = [
-            NSColor.white.withAlphaComponent(0.46).cgColor,
-            NSColor.white.withAlphaComponent(0.10).cgColor,
+            NSColor.white.withAlphaComponent(0.72).cgColor,
+            NSColor.white.withAlphaComponent(0.22).cgColor,
             NSColor.clear.cgColor,
         ]
-        specularLayer.locations = [0.0, 0.52, 1.0]
-        specularLayer.startPoint = CGPoint(x: 0.5, y: 1.0)
-        specularLayer.endPoint = CGPoint(x: 0.5, y: 0.0)
+        specularLayer.locations = [0.0, 0.48, 1.0]
+        specularLayer.startPoint = CGPoint(x: 0.35, y: 0.72)
+        specularLayer.endPoint = CGPoint(x: 1.0, y: 0.0)
         dropletHostView.layer?.addSublayer(specularLayer)
 
-        // 底部微弱光学焦散反光
-        causticLayer.frame = CGRect(x: 8, y: 3, width: d - 16, height: d * 0.28)
-        causticLayer.cornerRadius = (d - 16) * 0.35
+        // 底部液态焦散透光弧
+        causticLayer.frame = CGRect(x: 9, y: 2, width: d - 18, height: d * 0.30)
+        causticLayer.cornerRadius = (d - 18) * 0.38
         causticLayer.colors = [
-            NSColor.white.withAlphaComponent(0.24).cgColor,
+            NSColor.white.withAlphaComponent(0.36).cgColor,
+            NSColor(calibratedRed: 0.72, green: 0.90, blue: 1.0, alpha: 0.14).cgColor,
             NSColor.clear.cgColor,
         ]
+        causticLayer.locations = [0.0, 0.55, 1.0]
         causticLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
         causticLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
         dropletHostView.layer?.addSublayer(causticLayer)
 
-        // 精致液态玻璃折射描边环
+        // 水珠外缘通透折光边
         rimLayer.frame = dropletHostView.bounds
         rimLayer.cornerRadius = half
-        rimLayer.borderWidth = 1.15
-        rimLayer.borderColor = NSColor.white.withAlphaComponent(0.52).cgColor
+        rimLayer.borderWidth = 1.05
+        rimLayer.borderColor = NSColor.white.withAlphaComponent(0.68).cgColor
         dropletHostView.layer?.addSublayer(rimLayer)
 
         // 中心图标
@@ -442,18 +445,19 @@ private final class HarborDragDropletProxyPanel: NSPanel {
     private func applyStageAppearance(_ stage: HarborDragProxyStage, force: Bool) {
         guard force || stage != currentStage else { return }
         currentStage = stage
-        let symbolName: String
+        let symbolName: String?
         let rimColor: NSColor
         let scale: CGFloat
         switch stage {
         case .droplet:
-            symbolName = "drop.fill"
-            rimColor = NSColor.white.withAlphaComponent(0.52)
+            // 纯净液态玻璃水珠，不贴任何水滴图标/emoji
+            symbolName = nil
+            rimColor = NSColor.white.withAlphaComponent(0.68)
             scale = 1.0
         case .notchMerge:
             symbolName = "arrow.up.to.line.compact"
-            rimColor = NSColor(calibratedRed: 0.50, green: 0.86, blue: 1.0, alpha: 0.92)
-            scale = 1.09
+            rimColor = NSColor(calibratedRed: 0.58, green: 0.90, blue: 1.0, alpha: 0.95)
+            scale = 1.10
         case .edge(let edge):
             switch edge {
             case .left: symbolName = "sidebar.left"
@@ -461,16 +465,22 @@ private final class HarborDragDropletProxyPanel: NSPanel {
             case .top: symbolName = "dock.arrow.up.rectangle"
             case .bottom: symbolName = "dock.arrow.down.rectangle"
             }
-            rimColor = NSColor.white.withAlphaComponent(0.72)
+            rimColor = NSColor.white.withAlphaComponent(0.80)
             scale = 1.03
         }
         baseStageScale = scale
-        let cfg = NSImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
-        symbolView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?.withSymbolConfiguration(cfg)
+        if let symbolName {
+            let cfg = NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+            symbolView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?.withSymbolConfiguration(cfg)
+            symbolView.isHidden = false
+        } else {
+            symbolView.image = nil
+            symbolView.isHidden = true
+        }
         CATransaction.begin()
         CATransaction.setAnimationDuration(force ? 0 : 0.14)
         rimLayer.borderColor = rimColor.cgColor
-        rimLayer.borderWidth = stage == .notchMerge ? 1.85 : 1.15
+        rimLayer.borderWidth = stage == .notchMerge ? 1.65 : 1.05
         CATransaction.commit()
         setDropletTransform(CATransform3DMakeScale(scale, scale, 1), duration: force ? 0 : 0.22, spring: !force)
     }
@@ -2304,24 +2314,21 @@ private struct HarborNotchDropPreviewView: View {
 
         ZStack(alignment: .top) {
             ZStack {
+                if #available(macOS 26.0, *) {
+                    Color.clear
+                        .glassEffect(.clear, in: silhouette)
+                } else {
+                    silhouette
+                        .fill(.ultraThinMaterial)
+                }
+                // 顶部柔和液态半月高光 + 底部光学焦散
                 silhouette
                     .fill(
                         LinearGradient(
                             colors: [
-                                Color.black.opacity(Double(0.84 + 0.10 * p)),
-                                Color(red: 0.08, green: 0.09, blue: 0.12).opacity(Double(0.76 + 0.14 * p)),
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                silhouette
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(Double(0.14 + 0.08 * p)),
+                                Color.white.opacity(Double(0.24 + 0.12 * p)),
                                 Color.clear,
-                                Color.white.opacity(Double(0.06 + 0.06 * p)),
+                                Color.white.opacity(Double(0.12 + 0.10 * p)),
                             ],
                             startPoint: .top,
                             endPoint: .bottom
@@ -2334,17 +2341,17 @@ private struct HarborNotchDropPreviewView: View {
                     .stroke(
                         LinearGradient(
                             colors: stage.isPrimed
-                                ? [Color.white.opacity(0.32), Color.white.opacity(0.86), Color.white.opacity(0.32)]
-                                : [Color.white.opacity(Double(0.12 * p)), Color.white.opacity(Double(0.46 * p)), Color.white.opacity(Double(0.12 * p))],
+                                ? [Color.white.opacity(0.42), Color.white.opacity(0.92), Color.white.opacity(0.42)]
+                                : [Color.white.opacity(Double(0.20 * p)), Color.white.opacity(Double(0.56 * p)), Color.white.opacity(Double(0.20 * p))],
                             startPoint: .leading,
                             endPoint: .trailing
                         ),
-                        lineWidth: stage.isPrimed ? 1.25 : 0.85
+                        lineWidth: stage.isPrimed ? 1.25 : 0.9
                     )
             }
             .frame(width: islandWidth, height: islandHeight)
             .scaleEffect(x: 0.94 + 0.06 * p, y: 0.90 + 0.10 * p, anchor: .top)
-            .opacity(Double(0.16 + 0.84 * p))
+            .opacity(Double(0.22 + 0.78 * p))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(reduceMotion ? nil : .interactiveSpring(response: 0.22, dampingFraction: 0.76), value: stage)

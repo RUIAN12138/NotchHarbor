@@ -296,8 +296,12 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         newPlaybackState.duration = payload.duration ?? (canInherit ? playbackState.duration : 0)
         newPlaybackState.mediaType = payload.mediaType ?? (canInherit ? playbackState.mediaType : nil)
         newPlaybackState.isMusicApp = payload.isMusicApp ?? (canInherit ? playbackState.isMusicApp : nil)
+        let durationShifted = payload.duration.map { abs($0 - playbackState.duration) > 2.0 } ?? false
         let trackChanged = newPlaybackState.title != playbackState.title
-            || newPlaybackState.artist != playbackState.artist || sourceChanged
+            || newPlaybackState.artist != playbackState.artist
+            || newPlaybackState.album != playbackState.album
+            || durationShifted
+            || sourceChanged
         if let shuffleMode = payload.shuffleMode {
             newPlaybackState.isShuffled = shuffleMode != 1
         } else if !canInherit {

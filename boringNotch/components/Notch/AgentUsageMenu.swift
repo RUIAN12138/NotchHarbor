@@ -5490,6 +5490,18 @@ private struct HoloCardGPUFloatContainer<Content: View>: NSViewRepresentable {
         return view
     }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ContainerView, context: Context) -> CGSize? {
+        let targetWidth = proposal.width ?? 292
+        nsView.hostingView.rootView = content
+        if let proposedHeight = proposal.height {
+            return CGSize(width: targetWidth, height: proposedHeight)
+        }
+        nsView.hostingView.setFrameSize(NSSize(width: targetWidth, height: 1000))
+        nsView.hostingView.layoutSubtreeIfNeeded()
+        let fitting = nsView.hostingView.fittingSize
+        return CGSize(width: targetWidth, height: max(180, fitting.height))
+    }
+
     func updateNSView(_ nsView: ContainerView, context: Context) {
         nsView.hostingView.rootView = content
         nsView.setFloating(isFloating)
