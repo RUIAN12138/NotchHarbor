@@ -449,7 +449,8 @@ private final class HarborStatusPopover: NSObject {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.ignoresMouseEvents = false
-        panel.hasShadow = true
+        // 透明边框窗口开启 WindowServer 系统阴影会在每帧动画时触发整窗 Alpha 通道回读与重算，导致悬浮动效掉到个位数帧率
+        panel.hasShadow = false
         panel.level = .popUpMenu
         panel.hidesOnDeactivate = false
         panel.isMovable = false

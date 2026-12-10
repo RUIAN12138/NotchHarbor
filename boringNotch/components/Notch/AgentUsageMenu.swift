@@ -3502,288 +3502,369 @@ private struct HoloCardCelebrationBurst: View {
 
     @State private var startDate: Date = .now
 
-    private struct Particle {
+    private struct Seed {
         let angle: Double
         let speed: Double
         let size: CGFloat
-        let spin: Double
-        let kind: Int // 0 = ribbon, 1 = 4-pt star, 2 = dot, 3 = diamond, 4 = 8-pt crown star
-        let colorIndex: Int
+        let phase: Double
         let delay: Double
-        let wave: Int // 0 = primary burst, 1 = secondary crown wave
+        let lane: Int
     }
 
-    private struct TierProfile {
-        let duration: Double
-        let particleCount: Int
-        let ringCount: Int
-        let hasSecondWave: Bool
-        let spreadScale: Double
-        let gravityScale: Double
-        let colors: [Color]
-        let primaryShape: Int
-        let accentShape: Int
+    private static let seeds: [Seed] = (0..<48).map { i in
+        let golden = Double(i) * 2.399963229728653
+        return Seed(
+            angle: golden.truncatingRemainder(dividingBy: .pi * 2),
+            speed: 78.0 + Double((i * 37) % 130),
+            size: CGFloat(3.4 + Double((i * 19) % 6)),
+            phase: Double(i) * 0.73,
+            delay: Double(i % 8) * 0.03,
+            lane: i % 8
+        )
     }
 
-    private var profile: TierProfile {
+    private var duration: Double {
         switch tier {
-        case .locked, .standard:
-            // 哑光钛灰：克制银灰微光脉冲 + 轻盈星尘
-            return TierProfile(
-                duration: isUpgrade ? 1.45 : 1.25,
-                particleCount: isUpgrade ? 20 : 14,
-                ringCount: 1,
-                hasSecondWave: false,
-                spreadScale: 1.05,
-                gravityScale: 0.55,
-                colors: [
-                    Color(red: 0.78, green: 0.82, blue: 0.88),
-                    Color(red: 0.62, green: 0.68, blue: 0.76),
-                    Color.white.opacity(0.90),
-                    Color(red: 0.70, green: 0.76, blue: 0.84),
-                    Color(red: 0.86, green: 0.90, blue: 0.95),
-                ],
-                primaryShape: 2,
-                accentShape: 3
-            )
-        case .api:
-            // 星海钴蓝：科技声呐光环 + 钴蓝菱晶碎片
-            return TierProfile(
-                duration: isUpgrade ? 1.65 : 1.35,
-                particleCount: isUpgrade ? 28 : 18,
-                ringCount: 2,
-                hasSecondWave: false,
-                spreadScale: 1.22,
-                gravityScale: 0.68,
-                colors: [
-                    Color(red: 0.24, green: 0.64, blue: 1.0),
-                    Color(red: 0.42, green: 0.88, blue: 1.0),
-                    Color(red: 0.16, green: 0.46, blue: 0.94),
-                    Color.white,
-                    Color(red: 0.58, green: 0.94, blue: 1.0),
-                ],
-                primaryShape: 3,
-                accentShape: 1
-            )
-        case .plus:
-            // 深空曜石：曜石紫蓝彩带 + 双轨星环
-            return TierProfile(
-                duration: isUpgrade ? 1.85 : 1.45,
-                particleCount: isUpgrade ? 34 : 22,
-                ringCount: 2,
-                hasSecondWave: false,
-                spreadScale: 1.30,
-                gravityScale: 0.85,
-                colors: [
-                    Color(red: 0.56, green: 0.58, blue: 1.0),
-                    Color(red: 0.78, green: 0.62, blue: 1.0),
-                    Color(red: 0.42, green: 0.82, blue: 1.0),
-                    Color.white,
-                    Color(red: 0.68, green: 0.74, blue: 1.0),
-                ],
-                primaryShape: 0,
-                accentShape: 1
-            )
-        case .pro:
-            // 极光铂银：极光双环 + 铂银棱镜彩带与四角星芒
-            return TierProfile(
-                duration: isUpgrade ? 2.05 : 1.6,
-                particleCount: isUpgrade ? 42 : 26,
-                ringCount: 2,
-                hasSecondWave: false,
-                spreadScale: 1.42,
-                gravityScale: 0.90,
-                colors: [
-                    Color(red: 0.46, green: 0.94, blue: 0.98),
-                    Color(red: 0.82, green: 0.96, blue: 1.0),
-                    Color(red: 0.54, green: 0.78, blue: 1.0),
-                    Color(red: 0.66, green: 1.0, blue: 0.86),
-                    Color.white,
-                ],
-                primaryShape: 0,
-                accentShape: 1
-            )
-        case .team:
-            // 翡翠墨玉：三层翠玉谐振环 + 翡翠与香槟金礼花
-            return TierProfile(
-                duration: isUpgrade ? 2.15 : 1.65,
-                particleCount: isUpgrade ? 46 : 28,
-                ringCount: 3,
-                hasSecondWave: false,
-                spreadScale: 1.46,
-                gravityScale: 0.92,
-                colors: [
-                    Color(red: 0.24, green: 0.86, blue: 0.62),
-                    Color(red: 0.96, green: 0.84, blue: 0.48),
-                    Color(red: 0.48, green: 0.96, blue: 0.78),
-                    Color(red: 0.16, green: 0.68, blue: 0.52),
-                    Color.white,
-                ],
-                primaryShape: 0,
-                accentShape: 3
-            )
-        case .max:
-            // 绯红玫瑰金：双波次玫瑰金礼花 + 绯红金属飘带与星芒
-            return TierProfile(
-                duration: isUpgrade ? 2.35 : 1.8,
-                particleCount: isUpgrade ? 54 : 32,
-                ringCount: 3,
-                hasSecondWave: isUpgrade,
-                spreadScale: 1.54,
-                gravityScale: 0.95,
-                colors: [
-                    Color(red: 1.0, green: 0.52, blue: 0.64),
-                    Color(red: 1.0, green: 0.76, blue: 0.66),
-                    Color(red: 0.98, green: 0.36, blue: 0.52),
-                    Color(red: 1.0, green: 0.88, blue: 0.78),
-                    Color.white,
-                ],
-                primaryShape: 0,
-                accentShape: 1
-            )
-        case .flagship:
-            // 黑金尊享：三重黄金冲击环 + 双波次皇冠烟花 + 八角星芒雨
-            return TierProfile(
-                duration: isUpgrade ? 2.65 : 2.0,
-                particleCount: isUpgrade ? 64 : 38,
-                ringCount: 3,
-                hasSecondWave: true,
-                spreadScale: 1.64,
-                gravityScale: 0.88,
-                colors: [
-                    Color(red: 1.0, green: 0.84, blue: 0.36),
-                    Color(red: 1.0, green: 0.94, blue: 0.68),
-                    Color(red: 0.94, green: 0.68, blue: 0.22),
-                    Color(red: 1.0, green: 0.78, blue: 0.46),
-                    Color.white,
-                ],
-                primaryShape: 0,
-                accentShape: 4
-            )
+        case .locked, .standard: return isUpgrade ? 1.55 : 1.30
+        case .api: return isUpgrade ? 1.85 : 1.55
+        case .plus: return isUpgrade ? 2.05 : 1.70
+        case .pro: return isUpgrade ? 2.25 : 1.85
+        case .team: return isUpgrade ? 2.30 : 1.90
+        case .max: return isUpgrade ? 2.45 : 2.00
+        case .flagship: return isUpgrade ? 2.80 : 2.25
         }
     }
 
-    private static let particles: [Particle] = (0..<64).map { i in
-        let golden = Double(i) * 2.399963229728653
-        let angle = golden.truncatingRemainder(dividingBy: .pi * 2)
-        let speed = 88.0 + Double((i * 37) % 152)
-        let size = CGFloat(4.2 + Double((i * 19) % 7))
-        let spin = (i % 2 == 0 ? 1.0 : -1.0) * (110.0 + Double((i * 53) % 240))
-        let kind = i % 5 == 0 ? 1 : (i % 4 == 0 ? 3 : (i % 3 == 0 ? 2 : 0))
-        let wave = i >= 42 ? 1 : 0
-        let delay = wave == 1 ? (0.24 + Double((i - 42) % 6) * 0.025) : (Double(i % 6) * 0.024)
-        return Particle(angle: angle, speed: speed, size: size, spin: spin, kind: kind, colorIndex: i % 5, delay: delay, wave: wave)
-    }
-
     var body: some View {
-        let cfg = profile
+        let totalDuration = duration
         TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
             let elapsed = timeline.date.timeIntervalSince(startDate)
-            let duration = cfg.duration
-            ZStack {
-                if elapsed < duration {
-                    Canvas { ctx, size in
-                        let origin = CGPoint(x: size.width * 0.5, y: size.height * 0.46)
-                        let colors = cfg.colors
-                        let ringDur = min(1.15, duration * 0.52)
-                        if elapsed < ringDur {
-                            for ringIdx in 0..<cfg.ringCount {
-                                let delay = Double(ringIdx) * 0.11
-                                let local = elapsed - delay
-                                guard local > 0, local < ringDur - delay else { continue }
-                                let ringP = local / (ringDur - delay)
-                                let easeOut = 1.0 - pow(1.0 - ringP, 3.0)
-                                let r = (54.0 - Double(ringIdx) * 10.0) + (168.0 + Double(tier.rank) * 9.0) * easeOut
-                                let baseAlpha = (ringIdx == 0 ? 0.54 : (ringIdx == 1 ? 0.40 : 0.30))
-                                let ringAlpha = (1.0 - ringP) * baseAlpha
-                                let ringRect = CGRect(x: origin.x - r, y: origin.y - r * 0.76, width: r * 2, height: r * 1.52)
-                                let ringColor = ringIdx == 1 ? Color.white : colors[ringIdx % colors.count]
-                                let strokeW = max(0.6, (2.8 - Double(ringIdx) * 0.65) * (1.0 - ringP))
-                                if tier == .api && ringIdx == 0 {
-                                    ctx.stroke(
-                                        Path(ellipseIn: ringRect),
-                                        with: .color(ringColor.opacity(ringAlpha)),
-                                        style: StrokeStyle(lineWidth: strokeW, dash: [6, 5])
-                                    )
-                                } else {
-                                    ctx.stroke(
-                                        Path(ellipseIn: ringRect),
-                                        with: .color(ringColor.opacity(ringAlpha)),
-                                        lineWidth: strokeW
-                                    )
-                                }
-                            }
-                        }
-                        for p in Self.particles.prefix(cfg.particleCount) {
-                            if p.wave == 1 && !cfg.hasSecondWave { continue }
-                            let t = elapsed - p.delay
-                            let life = max(0.75, duration - p.delay - 0.10)
-                            guard t > 0, t < life else { continue }
-                            let progress = t / life
-                            let drag = 1.0 - pow(1.0 - progress, 2.35)
-                            let waveBoost = p.wave == 1 ? 1.18 : 1.0
-                            let dist = p.speed * drag * cfg.spreadScale * waveBoost
-                            let gravity = 142.0 * cfg.gravityScale * t * t
-                            let shimmer = 0.68 + 0.32 * abs(cos(t * 8.5 + p.angle))
-                            let x = origin.x + cos(p.angle) * dist
-                            let y = origin.y + sin(p.angle) * dist * 0.80 - (34.0 + Double(tier.rank) * 3.0) * sin(min(.pi, progress * .pi)) + gravity
-                            let alpha = (progress < 0.10 ? (progress / 0.10) : max(0, 1.0 - pow((progress - 0.10) / 0.90, 1.5))) * shimmer
-                            let color = colors[p.colorIndex].opacity(alpha * 0.94)
-                            let rot = Angle.degrees(p.spin * t)
-                            let tiltScale = max(0.28, abs(cos(t * 6.5 + p.angle)))
-                            let resolvedKind = p.kind == 1 ? cfg.accentShape : (p.kind == 0 ? cfg.primaryShape : p.kind)
+            if elapsed >= 0, elapsed < totalDuration {
+                Canvas { ctx, size in
+                    let origin = CGPoint(x: size.width * 0.5, y: size.height * 0.46)
+                    let p = elapsed / totalDuration
+                    let envelope = p < 0.12 ? (p / 0.12) : max(0, 1.0 - pow((p - 0.12) / 0.88, 1.55))
 
-                            ctx.drawLayer { layer in
-                                layer.translateBy(x: x, y: y)
-                                layer.rotate(by: rot)
-                                switch resolvedKind {
-                                case 0:
-                                    let ribbon = RoundedRectangle(cornerRadius: 1.5)
-                                        .path(in: CGRect(x: -p.size * 0.92, y: -p.size * 0.34 * tiltScale, width: p.size * 1.84, height: p.size * 0.68 * tiltScale))
-                                    layer.fill(ribbon, with: .color(color))
-                                case 1:
-                                    var star = Path()
-                                    let r = p.size * 1.05
-                                    star.move(to: CGPoint(x: 0, y: -r))
-                                    star.addQuadCurve(to: CGPoint(x: r, y: 0), control: CGPoint(x: r * 0.16, y: -r * 0.16))
-                                    star.addQuadCurve(to: CGPoint(x: 0, y: r), control: CGPoint(x: r * 0.16, y: r * 0.16))
-                                    star.addQuadCurve(to: CGPoint(x: -r, y: 0), control: CGPoint(x: -r * 0.16, y: r * 0.16))
-                                    star.addQuadCurve(to: CGPoint(x: 0, y: -r), control: CGPoint(x: -r * 0.16, y: -r * 0.16))
-                                    layer.fill(star, with: .color(color))
-                                case 3:
-                                    var diamond = Path()
-                                    let rx = p.size * 0.62 * tiltScale
-                                    let ry = p.size * 0.95
-                                    diamond.move(to: CGPoint(x: 0, y: -ry))
-                                    diamond.addLine(to: CGPoint(x: rx, y: 0))
-                                    diamond.addLine(to: CGPoint(x: 0, y: ry))
-                                    diamond.addLine(to: CGPoint(x: -rx, y: 0))
-                                    diamond.closeSubpath()
-                                    layer.fill(diamond, with: .color(color))
-                                case 4:
-                                    var crownStar = Path()
-                                    let outerR = p.size * 1.25
-                                    let innerR = p.size * 0.28
-                                    for k in 0..<16 {
-                                        let a = Double(k) * (.pi / 8.0)
-                                        let r = (k % 2 == 0) ? outerR : innerR
-                                        let pt = CGPoint(x: cos(a) * r, y: sin(a) * r)
-                                        if k == 0 { crownStar.move(to: pt) } else { crownStar.addLine(to: pt) }
-                                    }
-                                    crownStar.closeSubpath()
-                                    layer.fill(crownStar, with: .color(color))
-                                default:
-                                    let dot = Path(ellipseIn: CGRect(x: -p.size * 0.36, y: -p.size * 0.36, width: p.size * 0.72, height: p.size * 0.72))
-                                    layer.fill(dot, with: .color(color))
-                                }
-                            }
-                        }
+                    switch tier {
+                    case .locked, .standard:
+                        drawStandardSilverPulse(ctx: &ctx, origin: origin, elapsed: elapsed, p: p, envelope: envelope)
+                    case .api:
+                        drawAPIRadarTelemetry(ctx: &ctx, origin: origin, elapsed: elapsed, p: p, envelope: envelope)
+                    case .plus:
+                        drawPlusOrbitalComets(ctx: &ctx, origin: origin, elapsed: elapsed, p: p, envelope: envelope)
+                    case .pro:
+                        drawProAuroraPrism(ctx: &ctx, size: size, origin: origin, elapsed: elapsed, p: p, envelope: envelope)
+                    case .team:
+                        drawTeamJadeConstellation(ctx: &ctx, origin: origin, elapsed: elapsed, p: p, envelope: envelope)
+                    case .max:
+                        drawMaxRoseGoldVortex(ctx: &ctx, origin: origin, elapsed: elapsed, p: p, envelope: envelope)
+                    case .flagship:
+                        drawFlagshipSolarCorona(ctx: &ctx, origin: origin, elapsed: elapsed, p: p, envelope: envelope)
                     }
                 }
             }
         }
         .onAppear { startDate = .now }
         .onChange(of: token) { _, _ in startDate = .now }
+    }
+
+    // 1. Standard / Free — 建筑感单银环涟漪 + 缓升微尘（极简克制）
+    private func drawStandardSilverPulse(ctx: inout GraphicsContext, origin: CGPoint, elapsed: Double, p: Double, envelope: Double) {
+        let ease = 1.0 - pow(1.0 - p, 3.0)
+        let r = 64.0 + 132.0 * ease
+        let rect = CGRect(x: origin.x - r, y: origin.y - r * 0.72, width: r * 2, height: r * 1.44)
+        ctx.stroke(
+            Path(ellipseIn: rect),
+            with: .color(Color.white.opacity(0.38 * (1.0 - p))),
+            lineWidth: max(0.6, 1.8 * (1.0 - p))
+        )
+        for s in Self.seeds.prefix(12) {
+            let x = origin.x + cos(s.angle) * (58.0 + 82.0 * ease)
+            let y = origin.y + sin(s.angle) * (46.0 + 54.0 * ease) - 34.0 * p
+            let a = envelope * (0.45 + 0.35 * sin(elapsed * 5.0 + s.phase))
+            let d = s.size * 0.48
+            ctx.fill(Path(ellipseIn: CGRect(x: x - d, y: y - d, width: d * 2, height: d * 2)), with: .color(Color.white.opacity(a)))
+        }
+    }
+
+    // 2. API — 钴蓝雷达扫描波束 + 同心刻度环 + 8 轴数据晶块脉冲
+    private func drawAPIRadarTelemetry(ctx: inout GraphicsContext, origin: CGPoint, elapsed: Double, p: Double, envelope: Double) {
+        let cyan = Color(red: 0.34, green: 0.86, blue: 1.0)
+        let cobalt = Color(red: 0.20, green: 0.56, blue: 1.0)
+        let ease = 1.0 - pow(1.0 - p, 2.6)
+        for idx in 0..<2 {
+            let r = (74.0 + Double(idx) * 28.0) + 108.0 * ease
+            let rect = CGRect(x: origin.x - r, y: origin.y - r * 0.78, width: r * 2, height: r * 1.56)
+            ctx.stroke(
+                Path(ellipseIn: rect),
+                with: .color((idx == 0 ? cyan : cobalt).opacity(0.42 * envelope)),
+                style: StrokeStyle(lineWidth: idx == 0 ? 1.4 : 0.9, dash: idx == 0 ? [8, 6] : [2, 6])
+            )
+        }
+        let sweepAngle = -Double.pi * 0.5 + elapsed * 3.8
+        var wedge = Path()
+        wedge.move(to: origin)
+        let radarR = 165.0
+        for k in 0...10 {
+            let a = sweepAngle - Double(k) * 0.055
+            wedge.addLine(to: CGPoint(x: origin.x + cos(a) * radarR, y: origin.y + sin(a) * radarR * 0.78))
+        }
+        wedge.closeSubpath()
+        ctx.fill(wedge, with: .color(cyan.opacity(0.16 * envelope)))
+        for axis in 0..<8 {
+            let a = Double(axis) * (.pi / 4.0)
+            for step in 0..<3 {
+                let localP = max(0, min(1, (p - Double(step) * 0.10) / 0.72))
+                guard localP > 0, localP < 1 else { continue }
+                let dist = 56.0 + 132.0 * (1.0 - pow(1.0 - localP, 2.2))
+                let x = origin.x + cos(a) * dist
+                let y = origin.y + sin(a) * dist * 0.78
+                let sz: CGFloat = step == 0 ? 5.2 : 3.6
+                let alpha = sin(localP * .pi) * 0.92
+                let rect = CGRect(x: x - sz * 0.5, y: y - sz * 0.5, width: sz, height: sz)
+                ctx.fill(Path(roundedRect: rect, cornerRadius: 1.0), with: .color((step == 0 ? Color.white : cyan).opacity(alpha)))
+            }
+        }
+    }
+
+    // 3. Plus — 双倾角 3D 星环轨道 + 紫蓝双彗星拖尾
+    private func drawPlusOrbitalComets(ctx: inout GraphicsContext, origin: CGPoint, elapsed: Double, p: Double, envelope: Double) {
+        let indigo = Color(red: 0.56, green: 0.60, blue: 1.0)
+        let violet = Color(red: 0.80, green: 0.58, blue: 1.0)
+        let orbits: [(rx: Double, ry: Double, tilt: Double, speed: Double, color: Color)] = [
+            (158, 76, -0.34, 4.4, indigo),
+            (142, 68, 0.38, -3.9, violet),
+        ]
+        for (oi, orb) in orbits.enumerated() {
+            let cosT = cos(orb.tilt)
+            let sinT = sin(orb.tilt)
+            var path = Path()
+            for k in 0...60 {
+                let a = Double(k) / 60.0 * .pi * 2.0
+                let lx = cos(a) * orb.rx
+                let ly = sin(a) * orb.ry
+                let pt = CGPoint(x: origin.x + lx * cosT - ly * sinT, y: origin.y + lx * sinT + ly * cosT)
+                if k == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+            }
+            ctx.stroke(path, with: .color(orb.color.opacity(0.28 * envelope)), lineWidth: 1.1)
+            let headAngle = Double(oi) * .pi + elapsed * orb.speed
+            for tail in 0..<14 {
+                let a = headAngle - Double(tail) * (orb.speed > 0 ? 0.085 : -0.085)
+                let lx = cos(a) * orb.rx
+                let ly = sin(a) * orb.ry
+                let pt = CGPoint(x: origin.x + lx * cosT - ly * sinT, y: origin.y + lx * sinT + ly * cosT)
+                let fade = pow(1.0 - Double(tail) / 14.0, 1.8) * envelope
+                let r = CGFloat(tail == 0 ? 4.4 : max(1.0, 3.6 - Double(tail) * 0.22))
+                ctx.fill(
+                    Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)),
+                    with: .color((tail < 2 ? Color.white : orb.color).opacity(fade * 0.95))
+                )
+            }
+        }
+        for s in Self.seeds.prefix(16) {
+            let ease = 1.0 - pow(1.0 - p, 2.2)
+            let x = origin.x + cos(s.angle) * (66.0 + s.speed * 0.85 * ease)
+            let y = origin.y + sin(s.angle) * (50.0 + s.speed * 0.62 * ease)
+            drawFourPointStar(ctx: &ctx, center: CGPoint(x: x, y: y), radius: s.size * 0.72, color: (s.lane % 2 == 0 ? Color.white : indigo).opacity(envelope * 0.85))
+        }
+    }
+
+    // 4. Pro — 极光铂银飘带幕布 + 铂金四角星芒
+    private func drawProAuroraPrism(ctx: inout GraphicsContext, size: CGSize, origin: CGPoint, elapsed: Double, p: Double, envelope: Double) {
+        let auroraColors: [Color] = [
+            Color(red: 0.42, green: 0.95, blue: 0.98),
+            Color(red: 0.64, green: 1.0, blue: 0.86),
+            Color(red: 0.56, green: 0.78, blue: 1.0),
+        ]
+        for band in 0..<3 {
+            var ribbon = Path()
+            let yBase = origin.y - 72.0 + CGFloat(band) * 44.0
+            let phase = elapsed * (1.8 + Double(band) * 0.45) + Double(band) * 1.4
+            for step in 0...28 {
+                let u = CGFloat(step) / 28.0
+                let x = origin.x - 168.0 + u * 336.0
+                let wave = CGFloat(sin(Double(u) * .pi * 2.4 + phase) * 20.0 + cos(Double(u) * .pi * 1.2 - phase * 0.6) * 10.0)
+                let pt = CGPoint(x: x, y: yBase + wave)
+                if step == 0 { ribbon.move(to: pt) } else { ribbon.addLine(to: pt) }
+            }
+            ctx.stroke(
+                ribbon,
+                with: .color(auroraColors[band].opacity(0.36 * envelope)),
+                style: StrokeStyle(lineWidth: 16.0 - CGFloat(band) * 3.0, lineCap: .round)
+            )
+            ctx.stroke(
+                ribbon,
+                with: .color(Color.white.opacity(0.45 * envelope)),
+                style: StrokeStyle(lineWidth: 2.0, lineCap: .round)
+            )
+        }
+        for s in Self.seeds.prefix(20) {
+            let ease = 1.0 - pow(1.0 - p, 2.0)
+            let x = origin.x + cos(s.angle) * (62.0 + s.speed * 0.95 * ease)
+            let y = origin.y + sin(s.angle) * (54.0 + s.speed * 0.72 * ease) - 24.0 * p
+            let twinkle = 0.55 + 0.45 * sin(elapsed * 7.5 + s.phase)
+            drawFourPointStar(ctx: &ctx, center: CGPoint(x: x, y: y), radius: s.size * 0.95, color: (s.lane % 3 == 0 ? Color.white : auroraColors[s.lane % 3]).opacity(envelope * twinkle))
+        }
+    }
+
+    // 5. Team — 翡翠墨玉六边形星座协作网络 + 翠玉金菱晶
+    private func drawTeamJadeConstellation(ctx: inout GraphicsContext, origin: CGPoint, elapsed: Double, p: Double, envelope: Double) {
+        let emerald = Color(red: 0.24, green: 0.88, blue: 0.64)
+        let champagne = Color(red: 0.96, green: 0.84, blue: 0.48)
+        let ease = 1.0 - pow(1.0 - p, 2.6)
+        let rot = elapsed * 0.45
+        let rings: [(r: Double, color: Color, offset: Double)] = [
+            (76.0 + 82.0 * ease, emerald, rot),
+            (48.0 + 112.0 * ease, champagne, -rot * 0.7 + .pi / 6.0),
+        ]
+        var outerNodes: [CGPoint] = []
+        for (ri, ring) in rings.enumerated() {
+            var hex = Path()
+            var nodes: [CGPoint] = []
+            for k in 0..<6 {
+                let a = ring.offset + Double(k) * (.pi / 3.0)
+                let pt = CGPoint(x: origin.x + cos(a) * ring.r, y: origin.y + sin(a) * ring.r * 0.78)
+                nodes.append(pt)
+                if k == 0 { hex.move(to: pt) } else { hex.addLine(to: pt) }
+            }
+            hex.closeSubpath()
+            ctx.stroke(hex, with: .color(ring.color.opacity(0.46 * envelope)), lineWidth: ri == 0 ? 1.5 : 1.0)
+            if ri == 0 { outerNodes = nodes }
+            for pt in nodes {
+                let r: CGFloat = ri == 0 ? 3.8 : 2.8
+                ctx.fill(Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)), with: .color(Color.white.opacity(0.92 * envelope)))
+            }
+            if ri == 1 && outerNodes.count == 6 {
+                var spokes = Path()
+                for k in 0..<6 {
+                    spokes.move(to: outerNodes[k])
+                    spokes.addLine(to: nodes[k])
+                }
+                ctx.stroke(spokes, with: .color(emerald.opacity(0.28 * envelope)), lineWidth: 0.9)
+            }
+        }
+        for s in Self.seeds.prefix(18) {
+            let x = origin.x + cos(s.angle) * (66.0 + s.speed * 0.92 * ease)
+            let y = origin.y + sin(s.angle) * (54.0 + s.speed * 0.70 * ease)
+            drawDiamond(ctx: &ctx, center: CGPoint(x: x, y: y), rx: s.size * 0.55, ry: s.size * 0.95, angle: elapsed * 2.2 + s.phase, color: (s.lane % 2 == 0 ? emerald : champagne).opacity(envelope * 0.92))
+        }
+    }
+
+    // 6. Max — 绯红玫瑰金双波超新星 + 螺旋金属花瓣旋涡
+    private func drawMaxRoseGoldVortex(ctx: inout GraphicsContext, origin: CGPoint, elapsed: Double, p: Double, envelope: Double) {
+        let rose = Color(red: 1.0, green: 0.50, blue: 0.64)
+        let blush = Color(red: 1.0, green: 0.78, blue: 0.68)
+        let crimson = Color(red: 0.96, green: 0.32, blue: 0.50)
+        let ease = 1.0 - pow(1.0 - p, 2.5)
+        for idx in 0..<2 {
+            let localP = max(0, min(1, (p - Double(idx) * 0.14) / 0.75))
+            guard localP > 0, localP < 1 else { continue }
+            let r = 56.0 + 148.0 * (1.0 - pow(1.0 - localP, 2.8))
+            let rect = CGRect(x: origin.x - r, y: origin.y - r * 0.76, width: r * 2, height: r * 1.52)
+            ctx.stroke(Path(ellipseIn: rect), with: .color((idx == 0 ? rose : blush).opacity(0.50 * (1.0 - localP))), lineWidth: 2.2 * (1.0 - localP))
+        }
+        for s in Self.seeds.prefix(34) {
+            let swirlAngle = s.angle + ease * 1.45
+            let dist = 48.0 + s.speed * 1.15 * ease
+            let x = origin.x + cos(swirlAngle) * dist
+            let y = origin.y + sin(swirlAngle) * dist * 0.78 - 18.0 * sin(p * .pi)
+            let color = s.lane % 3 == 0 ? blush : (s.lane % 3 == 1 ? rose : crimson)
+            if s.lane % 4 == 0 {
+                let br = s.size * 1.35
+                ctx.fill(Path(ellipseIn: CGRect(x: x - br, y: y - br, width: br * 2, height: br * 2)), with: .color(color.opacity(0.24 * envelope)))
+            } else {
+                var petal = Path()
+                petal.addEllipse(in: CGRect(x: -s.size * 0.9, y: -s.size * 0.42, width: s.size * 1.8, height: s.size * 0.84))
+                ctx.drawLayer { layer in
+                    layer.translateBy(x: x, y: y)
+                    layer.rotate(by: .radians(swirlAngle + elapsed * 2.6))
+                    layer.fill(petal, with: .color(color.opacity(0.88 * envelope)))
+                }
+            }
+        }
+    }
+
+    // 7. Flagship / Ultra — 12 道旋转皇家日冕金芒 + 三重皇冠光环 + 八角星雨
+    private func drawFlagshipSolarCorona(ctx: inout GraphicsContext, origin: CGPoint, elapsed: Double, p: Double, envelope: Double) {
+        let gold = Color(red: 1.0, green: 0.84, blue: 0.36)
+        let champagne = Color(red: 1.0, green: 0.94, blue: 0.68)
+        let amber = Color(red: 0.94, green: 0.66, blue: 0.20)
+        let ease = 1.0 - pow(1.0 - p, 2.6)
+        let coronaRot = elapsed * 0.38
+        for ray in 0..<12 {
+            let a = coronaRot + Double(ray) * (.pi / 6.0)
+            let rayLen = (ray % 2 == 0 ? 185.0 : 148.0) * (0.45 + 0.55 * ease)
+            let spread = 0.048
+            var beam = Path()
+            beam.move(to: origin)
+            beam.addLine(to: CGPoint(x: origin.x + cos(a - spread) * rayLen, y: origin.y + sin(a - spread) * rayLen * 0.82))
+            beam.addLine(to: CGPoint(x: origin.x + cos(a + spread) * rayLen, y: origin.y + sin(a + spread) * rayLen * 0.82))
+            beam.closeSubpath()
+            ctx.fill(beam, with: .color((ray % 2 == 0 ? gold : champagne).opacity(0.14 * envelope)))
+        }
+        for idx in 0..<3 {
+            let localP = max(0, min(1, (p - Double(idx) * 0.09) / 0.68))
+            guard localP > 0, localP < 1 else { continue }
+            let r = 52.0 + 158.0 * (1.0 - pow(1.0 - localP, 2.8))
+            let rect = CGRect(x: origin.x - r, y: origin.y - r * 0.76, width: r * 2, height: r * 1.52)
+            ctx.stroke(Path(ellipseIn: rect), with: .color((idx == 1 ? champagne : gold).opacity((0.56 - Double(idx) * 0.12) * (1.0 - localP))), lineWidth: max(0.7, (2.6 - Double(idx) * 0.6) * (1.0 - localP)))
+        }
+        for s in Self.seeds {
+            let waveDelay = s.lane >= 4 ? 0.22 : s.delay
+            let t = elapsed - waveDelay
+            let life = max(0.85, duration - waveDelay - 0.10)
+            guard t > 0, t < life else { continue }
+            let lp = t / life
+            let drag = 1.0 - pow(1.0 - lp, 2.2)
+            let dist = s.speed * 1.25 * drag
+            let x = origin.x + cos(s.angle) * dist
+            let y = origin.y + sin(s.angle) * dist * 0.78 - 28.0 * sin(lp * .pi) + 92.0 * t * t
+            let alpha = (lp < 0.10 ? lp / 0.10 : max(0, 1.0 - pow((lp - 0.10) / 0.90, 1.4)))
+            let color = s.lane % 3 == 0 ? champagne : (s.lane % 3 == 1 ? gold : amber)
+            if s.lane % 3 == 0 {
+                drawEightPointStar(ctx: &ctx, center: CGPoint(x: x, y: y), radius: s.size * 1.25, rotation: elapsed * 1.6 + s.phase, color: color.opacity(alpha * 0.96))
+            } else {
+                let r = s.size * 0.45
+                ctx.fill(Path(ellipseIn: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)), with: .color(color.opacity(alpha * 0.90)))
+            }
+        }
+    }
+
+    private func drawFourPointStar(ctx: inout GraphicsContext, center: CGPoint, radius: CGFloat, color: Color) {
+        var star = Path()
+        star.move(to: CGPoint(x: center.x, y: center.y - radius))
+        star.addQuadCurve(to: CGPoint(x: center.x + radius, y: center.y), control: CGPoint(x: center.x + radius * 0.16, y: center.y - radius * 0.16))
+        star.addQuadCurve(to: CGPoint(x: center.x, y: center.y + radius), control: CGPoint(x: center.x + radius * 0.16, y: center.y + radius * 0.16))
+        star.addQuadCurve(to: CGPoint(x: center.x - radius, y: center.y), control: CGPoint(x: center.x - radius * 0.16, y: center.y + radius * 0.16))
+        star.addQuadCurve(to: CGPoint(x: center.x, y: center.y - radius), control: CGPoint(x: center.x - radius * 0.16, y: center.y - radius * 0.16))
+        ctx.fill(star, with: .color(color))
+    }
+
+    private func drawEightPointStar(ctx: inout GraphicsContext, center: CGPoint, radius: CGFloat, rotation: Double, color: Color) {
+        var star = Path()
+        let inner = radius * 0.24
+        for k in 0..<16 {
+            let a = rotation + Double(k) * (.pi / 8.0)
+            let r = (k % 2 == 0) ? radius : inner
+            let pt = CGPoint(x: center.x + cos(a) * r, y: center.y + sin(a) * r)
+            if k == 0 { star.move(to: pt) } else { star.addLine(to: pt) }
+        }
+        star.closeSubpath()
+        ctx.fill(star, with: .color(color))
+    }
+
+    private func drawDiamond(ctx: inout GraphicsContext, center: CGPoint, rx: CGFloat, ry: CGFloat, angle: Double, color: Color) {
+        var d = Path()
+        d.move(to: CGPoint(x: 0, y: -ry))
+        d.addLine(to: CGPoint(x: rx, y: 0))
+        d.addLine(to: CGPoint(x: 0, y: ry))
+        d.addLine(to: CGPoint(x: -rx, y: 0))
+        d.closeSubpath()
+        ctx.drawLayer { layer in
+            layer.translateBy(x: center.x, y: center.y)
+            layer.rotate(by: .radians(angle))
+            layer.fill(d, with: .color(color))
+        }
     }
 }
 
@@ -4330,9 +4411,10 @@ private struct HoloFloatAccountCard<Content: View>: View {
                             endPoint: .bottomTrailing
                         )
                     )
-                    // 2. 精密 45° 建筑感微拉丝暗纹（Equatable 静态隔离，避免每帧重绘路径）
+                    // 2. 精密 45° 建筑感微拉丝暗纹（静态离屏缓存为单张 Metal 纹理，悬浮零重绘）
                     HoloCompactBrushedLines(isDark: isDark)
                         .equatable()
+                        .drawingGroup(opaque: false)
                     // 3. 阳极氧化金属斜向绸缎光带（单色柔光，随鼠标轻盈流动且无抽动）
                     HoloCompactSatinSheen(unit: unit, hoverAmount: hoverAmount, tier: tier, isDark: isDark)
                         .allowsHitTesting(false)
@@ -4387,9 +4469,7 @@ private struct HoloFloatAccountCard<Content: View>: View {
                         lineWidth: tier == .flagship ? 1.05 : 0.85
                     )
             }
-            // 在 3D 透视旋转前将整卡拍平为单张 Metal 纹理，彻底消除多图层 3D 变换掉帧
-            .drawingGroup(opaque: false)
-            // 单次合成 3D 倾角变换（合并双轴 rotation3DEffect，减少每帧 CoreAnimation 矩阵开销）
+            // 单次合成 3D 倾角变换（避免对动态卡片外层使用 drawingGroup 导致每帧整卡 Metal 重栅格化）
             .rotation3DEffect(
                 .degrees(hypot(tiltX, tiltY)),
                 axis: (x: abs(tiltX) + abs(tiltY) > 0.001 ? tiltX : 1, y: tiltY, z: 0),
@@ -5156,11 +5236,12 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
-                    // 各等级专属高级微雕底纹（由外层 cardFace 统一单次 Metal 拍平，避免嵌套离屏渲染）
+                    // 各等级专属高级微雕底纹（Equatable + 静态 Metal 离屏纹理，整张卡悬浮期间零重绘）
                     if tier != .locked {
                         Group {
                             if isBackFace {
                                 HoloCardTierPattern(tier: tier, unit: CGPoint(x: 0.5, y: 0.5), hoverAmount: 0.5, isDark: isDark)
+                                    .equatable()
                                     .mask {
                                         LinearGradient(
                                             stops: [
@@ -5173,8 +5254,11 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                                             endPoint: .trailing
                                         )
                                     }
+                                    .drawingGroup(opaque: false)
                             } else {
                                 HoloCardTierPattern(tier: tier, unit: CGPoint(x: 0.5, y: 0.5), hoverAmount: 0.5, isDark: isDark)
+                                    .equatable()
+                                    .drawingGroup(opaque: false)
                             }
                         }
                         .opacity(0.84 + 0.16 * hoverAmount)
@@ -5374,15 +5458,13 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         AngularGradient(
                             colors: tier.rimColors(isDark: isDark),
                             center: .center,
-                            startAngle: .degrees(-90 + tiltY * 3.0),
-                            endAngle: .degrees(270 + tiltY * 3.0)
+                            startAngle: .degrees(-90 + (reduceMotion ? 0 : time * 14.0 * (1.0 - hoverAmount)) + tiltY * 3.2),
+                            endAngle: .degrees(270 + (reduceMotion ? 0 : time * 14.0 * (1.0 - hoverAmount)) + tiltY * 3.2)
                         ),
                         lineWidth: (tier == .flagship || tier == .max) ? 1.3 : (tier == .team ? 1.18 : 1.05)
                     )
             }
-            // 在 3D 透视旋转前将整个卡片面拍平为单张 Metal 纹理，彻底消除悬浮掉帧
-            .drawingGroup(opaque: false)
-            // 单次合成 3D 变换（合并双轴 rotation3DEffect，保证 60/120fps 丝滑跟手）
+            // 单次合成 3D 变换（底层重型微雕与热力图已静态离屏缓存，外层直出 CoreAnimation 零每帧重栅格化）
             .rotation3DEffect(
                 .degrees(hypot(tiltX, tiltY)),
                 axis: (x: abs(tiltX) + abs(tiltY) > 0.001 ? tiltX : 1, y: tiltY, z: 0),
@@ -5436,7 +5518,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                     .opacity(0.18 + 0.78 * hoverAmount)
                 }
                 .padding(-36)
-                .opacity((tier == .flagship ? 0.62 : 0.50) * heat * (isCeremonyActive ? 1.22 : 1.0))
+                .opacity((tier == .flagship ? 0.64 : 0.52) * heat * (0.84 + 0.16 * (0.5 + 0.5 * sin(time * 1.15))) * (isCeremonyActive ? 1.22 : 1.0))
                 .scaleEffect(isCeremonyActive ? 1.07 : (1.01 + 0.03 * hoverAmount))
                 .offset(
                     x: (unit.x - 0.5) * 14.0 * hoverAmount,
@@ -5542,32 +5624,50 @@ private struct HoloExpandedFoil: View {
 
     var body: some View {
         let t = reduceMotion ? 0 : time
-        let idleX = CGFloat(0.5 + 0.34 * sin(t * 0.70))
-        let idleY = CGFloat(0.5 + 0.20 * cos(t * 0.52))
+        let breath = 0.84 + 0.16 * sin(t * 1.15)
+        let idleX = CGFloat(0.5 + 0.34 * sin(t * 0.55))
+        let idleY = CGFloat(0.5 + 0.22 * cos(t * 0.42))
         let blend = CGFloat(hoverAmount)
         let autoX = idleX + (unit.x - idleX) * blend
         let autoY = idleY + (unit.y - idleY) * blend
-        let diagPos = max(0.14, min(0.86, (autoX + autoY) * 0.5))
+        let diagPos = max(0.18, min(0.82, (autoX + autoY) * 0.5))
+        let counterPos = max(0.16, min(0.84, 1.0 - CGFloat(0.5 + 0.36 * cos(t * 0.46)) * (1.0 - blend * 0.5) - autoX * 0.5 * blend))
         let palette = tier.foilColors(isDark: isDark)
         let c1 = palette.count > 1 ? palette[1] : .white
         let c2 = palette.count > 2 ? palette[2] : c1
         let c3 = palette.count > 3 ? palette[3] : c2
-        let startX = max(0.0, min(0.45, autoX * 0.45))
-        let endX = max(0.55, min(1.0, 0.55 + autoX * 0.45))
+        let startX = max(0.0, min(0.42, autoX * 0.42))
+        let endX = max(0.58, min(1.0, 0.58 + autoX * 0.42))
 
-        // 单层直接线性衍射光带（消除每帧 AngularGradient + .mask 离屏合成开销）
-        LinearGradient(
-            stops: [
-                .init(color: .clear, location: 0.0),
-                .init(color: c1.opacity(0.42), location: max(0.04, diagPos - 0.20)),
-                .init(color: c2.opacity(0.76), location: diagPos),
-                .init(color: c3.opacity(0.32), location: min(0.96, diagPos + 0.20)),
-                .init(color: .clear, location: 1.0),
-            ],
-            startPoint: UnitPoint(x: startX, y: 0),
-            endPoint: UnitPoint(x: endX, y: 1)
-        )
-        .opacity((isDark ? 0.54 : 0.46) * strength)
+        ZStack {
+            // 1. 主层柔焦阳极氧化绸缎呼吸流光（宽高斯过渡，无生硬条带边缘）
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.0),
+                    .init(color: c1.opacity(0.16), location: max(0.04, diagPos - 0.30)),
+                    .init(color: c1.opacity(0.40), location: max(0.08, diagPos - 0.15)),
+                    .init(color: c2.opacity(0.72), location: diagPos),
+                    .init(color: c3.opacity(0.34), location: min(0.92, diagPos + 0.16)),
+                    .init(color: c3.opacity(0.12), location: min(0.96, diagPos + 0.30)),
+                    .init(color: .clear, location: 1.0),
+                ],
+                startPoint: UnitPoint(x: startX, y: 0),
+                endPoint: UnitPoint(x: endX, y: 1)
+            )
+            .opacity((isDark ? 0.52 : 0.44) * strength * breath)
+
+            // 2. 反向微细棱镜高光丝带（与主层交错呼吸，营造金属拉丝表面纵深感）
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: max(0.0, counterPos - 0.14)),
+                    .init(color: Color.white.opacity(isDark ? 0.24 : 0.32), location: counterPos),
+                    .init(color: .clear, location: min(1.0, counterPos + 0.14)),
+                ],
+                startPoint: UnitPoint(x: 1.0 - startX, y: 0),
+                endPoint: UnitPoint(x: 1.0 - endX, y: 1)
+            )
+            .opacity((0.28 + 0.52 * hoverAmount) * strength * breath)
+        }
         .allowsHitTesting(false)
     }
 }
@@ -5601,19 +5701,11 @@ private struct HoloExpandedGlare: View, Animatable {
 }
 
 /// 各会员等级专属精细微雕底纹（拉丝钛灰 / 精密格阵 / 曜石斜纹 / 极光弧纹 / 翡翠人字纹 / 玫瑰金钞票扭索纹 / 黑金尊享雕花）
-private struct HoloCardTierPattern: View, Animatable {
+private struct HoloCardTierPattern: View, Equatable {
     let tier: AIAccountCardTier
     var unit: CGPoint
     var hoverAmount: Double
     let isDark: Bool
-
-    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, Double> {
-        get { AnimatablePair(AnimatablePair(unit.x, unit.y), hoverAmount) }
-        set {
-            unit = CGPoint(x: newValue.first.first, y: newValue.first.second)
-            hoverAmount = newValue.second
-        }
-    }
 
     var body: some View {
         Canvas { ctx, size in
@@ -5956,6 +6048,7 @@ private struct QuotaCostSparkBars: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var revealAt = Date()
+    @State private var revealDone = false
 
     private static let dayCount = 22
 
@@ -5964,8 +6057,8 @@ private struct QuotaCostSparkBars: View {
         let hasAny = values.contains { $0 > 0 }
         let peak = max(0.0001, values.max() ?? 1)
         let ink = colorScheme == .dark ? Color.white : Color(red: 0.10, green: 0.13, blue: 0.20)
-        TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 30), paused: reduceMotion)) { timeline in
-            let elapsed = reduceMotion ? 2.0 : max(0, timeline.date.timeIntervalSince(revealAt))
+        TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 30), paused: reduceMotion || (hasAny && revealDone))) { timeline in
+            let elapsed = (reduceMotion || revealDone) ? 2.0 : max(0, timeline.date.timeIntervalSince(revealAt))
             let t = timeline.date.timeIntervalSinceReferenceDate
             Canvas { context, size in
                 let n = CGFloat(Self.dayCount)
@@ -6006,8 +6099,16 @@ private struct QuotaCostSparkBars: View {
                 }
             }
         }
-        .onAppear { revealAt = Date() }
-        .onChange(of: points.count) { _, _ in revealAt = Date() }
+        .onAppear {
+            revealAt = Date()
+            revealDone = false
+        }
+        .task(id: points.count) {
+            revealAt = Date()
+            revealDone = false
+            try? await Task.sleep(for: .milliseconds(850))
+            revealDone = true
+        }
         .accessibilityHidden(true)
     }
 
