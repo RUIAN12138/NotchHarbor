@@ -74,11 +74,17 @@ EOF
   native_island_ready=1
 fi
 
+arch_args=()
+if [[ "${NOTCH_HARBOR_UNIVERSAL:-0}" != "1" ]]; then
+  arch_args=("ARCHS=$(uname -m)" "ONLY_ACTIVE_ARCH=YES")
+fi
+
 xcodebuild -project "$repo_dir/NotchHarbor.xcodeproj" -scheme NotchHarbor \
   -configuration Release -destination "platform=macOS,arch=$(uname -m)" \
   -derivedDataPath "$build_dir/xcode" -clonedSourcePackagesDirPath "$package_dir" \
   -packageCachePath "$package_cache_dir" \
   -onlyUsePackageVersionsFromResolvedFile "${skip_updates_flag[@]}" \
+  "${arch_args[@]}" \
   CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES DEVELOPMENT_TEAM= ENABLE_HARDENED_RUNTIME=NO \
   "${xcconfig_args[@]}" \
   "${metal_exclusion[@]}" \
@@ -86,9 +92,11 @@ xcodebuild -project "$repo_dir/NotchHarbor.xcodeproj" -scheme NotchHarbor \
 
 app="$build_dir/xcode/Build/Products/Release/Notch Harbor.app"
 resources="$app/Contents/Resources"
-# The upstream universal CLI carries the native Antigravity reader.
+# Antigravity quota now prefers the native local Language Server & agy CLI;
+# skip bundling the 46 MB universal CodexBarCLI unless explicitly requested.
+rm -f "$app/Contents/Helpers/CodexBarCLI"
 codexbar_cli="${NOTCH_HARBOR_CODEXBAR_CLI:-/Applications/CodexBar.app/Contents/Helpers/CodexBarCLI}"
-if [[ -x "$codexbar_cli" ]]; then
+if [[ "${NOTCH_HARBOR_BUNDLE_CODEXBAR_CLI:-0}" == "1" && -x "$codexbar_cli" ]]; then
   mkdir -p "$app/Contents/Helpers"
   install -m 755 "$codexbar_cli" "$app/Contents/Helpers/CodexBarCLI"
   cp "$repo_dir/THIRD_PARTY/CodexBar/LICENSE" "$resources/CodexBar-LICENSE"
@@ -101,7 +109,12 @@ helper="$app/Contents/XPCServices/BoringNotchXPCHelper.xpc"
 plutil -replace CFBundleName -string 'Notch Harbor Helper' "$helper/Contents/Info.plist"
 
 node "$repo_dir/scripts/build-folia-rail.mjs" "$folia_source" "$folia_deps" "$resources/FoliaRail.html"
-cp "$repo_dir/THIRD_PARTY/NotoFonts/NotoSansSC.ttf" "$repo_dir/THIRD_PARTY/NotoFonts/NotoSerifSC.ttf" "$resources/"
+# Desktop lyrics fall back seamlessly to built-in PingFang SC / Songti SC;
+# skip bundling the 41 MB Noto TTF pair unless explicitly requested.
+rm -f "$resources/NotoSansSC.ttf" "$resources/NotoSerifSC.ttf"
+if [[ "${NOTCH_HARBOR_BUNDLE_NOTO_FONTS:-0}" == "1" ]]; then
+  cp "$repo_dir/THIRD_PARTY/NotoFonts/NotoSansSC.ttf" "$repo_dir/THIRD_PARTY/NotoFonts/NotoSerifSC.ttf" "$resources/"
+fi
 cp "$repo_dir/LICENSE" "$repo_dir/THIRD_PARTY_LICENSES" "$resources/"
 for component in AgentNotch Folia Lucide Maccy Pow PowerFlow Shima SiriGlass apple-ble SimpleIcons LobeIcons ColorThiefSwift NotoFonts; do
   destination="$resources/ThirdParty/$component"

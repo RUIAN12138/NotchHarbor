@@ -390,8 +390,8 @@ private struct DesktopLyricsView: View {
             }
             Section("外观与字体") {
                 Button { fontFamily = "system" } label: { optionLabel("系统字体", selected: fontFamily == "system") }
-                Button { fontFamily = "noto-sans" } label: { optionLabel("思源黑体", selected: fontFamily == "noto-sans") }
-                Button { fontFamily = "noto-serif" } label: { optionLabel("思源宋体", selected: fontFamily == "noto-serif") }
+                Button { fontFamily = "noto-sans" } label: { optionLabel("黑体（苹方）", selected: fontFamily == "noto-sans") }
+                Button { fontFamily = "noto-serif" } label: { optionLabel("宋体（华文）", selected: fontFamily == "noto-serif") }
                 Toggle("锁定时保留玻璃托盘", isOn: $glassBackdrop)
                 Toggle("显示旋转专辑", isOn: $showAlbumDisc)
                 Menu("歌词不透明度") {
@@ -546,7 +546,7 @@ private struct DesktopLyricsView: View {
                     if controller.isEditing && musicManager.syncedLyrics.isEmpty {
                         Text(musicManager.isFetchingLyrics ? "正在匹配歌词…" : "桌面歌词预览")
                             .font(fontFamily == "system" ? .system(size: CGFloat(font), weight: .semibold)
-                                  : .custom(fontFamily == "noto-sans" ? "Noto Sans SC" : "Noto Serif SC", size: CGFloat(font)).weight(.semibold))
+                                  : .custom(fontFamily == "noto-sans" ? "PingFang SC" : "Songti SC", size: CGFloat(font)).weight(.semibold))
                             .foregroundStyle(inkSelection.wrappedValue)
                             .shadow(color: .black.opacity(0.72), radius: 2.5, y: 1)
                             .shadow(color: auraColor.opacity(0.38), radius: 10, y: 0)

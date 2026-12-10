@@ -79,8 +79,8 @@ const bundle = await build({
         },
     }],
 });
-const css = `@font-face{font-family:"Noto Sans SC";src:url("NotoSansSC.ttf") format("truetype");font-weight:200 900;font-display:swap}
-@font-face{font-family:"Noto Serif SC";src:url("NotoSerifSC.ttf") format("truetype");font-weight:200 900;font-display:swap}
+const css = `@font-face{font-family:"Noto Sans SC";src:local("Noto Sans SC"),local("PingFang SC"),local("Hiragino Sans GB");font-weight:200 900;font-display:swap}
+@font-face{font-family:"Noto Serif SC";src:local("Noto Serif SC"),local("Songti SC"),local("STSong");font-weight:200 900;font-display:swap}
 html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;color:white;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
 *{box-sizing:border-box}.relative{position:relative}.absolute{position:absolute}.block{display:block}
 .top-0{top:0}.left-0{left:0}.right-0{right:0}.top-1\\/2{top:50%}.-translate-y-1\\/2{translate:0 -50%}

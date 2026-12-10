@@ -493,8 +493,8 @@ function Rail() {
 
     const singleLine = snapshot?.lineCount === 1;
     const isWordPop = Boolean(snapshot?.desktop && snapshot?.wordPop);
-    const fonts = snapshot?.desktop && snapshot.fontFamily === 'noto-sans' ? '"Noto Sans SC", ' + defaultFonts
-        : snapshot?.desktop && snapshot.fontFamily === 'noto-serif' ? '"Noto Serif SC", ' + defaultFonts : defaultFonts;
+    const fonts = snapshot?.desktop && snapshot.fontFamily === 'noto-sans' ? '"Noto Sans SC", "PingFang SC", "Hiragino Sans GB", ' + defaultFonts
+        : snapshot?.desktop && snapshot.fontFamily === 'noto-serif' ? '"Noto Serif SC", "Songti SC", "STSong", ' + defaultFonts : defaultFonts;
     const [viewport, setViewport] = useState(() => [window.innerWidth, window.innerHeight]);
     useEffect(() => {
         const resize = () => setViewport([window.innerWidth, window.innerHeight]);
