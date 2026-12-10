@@ -4714,17 +4714,32 @@ private struct HoloCompactBrushedLines: View, Equatable {
 
     var body: some View {
         Canvas { context, size in
-            let step: CGFloat = 6.5
+            let baseInk = isDark ? Color.white : Color.black
+            // 1. 细腻水平金属拉丝微纹（阳极氧化金属底质感）
+            var grain = Path()
+            var y: CGFloat = 2.0
+            while y < size.height {
+                grain.move(to: CGPoint(x: 0, y: y))
+                grain.addLine(to: CGPoint(x: size.width, y: y))
+                y += 3.0
+            }
+            context.stroke(grain, with: .color(baseInk.opacity(isDark ? 0.032 : 0.024)), lineWidth: 0.45)
+
+            // 2. 精密 45° 建筑感微拉丝斜纹 + 1px 刻蚀微凹影（合批绘制，静态离屏缓存零每帧开销）
+            let step: CGFloat = 5.0
             let diag = size.width + size.height
             var x: CGFloat = -size.height
-            let lineColor = (isDark ? Color.white : Color.black).opacity(isDark ? 0.028 : 0.024)
+            var primary = Path()
+            var shadow = Path()
             while x < diag {
-                var p = Path()
-                p.move(to: CGPoint(x: x, y: 0))
-                p.addLine(to: CGPoint(x: x + size.height, y: size.height))
-                context.stroke(p, with: .color(lineColor), lineWidth: 0.5)
+                primary.move(to: CGPoint(x: x, y: 0))
+                primary.addLine(to: CGPoint(x: x + size.height, y: size.height))
+                shadow.move(to: CGPoint(x: x + 0.65, y: 0.65))
+                shadow.addLine(to: CGPoint(x: x + size.height + 0.65, y: size.height + 0.65))
                 x += step
             }
+            context.stroke(shadow, with: .color(Color.black.opacity(isDark ? 0.14 : 0.045)), lineWidth: 0.55)
+            context.stroke(primary, with: .color(baseInk.opacity(isDark ? 0.068 : 0.052)), lineWidth: 0.55)
         }
         .allowsHitTesting(false)
     }
@@ -4776,6 +4791,7 @@ private struct HoloFloatAccountCard<Content: View>: View {
                     HoloCompactBrushedLines(isDark: isDark)
                         .equatable()
                         .drawingGroup(opaque: false)
+                        .opacity(0.86 + 0.14 * hoverAmount)
                     // 3. 阳极氧化金属斜向绸缎光带（单色柔光，随鼠标轻盈流动且无抽动）
                     HoloCompactSatinSheen(unit: unit, hoverAmount: hoverAmount, tier: tier, isDark: isDark)
                         .allowsHitTesting(false)
@@ -5738,9 +5754,10 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                                         LinearGradient(
                                             stops: [
                                                 .init(color: .white, location: 0.0),
-                                                .init(color: .white.opacity(0.85), location: 0.36),
-                                                .init(color: .white.opacity(0.18), location: 0.56),
-                                                .init(color: .clear, location: 0.72),
+                                                .init(color: .white.opacity(0.92), location: 0.44),
+                                                .init(color: .white.opacity(0.45), location: 0.66),
+                                                .init(color: .white.opacity(0.20), location: 0.85),
+                                                .init(color: .white.opacity(0.12), location: 1.0),
                                             ],
                                             startPoint: .leading,
                                             endPoint: .trailing
@@ -5753,8 +5770,23 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                                     .drawingGroup(opaque: false)
                             }
                         }
-                        .opacity(0.84 + 0.16 * hoverAmount)
-                        .offset(x: (unit.x - 0.5) * 3.5 * CGFloat(hoverAmount), y: (unit.y - 0.5) * 2.5 * CGFloat(hoverAmount))
+                        .opacity(0.86 + 0.14 * hoverAmount)
+                        .offset(x: (unit.x - 0.5) * 4.5 * CGFloat(hoverAmount), y: (unit.y - 0.5) * 3.0 * CGFloat(hoverAmount))
+                        .allowsHitTesting(false)
+
+                        // 零 Canvas 重绘的各向异性金属扫光带：与静态刻蚀底纹叠乘出跟手反光质感
+                        let sheenCenter = max(0.08, min(0.92, 0.38 + (unit.x - 0.5) * 0.85 + tiltY * 0.018))
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: max(0.0, sheenCenter - 0.24)),
+                                .init(color: Color.white.opacity((isDark ? 0.075 : 0.14) + (isDark ? 0.085 : 0.10) * hoverAmount), location: sheenCenter),
+                                .init(color: tier.accentGlow.opacity((isDark ? 0.045 : 0.05) + 0.055 * hoverAmount), location: min(1.0, sheenCenter + 0.10)),
+                                .init(color: .clear, location: min(1.0, sheenCenter + 0.28)),
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        .blendMode(.plusLighter)
                         .allowsHitTesting(false)
                     }
                     if !isBackFace && !dailyActivity.isEmpty {
@@ -6223,49 +6255,77 @@ private struct HoloCardTierPattern: View, Equatable {
     var body: some View {
         Canvas { ctx, size in
             let baseInk: Color = switch tier {
-            case .flagship: Color(red: 1.0, green: 0.84, blue: 0.42)
-            case .max: Color(red: 1.0, green: 0.68, blue: 0.74)
-            case .team: Color(red: 0.42, green: 0.92, blue: 0.72)
-            case .pro: Color(red: 0.72, green: 0.95, blue: 1.0)
-            case .plus: Color(red: 0.72, green: 0.76, blue: 1.0)
-            case .api: Color(red: 0.46, green: 0.84, blue: 1.0)
+            case .flagship: Color(red: 1.0, green: 0.86, blue: 0.46)
+            case .max: Color(red: 1.0, green: 0.72, blue: 0.78)
+            case .team: Color(red: 0.46, green: 0.94, blue: 0.76)
+            case .pro: Color(red: 0.76, green: 0.96, blue: 1.0)
+            case .plus: Color(red: 0.76, green: 0.80, blue: 1.0)
+            case .api: Color(red: 0.52, green: 0.86, blue: 1.0)
             case .standard, .locked: isDark ? Color.white : Color.black
             }
-            let alpha = (isDark ? 0.085 : 0.07) + (isDark ? 0.045 : 0.035) * hoverAmount
+            let alpha = (isDark ? 0.145 : 0.115) + (isDark ? 0.055 : 0.045) * hoverAmount
             let strokeColor = baseInk.opacity(alpha)
+            let embossShadow = Color.black.opacity(isDark ? 0.24 : 0.07)
             let shiftX = (unit.x - 0.5) * 6.0 * CGFloat(hoverAmount)
             let shiftY = (unit.y - 0.5) * 4.0 * CGFloat(hoverAmount)
 
+            // 全档位共享的超细阳极氧化金属底纹（静态离屏缓存仅绘制一次，零每帧开销）
+            do {
+                var microGrain = Path()
+                var gy: CGFloat = 2.5
+                while gy < size.height {
+                    microGrain.move(to: CGPoint(x: 0, y: gy))
+                    microGrain.addLine(to: CGPoint(x: size.width, y: gy))
+                    gy += 3.2
+                }
+                ctx.stroke(microGrain, with: .color((isDark ? Color.white : Color.black).opacity(isDark ? 0.026 : 0.020)), lineWidth: 0.4)
+            }
+
+            func strokeEmbossed(_ path: Path, color: Color, lineWidth: CGFloat) {
+                let shadowPath = path.applying(CGAffineTransform(translationX: 0, y: 0.75))
+                ctx.stroke(shadowPath, with: .color(embossShadow), lineWidth: lineWidth)
+                ctx.stroke(path, with: .color(color), lineWidth: lineWidth)
+            }
+
             switch tier {
             case .locked, .standard:
-                // 哑光钛灰：细腻水平拉丝金属纹理
-                var p = Path()
-                var y: CGFloat = 4
+                // 哑光钛灰：双密细腻水平拉丝金属纹理 + 微凹刻蚀立体感
+                var major = Path()
+                var minor = Path()
+                var y: CGFloat = 3.5
+                var idx = 0
                 while y < size.height {
-                    p.move(to: CGPoint(x: 0, y: y))
-                    p.addLine(to: CGPoint(x: size.width, y: y))
-                    y += 4.5
+                    if idx % 2 == 0 {
+                        major.move(to: CGPoint(x: 0, y: y))
+                        major.addLine(to: CGPoint(x: size.width, y: y))
+                    } else {
+                        minor.move(to: CGPoint(x: 0, y: y))
+                        minor.addLine(to: CGPoint(x: size.width, y: y))
+                    }
+                    y += 3.6
+                    idx += 1
                 }
-                ctx.stroke(p, with: .color(strokeColor.opacity(0.65)), lineWidth: 0.45)
+                strokeEmbossed(major, color: baseInk.opacity(alpha * 0.78), lineWidth: 0.62)
+                ctx.stroke(minor, with: .color(baseInk.opacity(alpha * 0.42)), lineWidth: 0.45)
 
             case .api:
-                // 星海钴蓝：精密点阵 + 微型十字节点网格
-                let step: CGFloat = 16
+                // 星海钴蓝：精密点阵 + 微型十字节点网格 + 微刻蚀阴影
+                let step: CGFloat = 15
                 var dots = Path()
                 var ticks = Path()
-                var gy: CGFloat = 10 + shiftY * 0.25
+                var gy: CGFloat = 9 + shiftY * 0.25
                 var row = 0
                 while gy < size.height {
-                    var gx: CGFloat = 10 + shiftX * 0.25
+                    var gx: CGFloat = 9 + shiftX * 0.25
                     var col = 0
                     while gx < size.width {
                         if (row + col) % 3 == 0 {
-                            ticks.move(to: CGPoint(x: gx - 2.2, y: gy))
-                            ticks.addLine(to: CGPoint(x: gx + 2.2, y: gy))
-                            ticks.move(to: CGPoint(x: gx, y: gy - 2.2))
-                            ticks.addLine(to: CGPoint(x: gx, y: gy + 2.2))
+                            ticks.move(to: CGPoint(x: gx - 2.6, y: gy))
+                            ticks.addLine(to: CGPoint(x: gx + 2.6, y: gy))
+                            ticks.move(to: CGPoint(x: gx, y: gy - 2.6))
+                            ticks.addLine(to: CGPoint(x: gx, y: gy + 2.6))
                         } else {
-                            dots.addEllipse(in: CGRect(x: gx - 0.7, y: gy - 0.7, width: 1.4, height: 1.4))
+                            dots.addEllipse(in: CGRect(x: gx - 0.85, y: gy - 0.85, width: 1.7, height: 1.7))
                         }
                         gx += step
                         col += 1
@@ -6274,37 +6334,51 @@ private struct HoloCardTierPattern: View, Equatable {
                     row += 1
                 }
                 ctx.fill(dots, with: .color(strokeColor))
-                ctx.stroke(ticks, with: .color(strokeColor.opacity(0.85)), lineWidth: 0.55)
+                strokeEmbossed(ticks, color: baseInk.opacity(alpha * 0.95), lineWidth: 0.68)
 
             case .plus:
-                // 深空曜石：精致 45° 斜向碳纤维微斜纹
-                var p = Path()
-                let step: CGFloat = 9.0
+                // 深空曜石：精致 45° 斜向碳纤维双织斜纹
+                var primary = Path()
+                var cross = Path()
+                let step: CGFloat = 7.5
                 let span = size.width + size.height
                 var x: CGFloat = -size.height + shiftX * 0.35
                 while x < span {
-                    p.move(to: CGPoint(x: x, y: 0))
-                    p.addLine(to: CGPoint(x: x + size.height, y: size.height))
+                    primary.move(to: CGPoint(x: x, y: 0))
+                    primary.addLine(to: CGPoint(x: x + size.height, y: size.height))
                     x += step
                 }
-                ctx.stroke(p, with: .color(strokeColor.opacity(0.85)), lineWidth: 0.5)
+                var cx: CGFloat = 0
+                while cx < span {
+                    cross.move(to: CGPoint(x: cx, y: 0))
+                    cross.addLine(to: CGPoint(x: cx - size.height, y: size.height))
+                    cx += step * 2.0
+                }
+                strokeEmbossed(primary, color: baseInk.opacity(alpha * 0.92), lineWidth: 0.62)
+                ctx.stroke(cross, with: .color(baseInk.opacity(alpha * 0.36)), lineWidth: 0.45)
 
             case .pro:
                 // 极光铂银：表盘级同心建筑弧纹（从左下角优雅扩散）
                 let center = CGPoint(x: -18 + shiftX * 0.4, y: size.height + 24 + shiftY * 0.4)
-                var p = Path()
-                var r: CGFloat = 28
+                var major = Path()
+                var minor = Path()
+                var r: CGFloat = 24
+                var idx = 0
                 while r < size.width * 1.15 {
-                    p.addEllipse(in: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
-                    r += 11.5
+                    let rect = CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)
+                    if idx % 2 == 0 { major.addEllipse(in: rect) } else { minor.addEllipse(in: rect) }
+                    r += 9.5
+                    idx += 1
                 }
-                ctx.stroke(p, with: .color(strokeColor), lineWidth: 0.55)
+                strokeEmbossed(major, color: strokeColor, lineWidth: 0.72)
+                ctx.stroke(minor, with: .color(baseInk.opacity(alpha * 0.55)), lineWidth: 0.48)
 
             case .team:
-                // 翡翠墨玉：Art-Deco 几何菱形人字织纹
-                let cellW: CGFloat = 18
-                let cellH: CGFloat = 12
+                // 翡翠墨玉：Art-Deco 几何菱形人字织纹 + 节点微钻
+                let cellW: CGFloat = 17
+                let cellH: CGFloat = 11.5
                 var p = Path()
+                var nodes = Path()
                 var y: CGFloat = -cellH + shiftY * 0.3
                 while y < size.height + cellH {
                     var x: CGFloat = -cellW + shiftX * 0.3
@@ -6314,53 +6388,56 @@ private struct HoloCardTierPattern: View, Equatable {
                         p.addLine(to: CGPoint(x: x + cellW, y: y + cellH * 0.5))
                         p.addLine(to: CGPoint(x: x + cellW * 0.5, y: y + cellH))
                         p.closeSubpath()
+                        nodes.addEllipse(in: CGRect(x: x - 0.75, y: y + cellH * 0.5 - 0.75, width: 1.5, height: 1.5))
                         x += cellW
                     }
                     y += cellH
                 }
-                ctx.stroke(p, with: .color(strokeColor.opacity(0.88)), lineWidth: 0.5)
+                strokeEmbossed(p, color: baseInk.opacity(alpha * 0.92), lineWidth: 0.62)
+                ctx.fill(nodes, with: .color(baseInk.opacity(alpha * 0.75)))
 
             case .max:
                 // 绯红玫瑰金：经典高端金属卡扭索波浪纹（Guilloché Sine Waves）
-                for waveIdx in 0..<7 {
-                    var p = Path()
-                    let baseY = size.height * (0.14 + CGFloat(waveIdx) * 0.125) + shiftY * 0.35
+                var waves = Path()
+                for waveIdx in 0..<8 {
+                    let baseY = size.height * (0.11 + CGFloat(waveIdx) * 0.112) + shiftY * 0.35
                     let phase = Double(waveIdx) * 0.72 + Double(shiftX) * 0.04
                     let amp: CGFloat = 11.0 + CGFloat(waveIdx % 3) * 2.5
                     var x: CGFloat = 0
                     while x <= size.width {
                         let norm = Double(x / max(1, size.width))
                         let y = baseY + CGFloat(sin(norm * .pi * 4.2 + phase)) * amp
-                        if x == 0 { p.move(to: CGPoint(x: x, y: y)) } else { p.addLine(to: CGPoint(x: x, y: y)) }
+                        if x == 0 { waves.move(to: CGPoint(x: x, y: y)) } else { waves.addLine(to: CGPoint(x: x, y: y)) }
                         x += 4
                     }
-                    ctx.stroke(p, with: .color(strokeColor), lineWidth: 0.6)
                 }
+                strokeEmbossed(waves, color: strokeColor, lineWidth: 0.72)
 
             case .flagship:
-                // 黑金尊享：双相位交织黄金扭索花纹 + 精致菱钻细纹
-                for waveIdx in 0..<9 {
-                    var p = Path()
-                    let baseY = size.height * (0.10 + CGFloat(waveIdx) * 0.102) + shiftY * 0.35
+                // 黑金尊享：双相位交织黄金扭索花纹 + 精致同心微环
+                var waves = Path()
+                for waveIdx in 0..<10 {
+                    let baseY = size.height * (0.08 + CGFloat(waveIdx) * 0.094) + shiftY * 0.35
                     let phase = Double(waveIdx) * 0.58 + Double(shiftX) * 0.045
                     let amp: CGFloat = 12.5
                     var x: CGFloat = 0
                     while x <= size.width {
                         let norm = Double(x / max(1, size.width))
                         let y = baseY + CGFloat(sin(norm * .pi * 4.6 + phase) * cos(norm * .pi * 1.8 - phase * 0.5)) * amp
-                        if x == 0 { p.move(to: CGPoint(x: x, y: y)) } else { p.addLine(to: CGPoint(x: x, y: y)) }
+                        if x == 0 { waves.move(to: CGPoint(x: x, y: y)) } else { waves.addLine(to: CGPoint(x: x, y: y)) }
                         x += 4
                     }
-                    ctx.stroke(p, with: .color(strokeColor.opacity(1.15)), lineWidth: 0.62)
                 }
+                strokeEmbossed(waves, color: baseInk.opacity(min(0.32, alpha * 1.18)), lineWidth: 0.76)
+
                 // 左侧徽章级细密同心微环
                 let badgeCenter = CGPoint(x: 24 + shiftX * 0.3, y: size.height * 0.5 + shiftY * 0.3)
                 var rings = Path()
-                for k in 1...6 {
-                    let r = CGFloat(k) * 14.0
+                for k in 1...7 {
+                    let r = CGFloat(k) * 13.0
                     rings.addEllipse(in: CGRect(x: badgeCenter.x - r, y: badgeCenter.y - r, width: r * 2, height: r * 2))
                 }
-                ctx.stroke(rings, with: .color(strokeColor.opacity(0.70)), lineWidth: 0.45)
+                strokeEmbossed(rings, color: baseInk.opacity(alpha * 0.78), lineWidth: 0.55)
             }
         }
         .allowsHitTesting(false)
