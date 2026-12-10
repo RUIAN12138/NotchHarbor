@@ -134,6 +134,10 @@ with tempfile.TemporaryDirectory(dir='/Applications', prefix='.notch-harbor-') a
     candidate = work/new.name
     previous = work/"previous.app"
     run('ditto', str(build), str(candidate))
+    # The source tree carries com.apple.quarantine from being downloaded. Unless it
+    # is cleared, Gatekeeper launches the installed copy from a read-only
+    # translocation volume, where @rpath frameworks are missing, and it aborts.
+    subprocess.run(['xattr', '-dr', 'com.apple.quarantine', str(candidate)], capture_output=True)
     run('codesign', '--verify', '--deep', '--strict', str(candidate))
     for job in (service, old_service):
         subprocess.run(['launchctl', 'bootout', job], capture_output=True)
