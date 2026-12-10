@@ -5358,7 +5358,7 @@ private final class HoloCardPhysicsEngine {
     }
 }
 
-/// 独立于 AppKit 非激活面板节流的 60fps 帧时钟：确保鼠标移开卡片后闲置悬浮呼吸动画依然保持满帧丝滑。
+/// 独立于 AppKit 非激活面板节流的 60fps 帧时钟：主线程零 Task 分配直驱，确保鼠标移开卡片后闲置悬浮呼吸动画依然保持满帧丝滑。
 @MainActor
 @Observable
 private final class HoloCardDisplayClock {
@@ -5370,7 +5370,7 @@ private final class HoloCardDisplayClock {
             guard timer == nil else { return }
             now = CACurrentMediaTime()
             let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-                Task { @MainActor [weak self] in
+                MainActor.assumeIsolated {
                     self?.now = CACurrentMediaTime()
                 }
             }
@@ -5599,7 +5599,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         Group {
                             if mascotIsTemplate {
                                 ZStack {
-                                    // 原画色彩底层：未受光时保持克制暗透，鼠标光团照到的区域柔和唤醒原画色彩
+                                    // 原画色彩底层：未受光时保持克制暗透，鼠标光团照到的区域柔和唤醒原画色彩（闲置态跳过零不透明度的重型遮罩绘制）
                                     if hasColorUnderlay {
                                         Image(colorAssetName)
                                             .resizable()
@@ -5607,20 +5607,22 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                                             .frame(width: mascotW, height: mascotH, alignment: .top)
                                             .saturation(0.70)
                                             .opacity(isDark ? 0.14 : 0.12)
-                                        Image(colorAssetName)
-                                            .resizable()
-                                            .scaledToFit()
-                                            .frame(width: mascotW, height: mascotH, alignment: .top)
-                                            .saturation(0.92)
-                                            .opacity(isDark ? (0.22 * hoverAmount) : (0.18 * hoverAmount))
-                                            .mask(
-                                                RadialGradient(
-                                                    colors: [.white, .white.opacity(0.45), .clear],
-                                                    center: localSpot,
-                                                    startRadius: 4,
-                                                    endRadius: 112
+                                        if hoverAmount > 0.005 {
+                                            Image(colorAssetName)
+                                                .resizable()
+                                                .scaledToFit()
+                                                .frame(width: mascotW, height: mascotH, alignment: .top)
+                                                .saturation(0.92)
+                                                .opacity(isDark ? (0.22 * hoverAmount) : (0.18 * hoverAmount))
+                                                .mask(
+                                                    RadialGradient(
+                                                        colors: [.white, .white.opacity(0.45), .clear],
+                                                        center: localSpot,
+                                                        startRadius: 4,
+                                                        endRadius: 112
+                                                    )
                                                 )
-                                            )
+                                        }
                                     }
                                     // 随光源方向背向偏移的极淡刻蚀凹影
                                     Image(mascotAsset)
@@ -5630,19 +5632,21 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                                         .frame(width: mascotW, height: mascotH, alignment: .top)
                                         .foregroundStyle(Color.black.opacity(isDark ? 0.22 : 0.10))
                                         .offset(x: shadowDx, y: shadowDy)
-                                    // 纯物理点光源金属线稿着色：环境金属底色 + 精确跟手点光源镜面反光（不再用错位的横向条带）
+                                    // 纯物理点光源金属线稿着色：环境金属底色 + 悬停态精确跟手点光源镜面反光
                                     ZStack {
                                         baseMetallic.opacity(ambientLine)
-                                        RadialGradient(
-                                            stops: [
-                                                .init(color: specTint.opacity(specPeak), location: 0.0),
-                                                .init(color: baseMetallic.opacity(softFalloff), location: 0.45),
-                                                .init(color: .clear, location: 1.0),
-                                            ],
-                                            center: localSpot,
-                                            startRadius: 2,
-                                            endRadius: 118
-                                        )
+                                        if hoverAmount > 0.005 {
+                                            RadialGradient(
+                                                stops: [
+                                                    .init(color: specTint.opacity(specPeak), location: 0.0),
+                                                    .init(color: baseMetallic.opacity(softFalloff), location: 0.45),
+                                                    .init(color: .clear, location: 1.0),
+                                                ],
+                                                center: localSpot,
+                                                startRadius: 2,
+                                                endRadius: 118
+                                            )
+                                        }
                                     }
                                     .frame(width: mascotW, height: mascotH)
                                     .mask(
@@ -5773,43 +5777,33 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                 .offset(x: -tiltY * 1.4, y: 14 + tiltX * 0.90)
                 .allowsHitTesting(false)
             }
-            // 零高斯模糊开销的柔和分层霓虹背光（大外扩容器 + 软羽化椭圆遮罩，保证四边自然衰减至 0 永不截断）
+            // 零高斯模糊、零离屏遮罩的柔和分层霓虹背光（严格在容器内自然衰减至 0，兼顾零截断与满帧性能）
             .background {
-                let spotlightCenter = UnitPoint(x: 0.24 + unit.x * 0.52, y: 0.24 + unit.y * 0.52)
+                let spotlightCenter = UnitPoint(x: 0.30 + unit.x * 0.40, y: 0.30 + unit.y * 0.40)
                 ZStack {
                     EllipticalGradient(
                         stops: [
                             .init(color: tier.accentGlow.opacity(isDark ? 0.34 : 0.24), location: 0.0),
-                            .init(color: tier.accentGlow.opacity(isDark ? 0.14 : 0.09), location: 0.52),
+                            .init(color: tier.accentGlow.opacity(isDark ? 0.14 : 0.09), location: 0.50),
                             .init(color: .clear, location: 1.0),
                         ],
                         center: .center,
                         startRadiusFraction: 0.05,
-                        endRadiusFraction: 0.46
+                        endRadiusFraction: 0.45
                     )
-                    RadialGradient(
-                        stops: [
-                            .init(color: tier.accentGlow.opacity(isDark ? 0.58 : 0.42), location: 0.0),
-                            .init(color: tier.accentGlow.opacity(isDark ? 0.20 : 0.13), location: 0.44),
-                            .init(color: .clear, location: 1.0),
-                        ],
-                        center: spotlightCenter,
-                        startRadius: 8,
-                        endRadius: 148
-                    )
-                    .opacity(0.18 + 0.78 * hoverAmount)
-                }
-                .mask {
-                    EllipticalGradient(
-                        stops: [
-                            .init(color: .white, location: 0.0),
-                            .init(color: .white, location: 0.60),
-                            .init(color: .clear, location: 1.0),
-                        ],
-                        center: .center,
-                        startRadiusFraction: 0.0,
-                        endRadiusFraction: 0.49
-                    )
+                    if hoverAmount > 0.005 || isCeremonyActive {
+                        RadialGradient(
+                            stops: [
+                                .init(color: tier.accentGlow.opacity(isDark ? 0.58 : 0.42), location: 0.0),
+                                .init(color: tier.accentGlow.opacity(isDark ? 0.20 : 0.13), location: 0.44),
+                                .init(color: .clear, location: 1.0),
+                            ],
+                            center: spotlightCenter,
+                            startRadius: 8,
+                            endRadius: 112
+                        )
+                        .opacity(isCeremonyActive ? 0.85 : (0.18 + 0.78 * hoverAmount))
+                    }
                 }
                 .padding(-88)
                 .opacity((tier == .flagship ? 0.64 : 0.52) * heat * (0.84 + 0.16 * (0.5 + 0.5 * sin(time * 1.15))) * (isCeremonyActive ? 1.22 : 1.0))

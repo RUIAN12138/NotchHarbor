@@ -173,6 +173,8 @@ function WordPopLyrics({
         });
     }, [tokens, clock]);
 
+    const visibleTokens = tokens.slice(0, revealedCount);
+
     return (
         <div className="word-pop-stage" style={{fontFamily: fontStack, color}}>
             <AnimatePresence mode="wait">
@@ -183,51 +185,49 @@ function WordPopLyrics({
                         tabIndex={0}
                         onClick={() => onSeek(activeLine.startTime)}
                         onKeyDown={e => { if (e.key === 'Enter') onSeek(activeLine.startTime); }}
-                        initial={reduced ? {opacity: 1} : {opacity: 0, y: 10}}
+                        initial={reduced ? {opacity: 1} : {opacity: 0, y: 8}}
                         animate={{opacity: 1, y: 0}}
-                        exit={reduced ? {opacity: 0} : {opacity: 0, y: -10, filter: 'blur(4px)'}}
-                        transition={{duration: 0.22, ease: [0.22, 1, 0.36, 1]}}
+                        exit={reduced ? {opacity: 0} : {opacity: 0, y: -8}}
+                        transition={{duration: 0.20, ease: [0.22, 1, 0.36, 1]}}
                         style={{
                             fontSize: fontPx,
                             fontWeight: 700,
-                            lineHeight: 1.32,
+                            lineHeight: 1.30,
                             cursor: 'pointer',
                             maxWidth: '100%',
+                            width: '100%',
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            justifyContent: 'center',
+                            alignItems: 'baseline',
+                            textWrap: 'balance',
                             wordBreak: 'break-word',
-                            whiteSpace: 'pre-wrap',
+                            textShadow: '0 1.5px 5px rgba(0,0,0,0.62)',
                         }}
                     >
-                        {tokens.map((tok, idx) => {
-                            const visible = idx < revealedCount;
-                            const isNewest = idx === revealedCount - 1;
+                        {visibleTokens.map((tok, idx) => {
+                            const isNewest = idx === visibleTokens.length - 1;
                             return (
                                 <motion.span
                                     key={`${currentIndex}-${idx}`}
-                                    initial={false}
-                                    animate={visible ? {
+                                    layout={reduced ? false : 'position'}
+                                    initial={reduced ? {opacity: 1} : {opacity: 0, y: 10, scale: 0.78}}
+                                    animate={{
                                         opacity: 1,
                                         y: 0,
-                                        scale: isNewest && !reduced ? 1.08 : 1,
-                                        filter: 'blur(0px)',
-                                    } : {
-                                        opacity: 0,
-                                        y: reduced ? 0 : 14,
-                                        scale: reduced ? 1 : 0.62,
-                                        filter: reduced ? 'blur(0px)' : 'blur(4px)',
+                                        scale: isNewest && !reduced ? 1.05 : 1,
                                     }}
                                     transition={reduced ? {duration: 0.08} : {
                                         type: 'spring',
-                                        stiffness: 460,
-                                        damping: 24,
-                                        mass: 0.68,
+                                        stiffness: 440,
+                                        damping: 26,
+                                        mass: 0.65,
                                     }}
                                     style={{
                                         display: 'inline-block',
                                         whiteSpace: 'pre',
                                         transformOrigin: 'center bottom',
-                                        textShadow: isNewest
-                                            ? '0 0 14px rgba(255,255,255,0.68), 0 2px 6px rgba(0,0,0,0.65)'
-                                            : '0 1px 4px rgba(0,0,0,0.55)',
+                                        willChange: 'transform, opacity',
                                     }}
                                 >
                                     {tok.text}
@@ -374,12 +374,34 @@ function Rail() {
     const desktopFont = useMemo(() => {
         if (!snapshot) return 16;
         const requestedDesktopFont = Math.max(12, Math.min(64, snapshot.desktopFont ?? 27));
-        if (snapshot.desktop) {
-            const maxForViewport = Math.max(24, Math.floor(viewport[1] * (singleLine || snapshot.horizontal || isWordPop ? 0.62 : 0.46)));
-            return Math.min(requestedDesktopFont, maxForViewport);
-        }
         const canvas = document.createElement('canvas');
         const ctx = canvas.getContext('2d');
+        if (snapshot.desktop) {
+            const maxForHeight = Math.max(20, Math.floor(viewport[1] * (singleLine || snapshot.horizontal || isWordPop ? 0.62 : 0.44)));
+            const upper = Math.min(requestedDesktopFont, maxForHeight);
+            if (!ctx) return upper;
+            const start = snapshot.horizontal ? 2 * Math.floor(Math.max(0, current) / 2) : Math.max(0, current);
+            const candidates = [lines[start]?.fullText ?? '',
+                ...(singleLine || isWordPop ? [] : [lines[start + 1]?.fullText ?? ''])].filter(Boolean);
+            if (!candidates.length) return upper;
+            const availW = Math.max(180, viewport[0] * (snapshot.horizontal ? 0.44 : 0.90));
+            const availH = Math.max(36, viewport[1] * 0.88);
+            const maxWraps = 2;
+            for (let font = upper; font >= 14; font -= 1) {
+                let totalH = 0;
+                let fits = true;
+                candidates.forEach((line, index) => {
+                    const size = snapshot.horizontal || index === 0 ? font : font * 0.78;
+                    ctx.font = `700 ${size}px ${fonts}`;
+                    const wraps = line.split('\n').reduce((sum, part) => sum + Math.max(1, Math.ceil(ctx.measureText(part).width / availW)), 0);
+                    if (wraps > maxWraps) fits = false;
+                    const h = wraps * size * 1.32 + 4;
+                    totalH = snapshot.horizontal ? Math.max(totalH, h) : totalH + h;
+                });
+                if (fits && totalH <= availH) return font;
+            }
+            return Math.max(14, Math.min(upper, 18));
+        }
         if (!ctx) return 15;
         const start = snapshot.horizontal ? 2 * Math.floor(Math.max(0, current) / 2) : Math.max(0, current);
         const candidates = [lines[start]?.fullText ?? '',

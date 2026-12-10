@@ -749,8 +749,47 @@ final class NativeDynamicIslandController: ObservableObject {
     // MARK: - 动画时钟 & TTL 自动收回调度
 
     private func refreshAnimationTimer(for state: NotchHarborIslandContentState) {
-        // ActivityKit 每次 update 都会触发系统级快照重绘；彻底停用定时空推，仅由真实状态变化驱动更新以保证画面零闪烁
-        stopAnimationTimer()
+        let needsAnimation = (state.kind == .agent || state.kind == .faceUnlock) && state.urgency.isBusy
+        guard needsAnimation else {
+            stopAnimationTimer()
+            return
+        }
+        guard animationTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.42, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.advanceAnimationPhaseTick()
+            }
+        }
+        timer.tolerance = 0.06
+        RunLoop.main.add(timer, forMode: .common)
+        animationTimer = timer
+    }
+
+    private func advanceAnimationPhaseTick() {
+        guard let activity = currentActivity,
+              activity.activityState == .active,
+              !isPushingUpdate else { return }
+        let decision = evaluateDesiredState()
+        let needsAnimation = (decision.state.kind == .agent || decision.state.kind == .faceUnlock) && decision.state.urgency.isBusy
+        guard decision.shouldBeActive && needsAnimation else {
+            stopAnimationTimer()
+            return
+        }
+        animPhase = (animPhase + 1) % 240
+        var nextState = decision.state
+        nextState.animPhase = animPhase
+        lastSentFingerprint = fingerprint(nextState, includePhase: true)
+        isPushingUpdate = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isPushingUpdate = false }
+            guard self.currentActivity?.id == activity.id,
+                  activity.activityState == .active else { return }
+            await activity.update(
+                ActivityContent(state: nextState, staleDate: nil),
+                alertConfiguration: nil
+            )
+        }
     }
 
     private func stopAnimationTimer() {

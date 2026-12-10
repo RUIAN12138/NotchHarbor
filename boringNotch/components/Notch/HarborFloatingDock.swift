@@ -2817,26 +2817,23 @@ private struct HarborFloatingDockView: View {
             return nil
         }()
 
-        switch state.edge {
-        case .left:
-            HStack(alignment: .center, spacing: 10) {
-                iconRail
-                if let secondaryPanel { secondaryPanel.offset(previewPanelOffset) }
-            }
-        case .right:
-            HStack(alignment: .center, spacing: 10) {
-                if let secondaryPanel { secondaryPanel.offset(previewPanelOffset) }
-                iconRail
-            }
-        case .top:
-            VStack(alignment: .center, spacing: 10) {
-                iconRail
-                if let secondaryPanel { secondaryPanel.offset(previewPanelOffset) }
-            }
-        case .bottom:
-            VStack(alignment: .center, spacing: 10) {
-                if let secondaryPanel { secondaryPanel.offset(previewPanelOffset) }
-                iconRail
+        // 将图标栏与展开页/预览胶囊在布局层彻底解耦，关闭完整页时图标栏像素级稳固贴边，零回弹位移
+        let railAnchor: Alignment = switch state.edge {
+        case .left: .leading
+        case .right: .trailing
+        case .top: .top
+        case .bottom: .bottom
+        }
+        let railStride: CGFloat = 44 + 10
+
+        ZStack(alignment: railAnchor) {
+            iconRail
+                .zIndex(2)
+            if let secondaryPanel {
+                secondaryPanel
+                    .offset(previewPanelOffset)
+                    .padding(state.edge == .left ? .leading : (state.edge == .right ? .trailing : (state.edge == .top ? .top : .bottom)), railStride)
+                    .zIndex(1)
             }
         }
     }

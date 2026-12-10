@@ -548,13 +548,14 @@ private struct DesktopLyricsView: View {
                             .font(fontFamily == "system" ? .system(size: CGFloat(font), weight: .semibold)
                                   : .custom(fontFamily == "noto-sans" ? "Noto Sans SC" : "Noto Serif SC", size: CGFloat(font)).weight(.semibold))
                             .foregroundStyle(inkSelection.wrappedValue)
+                            .shadow(color: .black.opacity(0.72), radius: 2.5, y: 1)
+                            .shadow(color: auraColor.opacity(0.38), radius: 10, y: 0)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
+                        // WebView 内部已通过 GPU 绘制清晰文字投影，移除外层 SwiftUI .shadow 避免逐帧 Alpha 回读卡顿与方框重影
                         MusicLyricsFocusView(desktop: true)
                     }
                 }
-                .shadow(color: .black.opacity(0.72), radius: 2.5, y: 1)
-                .shadow(color: auraColor.opacity(0.38), radius: 10, y: 0)
             }
                 .padding(.horizontal, 24)
                 .padding(.vertical, showsGlassTray ? 10 : 0)
