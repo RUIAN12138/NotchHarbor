@@ -1361,13 +1361,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 : (window.map { [$0] } ?? [])
             if !fadingWindows.isEmpty {
                 NSAnimationContext.runAnimationGroup({ ctx in
-                    ctx.duration = isDetaching ? 0.18 : 0.22
+                    ctx.duration = isDetaching ? 0.14 : 0.18
                     ctx.allowsImplicitAnimation = true
                     ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                     for w in fadingWindows {
-                        let dest = NSPoint(x: w.frame.origin.x, y: w.frame.origin.y + (isDetaching ? -10 : 22))
                         w.animator().alphaValue = 0
-                        w.animator().setFrameOrigin(dest)
                     }
                 }, completionHandler: { [weak self] in
                     Task { @MainActor [weak self] in
@@ -1387,17 +1385,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             NativeDynamicIslandController.shared.setEnabled(false)
             let mergedFromDroplet = HarborFloatingDockController.shared.consumeNotchMergeFlag()
 
-            // Pre-create and lay out the notch window at alpha 0 BEFORE animating,
-            // so SwiftUI/glass initialization never stalls the transition frames.
+            // Pre-create and lay out the notch window strictly anchored at its exact top-of-screen frame
+            // (never offset origin.y upward above screen.frame.maxY, which causes top-edge clipping).
             self.adjustWindowPosition(changeAlpha: true)
             let newWindows: [NSWindow] = Defaults[.showOnAllDisplays]
                 ? Array(self.windows.values)
                 : (self.window.map { [$0] } ?? [])
-            var targetOrigins: [ObjectIdentifier: NSPoint] = [:]
             for w in newWindows {
-                let finalOrigin = w.frame.origin
-                targetOrigins[ObjectIdentifier(w)] = finalOrigin
-                w.setFrameOrigin(NSPoint(x: finalOrigin.x, y: finalOrigin.y + (mergedFromDroplet ? 10 : 22)))
                 w.alphaValue = 0
                 w.layoutIfNeeded()
             }
@@ -1411,14 +1405,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async { [weak self] in
                 guard let self, !self.isFloatingDockMode else { return }
                 NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = mergedFromDroplet ? 0.24 : 0.28
+                    ctx.duration = mergedFromDroplet ? 0.18 : 0.22
                     ctx.allowsImplicitAnimation = true
                     ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                     for w in newWindows {
                         w.animator().alphaValue = 1
-                        if let finalOrigin = targetOrigins[ObjectIdentifier(w)] {
-                            w.animator().setFrameOrigin(finalOrigin)
-                        }
                     }
                 }
                 if mergedFromDroplet, let (_, model) = self.primaryNotchContext {

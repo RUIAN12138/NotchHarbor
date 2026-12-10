@@ -1862,7 +1862,7 @@ struct AgentUsagePopover: View {
                     )
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.84)) {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
                             expandedAccountProvider = nil
                             isAccountCardFlipped = false
                             activeCardCeremony = nil
@@ -1904,6 +1904,7 @@ struct AgentUsagePopover: View {
                 )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .allowsHitTesting(expandedAccountProvider != nil)
             .transition(.opacity)
             .zIndex(50)
         }
@@ -3494,7 +3495,7 @@ enum AIAccountCardTier: String, CaseIterable {
     }
 }
 
-/// Tier-differentiated pure-vector celebration choreography on membership upgrade / registration.
+/// Gacha-inspired additive (.plusLighter) optical reveal choreography differentiated by membership tier.
 private struct HoloCardCelebrationBurst: View {
     let tier: AIAccountCardTier
     let isUpgrade: Bool
@@ -3511,360 +3512,594 @@ private struct HoloCardCelebrationBurst: View {
         let lane: Int
     }
 
-    private static let seeds: [Seed] = (0..<48).map { i in
+    private static let seeds: [Seed] = (0..<54).map { i in
         let golden = Double(i) * 2.399963229728653
         return Seed(
             angle: golden.truncatingRemainder(dividingBy: .pi * 2),
-            speed: 78.0 + Double((i * 37) % 130),
-            size: CGFloat(3.4 + Double((i * 19) % 6)),
-            phase: Double(i) * 0.73,
-            delay: Double(i % 8) * 0.03,
-            lane: i % 8
+            speed: 82.0 + Double((i * 37) % 138),
+            size: CGFloat(3.0 + Double((i * 19) % 6)),
+            phase: Double((i * 53) % 100) / 100.0,
+            delay: Double(i % 10) * 0.022,
+            lane: i % 4
         )
     }
 
     private var duration: Double {
+        let base: Double = {
+            switch tier {
+            case .standard: return 1.15
+            case .api: return 1.35
+            case .plus: return 1.65
+            case .pro: return 1.95
+            case .team: return 2.15
+            case .max: return 2.40
+            case .flagship: return 2.80
+            }
+        }()
+        return isUpgrade ? base + 0.20 : base
+    }
+
+    private var rarityPalette: (core: Color, primary: Color, secondary: Color, accent: Color) {
         switch tier {
-        case .locked, .standard: return isUpgrade ? 1.55 : 1.30
-        case .api: return isUpgrade ? 1.85 : 1.55
-        case .plus: return isUpgrade ? 2.05 : 1.70
-        case .pro: return isUpgrade ? 2.25 : 1.85
-        case .team: return isUpgrade ? 2.30 : 1.90
-        case .max: return isUpgrade ? 2.45 : 2.00
-        case .flagship: return isUpgrade ? 2.80 : 2.25
+        case .standard:
+            return (
+                Color.white,
+                Color(red: 0.78, green: 0.86, blue: 0.98),
+                Color(red: 0.56, green: 0.70, blue: 0.92),
+                Color(red: 0.86, green: 0.92, blue: 1.00)
+            )
+        case .api:
+            return (
+                Color(red: 0.88, green: 1.00, blue: 0.98),
+                Color(red: 0.24, green: 0.90, blue: 0.82),
+                Color(red: 0.28, green: 0.70, blue: 1.00),
+                Color(red: 0.62, green: 0.98, blue: 0.92)
+            )
+        case .plus:
+            return (
+                Color(red: 0.94, green: 0.96, blue: 1.00),
+                Color(red: 0.36, green: 0.76, blue: 1.00),
+                Color(red: 0.58, green: 0.52, blue: 1.00),
+                Color(red: 0.44, green: 0.92, blue: 0.98)
+            )
+        case .pro:
+            return (
+                Color(red: 0.98, green: 0.92, blue: 1.00),
+                Color(red: 0.72, green: 0.46, blue: 1.00),
+                Color(red: 0.98, green: 0.44, blue: 0.82),
+                Color(red: 0.42, green: 0.86, blue: 1.00)
+            )
+        case .team:
+            return (
+                Color(red: 0.90, green: 1.00, blue: 0.94),
+                Color(red: 0.22, green: 0.90, blue: 0.64),
+                Color(red: 0.28, green: 0.82, blue: 0.96),
+                Color(red: 0.78, green: 0.98, blue: 0.64)
+            )
+        case .max:
+            return (
+                Color(red: 1.00, green: 0.94, blue: 0.88),
+                Color(red: 1.00, green: 0.54, blue: 0.72),
+                Color(red: 1.00, green: 0.78, blue: 0.36),
+                Color(red: 0.88, green: 0.48, blue: 1.00)
+            )
+        case .flagship:
+            return (
+                Color(red: 1.00, green: 0.98, blue: 0.88),
+                Color(red: 1.00, green: 0.82, blue: 0.30),
+                Color(red: 1.00, green: 0.50, blue: 0.76),
+                Color(red: 0.46, green: 0.88, blue: 1.00)
+            )
         }
     }
 
     var body: some View {
-        let totalDuration = duration
         TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
-            let elapsed = timeline.date.timeIntervalSince(startDate)
-            if elapsed >= 0, elapsed < totalDuration {
+            let elapsed = max(0, timeline.date.timeIntervalSince(startDate))
+            if elapsed < duration + 0.08 {
+                let t = min(1.0, elapsed / duration)
                 Canvas { ctx, size in
-                    let origin = CGPoint(x: size.width * 0.5, y: size.height * 0.46)
-                    let p = elapsed / totalDuration
-                    let envelope = p < 0.12 ? (p / 0.12) : max(0, 1.0 - pow((p - 0.12) / 0.88, 1.55))
+                    ctx.blendMode = .plusLighter
+                    let center = CGPoint(x: size.width * 0.5, y: size.height * 0.48)
+                    let maxR = hypot(size.width, size.height) * 0.52
+                    let p = rarityPalette
 
                     switch tier {
-                    case .locked, .standard:
-                        drawStandardSilverPulse(ctx: &ctx, origin: origin, elapsed: elapsed, p: p, envelope: envelope)
+                    case .standard:
+                        draw3StarReveal(ctx: &ctx, center: center, maxR: maxR, t: t, p: p)
                     case .api:
-                        drawAPIRadarTelemetry(ctx: &ctx, origin: origin, elapsed: elapsed, p: p, envelope: envelope)
+                        drawAPISignalReveal(ctx: &ctx, center: center, maxR: maxR, t: t, p: p)
                     case .plus:
-                        drawPlusOrbitalComets(ctx: &ctx, origin: origin, elapsed: elapsed, p: p, envelope: envelope)
+                        draw4StarMeteorReveal(ctx: &ctx, center: center, maxR: maxR, t: t, p: p)
                     case .pro:
-                        drawProAuroraPrism(ctx: &ctx, size: size, origin: origin, elapsed: elapsed, p: p, envelope: envelope)
+                        draw4StarPrismReveal(ctx: &ctx, center: center, maxR: maxR, t: t, p: p)
                     case .team:
-                        drawTeamJadeConstellation(ctx: &ctx, origin: origin, elapsed: elapsed, p: p, envelope: envelope)
+                        drawJadeConstellationReveal(ctx: &ctx, center: center, maxR: maxR, t: t, p: p)
                     case .max:
-                        drawMaxRoseGoldVortex(ctx: &ctx, origin: origin, elapsed: elapsed, p: p, envelope: envelope)
+                        draw5StarRoseGoldReveal(ctx: &ctx, center: center, maxR: maxR, t: t, p: p)
                     case .flagship:
-                        drawFlagshipSolarCorona(ctx: &ctx, origin: origin, elapsed: elapsed, p: p, envelope: envelope)
+                        drawSSRPrismaticCoronaReveal(ctx: &ctx, center: center, maxR: maxR, t: t, p: p)
                     }
                 }
             }
         }
+        .allowsHitTesting(false)
         .onAppear { startDate = .now }
         .onChange(of: token) { _, _ in startDate = .now }
     }
 
-    // 1. Standard / Free — 建筑感单银环涟漪 + 缓升微尘（极简克制）
-    private func drawStandardSilverPulse(ctx: inout GraphicsContext, origin: CGPoint, elapsed: Double, p: Double, envelope: Double) {
-        let ease = 1.0 - pow(1.0 - p, 3.0)
-        let r = 64.0 + 132.0 * ease
-        let rect = CGRect(x: origin.x - r, y: origin.y - r * 0.72, width: r * 2, height: r * 1.44)
+    // MARK: - 3★ Standard: Clean Silver Impact Bloom + Crisp Starlight Ring
+
+    private func draw3StarReveal(
+        ctx: inout GraphicsContext,
+        center: CGPoint,
+        maxR: CGFloat,
+        t: Double,
+        p: (core: Color, primary: Color, secondary: Color, accent: Color)
+    ) {
+        drawImpactBloom(ctx: &ctx, center: center, radius: maxR * 0.58, t: t, peak: 0.42, core: p.core, outer: p.primary)
+        drawShockwaveRing(ctx: &ctx, center: center, maxR: maxR * 0.68, t: t, delay: 0.02, color: p.primary, width: 2.2, alpha: 0.55)
+        drawAnamorphicFlare(ctx: &ctx, center: center, halfWidth: maxR * 0.68, height: 18, t: t, core: p.core, tint: p.primary, intensity: 0.48)
+        drawSparkEmbers(ctx: &ctx, center: center, maxR: maxR * 0.66, t: t, count: 16, colors: [p.core, p.primary, p.accent], starRatio: 0.4)
+    }
+
+    // MARK: - API: Precision Cyan Pulse + Dual Telemetry Arcs + Data Motes
+
+    private func drawAPISignalReveal(
+        ctx: inout GraphicsContext,
+        center: CGPoint,
+        maxR: CGFloat,
+        t: Double,
+        p: (core: Color, primary: Color, secondary: Color, accent: Color)
+    ) {
+        drawImpactBloom(ctx: &ctx, center: center, radius: maxR * 0.68, t: t, peak: 0.52, core: p.core, outer: p.primary)
+        drawAnamorphicFlare(ctx: &ctx, center: center, halfWidth: maxR * 0.82, height: 22, t: t, core: p.core, tint: p.primary, intensity: 0.62)
+        drawShockwaveRing(ctx: &ctx, center: center, maxR: maxR * 0.78, t: t, delay: 0.0, color: p.primary, width: 2.4, alpha: 0.62)
+        drawShockwaveRing(ctx: &ctx, center: center, maxR: maxR * 0.60, t: t, delay: 0.12, color: p.secondary, width: 1.5, alpha: 0.45)
+
+        // Subtle high-tech rotating orbital arcs
+        let arcAlpha = sin(min(1.0, t * 1.15) * .pi) * 0.46
+        if arcAlpha > 0.01 {
+            let r = maxR * CGFloat(0.32 + 0.30 * easeOutCubic(t))
+            for idx in 0..<2 {
+                let baseAngle = Double(idx) * .pi + t * 2.1
+                var arc = Path()
+                arc.addArc(center: center, radius: r, startAngle: .radians(baseAngle), endAngle: .radians(baseAngle + 1.05), clockwise: false)
+                ctx.stroke(arc, with: .color((idx == 0 ? p.primary : p.secondary).opacity(arcAlpha)), style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+            }
+        }
+        drawSparkEmbers(ctx: &ctx, center: center, maxR: maxR * 0.78, t: t, count: 22, colors: [p.core, p.primary, p.secondary], starRatio: 0.5)
+    }
+
+    // MARK: - 4★ Plus: Sapphire Meteor Streak + Horizontal Lens Flare + Starlight Dust
+
+    private func draw4StarMeteorReveal(
+        ctx: inout GraphicsContext,
+        center: CGPoint,
+        maxR: CGFloat,
+        t: Double,
+        p: (core: Color, primary: Color, secondary: Color, accent: Color)
+    ) {
+        drawMeteorStreak(ctx: &ctx, center: center, maxR: maxR, t: t, endAt: 0.24, angle: -0.58, core: p.core, tint: p.primary)
+        let burstT = max(0, (t - 0.14) / 0.86)
+        guard burstT > 0 else { return }
+
+        drawImpactBloom(ctx: &ctx, center: center, radius: maxR * 0.78, t: burstT, peak: 0.65, core: p.core, outer: p.primary)
+        drawAnamorphicFlare(ctx: &ctx, center: center, halfWidth: maxR * 0.94, height: 28, t: burstT, core: p.core, tint: p.primary, intensity: 0.78)
+        drawGodRays(ctx: &ctx, center: center, maxR: maxR * 0.88, t: burstT, rayCount: 8, colors: [p.primary, p.secondary], spin: 0.35, alphaPeak: 0.22)
+        drawShockwaveRing(ctx: &ctx, center: center, maxR: maxR * 0.86, t: burstT, delay: 0.0, color: p.primary, width: 2.8, alpha: 0.68)
+        drawShockwaveRing(ctx: &ctx, center: center, maxR: maxR * 0.66, t: burstT, delay: 0.10, color: p.accent, width: 1.6, alpha: 0.46)
+        drawFloatingBokeh(ctx: &ctx, center: center, maxR: maxR * 0.82, t: burstT, count: 10, colors: [p.primary, p.secondary, p.accent])
+        drawSparkEmbers(ctx: &ctx, center: center, maxR: maxR * 0.88, t: burstT, count: 28, colors: [p.core, p.primary, p.secondary, p.accent], starRatio: 0.58)
+    }
+
+    // MARK: - 4★+ Pro: Amethyst Double-Meteor + Aurora God Rays + Prismatic Bokeh
+
+    private func draw4StarPrismReveal(
+        ctx: inout GraphicsContext,
+        center: CGPoint,
+        maxR: CGFloat,
+        t: Double,
+        p: (core: Color, primary: Color, secondary: Color, accent: Color)
+    ) {
+        drawMeteorStreak(ctx: &ctx, center: center, maxR: maxR, t: t, endAt: 0.22, angle: -0.62, core: p.core, tint: p.primary)
+        drawMeteorStreak(ctx: &ctx, center: center, maxR: maxR, t: t, endAt: 0.25, angle: -2.52, core: p.core, tint: p.secondary)
+        let burstT = max(0, (t - 0.13) / 0.87)
+        guard burstT > 0 else { return }
+
+        drawImpactBloom(ctx: &ctx, center: center, radius: maxR * 0.88, t: burstT, peak: 0.76, core: p.core, outer: p.primary)
+        drawAnamorphicFlare(ctx: &ctx, center: center, halfWidth: maxR * 1.05, height: 34, t: burstT, core: p.core, tint: p.secondary, intensity: 0.88)
+        drawGodRays(ctx: &ctx, center: center, maxR: maxR * 0.98, t: burstT, rayCount: 12, colors: [p.primary, p.secondary, p.accent], spin: 0.48, alphaPeak: 0.28)
+        drawShockwaveRing(ctx: &ctx, center: center, maxR: maxR * 0.96, t: burstT, delay: 0.0, color: p.core, width: 3.2, alpha: 0.75)
+        drawShockwaveRing(ctx: &ctx, center: center, maxR: maxR * 0.78, t: burstT, delay: 0.09, color: p.secondary, width: 2.0, alpha: 0.56)
+        drawFloatingBokeh(ctx: &ctx, center: center, maxR: maxR * 0.90, t: burstT, count: 14, colors: [p.primary, p.secondary, p.accent])
+        drawSparkEmbers(ctx: &ctx, center: center, maxR: maxR * 0.96, t: burstT, count: 34, colors: [p.core, p.primary, p.secondary, p.accent], starRatio: 0.65)
+    }
+
+    // MARK: - Team: Emerald Constellation Convergence + Jade Aurora Rays
+
+    private func drawJadeConstellationReveal(
+        ctx: inout GraphicsContext,
+        center: CGPoint,
+        maxR: CGFloat,
+        t: Double,
+        p: (core: Color, primary: Color, secondary: Color, accent: Color)
+    ) {
+        drawMeteorStreak(ctx: &ctx, center: center, maxR: maxR, t: t, endAt: 0.22, angle: -0.55, core: p.core, tint: p.primary)
+        let burstT = max(0, (t - 0.12) / 0.88)
+        guard burstT > 0 else { return }
+
+        drawImpactBloom(ctx: &ctx, center: center, radius: maxR * 0.88, t: burstT, peak: 0.72, core: p.core, outer: p.primary)
+        drawAnamorphicFlare(ctx: &ctx, center: center, halfWidth: maxR * 1.02, height: 32, t: burstT, core: p.core, tint: p.primary, intensity: 0.84)
+        drawGodRays(ctx: &ctx, center: center, maxR: maxR * 0.96, t: burstT, rayCount: 10, colors: [p.primary, p.secondary, p.accent], spin: -0.42, alphaPeak: 0.26)
+        drawShockwaveRing(ctx: &ctx, center: center, maxR: maxR * 0.94, t: burstT, delay: 0.0, color: p.primary, width: 2.8, alpha: 0.72)
+        drawShockwaveRing(ctx: &ctx, center: center, maxR: maxR * 0.74, t: burstT, delay: 0.11, color: p.secondary, width: 1.8, alpha: 0.52)
+
+        // Luminous hexagonal star-nodes
+        let nodeAlpha = sin(min(1.0, burstT * 1.08) * .pi) * 0.68
+        if nodeAlpha > 0.01 {
+            let orbitR = maxR * CGFloat(0.26 + 0.38 * easeOutCubic(burstT))
+            let rot = burstT * 0.85
+            var pts: [CGPoint] = []
+            for i in 0..<6 {
+                let a = rot + Double(i) * (.pi / 3.0)
+                pts.append(CGPoint(x: center.x + cos(a) * orbitR, y: center.y + sin(a) * orbitR))
+            }
+            var web = Path()
+            for i in 0..<6 {
+                web.move(to: pts[i])
+                web.addLine(to: pts[(i + 1) % 6])
+            }
+            ctx.stroke(web, with: .color(p.primary.opacity(nodeAlpha * 0.42)), lineWidth: 1.1)
+            for pt in pts {
+                drawSparkle(ctx: &ctx, center: pt, radius: 7.5, color: p.core.opacity(nodeAlpha), rotation: rot)
+            }
+        }
+        drawFloatingBokeh(ctx: &ctx, center: center, maxR: maxR * 0.90, t: burstT, count: 14, colors: [p.primary, p.secondary, p.accent])
+        drawSparkEmbers(ctx: &ctx, center: center, maxR: maxR * 0.96, t: burstT, count: 36, colors: [p.core, p.primary, p.secondary, p.accent], starRatio: 0.68)
+    }
+
+    // MARK: - 5★ Max: Golden-Rose Comet Convergence + Cross Anamorphic Flare + Ember Cascade
+
+    private func draw5StarRoseGoldReveal(
+        ctx: inout GraphicsContext,
+        center: CGPoint,
+        maxR: CGFloat,
+        t: Double,
+        p: (core: Color, primary: Color, secondary: Color, accent: Color)
+    ) {
+        drawMeteorStreak(ctx: &ctx, center: center, maxR: maxR, t: t, endAt: 0.21, angle: -0.60, core: p.core, tint: p.secondary)
+        drawMeteorStreak(ctx: &ctx, center: center, maxR: maxR, t: t, endAt: 0.23, angle: -2.48, core: p.core, tint: p.primary)
+        let burstT = max(0, (t - 0.12) / 0.88)
+        guard burstT > 0 else { return }
+
+        drawImpactBloom(ctx: &ctx, center: center, radius: maxR * 1.00, t: burstT, peak: 0.88, core: p.core, outer: p.secondary)
+        drawAnamorphicFlare(ctx: &ctx, center: center, halfWidth: maxR * 1.18, height: 40, t: burstT, core: p.core, tint: p.secondary, intensity: 0.96)
+        drawAnamorphicFlare(ctx: &ctx, center: center, halfWidth: maxR * 0.72, height: 22, t: burstT, core: p.core, tint: p.primary, intensity: 0.58, angle: .pi * 0.5)
+        drawGodRays(ctx: &ctx, center: center, maxR: maxR * 1.08, t: burstT, rayCount: 16, colors: [p.secondary, p.primary, p.accent], spin: 0.55, alphaPeak: 0.34)
+        drawShockwaveRing(ctx: &ctx, center: center, maxR: maxR * 1.06, t: burstT, delay: 0.0, color: p.core, width: 3.6, alpha: 0.82)
+        drawShockwaveRing(ctx: &ctx, center: center, maxR: maxR * 0.88, t: burstT, delay: 0.08, color: p.secondary, width: 2.4, alpha: 0.65)
+        drawShockwaveRing(ctx: &ctx, center: center, maxR: maxR * 0.68, t: burstT, delay: 0.16, color: p.primary, width: 1.6, alpha: 0.48)
+        drawFloatingBokeh(ctx: &ctx, center: center, maxR: maxR * 0.98, t: burstT, count: 18, colors: [p.secondary, p.primary, p.accent])
+        drawSparkEmbers(ctx: &ctx, center: center, maxR: maxR * 1.04, t: burstT, count: 44, colors: [p.core, p.secondary, p.primary, p.accent], starRatio: 0.72)
+    }
+
+    // MARK: - 5★+ SSR Flagship: Triple-Meteor Golden Supernova + Prismatic God Rays + Crown Bokeh
+
+    private func drawSSRPrismaticCoronaReveal(
+        ctx: inout GraphicsContext,
+        center: CGPoint,
+        maxR: CGFloat,
+        t: Double,
+        p: (core: Color, primary: Color, secondary: Color, accent: Color)
+    ) {
+        drawMeteorStreak(ctx: &ctx, center: center, maxR: maxR, t: t, endAt: 0.19, angle: -0.58, core: p.core, tint: p.primary)
+        drawMeteorStreak(ctx: &ctx, center: center, maxR: maxR, t: t, endAt: 0.21, angle: -2.56, core: p.core, tint: p.secondary)
+        drawMeteorStreak(ctx: &ctx, center: center, maxR: maxR, t: t, endAt: 0.22, angle: -1.57, core: p.core, tint: p.accent)
+        let burstT = max(0, (t - 0.11) / 0.89)
+        guard burstT > 0 else { return }
+
+        drawImpactBloom(ctx: &ctx, center: center, radius: maxR * 1.15, t: burstT, peak: 0.98, core: p.core, outer: p.primary)
+        drawAnamorphicFlare(ctx: &ctx, center: center, halfWidth: maxR * 1.32, height: 48, t: burstT, core: p.core, tint: p.primary, intensity: 1.0)
+        drawAnamorphicFlare(ctx: &ctx, center: center, halfWidth: maxR * 0.86, height: 28, t: burstT, core: p.core, tint: p.secondary, intensity: 0.68, angle: .pi * 0.5)
+        drawAnamorphicFlare(ctx: &ctx, center: center, halfWidth: maxR * 0.78, height: 18, t: burstT, core: p.core, tint: p.accent, intensity: 0.45, angle: .pi * 0.25)
+
+        // Counter-rotating golden & prismatic god rays
+        drawGodRays(ctx: &ctx, center: center, maxR: maxR * 1.20, t: burstT, rayCount: 20, colors: [p.primary, p.secondary, p.accent, p.core], spin: 0.62, alphaPeak: 0.38)
+        drawGodRays(ctx: &ctx, center: center, maxR: maxR * 0.92, t: burstT, rayCount: 10, colors: [p.core, p.primary], spin: -0.45, alphaPeak: 0.24)
+
+        // Triple golden-prismatic shockwaves
+        drawShockwaveRing(ctx: &ctx, center: center, maxR: maxR * 1.16, t: burstT, delay: 0.0, color: p.core, width: 4.0, alpha: 0.90)
+        drawShockwaveRing(ctx: &ctx, center: center, maxR: maxR * 0.98, t: burstT, delay: 0.07, color: p.primary, width: 2.8, alpha: 0.76)
+        drawShockwaveRing(ctx: &ctx, center: center, maxR: maxR * 0.78, t: burstT, delay: 0.14, color: p.secondary, width: 2.0, alpha: 0.60)
+        drawShockwaveRing(ctx: &ctx, center: center, maxR: maxR * 0.60, t: burstT, delay: 0.21, color: p.accent, width: 1.4, alpha: 0.48)
+
+        drawFloatingBokeh(ctx: &ctx, center: center, maxR: maxR * 1.08, t: burstT, count: 22, colors: [p.primary, p.secondary, p.accent, p.core])
+        drawSparkEmbers(ctx: &ctx, center: center, maxR: maxR * 1.14, t: burstT, count: 54, colors: [p.core, p.primary, p.secondary, p.accent], starRatio: 0.80)
+    }
+
+    // MARK: - Optical Primitives (Gacha-Grade Additive Lighting)
+
+    private func easeOutCubic(_ x: Double) -> Double {
+        let inv = 1.0 - max(0, min(1, x))
+        return 1.0 - inv * inv * inv
+    }
+
+    private func drawImpactBloom(
+        ctx: inout GraphicsContext,
+        center: CGPoint,
+        radius: CGFloat,
+        t: Double,
+        peak: Double,
+        core: Color,
+        outer: Color
+    ) {
+        let rise = min(1.0, t / 0.08)
+        let decay = pow(max(0, 1.0 - t), 2.15)
+        let alpha = peak * rise * decay
+        guard alpha > 0.01 else { return }
+
+        let r = radius * CGFloat(0.45 + 0.68 * easeOutCubic(t))
+        let grad = Gradient(stops: [
+            .init(color: core.opacity(alpha), location: 0.0),
+            .init(color: outer.opacity(alpha * 0.68), location: 0.28),
+            .init(color: outer.opacity(alpha * 0.22), location: 0.62),
+            .init(color: .clear, location: 1.0)
+        ])
+        let rect = CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)
+        ctx.fill(Path(ellipseIn: rect), with: .radialGradient(grad, center: center, startRadius: 0, endRadius: r))
+    }
+
+    private func drawMeteorStreak(
+        ctx: inout GraphicsContext,
+        center: CGPoint,
+        maxR: CGFloat,
+        t: Double,
+        endAt: Double,
+        angle: Double,
+        core: Color,
+        tint: Color
+    ) {
+        guard t < endAt + 0.08 else { return }
+        let p = min(1.0, t / max(0.01, endAt))
+        let ease = p * p
+        let dist = maxR * 1.12 * CGFloat(1.0 - ease)
+        let head = CGPoint(x: center.x + cos(angle) * dist, y: center.y + sin(angle) * dist)
+        let tailLen = maxR * CGFloat(0.32 + 0.28 * (1.0 - p))
+        let tail = CGPoint(x: head.x + cos(angle) * tailLen, y: head.y + sin(angle) * tailLen)
+        let alpha = t <= endAt ? min(1.0, t / 0.04) : max(0, 1.0 - (t - endAt) / 0.08)
+        guard alpha > 0.01 else { return }
+
+        var trail = Path()
+        trail.move(to: head)
+        trail.addLine(to: tail)
         ctx.stroke(
-            Path(ellipseIn: rect),
-            with: .color(Color.white.opacity(0.38 * (1.0 - p))),
-            lineWidth: max(0.6, 1.8 * (1.0 - p))
+            trail,
+            with: .linearGradient(
+                Gradient(colors: [core.opacity(0.95 * alpha), tint.opacity(0.65 * alpha), .clear]),
+                startPoint: head,
+                endPoint: tail
+            ),
+            style: StrokeStyle(lineWidth: 5.5, lineCap: .round)
         )
-        for s in Self.seeds.prefix(12) {
-            let x = origin.x + cos(s.angle) * (58.0 + 82.0 * ease)
-            let y = origin.y + sin(s.angle) * (46.0 + 54.0 * ease) - 34.0 * p
-            let a = envelope * (0.45 + 0.35 * sin(elapsed * 5.0 + s.phase))
-            let d = s.size * 0.48
-            ctx.fill(Path(ellipseIn: CGRect(x: x - d, y: y - d, width: d * 2, height: d * 2)), with: .color(Color.white.opacity(a)))
-        }
+        ctx.stroke(
+            trail,
+            with: .linearGradient(
+                Gradient(colors: [core.opacity(alpha), .clear]),
+                startPoint: head,
+                endPoint: tail
+            ),
+            style: StrokeStyle(lineWidth: 2.0, lineCap: .round)
+        )
+        drawSparkle(ctx: &ctx, center: head, radius: 11.0 * CGFloat(alpha), color: core.opacity(alpha), rotation: angle)
     }
 
-    // 2. API — 钴蓝雷达扫描波束 + 同心刻度环 + 8 轴数据晶块脉冲
-    private func drawAPIRadarTelemetry(ctx: inout GraphicsContext, origin: CGPoint, elapsed: Double, p: Double, envelope: Double) {
-        let cyan = Color(red: 0.34, green: 0.86, blue: 1.0)
-        let cobalt = Color(red: 0.20, green: 0.56, blue: 1.0)
-        let ease = 1.0 - pow(1.0 - p, 2.6)
-        for idx in 0..<2 {
-            let r = (74.0 + Double(idx) * 28.0) + 108.0 * ease
-            let rect = CGRect(x: origin.x - r, y: origin.y - r * 0.78, width: r * 2, height: r * 1.56)
-            ctx.stroke(
-                Path(ellipseIn: rect),
-                with: .color((idx == 0 ? cyan : cobalt).opacity(0.42 * envelope)),
-                style: StrokeStyle(lineWidth: idx == 0 ? 1.4 : 0.9, dash: idx == 0 ? [8, 6] : [2, 6])
-            )
-        }
-        let sweepAngle = -Double.pi * 0.5 + elapsed * 3.8
-        var wedge = Path()
-        wedge.move(to: origin)
-        let radarR = 165.0
-        for k in 0...10 {
-            let a = sweepAngle - Double(k) * 0.055
-            wedge.addLine(to: CGPoint(x: origin.x + cos(a) * radarR, y: origin.y + sin(a) * radarR * 0.78))
-        }
-        wedge.closeSubpath()
-        ctx.fill(wedge, with: .color(cyan.opacity(0.16 * envelope)))
-        for axis in 0..<8 {
-            let a = Double(axis) * (.pi / 4.0)
-            for step in 0..<3 {
-                let localP = max(0, min(1, (p - Double(step) * 0.10) / 0.72))
-                guard localP > 0, localP < 1 else { continue }
-                let dist = 56.0 + 132.0 * (1.0 - pow(1.0 - localP, 2.2))
-                let x = origin.x + cos(a) * dist
-                let y = origin.y + sin(a) * dist * 0.78
-                let sz: CGFloat = step == 0 ? 5.2 : 3.6
-                let alpha = sin(localP * .pi) * 0.92
-                let rect = CGRect(x: x - sz * 0.5, y: y - sz * 0.5, width: sz, height: sz)
-                ctx.fill(Path(roundedRect: rect, cornerRadius: 1.0), with: .color((step == 0 ? Color.white : cyan).opacity(alpha)))
-            }
-        }
-    }
+    private func drawAnamorphicFlare(
+        ctx: inout GraphicsContext,
+        center: CGPoint,
+        halfWidth: CGFloat,
+        height: CGFloat,
+        t: Double,
+        core: Color,
+        tint: Color,
+        intensity: Double,
+        angle: Double = 0
+    ) {
+        let rise = min(1.0, t / 0.07)
+        let fade = pow(max(0, 1.0 - t), 1.85)
+        let alpha = intensity * rise * fade
+        guard alpha > 0.01 else { return }
 
-    // 3. Plus — 双倾角 3D 星环轨道 + 紫蓝双彗星拖尾
-    private func drawPlusOrbitalComets(ctx: inout GraphicsContext, origin: CGPoint, elapsed: Double, p: Double, envelope: Double) {
-        let indigo = Color(red: 0.56, green: 0.60, blue: 1.0)
-        let violet = Color(red: 0.80, green: 0.58, blue: 1.0)
-        let orbits: [(rx: Double, ry: Double, tilt: Double, speed: Double, color: Color)] = [
-            (158, 76, -0.34, 4.4, indigo),
-            (142, 68, 0.38, -3.9, violet),
-        ]
-        for (oi, orb) in orbits.enumerated() {
-            let cosT = cos(orb.tilt)
-            let sinT = sin(orb.tilt)
-            var path = Path()
-            for k in 0...60 {
-                let a = Double(k) / 60.0 * .pi * 2.0
-                let lx = cos(a) * orb.rx
-                let ly = sin(a) * orb.ry
-                let pt = CGPoint(x: origin.x + lx * cosT - ly * sinT, y: origin.y + lx * sinT + ly * cosT)
-                if k == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
-            }
-            ctx.stroke(path, with: .color(orb.color.opacity(0.28 * envelope)), lineWidth: 1.1)
-            let headAngle = Double(oi) * .pi + elapsed * orb.speed
-            for tail in 0..<14 {
-                let a = headAngle - Double(tail) * (orb.speed > 0 ? 0.085 : -0.085)
-                let lx = cos(a) * orb.rx
-                let ly = sin(a) * orb.ry
-                let pt = CGPoint(x: origin.x + lx * cosT - ly * sinT, y: origin.y + lx * sinT + ly * cosT)
-                let fade = pow(1.0 - Double(tail) / 14.0, 1.8) * envelope
-                let r = CGFloat(tail == 0 ? 4.4 : max(1.0, 3.6 - Double(tail) * 0.22))
-                ctx.fill(
-                    Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)),
-                    with: .color((tail < 2 ? Color.white : orb.color).opacity(fade * 0.95))
-                )
-            }
-        }
-        for s in Self.seeds.prefix(16) {
-            let ease = 1.0 - pow(1.0 - p, 2.2)
-            let x = origin.x + cos(s.angle) * (66.0 + s.speed * 0.85 * ease)
-            let y = origin.y + sin(s.angle) * (50.0 + s.speed * 0.62 * ease)
-            drawFourPointStar(ctx: &ctx, center: CGPoint(x: x, y: y), radius: s.size * 0.72, color: (s.lane % 2 == 0 ? Color.white : indigo).opacity(envelope * 0.85))
-        }
-    }
+        let w = halfWidth * CGFloat(0.55 + 0.55 * easeOutCubic(min(1.0, t * 1.4)))
+        let h = height * CGFloat(0.65 + 0.45 * (1.0 - t))
 
-    // 4. Pro — 极光铂银飘带幕布 + 铂金四角星芒
-    private func drawProAuroraPrism(ctx: inout GraphicsContext, size: CGSize, origin: CGPoint, elapsed: Double, p: Double, envelope: Double) {
-        let auroraColors: [Color] = [
-            Color(red: 0.42, green: 0.95, blue: 0.98),
-            Color(red: 0.64, green: 1.0, blue: 0.86),
-            Color(red: 0.56, green: 0.78, blue: 1.0),
-        ]
-        for band in 0..<3 {
-            var ribbon = Path()
-            let yBase = origin.y - 72.0 + CGFloat(band) * 44.0
-            let phase = elapsed * (1.8 + Double(band) * 0.45) + Double(band) * 1.4
-            for step in 0...28 {
-                let u = CGFloat(step) / 28.0
-                let x = origin.x - 168.0 + u * 336.0
-                let wave = CGFloat(sin(Double(u) * .pi * 2.4 + phase) * 20.0 + cos(Double(u) * .pi * 1.2 - phase * 0.6) * 10.0)
-                let pt = CGPoint(x: x, y: yBase + wave)
-                if step == 0 { ribbon.move(to: pt) } else { ribbon.addLine(to: pt) }
-            }
-            ctx.stroke(
-                ribbon,
-                with: .color(auroraColors[band].opacity(0.36 * envelope)),
-                style: StrokeStyle(lineWidth: 16.0 - CGFloat(band) * 3.0, lineCap: .round)
-            )
-            ctx.stroke(
-                ribbon,
-                with: .color(Color.white.opacity(0.45 * envelope)),
-                style: StrokeStyle(lineWidth: 2.0, lineCap: .round)
-            )
-        }
-        for s in Self.seeds.prefix(20) {
-            let ease = 1.0 - pow(1.0 - p, 2.0)
-            let x = origin.x + cos(s.angle) * (62.0 + s.speed * 0.95 * ease)
-            let y = origin.y + sin(s.angle) * (54.0 + s.speed * 0.72 * ease) - 24.0 * p
-            let twinkle = 0.55 + 0.45 * sin(elapsed * 7.5 + s.phase)
-            drawFourPointStar(ctx: &ctx, center: CGPoint(x: x, y: y), radius: s.size * 0.95, color: (s.lane % 3 == 0 ? Color.white : auroraColors[s.lane % 3]).opacity(envelope * twinkle))
-        }
-    }
-
-    // 5. Team — 翡翠墨玉六边形星座协作网络 + 翠玉金菱晶
-    private func drawTeamJadeConstellation(ctx: inout GraphicsContext, origin: CGPoint, elapsed: Double, p: Double, envelope: Double) {
-        let emerald = Color(red: 0.24, green: 0.88, blue: 0.64)
-        let champagne = Color(red: 0.96, green: 0.84, blue: 0.48)
-        let ease = 1.0 - pow(1.0 - p, 2.6)
-        let rot = elapsed * 0.45
-        let rings: [(r: Double, color: Color, offset: Double)] = [
-            (76.0 + 82.0 * ease, emerald, rot),
-            (48.0 + 112.0 * ease, champagne, -rot * 0.7 + .pi / 6.0),
-        ]
-        var outerNodes: [CGPoint] = []
-        for (ri, ring) in rings.enumerated() {
-            var hex = Path()
-            var nodes: [CGPoint] = []
-            for k in 0..<6 {
-                let a = ring.offset + Double(k) * (.pi / 3.0)
-                let pt = CGPoint(x: origin.x + cos(a) * ring.r, y: origin.y + sin(a) * ring.r * 0.78)
-                nodes.append(pt)
-                if k == 0 { hex.move(to: pt) } else { hex.addLine(to: pt) }
-            }
-            hex.closeSubpath()
-            ctx.stroke(hex, with: .color(ring.color.opacity(0.46 * envelope)), lineWidth: ri == 0 ? 1.5 : 1.0)
-            if ri == 0 { outerNodes = nodes }
-            for pt in nodes {
-                let r: CGFloat = ri == 0 ? 3.8 : 2.8
-                ctx.fill(Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)), with: .color(Color.white.opacity(0.92 * envelope)))
-            }
-            if ri == 1 && outerNodes.count == 6 {
-                var spokes = Path()
-                for k in 0..<6 {
-                    spokes.move(to: outerNodes[k])
-                    spokes.addLine(to: nodes[k])
-                }
-                ctx.stroke(spokes, with: .color(emerald.opacity(0.28 * envelope)), lineWidth: 0.9)
-            }
-        }
-        for s in Self.seeds.prefix(18) {
-            let x = origin.x + cos(s.angle) * (66.0 + s.speed * 0.92 * ease)
-            let y = origin.y + sin(s.angle) * (54.0 + s.speed * 0.70 * ease)
-            drawDiamond(ctx: &ctx, center: CGPoint(x: x, y: y), rx: s.size * 0.55, ry: s.size * 0.95, angle: elapsed * 2.2 + s.phase, color: (s.lane % 2 == 0 ? emerald : champagne).opacity(envelope * 0.92))
-        }
-    }
-
-    // 6. Max — 绯红玫瑰金双波超新星 + 螺旋金属花瓣旋涡
-    private func drawMaxRoseGoldVortex(ctx: inout GraphicsContext, origin: CGPoint, elapsed: Double, p: Double, envelope: Double) {
-        let rose = Color(red: 1.0, green: 0.50, blue: 0.64)
-        let blush = Color(red: 1.0, green: 0.78, blue: 0.68)
-        let crimson = Color(red: 0.96, green: 0.32, blue: 0.50)
-        let ease = 1.0 - pow(1.0 - p, 2.5)
-        for idx in 0..<2 {
-            let localP = max(0, min(1, (p - Double(idx) * 0.14) / 0.75))
-            guard localP > 0, localP < 1 else { continue }
-            let r = 56.0 + 148.0 * (1.0 - pow(1.0 - localP, 2.8))
-            let rect = CGRect(x: origin.x - r, y: origin.y - r * 0.76, width: r * 2, height: r * 1.52)
-            ctx.stroke(Path(ellipseIn: rect), with: .color((idx == 0 ? rose : blush).opacity(0.50 * (1.0 - localP))), lineWidth: 2.2 * (1.0 - localP))
-        }
-        for s in Self.seeds.prefix(34) {
-            let swirlAngle = s.angle + ease * 1.45
-            let dist = 48.0 + s.speed * 1.15 * ease
-            let x = origin.x + cos(swirlAngle) * dist
-            let y = origin.y + sin(swirlAngle) * dist * 0.78 - 18.0 * sin(p * .pi)
-            let color = s.lane % 3 == 0 ? blush : (s.lane % 3 == 1 ? rose : crimson)
-            if s.lane % 4 == 0 {
-                let br = s.size * 1.35
-                ctx.fill(Path(ellipseIn: CGRect(x: x - br, y: y - br, width: br * 2, height: br * 2)), with: .color(color.opacity(0.24 * envelope)))
-            } else {
-                var petal = Path()
-                petal.addEllipse(in: CGRect(x: -s.size * 0.9, y: -s.size * 0.42, width: s.size * 1.8, height: s.size * 0.84))
-                ctx.drawLayer { layer in
-                    layer.translateBy(x: x, y: y)
-                    layer.rotate(by: .radians(swirlAngle + elapsed * 2.6))
-                    layer.fill(petal, with: .color(color.opacity(0.88 * envelope)))
-                }
-            }
-        }
-    }
-
-    // 7. Flagship / Ultra — 12 道旋转皇家日冕金芒 + 三重皇冠光环 + 八角星雨
-    private func drawFlagshipSolarCorona(ctx: inout GraphicsContext, origin: CGPoint, elapsed: Double, p: Double, envelope: Double) {
-        let gold = Color(red: 1.0, green: 0.84, blue: 0.36)
-        let champagne = Color(red: 1.0, green: 0.94, blue: 0.68)
-        let amber = Color(red: 0.94, green: 0.66, blue: 0.20)
-        let ease = 1.0 - pow(1.0 - p, 2.6)
-        let coronaRot = elapsed * 0.38
-        for ray in 0..<12 {
-            let a = coronaRot + Double(ray) * (.pi / 6.0)
-            let rayLen = (ray % 2 == 0 ? 185.0 : 148.0) * (0.45 + 0.55 * ease)
-            let spread = 0.048
-            var beam = Path()
-            beam.move(to: origin)
-            beam.addLine(to: CGPoint(x: origin.x + cos(a - spread) * rayLen, y: origin.y + sin(a - spread) * rayLen * 0.82))
-            beam.addLine(to: CGPoint(x: origin.x + cos(a + spread) * rayLen, y: origin.y + sin(a + spread) * rayLen * 0.82))
-            beam.closeSubpath()
-            ctx.fill(beam, with: .color((ray % 2 == 0 ? gold : champagne).opacity(0.14 * envelope)))
-        }
-        for idx in 0..<3 {
-            let localP = max(0, min(1, (p - Double(idx) * 0.09) / 0.68))
-            guard localP > 0, localP < 1 else { continue }
-            let r = 52.0 + 158.0 * (1.0 - pow(1.0 - localP, 2.8))
-            let rect = CGRect(x: origin.x - r, y: origin.y - r * 0.76, width: r * 2, height: r * 1.52)
-            ctx.stroke(Path(ellipseIn: rect), with: .color((idx == 1 ? champagne : gold).opacity((0.56 - Double(idx) * 0.12) * (1.0 - localP))), lineWidth: max(0.7, (2.6 - Double(idx) * 0.6) * (1.0 - localP)))
-        }
-        for s in Self.seeds {
-            let waveDelay = s.lane >= 4 ? 0.22 : s.delay
-            let t = elapsed - waveDelay
-            let life = max(0.85, duration - waveDelay - 0.10)
-            guard t > 0, t < life else { continue }
-            let lp = t / life
-            let drag = 1.0 - pow(1.0 - lp, 2.2)
-            let dist = s.speed * 1.25 * drag
-            let x = origin.x + cos(s.angle) * dist
-            let y = origin.y + sin(s.angle) * dist * 0.78 - 28.0 * sin(lp * .pi) + 92.0 * t * t
-            let alpha = (lp < 0.10 ? lp / 0.10 : max(0, 1.0 - pow((lp - 0.10) / 0.90, 1.4)))
-            let color = s.lane % 3 == 0 ? champagne : (s.lane % 3 == 1 ? gold : amber)
-            if s.lane % 3 == 0 {
-                drawEightPointStar(ctx: &ctx, center: CGPoint(x: x, y: y), radius: s.size * 1.25, rotation: elapsed * 1.6 + s.phase, color: color.opacity(alpha * 0.96))
-            } else {
-                let r = s.size * 0.45
-                ctx.fill(Path(ellipseIn: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)), with: .color(color.opacity(alpha * 0.90)))
-            }
-        }
-    }
-
-    private func drawFourPointStar(ctx: inout GraphicsContext, center: CGPoint, radius: CGFloat, color: Color) {
-        var star = Path()
-        star.move(to: CGPoint(x: center.x, y: center.y - radius))
-        star.addQuadCurve(to: CGPoint(x: center.x + radius, y: center.y), control: CGPoint(x: center.x + radius * 0.16, y: center.y - radius * 0.16))
-        star.addQuadCurve(to: CGPoint(x: center.x, y: center.y + radius), control: CGPoint(x: center.x + radius * 0.16, y: center.y + radius * 0.16))
-        star.addQuadCurve(to: CGPoint(x: center.x - radius, y: center.y), control: CGPoint(x: center.x - radius * 0.16, y: center.y + radius * 0.16))
-        star.addQuadCurve(to: CGPoint(x: center.x, y: center.y - radius), control: CGPoint(x: center.x - radius * 0.16, y: center.y - radius * 0.16))
-        ctx.fill(star, with: .color(color))
-    }
-
-    private func drawEightPointStar(ctx: inout GraphicsContext, center: CGPoint, radius: CGFloat, rotation: Double, color: Color) {
-        var star = Path()
-        let inner = radius * 0.24
-        for k in 0..<16 {
-            let a = rotation + Double(k) * (.pi / 8.0)
-            let r = (k % 2 == 0) ? radius : inner
-            let pt = CGPoint(x: center.x + cos(a) * r, y: center.y + sin(a) * r)
-            if k == 0 { star.move(to: pt) } else { star.addLine(to: pt) }
-        }
-        star.closeSubpath()
-        ctx.fill(star, with: .color(color))
-    }
-
-    private func drawDiamond(ctx: inout GraphicsContext, center: CGPoint, rx: CGFloat, ry: CGFloat, angle: Double, color: Color) {
-        var d = Path()
-        d.move(to: CGPoint(x: 0, y: -ry))
-        d.addLine(to: CGPoint(x: rx, y: 0))
-        d.addLine(to: CGPoint(x: 0, y: ry))
-        d.addLine(to: CGPoint(x: -rx, y: 0))
-        d.closeSubpath()
         ctx.drawLayer { layer in
             layer.translateBy(x: center.x, y: center.y)
             layer.rotate(by: .radians(angle))
-            layer.fill(d, with: .color(color))
+
+            let outerRect = CGRect(x: -w, y: -h * 0.5, width: w * 2, height: h)
+            layer.fill(
+                Path(ellipseIn: outerRect),
+                with: .linearGradient(
+                    Gradient(stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: tint.opacity(alpha * 0.45), location: 0.26),
+                        .init(color: core.opacity(alpha * 0.85), location: 0.50),
+                        .init(color: tint.opacity(alpha * 0.45), location: 0.74),
+                        .init(color: .clear, location: 1.0)
+                    ]),
+                    startPoint: CGPoint(x: -w, y: 0),
+                    endPoint: CGPoint(x: w, y: 0)
+                )
+            )
+
+            let coreH = max(2.2, h * 0.18)
+            let coreRect = CGRect(x: -w * 0.85, y: -coreH * 0.5, width: w * 1.7, height: coreH)
+            layer.fill(
+                Path(ellipseIn: coreRect),
+                with: .linearGradient(
+                    Gradient(stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: core.opacity(alpha * 0.95), location: 0.50),
+                        .init(color: .clear, location: 1.0)
+                    ]),
+                    startPoint: CGPoint(x: -w * 0.85, y: 0),
+                    endPoint: CGPoint(x: w * 0.85, y: 0)
+                )
+            )
         }
+    }
+
+    private func drawGodRays(
+        ctx: inout GraphicsContext,
+        center: CGPoint,
+        maxR: CGFloat,
+        t: Double,
+        rayCount: Int,
+        colors: [Color],
+        spin: Double,
+        alphaPeak: Double
+    ) {
+        let env = sin(min(1.0, t * 1.12) * .pi) * pow(max(0, 1.0 - t * 0.65), 0.8)
+        let baseAlpha = alphaPeak * env
+        guard baseAlpha > 0.008 else { return }
+
+        for i in 0..<rayCount {
+            let phase = Double(i) / Double(rayCount) * .pi * 2 + t * spin
+            let halfSpread = 0.032 + Double(i % 3) * 0.018
+            let len = maxR * CGFloat(0.68 + Double((i * 17) % 36) / 100.0) * CGFloat(0.58 + 0.48 * easeOutCubic(t))
+            let c = colors[i % colors.count]
+
+            var beam = Path()
+            beam.move(to: center)
+            beam.addLine(to: CGPoint(x: center.x + cos(phase - halfSpread) * len, y: center.y + sin(phase - halfSpread) * len))
+            beam.addLine(to: CGPoint(x: center.x + cos(phase + halfSpread) * len, y: center.y + sin(phase + halfSpread) * len))
+            beam.closeSubpath()
+
+            let tip = CGPoint(x: center.x + cos(phase) * len, y: center.y + sin(phase) * len)
+            ctx.fill(
+                beam,
+                with: .linearGradient(
+                    Gradient(stops: [
+                        .init(color: c.opacity(baseAlpha), location: 0.0),
+                        .init(color: c.opacity(baseAlpha * 0.42), location: 0.45),
+                        .init(color: .clear, location: 1.0)
+                    ]),
+                    startPoint: center,
+                    endPoint: tip
+                )
+            )
+        }
+    }
+
+    private func drawShockwaveRing(
+        ctx: inout GraphicsContext,
+        center: CGPoint,
+        maxR: CGFloat,
+        t: Double,
+        delay: Double,
+        color: Color,
+        width: CGFloat,
+        alpha: Double
+    ) {
+        let local = max(0, min(1, (t - delay) / max(0.01, 0.82 - delay)))
+        guard local > 0 && local < 1 else { return }
+        let radius = maxR * CGFloat(0.10 + 0.90 * easeOutCubic(local))
+        let fade = pow(1.0 - local, 1.55) * alpha
+        guard fade > 0.01 else { return }
+
+        let rect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+        // Soft outer halo + crisp inner edge
+        ctx.stroke(Path(ellipseIn: rect), with: .color(color.opacity(fade * 0.35)), lineWidth: width * 3.0)
+        ctx.stroke(Path(ellipseIn: rect), with: .color(color.opacity(fade)), lineWidth: max(0.8, width * CGFloat(1.0 - local * 0.55)))
+    }
+
+    private func drawFloatingBokeh(
+        ctx: inout GraphicsContext,
+        center: CGPoint,
+        maxR: CGFloat,
+        t: Double,
+        count: Int,
+        colors: [Color]
+    ) {
+        for i in 0..<min(count, Self.seeds.count) {
+            let s = Self.seeds[(i * 3) % Self.seeds.count]
+            let local = max(0, min(1, (t - s.delay * 0.7) / 0.94))
+            guard local > 0 && local < 1 else { return }
+            let ease = easeOutCubic(local)
+            let dist = maxR * CGFloat(0.18 + 0.72 * ease * (0.62 + s.phase * 0.48))
+            let driftAngle = s.angle + 0.25 * local
+            let pt = CGPoint(
+                x: center.x + cos(driftAngle) * dist,
+                y: center.y + sin(driftAngle) * dist - CGFloat(local * 14.0)
+            )
+            let r = (s.size * 2.1 + 4.5) * CGFloat(0.7 + 0.45 * sin(local * .pi))
+            let alpha = sin(local * .pi) * (1.0 - local * 0.35) * 0.34
+            let col = colors[i % colors.count]
+            let rect = CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)
+            ctx.fill(
+                Path(ellipseIn: rect),
+                with: .radialGradient(
+                    Gradient(stops: [
+                        .init(color: col.opacity(alpha * 0.9), location: 0.0),
+                        .init(color: col.opacity(alpha * 0.45), location: 0.55),
+                        .init(color: .clear, location: 1.0)
+                    ]),
+                    center: pt,
+                    startRadius: 0,
+                    endRadius: r
+                )
+            )
+        }
+    }
+
+    private func drawSparkEmbers(
+        ctx: inout GraphicsContext,
+        center: CGPoint,
+        maxR: CGFloat,
+        t: Double,
+        count: Int,
+        colors: [Color],
+        starRatio: Double
+    ) {
+        for i in 0..<min(count, Self.seeds.count) {
+            let s = Self.seeds[i]
+            let local = max(0, min(1, (t - s.delay) / max(0.01, 1.0 - s.delay)))
+            guard local > 0 && local < 1 else { continue }
+            let ease = easeOutCubic(local)
+            let dist = maxR * CGFloat(0.08 + 0.96 * ease * (0.55 + s.phase * 0.55))
+            let swirl = s.angle + (s.lane % 2 == 0 ? 0.16 : -0.16) * local
+            let pt = CGPoint(
+                x: center.x + cos(swirl) * dist,
+                y: center.y + sin(swirl) * dist + CGFloat(local * local * 18.0)
+            )
+            let twinkle = 0.65 + 0.35 * sin(local * 18.0 + s.phase * 10.0)
+            let alpha = min(1.0, local * 6.0) * pow(1.0 - local, 1.25) * twinkle
+            guard alpha > 0.015 else { continue }
+
+            let col = colors[i % colors.count].opacity(alpha)
+            let radius = s.size * CGFloat(1.05 - 0.42 * local)
+            if Double(i % 10) / 10.0 < starRatio {
+                drawSparkle(ctx: &ctx, center: pt, radius: radius * 1.45, color: col, rotation: swirl + local * 1.8)
+            } else {
+                let rect = CGRect(x: pt.x - radius * 0.55, y: pt.y - radius * 0.55, width: radius * 1.1, height: radius * 1.1)
+                ctx.fill(Path(ellipseIn: rect), with: .color(col))
+            }
+        }
+    }
+
+    private func drawSparkle(ctx: inout GraphicsContext, center: CGPoint, radius: CGFloat, color: Color, rotation: Double) {
+        guard radius > 0.5 else { return }
+        var p = Path()
+        let inner = radius * 0.20
+        for i in 0..<8 {
+            let r = i % 2 == 0 ? radius : inner
+            let a = rotation + Double(i) * (.pi / 4.0)
+            let pt = CGPoint(x: center.x + cos(a) * r, y: center.y + sin(a) * r)
+            if i == 0 { p.move(to: pt) } else { p.addLine(to: pt) }
+        }
+        p.closeSubpath()
+        ctx.fill(p, with: .color(color))
     }
 }
 
@@ -5028,6 +5263,7 @@ private final class HoloCardPhysicsEngine {
     private var vTiltX: Double = 0
     private(set) var tiltY: Double = 0
     private var vTiltY: Double = 0
+    private(set) var rimPhase: Double = 0
 
     private var lastTimestamp: TimeInterval = 0
     private var lastPointerX: Double = 0.5
@@ -5045,21 +5281,6 @@ private final class HoloCardPhysicsEngine {
         targetLightY = clampedY
         targetTiltX = (0.5 - clampedY) * 14.5
         targetTiltY = (clampedX - 0.5) * 17.0
-    }
-
-    var isSettled: Bool {
-        abs(tiltX - targetTiltX) < 0.02
-            && abs(tiltY - targetTiltY) < 0.02
-            && abs(vTiltX) < 0.05
-            && abs(vTiltY) < 0.05
-            && abs(hover - targetHovered) < 0.004
-            && abs(vHover) < 0.02
-            && abs(lightX - targetLightX) < 0.002
-            && abs(lightY - targetLightY) < 0.002
-    }
-
-    func resetClock() {
-        lastTimestamp = 0
     }
 
     func endPointer() {
@@ -5087,20 +5308,20 @@ private final class HoloCardPhysicsEngine {
         }
         let rawDt = timestamp - lastTimestamp
         lastTimestamp = timestamp
-        // 防止切后台或掉帧后数值爆炸，采用子步进积分保证弹簧稳定
         let dt = min(max(rawDt, 0.001), 0.04)
         let subSteps = dt > 0.018 ? 2 : 1
         let h = dt / Double(subSteps)
         for _ in 0..<subSteps {
-            integrate(&tiltX, &vTiltX, target: targetTiltX, stiffness: 115.0, damping: 19.5, dt: h)
-            integrate(&tiltY, &vTiltY, target: targetTiltY, stiffness: 115.0, damping: 19.5, dt: h)
-            integrate(&hover, &vHover, target: targetHovered, stiffness: 62.0, damping: 16.0, dt: h)
+            integrate(&tiltX, &vTiltX, target: targetTiltX, stiffness: 120.0, damping: 19.5, dt: h)
+            integrate(&tiltY, &vTiltY, target: targetTiltY, stiffness: 120.0, damping: 19.5, dt: h)
+            integrate(&hover, &vHover, target: targetHovered, stiffness: 72.0, damping: 16.5, dt: h)
             integrate(&lightX, &vLightX, target: targetLightX, stiffness: 220.0, damping: 27.0, dt: h)
             integrate(&lightY, &vLightY, target: targetLightY, stiffness: 220.0, damping: 27.0, dt: h)
         }
         hover = min(1.0, max(0.0, hover))
         lightX = min(1.0, max(0.0, lightX))
         lightY = min(1.0, max(0.0, lightY))
+        rimPhase = (rimPhase + dt * 16.0 * (1.0 - hover)).truncatingRemainder(dividingBy: 360.0)
     }
 
     @inline(__always)
@@ -5125,7 +5346,6 @@ private struct HoloExpandedAccountCard<Content: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var physics = HoloCardPhysicsEngine()
     @State private var cardSize = CGSize(width: 292, height: 206)
-    @State private var isHovering = false
     private let content: (CGSize) -> Content
 
     init(
@@ -5174,7 +5394,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
             )
             let heat = isCeremonyActive ? 1.0 : (0.42 + 0.58 * hoverAmount)
 
-            renderCard(shape: shape, time: now, unit: unit, hoverAmount: hoverAmount, tiltX: tiltX, tiltY: tiltY, idleLiftY: idleLiftY, parallax: parallax, heat: heat)
+            renderCard(shape: shape, time: now, unit: unit, hoverAmount: hoverAmount, tiltX: tiltX, tiltY: tiltY, idleLiftY: idleLiftY, parallax: parallax, heat: heat, rimPhase: physics.rimPhase)
         }
         .background {
             GeometryReader { proxy in
@@ -5187,16 +5407,11 @@ private struct HoloExpandedAccountCard<Content: View>: View {
         .onContinuousHover { phase in
             switch phase {
             case .active(let point):
-                if !isHovering {
-                    physics.resetClock()
-                    isHovering = true
-                }
                 physics.setPointer(
                     x: Double(point.x / max(1, cardSize.width)),
                     y: Double(point.y / max(1, cardSize.height))
                 )
             case .ended:
-                isHovering = false
                 physics.endPointer()
             }
         }
@@ -5212,7 +5427,8 @@ private struct HoloExpandedAccountCard<Content: View>: View {
         tiltY: Double,
         idleLiftY: Double,
         parallax: CGSize,
-        heat: Double
+        heat: Double,
+        rimPhase: Double
     ) -> some View {
         let cardFace = content(parallax)
             .padding(16)
@@ -5458,8 +5674,8 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         AngularGradient(
                             colors: tier.rimColors(isDark: isDark),
                             center: .center,
-                            startAngle: .degrees(-90 + (reduceMotion ? 0 : time * 14.0 * (1.0 - hoverAmount)) + tiltY * 3.2),
-                            endAngle: .degrees(270 + (reduceMotion ? 0 : time * 14.0 * (1.0 - hoverAmount)) + tiltY * 3.2)
+                            startAngle: .degrees(-90 + rimPhase + tiltY * 3.2),
+                            endAngle: .degrees(270 + rimPhase + tiltY * 3.2)
                         ),
                         lineWidth: (tier == .flagship || tier == .max) ? 1.3 : (tier == .team ? 1.18 : 1.05)
                     )
@@ -5624,49 +5840,45 @@ private struct HoloExpandedFoil: View {
 
     var body: some View {
         let t = reduceMotion ? 0 : time
-        let breath = 0.84 + 0.16 * sin(t * 1.15)
-        let idleX = CGFloat(0.5 + 0.34 * sin(t * 0.55))
-        let idleY = CGFloat(0.5 + 0.22 * cos(t * 0.42))
+        let breath = 0.86 + 0.14 * sin(t * 1.05)
+        let idleX = CGFloat(0.5 + 0.26 * sin(t * 0.48))
+        let idleY = CGFloat(0.5 + 0.20 * cos(t * 0.38))
         let blend = CGFloat(hoverAmount)
-        let autoX = idleX + (unit.x - idleX) * blend
-        let autoY = idleY + (unit.y - idleY) * blend
-        let diagPos = max(0.18, min(0.82, (autoX + autoY) * 0.5))
-        let counterPos = max(0.16, min(0.84, 1.0 - CGFloat(0.5 + 0.36 * cos(t * 0.46)) * (1.0 - blend * 0.5) - autoX * 0.5 * blend))
+        let focusX = idleX + (unit.x - idleX) * blend
+        let focusY = idleY + (unit.y - idleY) * blend
+        let counterX = CGFloat(1.0) - focusX * 0.72 - 0.14
+        let counterY = CGFloat(1.0) - focusY * 0.72 - 0.14
         let palette = tier.foilColors(isDark: isDark)
         let c1 = palette.count > 1 ? palette[1] : .white
         let c2 = palette.count > 2 ? palette[2] : c1
         let c3 = palette.count > 3 ? palette[3] : c2
-        let startX = max(0.0, min(0.42, autoX * 0.42))
-        let endX = max(0.58, min(1.0, 0.58 + autoX * 0.42))
 
         ZStack {
-            // 1. 主层柔焦阳极氧化绸缎呼吸流光（宽高斯过渡，无生硬条带边缘）
-            LinearGradient(
+            // 1. 柔焦环绕金属环境光晕（无斜向光柱，自然漫反射呼吸）
+            RadialGradient(
                 stops: [
-                    .init(color: .clear, location: 0.0),
-                    .init(color: c1.opacity(0.16), location: max(0.04, diagPos - 0.30)),
-                    .init(color: c1.opacity(0.40), location: max(0.08, diagPos - 0.15)),
-                    .init(color: c2.opacity(0.72), location: diagPos),
-                    .init(color: c3.opacity(0.34), location: min(0.92, diagPos + 0.16)),
-                    .init(color: c3.opacity(0.12), location: min(0.96, diagPos + 0.30)),
+                    .init(color: c2.opacity(0.46), location: 0.0),
+                    .init(color: c1.opacity(0.24), location: 0.42),
                     .init(color: .clear, location: 1.0),
                 ],
-                startPoint: UnitPoint(x: startX, y: 0),
-                endPoint: UnitPoint(x: endX, y: 1)
+                center: UnitPoint(x: focusX, y: focusY),
+                startRadius: 8,
+                endRadius: 215
             )
-            .opacity((isDark ? 0.52 : 0.44) * strength * breath)
+            .opacity((isDark ? 0.50 : 0.42) * strength * breath)
 
-            // 2. 反向微细棱镜高光丝带（与主层交错呼吸，营造金属拉丝表面纵深感）
-            LinearGradient(
+            // 2. 对角柔光补色微晕（提升金属质感的柔和层次）
+            RadialGradient(
                 stops: [
-                    .init(color: .clear, location: max(0.0, counterPos - 0.14)),
-                    .init(color: Color.white.opacity(isDark ? 0.24 : 0.32), location: counterPos),
-                    .init(color: .clear, location: min(1.0, counterPos + 0.14)),
+                    .init(color: c3.opacity(0.32), location: 0.0),
+                    .init(color: c1.opacity(0.12), location: 0.52),
+                    .init(color: .clear, location: 1.0),
                 ],
-                startPoint: UnitPoint(x: 1.0 - startX, y: 0),
-                endPoint: UnitPoint(x: 1.0 - endX, y: 1)
+                center: UnitPoint(x: counterX, y: counterY),
+                startRadius: 12,
+                endRadius: 190
             )
-            .opacity((0.28 + 0.52 * hoverAmount) * strength * breath)
+            .opacity((isDark ? 0.34 : 0.28) * strength * (0.90 + 0.10 * cos(t * 0.85)))
         }
         .allowsHitTesting(false)
     }

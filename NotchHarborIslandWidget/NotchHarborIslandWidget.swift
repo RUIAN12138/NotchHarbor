@@ -302,14 +302,14 @@ private struct HarborOrbIndicator: View {
     var size: CGFloat = 20
 
     var body: some View {
-        ZStack {
-            Circle()
-                .stroke(Color.white.opacity(0.26), lineWidth: max(1.1, size * 0.10))
-            Circle()
-                .fill(Color.white.opacity(0.92))
-                .frame(width: size * 0.44, height: size * 0.44)
-        }
-        .frame(width: size, height: size)
+        ThinkingOrbStaticView(
+            design: state.orbDesign,
+            size: size >= 40 ? .regular : .small,
+            time: Double(state.animPhase) * 0.55 + 0.6,
+            tint: Color.white,
+            darkBackground: true,
+            diameter: size
+        )
     }
 }
 
@@ -398,38 +398,50 @@ struct NotchHarborLiveActivityWidget: Widget {
 
     @ViewBuilder
     private func compactLeadingAgents(_ s: NotchHarborIslandContentState) -> some View {
-        if s.kind == .agent && !s.agentBrandGroups.isEmpty {
-            let groups = s.agentBrandGroups
-            if groups.count == 1, let only = groups.first {
-                AgentHUDQuotaAvatar(
-                    brand: only.brand,
-                    quotaPrimary: only.quotaPrimaryRemaining,
-                    quotaSecondary: only.quotaSecondaryRemaining,
-                    urgency: only.urgency,
-                    size: 19,
-                    subscriptNumber: only.sessionCount > 1 ? only.sessionCount : 0
-                )
-            } else {
-                HStack(spacing: -6) {
-                    ForEach(Array(groups.prefix(3).enumerated()), id: \.element.id) { idx, group in
-                        AgentHUDQuotaAvatar(
-                            brand: group.brand,
-                            quotaPrimary: group.quotaPrimaryRemaining,
-                            quotaSecondary: group.quotaSecondaryRemaining,
-                            urgency: group.urgency,
-                            size: idx == 0 ? 19 : 16,
-                            subscriptNumber: group.sessionCount > 1 ? group.sessionCount : 0
-                        )
-                        .overlay(
-                            Circle()
-                                .stroke(Color.black, lineWidth: idx == 0 ? 0 : 1.2)
-                        )
-                        .zIndex(Double(10 - idx))
+        let hasQueuedNotice = s.kind == .agent && s.agentSwitchers.contains { $0.kind != .agent }
+        Group {
+            if s.kind == .agent && !s.agentBrandGroups.isEmpty {
+                let groups = s.agentBrandGroups
+                if groups.count == 1, let only = groups.first {
+                    AgentHUDQuotaAvatar(
+                        brand: only.brand,
+                        quotaPrimary: only.quotaPrimaryRemaining,
+                        quotaSecondary: only.quotaSecondaryRemaining,
+                        urgency: only.urgency,
+                        size: 19,
+                        subscriptNumber: only.sessionCount > 1 ? only.sessionCount : 0
+                    )
+                } else {
+                    HStack(spacing: -6) {
+                        ForEach(Array(groups.prefix(3).enumerated()), id: \.element.id) { idx, group in
+                            AgentHUDQuotaAvatar(
+                                brand: group.brand,
+                                quotaPrimary: group.quotaPrimaryRemaining,
+                                quotaSecondary: group.quotaSecondaryRemaining,
+                                urgency: group.urgency,
+                                size: idx == 0 ? 19 : 16,
+                                subscriptNumber: group.sessionCount > 1 ? group.sessionCount : 0
+                            )
+                            .overlay(
+                                Circle()
+                                    .stroke(Color.black, lineWidth: idx == 0 ? 0 : 1.2)
+                            )
+                            .zIndex(Double(10 - idx))
+                        }
                     }
                 }
+            } else {
+                AgentHUDIconBadge(state: s, size: 19)
             }
-        } else {
-            AgentHUDIconBadge(state: s, size: 19)
+        }
+        .overlay(alignment: .topTrailing) {
+            if hasQueuedNotice {
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 6, height: 6)
+                    .overlay(Circle().stroke(Color.black, lineWidth: 1.2))
+                    .offset(x: 2, y: -1.5)
+            }
         }
     }
 
@@ -449,18 +461,7 @@ struct NotchHarborLiveActivityWidget: Widget {
                 }
                 .frame(width: 19, height: 19)
             } else if s.urgency.isBusy {
-                HStack(spacing: 2.5) {
-                    Circle()
-                        .fill(Color.white.opacity(0.34))
-                        .frame(width: 3.2, height: 3.2)
-                    Circle()
-                        .fill(Color.white.opacity(0.66))
-                        .frame(width: 3.2, height: 3.2)
-                    Circle()
-                        .fill(Color.white.opacity(0.96))
-                        .frame(width: 3.2, height: 3.2)
-                }
-                .frame(height: 19)
+                HarborOrbIndicator(state: s, size: 18)
             } else if s.urgency == .done {
                 ZStack {
                     Circle()
@@ -528,43 +529,57 @@ struct NotchHarborLiveActivityWidget: Widget {
     // MARK: - 展开态顶部左侧：单 Agent 品牌胶囊 / 多 Agent 图标直接切换
 
     @ViewBuilder
+    private func switcherItemIcon(_ item: NativeIslandAgentSwitcherItem, size: CGFloat) -> some View {
+        if item.kind == .agent {
+            AgentHUDQuotaAvatar(
+                brand: item.brand,
+                quotaPrimary: item.quotaPrimaryRemaining,
+                quotaSecondary: item.quotaSecondaryRemaining,
+                urgency: item.urgency,
+                size: size,
+                subscriptNumber: item.sessionIndex
+            )
+        } else {
+            let sym = item.symbolName.isEmpty
+                ? (item.kind == .weather ? "exclamationmark.triangle.fill" : "calendar")
+                : item.symbolName
+            Circle()
+                .fill(Color.white.opacity(0.16))
+                .frame(width: size, height: size)
+                .overlay(Circle().stroke(Color.white.opacity(0.28), lineWidth: 0.75))
+                .overlay(
+                    Image(systemName: sym)
+                        .font(.system(size: size * 0.50, weight: .semibold))
+                        .foregroundStyle(.white)
+                )
+        }
+    }
+
+    @ViewBuilder
     private func leadSwitcherHeader(_ s: NotchHarborIslandContentState) -> some View {
-        if s.kind == .agent {
-            let switchers = s.agentSwitchers
-            if switchers.count > 1 {
-                HStack(spacing: 5) {
-                    ForEach(switchers.prefix(3)) { item in
-                        Button(intent: FocusIslandAgentIntent(agentID: item.id)) {
-                            if item.isFocused {
-                                HStack(spacing: 5) {
-                                    AgentHUDQuotaAvatar(
-                                        brand: item.brand,
-                                        quotaPrimary: item.quotaPrimaryRemaining,
-                                        quotaSecondary: item.quotaSecondaryRemaining,
-                                        urgency: item.urgency,
-                                        size: 16,
-                                        subscriptNumber: item.sessionIndex
-                                    )
-                                    Text(item.brand.shortBrandTitle)
-                                        .font(.system(size: 12.5, weight: .semibold))
-                                        .foregroundStyle(.white.opacity(0.96))
-                                        .lineLimit(1)
-                                }
-                                .padding(.horizontal, 7.5)
-                                .padding(.vertical, 3)
-                                .background(Color.white.opacity(0.12), in: Capsule(style: .continuous))
-                            } else {
-                                AgentHUDQuotaAvatar(
-                                    brand: item.brand,
-                                    quotaPrimary: item.quotaPrimaryRemaining,
-                                    quotaSecondary: item.quotaSecondaryRemaining,
-                                    urgency: item.urgency,
-                                    size: 17,
-                                    subscriptNumber: item.sessionIndex
-                                )
-                                .opacity(item.urgency.requiresIntervention ? 1.0 : 0.72)
+        if (s.kind == .agent || s.kind == .weather || s.kind == .calendar) && s.agentSwitchers.count > 1 {
+            HStack(spacing: 5) {
+                ForEach(s.agentSwitchers.prefix(4)) { item in
+                    Button(intent: FocusIslandAgentIntent(agentID: item.id)) {
+                        if item.isFocused {
+                            let label = item.kind == .agent
+                                ? item.brand.shortBrandTitle
+                                : (item.shortLabel.isEmpty ? kindHeader(item.kind) : item.shortLabel)
+                            HStack(spacing: 5) {
+                                switcherItemIcon(item, size: 16)
+                                Text(label)
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(.white.opacity(0.96))
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 7.5)
+                            .padding(.vertical, 3)
+                            .background(Color.white.opacity(0.12), in: Capsule(style: .continuous))
+                        } else {
+                            switcherItemIcon(item, size: 17)
+                                .opacity(item.kind != .agent || item.urgency.requiresIntervention ? 1.0 : 0.72)
                                 .overlay(alignment: .topTrailing) {
-                                    if item.urgency.requiresIntervention {
+                                    if item.kind != .agent || item.urgency.requiresIntervention {
                                         Circle()
                                             .fill(Color.white)
                                             .frame(width: 6.5, height: 6.5)
@@ -578,19 +593,18 @@ struct NotchHarborLiveActivityWidget: Widget {
                                             .offset(x: 1.5, y: -1.5)
                                     }
                                 }
-                            }
                         }
-                        .buttonStyle(.plain)
                     }
+                    .buttonStyle(.plain)
                 }
-            } else {
-                HStack(spacing: 6) {
-                    AgentHUDIconBadge(state: s, size: 17)
-                    Text(s.brand.shortBrandTitle)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.94))
-                        .lineLimit(1)
-                }
+            }
+        } else if s.kind == .agent {
+            HStack(spacing: 6) {
+                AgentHUDIconBadge(state: s, size: 17)
+                Text(s.brand.shortBrandTitle)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.94))
+                    .lineLimit(1)
             }
         } else if s.kind == .weather {
             let visual = WeatherAlertVisual.resolve(title: s.title, detail: s.subtitle)
@@ -650,9 +664,7 @@ struct NotchHarborLiveActivityWidget: Widget {
                         .fill(Color.white.opacity(0.95))
                         .frame(width: 5.5, height: 5.5)
                 } else if s.urgency.isBusy {
-                    Circle()
-                        .fill(Color.white.opacity(0.86))
-                        .frame(width: 5.5, height: 5.5)
+                    HarborOrbIndicator(state: s, size: 13)
                 } else {
                     Circle()
                         .fill(Color.white.opacity(0.35))
@@ -660,7 +672,7 @@ struct NotchHarborLiveActivityWidget: Widget {
                 }
                 Text(s.statusSummaryLabel.isEmpty ? s.urgency.compactLabel : s.statusSummaryLabel)
                     .font(.system(size: 12, weight: (s.urgency == .done || needsAttention) ? .semibold : .medium))
-                    .foregroundStyle(.white.opacity((s.urgency == .done || needsAttention) ? 0.94 : 0.68))
+                    .foregroundStyle(.white.opacity((s.urgency == .done || needsAttention) ? 0.94 : 0.72))
                     .lineLimit(1)
             } else if s.kind == .faceUnlock {
                 if s.urgency == .done {
@@ -672,9 +684,7 @@ struct NotchHarborLiveActivityWidget: Widget {
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(.white.opacity(0.74))
                 } else {
-                    Circle()
-                        .fill(Color.white.opacity(0.86))
-                        .frame(width: 5.5, height: 5.5)
+                    HarborOrbIndicator(state: s, size: 13)
                 }
                 Text(s.statusSummaryLabel.isEmpty ? s.urgency.compactLabel : s.statusSummaryLabel)
                     .font(.system(size: 12, weight: .medium))
@@ -759,16 +769,10 @@ struct NotchHarborLiveActivityWidget: Widget {
 
             Spacer(minLength: 6)
 
-            if !s.quotaBadgeText.isEmpty {
-                Text(s.quotaBadgeText)
-                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.48))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-            } else if s.stepCount > 0 {
-                Text("\(s.stepCount) 步")
-                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.48))
+            if s.stepCount > 0 {
+                Text("第 \(s.stepCount) 步")
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.44))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
@@ -781,6 +785,21 @@ struct NotchHarborLiveActivityWidget: Widget {
             approvalActionRow(reqID: reqID, sesID: sesID, state: s)
         } else {
             agentLiveActionRow(s, maxLines: timelineLimit)
+        }
+
+        if !s.quotaBadgeText.isEmpty {
+            HStack(spacing: 6) {
+                Image(systemName: "gauge.with.dots.needle.33percent")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.42))
+                Text(s.quotaBadgeText)
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.56))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 1)
         }
 
         if !s.secondaryChips.isEmpty {
@@ -919,40 +938,63 @@ struct NotchHarborLiveActivityWidget: Widget {
             ForEach(s.secondaryChips.prefix(3)) { chip in
                 Button(intent: FocusIslandAgentIntent(agentID: chip.id)) {
                     HStack(spacing: 5) {
-                        AgentHUDQuotaAvatar(
-                            brand: chip.brand,
-                            quotaPrimary: chip.quotaPrimaryRemaining,
-                            quotaSecondary: chip.quotaSecondaryRemaining,
-                            urgency: chip.urgency,
-                            size: 14
-                        )
-                        Text(chip.brand.shortBrandTitle)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.92))
-                            .lineLimit(1)
-                        if chip.isAlert {
-                            Image(systemName: "hand.raised.fill")
-                                .font(.system(size: 9.5, weight: .bold))
+                        if chip.kind == .agent {
+                            AgentHUDQuotaAvatar(
+                                brand: chip.brand,
+                                quotaPrimary: chip.quotaPrimaryRemaining,
+                                quotaSecondary: chip.quotaSecondaryRemaining,
+                                urgency: chip.urgency,
+                                size: 14
+                            )
+                            Text(chip.brand.shortBrandTitle)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .lineLimit(1)
+                            if chip.isAlert {
+                                Image(systemName: "hand.raised.fill")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundStyle(.white.opacity(0.94))
+                            } else if chip.urgency.isBusy {
+                                ThinkingOrbStaticView(
+                                    design: chip.orbDesign,
+                                    size: .small,
+                                    time: Double(s.animPhase) * 0.55 + 0.9,
+                                    tint: .white,
+                                    darkBackground: true,
+                                    diameter: 11
+                                )
+                            } else if chip.urgency == .done {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(.white.opacity(0.86))
+                            }
+                            Text(s.secondaryChips.count <= 2 && !chip.subtitle.isEmpty ? chip.subtitle : chip.shortBadge)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.white.opacity(chip.isAlert ? 0.95 : 0.60))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        } else {
+                            let sym = chip.kind == .weather
+                                ? WeatherAlertVisual.resolve(title: chip.title, detail: chip.subtitle).symbol
+                                : "calendar"
+                            Image(systemName: sym)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.92))
+                            Text(chip.title)
+                                .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(.white.opacity(0.94))
-                        } else if chip.urgency.isBusy {
-                            Circle()
-                                .fill(Color.white.opacity(0.86))
-                                .frame(width: 4.5, height: 4.5)
-                        } else if chip.urgency == .done {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(.white.opacity(0.86))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Text(chip.shortBadge)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.66))
+                                .lineLimit(1)
                         }
-                        Text(s.secondaryChips.count <= 2 && !chip.subtitle.isEmpty ? chip.subtitle : chip.shortBadge)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.white.opacity(chip.isAlert ? 0.95 : 0.60))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(
-                        Color.white.opacity(chip.isAlert ? 0.18 : 0.08),
+                        Color.white.opacity(chip.isAlert ? 0.16 : 0.08),
                         in: Capsule(style: .continuous)
                     )
                 }
@@ -1038,11 +1080,10 @@ struct NotchHarborLiveActivityWidget: Widget {
                     .foregroundStyle(.white.opacity(0.46))
                     .lineLimit(1)
                 Spacer(minLength: 6)
-                if let dismissURL = URL(string: "notchharbor://island?action=dismiss") {
-                    Link(destination: dismissURL) {
-                        islandActionPill("知道了")
-                    }
+                Button(intent: DismissIslandTransientIntent()) {
+                    islandActionPill("知道了")
                 }
+                .buttonStyle(.plain)
                 if let actionURLString = s.actionURL, let url = URL(string: actionURLString) {
                     Link(destination: url) {
                         islandActionPill("查看详情", trailingImage: "arrow.up.right")
@@ -1099,11 +1140,10 @@ struct NotchHarborLiveActivityWidget: Widget {
                     .foregroundStyle(.white.opacity(0.48))
                     .lineLimit(1)
                 Spacer(minLength: 6)
-                if let dismissURL = URL(string: "notchharbor://island?action=dismiss") {
-                    Link(destination: dismissURL) {
-                        islandActionPill("知道了")
-                    }
+                Button(intent: DismissIslandTransientIntent()) {
+                    islandActionPill("知道了")
                 }
+                .buttonStyle(.plain)
                 if let actionURLString = s.actionURL, let url = URL(string: actionURLString), let label = s.actionLabel {
                     Link(destination: url) {
                         islandActionPill(label, trailingImage: "arrow.up.right")
@@ -1358,9 +1398,7 @@ private struct HarborBannerCard: View {
                                 .font(.system(size: 10, weight: .bold))
                                 .foregroundStyle(.white.opacity(0.94))
                         } else if state.urgency.isBusy {
-                            Circle()
-                                .fill(Color.white.opacity(0.86))
-                                .frame(width: 5.5, height: 5.5)
+                            HarborOrbIndicator(state: state, size: 13)
                         } else {
                             Circle()
                                 .fill(Color.white.opacity(state.urgency.requiresIntervention ? 0.94 : 0.40))

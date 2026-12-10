@@ -281,8 +281,11 @@ struct NativeIslandBrandGroup: Codable, Hashable, Identifiable, Sendable {
 
 struct NativeIslandAgentSwitcherItem: Codable, Hashable, Identifiable, Sendable {
     var id: String
+    var kind: NativeIslandKind = .agent
     var brand: NativeIslandAgentBrand
     var sessionIndex: Int
+    var symbolName: String = ""
+    var shortLabel: String = ""
     var urgency: NativeIslandUrgency
     var quotaPrimaryRemaining: Double?
     var quotaSecondaryRemaining: Double?

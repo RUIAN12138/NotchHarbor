@@ -117,6 +117,11 @@ private final class HarborFloatingDockPanel: NSPanel, NSWindowDelegate, NSDraggi
     private var panelStartOrigin: NSPoint = .zero
     private var didDrag: Bool = false
 
+    func resetDragTracking() {
+        didDrag = false
+        mouseDownScreen = nil
+    }
+
     override func sendEvent(_ event: NSEvent) {
         switch event.type {
         case .leftMouseDown:
@@ -132,6 +137,17 @@ private final class HarborFloatingDockPanel: NSPanel, NSWindowDelegate, NSDraggi
             super.sendEvent(event)
 
         case .leftMouseDragged:
+            if (NSEvent.pressedMouseButtons & 1) == 0 {
+                if didDrag, let controller {
+                    didDrag = false
+                    mouseDownScreen = nil
+                    controller.finishDragAndSnap()
+                } else {
+                    didDrag = false
+                    mouseDownScreen = nil
+                }
+                return
+            }
             if let down = mouseDownScreen, let controller {
                 let cur = NSEvent.mouseLocation
                 let dx = cur.x - down.x
@@ -236,6 +252,8 @@ final class HarborFloatingDockController: NSObject {
     private var suppressNotchPreviewUntilMovedAway: Bool = false
     private var externalDragGlobalMonitor: Any?
     private var externalDragLocalMonitor: Any?
+    private var dockDragSafetyGlobalMonitor: Any?
+    private var dockDragSafetyLocalMonitor: Any?
 
     // 布局基准常数：紧贴屏幕边缘 (edgeInset = 0)
     private let edgeInset: CGFloat = 0
@@ -849,6 +867,7 @@ final class HarborFloatingDockController: NSObject {
         panel.setContentSize(size)
 
         let centeredOrigin = NSPoint(x: screenPoint.x - size.width / 2, y: screenPoint.y - size.height / 2)
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
         panel.setFrameOrigin(centeredOrigin)
         dragStartSnapshot = (frame: NSRect(origin: centeredOrigin, size: size), edge: state.edge)
         panel.ignoresMouseEvents = false
@@ -894,6 +913,38 @@ final class HarborFloatingDockController: NSObject {
         externalDragLocalMonitor = nil
     }
 
+    private func installDockDragSafetyMonitors() {
+        guard dockDragSafetyGlobalMonitor == nil, dockDragSafetyLocalMonitor == nil else { return }
+        let mask: NSEvent.EventTypeMask = [.leftMouseUp, .leftMouseDragged, .mouseMoved]
+        let handleSafety: @MainActor (NSEvent) -> Void = { [weak self] event in
+            guard let self, self.state.isDraggingDock, !self.isDetachingFromNotch else { return }
+            if event.type == .leftMouseUp || (NSEvent.pressedMouseButtons & 1) == 0 {
+                self.finishDragAndSnap()
+            } else {
+                self.updateDragAtCursor(NSEvent.mouseLocation)
+            }
+        }
+        let dispatch: (NSEvent) -> Void = { event in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { handleSafety(event) }
+            } else {
+                DispatchQueue.main.async { handleSafety(event) }
+            }
+        }
+        dockDragSafetyGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: dispatch)
+        dockDragSafetyLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { event in
+            dispatch(event)
+            return event
+        }
+    }
+
+    private func stopDockDragSafetyMonitors() {
+        if let dockDragSafetyGlobalMonitor { NSEvent.removeMonitor(dockDragSafetyGlobalMonitor) }
+        if let dockDragSafetyLocalMonitor { NSEvent.removeMonitor(dockDragSafetyLocalMonitor) }
+        dockDragSafetyGlobalMonitor = nil
+        dockDragSafetyLocalMonitor = nil
+    }
+
     /// 原生 AppKit 1:1 光标跟手拖拽：面板中心直锁鼠标，零每像素 SwiftUI 重排，仅在跨区阈值时平滑变形（水滴 ↔ 侧边栏 ↔ 融入刘海）
     fileprivate func updateDragAtCursor(_ cursor: NSPoint) {
         guard let panel else { return }
@@ -905,7 +956,12 @@ final class HarborFloatingDockController: NSObject {
             state.dragForm = .droplet
             state.isDraggingDock = true
             floatingVM.close(allowDuringGuide: true)
+            panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
             panel.ignoresMouseEvents = false
+            panel.orderFrontRegardless()
+            if !isDetachingFromNotch {
+                installDockDragSafetyMonitors()
+            }
         }
 
         let activeScreen = NSScreen.screens.first(where: { $0.frame.contains(cursor) }) ?? targetScreen()
@@ -977,11 +1033,17 @@ final class HarborFloatingDockController: NSObject {
     }
 
     fileprivate func finishDragAndSnap() {
-        guard state.isDraggingDock else { return }
+        stopDockDragSafetyMonitors()
+        panel?.resetDragTracking()
+        guard state.isDraggingDock else {
+            panel?.level = .floating
+            return
+        }
         if state.dragForm == .notchMerge || state.notchDragStage.isPrimed {
             commitNotchDrop()
             return
         }
+        panel?.level = .floating
         hideNotchDropPreview()
         dragStartSnapshot = nil
 
@@ -1148,6 +1210,9 @@ final class HarborFloatingDockController: NSObject {
     }
 
     fileprivate func cancelDragAndRestore() {
+        stopDockDragSafetyMonitors()
+        panel?.resetDragTracking()
+        panel?.level = .floating
         guard state.isDraggingDock else { return }
         state.dragForm = .dock
         state.isDraggingDock = false
@@ -1168,6 +1233,11 @@ final class HarborFloatingDockController: NSObject {
     }
 
     private func commitNotchDrop() {
+        stopDockDragSafetyMonitors()
+        stopExternalNotchDragMonitors()
+        isDetachingFromNotch = false
+        panel?.resetDragTracking()
+        panel?.level = .floating
         state.dragForm = .dock
         state.isDraggingDock = false
         pendingNotchMergeBloom = true
@@ -1476,6 +1546,7 @@ final class HarborFloatingDockController: NSObject {
 
     private func removeMonitors() {
         stopExternalNotchDragMonitors()
+        stopDockDragSafetyMonitors()
         isDetachingFromNotch = false
         suppressNotchPreviewUntilMovedAway = false
         if let globalPointerMonitor { NSEvent.removeMonitor(globalPointerMonitor) }
@@ -1794,20 +1865,24 @@ private struct HarborNotchDropPreviewView: View {
 
         ZStack(alignment: .top) {
             ZStack {
-                if #available(macOS 26.0, *) {
-                    Color.clear
-                        .glassEffect(.regular, in: silhouette)
-                } else {
-                    silhouette
-                        .fill(.ultraThinMaterial)
-                }
                 silhouette
                     .fill(
                         LinearGradient(
                             colors: [
-                                Color.white.opacity(Double(0.12 + 0.10 * p)),
+                                Color.black.opacity(Double(0.84 + 0.10 * p)),
+                                Color(red: 0.08, green: 0.09, blue: 0.12).opacity(Double(0.76 + 0.14 * p)),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                silhouette
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(Double(0.14 + 0.08 * p)),
                                 Color.clear,
-                                Color.white.opacity(Double(0.06 + 0.08 * p)),
+                                Color.white.opacity(Double(0.06 + 0.06 * p)),
                             ],
                             startPoint: .top,
                             endPoint: .bottom
@@ -2498,26 +2573,50 @@ private struct HarborFloatingDockView: View {
         let w: CGFloat = mergingToNotch ? 46 : 52
         let h: CGFloat = mergingToNotch ? 58 : 52
         let corner: CGFloat = mergingToNotch ? 23 : 26
+        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
+        let isDark = resolvedScheme == .dark
         return ZStack {
-            FloatingDockGlassSurface(cornerRadius: corner, scheme: resolvedScheme)
+            // 拖拽期间使用纯 GPU 渐变与高光，避免每像素触发 WindowServer 实时液态玻璃重采样造成卡顿
+            shape
+                .fill(
+                    RadialGradient(
+                        colors: isDark
+                            ? [Color(white: 0.22, opacity: 0.90), Color(white: 0.08, opacity: 0.94)]
+                            : [Color(white: 0.97, opacity: 0.92), Color(white: 0.86, opacity: 0.90)],
+                        center: .topLeading,
+                        startRadius: 4,
+                        endRadius: max(w, h) * 0.85
+                    )
+                )
+            shape
+                .strokeBorder(
+                    LinearGradient(
+                        colors: isDark
+                            ? [Color.white.opacity(0.42), Color.white.opacity(0.12), Color.white.opacity(0.24)]
+                            : [Color.white.opacity(0.95), Color.black.opacity(0.08), Color.black.opacity(0.16)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.0
+                )
             // 顶部液滴高光弧面，强化水珠立体通透感
             Capsule(style: .continuous)
                 .fill(
                     LinearGradient(
-                        colors: [Color.white.opacity(resolvedScheme == .dark ? 0.38 : 0.72), .clear],
+                        colors: [Color.white.opacity(isDark ? 0.34 : 0.72), .clear],
                         startPoint: .top,
                         endPoint: .bottom
                     )
                 )
-                .frame(width: w * 0.56, height: h * 0.28)
+                .frame(width: w * 0.54, height: h * 0.26)
                 .offset(y: -h * 0.24)
             Image(systemName: mergingToNotch ? "arrow.up.to.line.compact" : "drop.fill")
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Color.primary.opacity(0.88))
+                .foregroundStyle(isDark ? Color.white.opacity(0.92) : Color.black.opacity(0.84))
                 .contentTransition(.symbolEffect(.replace))
         }
         .frame(width: w, height: h)
-        .shadow(color: Color.black.opacity(resolvedScheme == .dark ? 0.38 : 0.16), radius: 14, x: 0, y: 6)
+        .shadow(color: Color.black.opacity(isDark ? 0.36 : 0.16), radius: 12, x: 0, y: 5)
     }
 
     private func edgePreviewRail(for previewEdge: HarborFloatingDockEdge) -> some View {

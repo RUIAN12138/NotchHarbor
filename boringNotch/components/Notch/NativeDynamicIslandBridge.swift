@@ -60,6 +60,7 @@ final class NativeDynamicIslandController: ObservableObject {
     private var dismissedCompletionIDs: Set<String> = []
     private var focusedAgentID: String?
     private var focusedAgentSetAt: Date = .distantPast
+    private var currentDisplayedActivityID: String?
     private var lastAutoFocusedAgentID: String?
     private var stableAgentOrder: [String] = []
     private var alertedEventKeys: [String: Date] = [:]
@@ -152,32 +153,60 @@ final class NativeDynamicIslandController: ObservableObject {
     }
 
     func dismissCurrentTransient() {
-        shelfTransientUntil = nil
-        clipboardTransientUntil = nil
-        batteryTransientUntil = nil
-        hudTransientUntil = nil
-        testNotificationExpiresAt = nil
-        for key in localAgentCompletionNotices.keys {
-            dismissedCompletionIDs.insert(key)
-        }
-        for alert in UnifiedActivities.shared.proactiveAlerts {
-            if alert.kind == "agent-completion" || alert.kind == "agent-quota-reset" {
-                dismissedCompletionIDs.insert(alert.id)
-            } else if alert.kind == "weather-warning" {
-                _ = UnifiedActivities.shared.consumeWeatherPopup(alert.id)
-                weatherWarningShownAt.removeValue(forKey: alert.id)
+        let targetID = currentDisplayedActivityID
+        focusedAgentID = nil
+
+        if let targetID, !targetID.isEmpty {
+            if targetID.hasPrefix("harbor:calendar:") {
+                let occID = String(targetID.dropFirst("harbor:calendar:".count))
+                dismissedCalendarEventIDs.insert(occID)
+            } else if UnifiedActivities.shared.proactiveAlerts.contains(where: { $0.id == targetID && $0.kind == "weather-warning" }) {
+                _ = UnifiedActivities.shared.consumeWeatherPopup(targetID)
+                weatherWarningShownAt.removeValue(forKey: targetID)
+            } else if localAgentCompletionNotices[targetID] != nil
+                        || UnifiedActivities.shared.proactiveAlerts.contains(where: { $0.id == targetID && ($0.kind == "agent-completion" || $0.kind == "agent-quota-reset") }) {
+                dismissedCompletionIDs.insert(targetID)
+                localAgentCompletionNotices.removeValue(forKey: targetID)
+            } else if targetID.hasPrefix("harbor:shelf:") {
+                shelfTransientUntil = nil
+            } else if targetID.hasPrefix("harbor:clipboard:") {
+                clipboardTransientUntil = nil
+            } else if targetID == "harbor:battery" {
+                batteryTransientUntil = nil
+            } else if targetID.hasPrefix("harbor:hud:") {
+                hudTransientUntil = nil
+            } else if targetID.hasPrefix("harbor:test-notify:") {
+                testNotificationExpiresAt = nil
             }
+        } else {
+            shelfTransientUntil = nil
+            clipboardTransientUntil = nil
+            batteryTransientUntil = nil
+            hudTransientUntil = nil
+            testNotificationExpiresAt = nil
+            for key in localAgentCompletionNotices.keys {
+                dismissedCompletionIDs.insert(key)
+            }
+            for alert in UnifiedActivities.shared.proactiveAlerts {
+                if alert.kind == "agent-completion" || alert.kind == "agent-quota-reset" {
+                    dismissedCompletionIDs.insert(alert.id)
+                } else if alert.kind == "weather-warning" {
+                    _ = UnifiedActivities.shared.consumeWeatherPopup(alert.id)
+                    weatherWarningShownAt.removeValue(forKey: alert.id)
+                }
+            }
+            if let currentCal = upcomingCalendarEvent(now: Date()) {
+                dismissedCalendarEventIDs.insert(currentCal.agendaOccurrenceID)
+            }
+            localAgentCompletionNotices.removeAll()
         }
-        if let currentCal = upcomingCalendarEvent(now: Date()) {
-            dismissedCalendarEventIDs.insert(currentCal.agendaOccurrenceID)
-        }
+
         if dismissedCalendarEventIDs.count > 32 {
             dismissedCalendarEventIDs = Set(dismissedCalendarEventIDs.prefix(24))
         }
         if dismissedCompletionIDs.count > 32 {
             dismissedCompletionIDs = Set(dismissedCompletionIDs.prefix(24))
         }
-        localAgentCompletionNotices.removeAll()
         syncDemand(allowStart: false, force: true)
     }
 
@@ -446,6 +475,7 @@ final class NativeDynamicIslandController: ObservableObject {
         }
 
         let decision = evaluateDesiredState()
+        currentDisplayedActivityID = decision.shouldBeActive ? decision.state.activityID : nil
         scheduleTransientExpiry(until: decision.nextExpiry)
 
         #if ENABLE_MACOS_NATIVE_ISLAND
@@ -748,6 +778,108 @@ final class NativeDynamicIslandController: ObservableObject {
         let nextExpiry: Date?
     }
 
+    private enum QueuedIslandNotification {
+        case weather(IslandActivity)
+        case calendarEvent(EventModel)
+        case calendarActivity(IslandActivity)
+
+        var id: String {
+            switch self {
+            case .weather(let item): return item.id
+            case .calendarEvent(let ev): return "harbor:calendar:\(ev.agendaOccurrenceID)"
+            case .calendarActivity(let item): return item.id
+            }
+        }
+
+        var kind: NativeIslandKind {
+            switch self {
+            case .weather: return .weather
+            case .calendarEvent, .calendarActivity: return .calendar
+            }
+        }
+
+        var symbolName: String {
+            switch self {
+            case .weather(let item):
+                let t = item.title + " " + item.detail
+                if t.contains("寒潮") { return "snowflake" }
+                if t.contains("暴雪") || t.contains("大雪") { return "cloud.snow.fill" }
+                if t.contains("台风") { return "hurricane" }
+                if t.contains("暴雨") || t.contains("雨") { return "cloud.heavyrain.fill" }
+                if t.contains("雷电") || t.contains("雷雨") { return "cloud.bolt.rain.fill" }
+                if t.contains("大风") { return "wind" }
+                if t.contains("高温") { return "thermometer.sun.fill" }
+                if t.contains("大雾") || t.contains("浓雾") { return "cloud.fog.fill" }
+                return "exclamationmark.triangle.fill"
+            case .calendarEvent, .calendarActivity:
+                return "calendar"
+            }
+        }
+
+        var shortLabel: String {
+            switch self {
+            case .weather: return "气象预警"
+            case .calendarEvent, .calendarActivity: return "日程提醒"
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .weather(let item):
+                return item.title.replacingOccurrences(of: "预警信号", with: "预警").islandClipped(16)
+            case .calendarEvent(let ev):
+                return ev.title.islandClipped(16)
+            case .calendarActivity(let item):
+                return item.title.islandClipped(16)
+            }
+        }
+
+        var subtitle: String {
+            switch self {
+            case .weather(let item):
+                return item.detail.islandClipped(26)
+            case .calendarEvent(let ev):
+                let f = NativeDynamicIslandController.hhmmFormatter
+                return "\(f.string(from: ev.start))–\(f.string(from: ev.end))".islandClipped(26)
+            case .calendarActivity(let item):
+                return item.detail.islandClipped(26)
+            }
+        }
+    }
+
+    private func collectQueuedNotifications(
+        unified: UnifiedActivities,
+        nonMusicAlerts: [IslandActivity],
+        now: Date
+    ) -> [QueuedIslandNotification] {
+        var queued: [QueuedIslandNotification] = []
+        var seen: Set<String> = []
+        for alert in nonMusicAlerts where alert.kind == "weather-warning" {
+            // 只有在真正展示过并超过展示时长后才过期，运行中排队时保持待查看
+            if let firstShown = weatherWarningShownAt[alert.id],
+               firstShown.addingTimeInterval(weatherWarningDisplayDuration) <= now {
+                _ = unified.consumeWeatherPopup(alert.id)
+                weatherWarningShownAt.removeValue(forKey: alert.id)
+                continue
+            }
+            if seen.insert(alert.id).inserted {
+                queued.append(.weather(alert))
+            }
+        }
+        if let upcomingEvent = upcomingCalendarEvent(now: now) {
+            let item = QueuedIslandNotification.calendarEvent(upcomingEvent)
+            if seen.insert(item.id).inserted {
+                queued.append(item)
+            }
+        }
+        for alert in nonMusicAlerts where alert.kind == "calendar" {
+            if seen.insert(alert.id).inserted {
+                queued.append(.calendarActivity(alert))
+            }
+        }
+        return queued
+    }
+
     private func evaluateDesiredState() -> DesiredDecision {
         let now = Date()
         let unified = UnifiedActivities.shared
@@ -764,24 +896,32 @@ final class NativeDynamicIslandController: ObservableObject {
             )
         }
 
-        // 1. 收集当前所有可见 Agent（保持稳定顺序，避免多 Agent 切换时图标跳动）
+        // 1. 收集当前所有可见 Agent 与排队通知（气象预警、临近日程等均可排队并在岛内切换查看）
         let nonMusicAlerts = unified.proactiveAlerts.filter { $0.kind != "music" }
         let visiblePool = collectVisibleAgents(unified: unified, nonMusicAlerts: nonMusicAlerts, now: now)
-        if let focusedID = focusedAgentID, !visiblePool.contains(where: { $0.id == focusedID }) {
+        let queuedNotifications = collectQueuedNotifications(unified: unified, nonMusicAlerts: nonMusicAlerts, now: now)
+
+        if let focusedID = focusedAgentID,
+           !visiblePool.contains(where: { $0.id == focusedID }),
+           !queuedNotifications.contains(where: { $0.id == focusedID }) {
             focusedAgentID = nil
         }
         let focusedCandidate = focusedAgentID.flatMap { id in visiblePool.first(where: { $0.id == id }) }
+        let focusedNotification = focusedAgentID.flatMap { id in queuedNotifications.first(where: { $0.id == id }) }
 
-        // 1.1 实时 Agent 审批 / 待输入（仅当用户未手动切到其他 Agent，或该审批是用户切换之后新到达的，才自动抢占焦点）
+        // 1.1 实时 Agent 审批 / 待输入（仅当用户未手动切到其他条目，或该审批是用户切换之后新到达的，才自动抢占焦点）
         if let urgent = nonMusicAlerts.first(where: {
             $0.hasPendingAgentApproval || $0.progress?.islandPhase == .waitingForInput
         }) {
             let urgentObserved = urgent.progress?.observedAt ?? 0
-            let userSwitchedAfterUrgent = focusedCandidate != nil
-                && focusedCandidate?.id != urgent.id
-                && focusedAgentSetAt.timeIntervalSince1970 > urgentObserved + 0.5
+            let hasOtherFocus = (focusedCandidate != nil && focusedCandidate?.id != urgent.id) || focusedNotification != nil
+            let userSwitchedAfterUrgent = hasOtherFocus && focusedAgentSetAt.timeIntervalSince1970 > urgentObserved + 0.5
             if !userSwitchedAfterUrgent {
-                return DesiredDecision(state: buildActivityState(for: urgent, pinned: .auto, visibleAgents: visiblePool), shouldBeActive: true, nextExpiry: nil)
+                return DesiredDecision(
+                    state: buildActivityState(for: urgent, pinned: .auto, visibleAgents: visiblePool, queuedNotifications: queuedNotifications),
+                    shouldBeActive: true,
+                    nextExpiry: nil
+                )
             }
         }
 
@@ -803,6 +943,36 @@ final class NativeDynamicIslandController: ObservableObject {
             }
         }
 
+        // 3.5 用户手动切换查看排队中的通知（气象预警 / 日程提醒）
+        if let notif = focusedNotification {
+            switch notif {
+            case .weather(let weatherAlert):
+                let firstShown = weatherWarningShownAt[weatherAlert.id] ?? now
+                if weatherWarningShownAt[weatherAlert.id] == nil {
+                    weatherWarningShownAt[weatherAlert.id] = firstShown
+                }
+                let expiry = firstShown.addingTimeInterval(weatherWarningDisplayDuration)
+                return DesiredDecision(
+                    state: buildActivityState(for: weatherAlert, pinned: .auto, visibleAgents: visiblePool, queuedNotifications: queuedNotifications),
+                    shouldBeActive: true,
+                    nextExpiry: expiry
+                )
+            case .calendarEvent(let upcomingEvent):
+                let reminderEnd = min(upcomingEvent.end, upcomingEvent.start.addingTimeInterval(300))
+                return DesiredDecision(
+                    state: buildCalendarState(event: upcomingEvent, now: now, pinned: .auto, visibleAgents: visiblePool, queuedNotifications: queuedNotifications),
+                    shouldBeActive: true,
+                    nextExpiry: max(now.addingTimeInterval(15), reminderEnd)
+                )
+            case .calendarActivity(let calendarAlert):
+                return DesiredDecision(
+                    state: buildActivityState(for: calendarAlert, pinned: .auto, visibleAgents: visiblePool, queuedNotifications: queuedNotifications),
+                    shouldBeActive: true,
+                    nextExpiry: nil
+                )
+            }
+        }
+
         // 4. 正在活跃运行的 Agent 会话 & 用户手动焦点切换（完全尊重用户点击的焦点，不再切回去）
         let wingAgent = unified.wingActivity.flatMap { isNonMusicAgent($0) ? $0 : nil }
         let primaryAgent = unified.primary.flatMap { isNonMusicAgent($0) ? $0 : nil }
@@ -812,7 +982,11 @@ final class NativeDynamicIslandController: ObservableObject {
             lastAutoFocusedAgentID = focused.id
             let isLive = focused.progress?.islandPhase?.isTerminal == false && focused.kind != "agent-completion"
             let exp: Date? = isLive ? nil : completionExpiryDate(for: focused, now: now)
-            return DesiredDecision(state: buildActivityState(for: focused, pinned: .auto, visibleAgents: visiblePool), shouldBeActive: true, nextExpiry: exp)
+            return DesiredDecision(
+                state: buildActivityState(for: focused, pinned: .auto, visibleAgents: visiblePool, queuedNotifications: queuedNotifications),
+                shouldBeActive: true,
+                nextExpiry: exp
+            )
         }
 
         // 若上次自动聚焦的 Agent 仍在活跃运行，则优先保持锁定，避免多会话轮询抖动导致焦点来回跳变
@@ -821,7 +995,11 @@ final class NativeDynamicIslandController: ObservableObject {
         }
         if let agentFocus = stickyAutoAgent ?? wingAgent ?? primaryAgent ?? busyAgent {
             lastAutoFocusedAgentID = agentFocus.id
-            return DesiredDecision(state: buildActivityState(for: agentFocus, pinned: .auto, visibleAgents: visiblePool), shouldBeActive: true, nextExpiry: nil)
+            return DesiredDecision(
+                state: buildActivityState(for: agentFocus, pinned: .auto, visibleAgents: visiblePool, queuedNotifications: queuedNotifications),
+                shouldBeActive: true,
+                nextExpiry: nil
+            )
         }
 
         // 6. 刚完成的 Agent 通知暂留
@@ -830,49 +1008,56 @@ final class NativeDynamicIslandController: ObservableObject {
             ($0.kind == "agent-completion" || $0.kind == "agent-quota-reset" || $0.kind == "agent")
         }) {
             let exp = completionExpiryDate(for: completionAlert, now: now)
-            return DesiredDecision(state: buildActivityState(for: completionAlert, pinned: .auto, visibleAgents: visiblePool), shouldBeActive: true, nextExpiry: exp)
+            return DesiredDecision(
+                state: buildActivityState(for: completionAlert, pinned: .auto, visibleAgents: visiblePool, queuedNotifications: queuedNotifications),
+                shouldBeActive: true,
+                nextExpiry: exp
+            )
         }
         if let localDone = localAgentCompletionNotices.values
             .filter({ $0.expiresAt > now && !dismissedCompletionIDs.contains($0.item.id) })
             .sorted(by: { $0.expiresAt > $1.expiresAt })
             .first {
             return DesiredDecision(
-                state: buildActivityState(for: localDone.item, pinned: .auto, visibleAgents: visiblePool),
+                state: buildActivityState(for: localDone.item, pinned: .auto, visibleAgents: visiblePool, queuedNotifications: queuedNotifications),
                 shouldBeActive: true,
                 nextExpiry: localDone.expiresAt
             )
         }
 
-        // 7. 气象预警：仅在无活跃 Agent 时一次性提醒，查看/确认或展示一次后自动标记已读不再霸占灵动岛
-        if let weatherAlert = nonMusicAlerts.first(where: { $0.kind == "weather-warning" }) {
-            let firstShown = weatherWarningShownAt[weatherAlert.id] ?? now
-            if weatherWarningShownAt[weatherAlert.id] == nil {
-                weatherWarningShownAt[weatherAlert.id] = firstShown
-            }
-            let expiry = firstShown.addingTimeInterval(weatherWarningDisplayDuration)
-            if expiry > now {
+        // 7. 排队通知自动出队：无活跃 Agent 时依次展示气象预警 / 临近日程
+        if let nextNotif = queuedNotifications.first {
+            switch nextNotif {
+            case .weather(let weatherAlert):
+                let firstShown = weatherWarningShownAt[weatherAlert.id] ?? now
+                if weatherWarningShownAt[weatherAlert.id] == nil {
+                    weatherWarningShownAt[weatherAlert.id] = firstShown
+                }
+                let expiry = firstShown.addingTimeInterval(weatherWarningDisplayDuration)
+                if expiry > now {
+                    return DesiredDecision(
+                        state: buildActivityState(for: weatherAlert, pinned: .auto, visibleAgents: visiblePool, queuedNotifications: queuedNotifications),
+                        shouldBeActive: true,
+                        nextExpiry: expiry
+                    )
+                } else {
+                    _ = unified.consumeWeatherPopup(weatherAlert.id)
+                    weatherWarningShownAt.removeValue(forKey: weatherAlert.id)
+                }
+            case .calendarEvent(let upcomingEvent):
+                let reminderEnd = min(upcomingEvent.end, upcomingEvent.start.addingTimeInterval(300))
                 return DesiredDecision(
-                    state: buildActivityState(for: weatherAlert, pinned: .auto),
+                    state: buildCalendarState(event: upcomingEvent, now: now, pinned: .auto, visibleAgents: visiblePool, queuedNotifications: queuedNotifications),
                     shouldBeActive: true,
-                    nextExpiry: expiry
+                    nextExpiry: max(now.addingTimeInterval(15), reminderEnd)
                 )
-            } else {
-                _ = unified.consumeWeatherPopup(weatherAlert.id)
-                weatherWarningShownAt.removeValue(forKey: weatherAlert.id)
+            case .calendarActivity(let calendarAlert):
+                return DesiredDecision(
+                    state: buildActivityState(for: calendarAlert, pinned: .auto, visibleAgents: visiblePool, queuedNotifications: queuedNotifications),
+                    shouldBeActive: true,
+                    nextExpiry: nil
+                )
             }
-        }
-
-        // 8. 临近日程（开始前 15 分钟～开始后 5 分钟主动提醒，不长期霸岛）
-        if let upcomingEvent = upcomingCalendarEvent(now: now) {
-            let reminderEnd = min(upcomingEvent.end, upcomingEvent.start.addingTimeInterval(300))
-            return DesiredDecision(
-                state: buildCalendarState(event: upcomingEvent, now: now, pinned: .auto),
-                shouldBeActive: true,
-                nextExpiry: max(now.addingTimeInterval(15), reminderEnd)
-            )
-        }
-        if let calendarAlert = nonMusicAlerts.first(where: { $0.kind == "calendar" }) {
-            return DesiredDecision(state: buildActivityState(for: calendarAlert, pinned: .auto), shouldBeActive: true, nextExpiry: nil)
         }
 
         // 9. 瞬态电池 / 文件架 / 剪贴板提示（耳机弹窗与音乐播放均不由原生灵动岛托管）
@@ -1088,7 +1273,8 @@ final class NativeDynamicIslandController: ObservableObject {
     private func buildActivityState(
         for item: IslandActivity,
         pinned: NativeIslandPinnedModule,
-        visibleAgents: [IslandActivity]? = nil
+        visibleAgents: [IslandActivity]? = nil,
+        queuedNotifications: [QueuedIslandNotification] = []
     ) -> NotchHarborIslandContentState {
         let unified = UnifiedActivities.shared
         let kind = mapKind(item)
@@ -1137,7 +1323,7 @@ final class NativeDynamicIslandController: ObservableObject {
             return aScore > bScore
         }
 
-        let chips: [NativeIslandSecondaryChip] = sortedChipPool.map { sub in
+        var chips: [NativeIslandSecondaryChip] = sortedChipPool.map { sub in
             let subKind = mapKind(sub)
             let subBrand = subKind == .agent ? NativeIslandAgentBrand(source: sub.source) : .generic
             let subUrgency = mapUrgency(sub)
@@ -1159,6 +1345,25 @@ final class NativeDynamicIslandController: ObservableObject {
                 isAlert: sub.hasPendingAgentApproval || sub.progress?.islandPhase == .waitingForInput
             )
         }
+        // 将排队中的通知（如气象预警、临近日程）追加到灵动岛底部切换胶囊，支持一键切入查看
+        for notif in queuedNotifications where notif.id != item.id && !chips.contains(where: { $0.id == notif.id }) {
+            if chips.count >= 3 { break }
+            chips.append(
+                NativeIslandSecondaryChip(
+                    id: notif.id,
+                    kind: notif.kind,
+                    brand: .generic,
+                    title: notif.title,
+                    subtitle: notif.subtitle,
+                    shortBadge: "排队中",
+                    urgency: .attention,
+                    orbDesign: .listening,
+                    quotaPrimaryRemaining: nil,
+                    quotaSecondaryRemaining: nil,
+                    isAlert: true
+                )
+            )
+        }
 
         let quota = kind == .agent ? resolveQuotaLevels(for: brand) : (nil, nil)
         let orb = resolveOrbDesign(for: item, urgency: urgency)
@@ -1175,7 +1380,18 @@ final class NativeDynamicIslandController: ObservableObject {
             }
         }()
         let toolText = kind == .agent ? formattedToolSummary(for: item) : ""
-        let quotaText: String = {
+        let contextText: String = {
+            guard kind == .agent, let tokens = item.progress?.tokenUsage, tokens.total > 0 else { return "" }
+            let total = tokens.total
+            if total >= 1_000_000 {
+                return String(format: "上下文 %.1fM", Double(total) / 1_000_000.0)
+            } else if total >= 1_000 {
+                let k = Double(total) / 1_000.0
+                return k >= 100 ? "上下文 \(Int(k.rounded()))K" : String(format: "上下文 %.1fK", k)
+            }
+            return "上下文 \(total)"
+        }()
+        let quotaOnlyText: String = {
             guard kind == .agent else { return "" }
             let nowTs = Date().timeIntervalSince1970
             if let provider = UnifiedActivities.shared.agentUsage.first(where: {
@@ -1185,9 +1401,9 @@ final class NativeDynamicIslandController: ObservableObject {
                 let g = dual.innerMajorGemini ?? dual.outerMajorGemini
                 let c = dual.innerMinorClaudeGPT ?? dual.outerMinorClaudeGPT
                 if let g, let c {
-                    return "G \(Int(g.rounded()))% · C \(Int(c.rounded()))%"
+                    return "额度 G \(Int(g.rounded()))% / C \(Int(c.rounded()))%"
                 } else if let g {
-                    return "周 \(Int(g.rounded()))%"
+                    return "周额度 \(Int(g.rounded()))%"
                 }
             }
             if let q = quota.0 {
@@ -1195,6 +1411,7 @@ final class NativeDynamicIslandController: ObservableObject {
             }
             return ""
         }()
+        let quotaText: String = [contextText, quotaOnlyText].filter { !$0.isEmpty }.joined(separator: " · ")
 
         let detailTrimmed = item.detail.trimmingCharacters(in: .whitespacesAndNewlines)
         let title: String
@@ -1225,8 +1442,8 @@ final class NativeDynamicIslandController: ObservableObject {
         let brandGroups: [NativeIslandBrandGroup] = kind == .agent
             ? buildBrandGroups(pool: agentPool, focusedItem: item)
             : []
-        let switchers: [NativeIslandAgentSwitcherItem] = kind == .agent
-            ? buildAgentSwitchers(pool: agentPool, focusedItem: item)
+        let switchers: [NativeIslandAgentSwitcherItem] = (kind == .agent || kind == .weather || kind == .calendar)
+            ? buildUnifiedSwitchers(agents: agentPool, queuedNotifications: queuedNotifications, focusedID: item.id)
             : []
 
         let encodedID = item.id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
@@ -1579,13 +1796,17 @@ final class NativeDynamicIslandController: ObservableObject {
         }
     }
 
-    private func buildAgentSwitchers(pool: [IslandActivity], focusedItem: IslandActivity) -> [NativeIslandAgentSwitcherItem] {
+    private func buildUnifiedSwitchers(
+        agents: [IslandActivity],
+        queuedNotifications: [QueuedIslandNotification],
+        focusedID: String
+    ) -> [NativeIslandAgentSwitcherItem] {
         var brandCounts: [NativeIslandAgentBrand: Int] = [:]
-        for item in pool {
+        for item in agents {
             brandCounts[NativeIslandAgentBrand(source: item.source), default: 0] += 1
         }
         var brandSeen: [NativeIslandAgentBrand: Int] = [:]
-        return pool.prefix(4).map { item in
+        var items: [NativeIslandAgentSwitcherItem] = agents.map { item in
             let b = NativeIslandAgentBrand(source: item.source)
             let q = resolveQuotaLevels(for: b)
             brandSeen[b, default: 0] += 1
@@ -1597,9 +1818,37 @@ final class NativeDynamicIslandController: ObservableObject {
                 urgency: mapUrgency(item),
                 quotaPrimaryRemaining: q.0,
                 quotaSecondaryRemaining: q.1,
-                isFocused: item.id == focusedItem.id
+                isFocused: item.id == focusedID,
+                kind: .agent,
+                symbolName: b.taskSymbolName,
+                shortLabel: b.shortBrandTitle
             )
         }
+        for notif in queuedNotifications where !items.contains(where: { $0.id == notif.id }) {
+            items.append(
+                NativeIslandAgentSwitcherItem(
+                    id: notif.id,
+                    brand: .generic,
+                    sessionIndex: 0,
+                    urgency: .attention,
+                    quotaPrimaryRemaining: nil,
+                    quotaSecondaryRemaining: nil,
+                    isFocused: notif.id == focusedID,
+                    kind: notif.kind,
+                    symbolName: notif.symbolName,
+                    shortLabel: notif.shortLabel
+                )
+            )
+        }
+        if items.count > 4 {
+            var trimmed = Array(items.prefix(4))
+            if !trimmed.contains(where: { $0.id == focusedID }),
+               let focusedItem = items.first(where: { $0.id == focusedID }) {
+                trimmed[trimmed.count - 1] = focusedItem
+            }
+            return trimmed
+        }
+        return items
     }
 
     private func cleanAgentTitle(for item: IslandActivity, brand: NativeIslandAgentBrand) -> String {
@@ -1617,7 +1866,10 @@ final class NativeDynamicIslandController: ObservableObject {
             "正在处理", "正在思考", "正在调用工具", "正在整理上下文",
             "等待审批", "等待输入", "已完成", "本轮已完成", "本轮回复结束"
         ]
-        let genericTitles = Set(["cli", "agent", "session", "本地会话", "最近会话", "新会话", "default"])
+        let genericTitles = Set([
+            "cli", "agent", "session", "本地会话", "最近会话", "新会话", "default",
+            "执行命令", "正在执行命令", "调用工具", "工具调用", "读取文件", "编辑文件", "检索代码"
+        ])
         for raw in candidates {
             var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleaned.isEmpty else { continue }
@@ -1680,14 +1932,14 @@ final class NativeDynamicIslandController: ObservableObject {
         let cleanDetail = detail
             .replacingOccurrences(of: "本轮回复结束", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let generic = Set([statusLabel, toolText, "思考中", "正在处理", "本地会话", "最近会话", "project"])
+        let generic = Set([statusLabel, toolText, "思考中", "正在处理", "正在调用工具", "执行命令", "本地会话", "最近会话", "project"])
 
         if urgency == .approval || urgency == .attention {
             if !cleanDetail.isEmpty && !generic.contains(cleanDetail) { return cleanDetail }
             return toolText.isEmpty ? "等待你的确认" : "请求执行 \(toolText)"
         }
 
-        // 运行中（思考/调用工具/整理上下文）严格展示本轮实时进度，绝不回退到上一轮对话回复
+        // 运行中（思考/调用工具/整理上下文）优先展示具体在做什么，消除“执行中 + 正在调用工具”这类空泛重复
         if urgency.isBusy {
             if let liveStatus = item.progress?.statusText?.trimmingCharacters(in: .whitespacesAndNewlines),
                !liveStatus.isEmpty,
@@ -1698,25 +1950,23 @@ final class NativeDynamicIslandController: ObservableObject {
             let activeChildren = item.progress?.children.filter(\.active).count ?? 0
             let action = item.agentCurrentAction.trimmingCharacters(in: .whitespacesAndNewlines)
             let baseProgress: String = {
-                if !action.isEmpty && action != "思考中" && action != "正在处理" && action != "状态尚未更新" {
+                if !cleanDetail.isEmpty && !generic.contains(cleanDetail) {
+                    return cleanDetail
+                }
+                if !action.isEmpty && !generic.contains(action) && action != "状态尚未更新" {
                     return action
                 }
                 if item.progress?.islandPhase == .compacting {
-                    return "正在整理上下文"
+                    return "正在压缩整理上下文窗口"
                 }
                 if !toolText.isEmpty {
-                    return "正在执行 \(toolText)"
+                    return "正在运行 \(toolText)"
                 }
                 return "正在分析上下文，等待模型输出…"
             }()
 
             if activeChildren > 0 {
-                return "\(baseProgress) · \(activeChildren) 个子 Agent 运行中"
-            }
-            if !cleanDetail.isEmpty,
-               !generic.contains(cleanDetail),
-               !baseProgress.contains(cleanDetail) {
-                return "\(baseProgress) · \(cleanDetail)"
+                return "\(baseProgress) · \(activeChildren) 个子任务并行"
             }
             return baseProgress
         }
@@ -2047,7 +2297,13 @@ final class NativeDynamicIslandController: ObservableObject {
             .first
     }
 
-    private func buildCalendarState(event: EventModel, now: Date, pinned: NativeIslandPinnedModule) -> NotchHarborIslandContentState {
+    private func buildCalendarState(
+        event: EventModel,
+        now: Date,
+        pinned: NativeIslandPinnedModule,
+        visibleAgents: [IslandActivity] = [],
+        queuedNotifications: [QueuedIslandNotification] = []
+    ) -> NotchHarborIslandContentState {
         let formatter = Self.hhmmFormatter
         let timeRange = "\(formatter.string(from: event.start))–\(formatter.string(from: event.end))"
         let mins = Int(ceil(event.start.timeIntervalSince(now) / 60))
@@ -2074,8 +2330,14 @@ final class NativeDynamicIslandController: ObservableObject {
         let actionText = event.url != nil ? "加入会议" : "查看日历"
         let todayCount = CalendarManager.shared.events.filter { Calendar.current.isDateInToday($0.start) }.count
 
+        let activityID = "harbor:calendar:\(event.agendaOccurrenceID)"
+        let switchers = buildUnifiedSwitchers(
+            agents: visibleAgents,
+            queuedNotifications: queuedNotifications,
+            focusedID: activityID
+        )
         return NotchHarborIslandContentState(
-            activityID: "harbor:calendar:\(event.agendaOccurrenceID)",
+            activityID: activityID,
             targetTab: "calendar",
             kind: .calendar,
             brand: .generic,
@@ -2105,7 +2367,7 @@ final class NativeDynamicIslandController: ObservableObject {
             pinnedModule: pinned,
             secondaryChips: [],
             agentBrandGroups: [],
-            agentSwitchers: [],
+            agentSwitchers: switchers,
             animPhase: animPhase
         )
     }
@@ -2569,14 +2831,15 @@ final class NativeDynamicIslandController: ObservableObject {
 
     private func fingerprint(_ s: NotchHarborIslandContentState, includePhase: Bool) -> String {
         let groups = s.agentBrandGroups.map { "\($0.brand.rawValue):\($0.sessionCount):\($0.isFocused ? 1 : 0):\($0.quotaPrimaryRemaining.map { Int(($0 * 100).rounded()) } ?? -1)" }.joined(separator: ",")
-        let switchers = s.agentSwitchers.map { "\($0.id):\($0.sessionIndex):\($0.isFocused ? 1 : 0):\($0.urgency.rawValue)" }.joined(separator: ",")
+        let switchers = s.agentSwitchers.map { "\($0.id):\($0.kind.rawValue):\($0.sessionIndex):\($0.isFocused ? 1 : 0):\($0.urgency.rawValue)" }.joined(separator: ",")
+        let chipsSig = s.secondaryChips.map { "\($0.id):\($0.kind.rawValue):\($0.shortBadge):\($0.isAlert ? 1 : 0)" }.joined(separator: ",")
         let hpSig = s.headphonePayload.map { "\($0.battery ?? -1):\($0.leftBattery ?? -1):\($0.rightBattery ?? -1):\($0.caseBattery ?? -1):\($0.status)" } ?? ""
         let artSig = s.albumArtJPEGData?.count ?? 0
         let q1 = s.quotaPrimaryRemaining.map { Int(($0 * 20).rounded()) } ?? -1
         let q2 = s.quotaSecondaryRemaining.map { Int(($0 * 20).rounded()) } ?? -1
         let prog = s.progressFraction.map { Int(($0 * 20).rounded()) } ?? -1
         let logsSig = s.recentActionLogs.joined(separator: ";")
-        let base = "\(s.activityID)|\(s.kind.rawValue)|\(s.brand.rawValue)|\(s.urgency.rawValue)|\(s.title)|\(s.subtitle)|\(s.currentToolName)|\(s.statusSummaryLabel)|\(s.quotaBadgeText)|\(s.activeCount)|\(s.attentionCount)|\(s.stepCount)|\(s.orbDesign.rawValue)|\(q1)|\(q2)|\(s.badgeValueText)|\(prog)|\(s.pinnedModule.rawValue)|\(groups)|\(switchers)|\(hpSig)|\(artSig)|\(logsSig)"
+        let base = "\(s.activityID)|\(s.kind.rawValue)|\(s.brand.rawValue)|\(s.urgency.rawValue)|\(s.title)|\(s.subtitle)|\(s.currentToolName)|\(s.statusSummaryLabel)|\(s.quotaBadgeText)|\(s.activeCount)|\(s.attentionCount)|\(s.stepCount)|\(s.orbDesign.rawValue)|\(q1)|\(q2)|\(s.badgeValueText)|\(prog)|\(s.pinnedModule.rawValue)|\(groups)|\(switchers)|\(chipsSig)|\(hpSig)|\(artSig)|\(logsSig)"
         return includePhase ? "\(base)|\(s.animPhase)" : base
     }
 }
