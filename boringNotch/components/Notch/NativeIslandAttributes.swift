@@ -337,6 +337,7 @@ struct NotchHarborIslandContentState: Codable, Hashable, Sendable {
     var agentSwitchers: [NativeIslandAgentSwitcherItem]
     var headphonePayload: NativeIslandHeadphonePayload? = nil
     var albumArtJPEGData: Data? = nil
+    var recentActionLogs: [String] = []
     var animPhase: Int
 
     static var idleDefault: Self {

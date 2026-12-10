@@ -54,6 +54,7 @@ final class NativeDynamicIslandController: ObservableObject {
     private var startTimesByKey: [String: Date] = [:]
     private var seenStepsByKey: [String: Set<String>] = [:]
     private var peakAgentProgressByKey: [String: Double] = [:]
+    private var recentActionHistoryByKey: [String: [String]] = [:]
     private var previousAgentUrgencyByID: [String: NativeIslandUrgency] = [:]
     private var localAgentCompletionNotices: [String: (item: IslandActivity, expiresAt: Date)] = [:]
     private var dismissedCompletionIDs: Set<String> = []
@@ -594,7 +595,7 @@ final class NativeDynamicIslandController: ObservableObject {
 
         if !force && alert == nil && full == lastSentFingerprint { return }
         let semanticChanged = sem != lastSemanticKey
-        if !force && alert == nil && !semanticChanged && Date().timeIntervalSince(lastPushAt) < 0.45 {
+        if !force && alert == nil && !semanticChanged && Date().timeIntervalSince(lastPushAt) < 1.10 {
             return
         }
 
@@ -695,21 +696,22 @@ final class NativeDynamicIslandController: ObservableObject {
     // MARK: - 动画时钟 & TTL 自动收回调度
 
     private func refreshAnimationTimer(for state: NotchHarborIslandContentState) {
+        // 仅在思考/执行/面容扫描时以低频温和推进动画，审批与静态态完全停表，避免高频 IPC 导致 WidgetKit 展开区渲染抖动或空白
         let shouldAnimate = isActivityActive
             && !isSystemSuspended
-            && ((state.kind == .agent && (state.urgency.isBusy || state.urgency.requiresIntervention))
+            && ((state.kind == .agent && state.urgency.isBusy)
                 || (state.kind == .faceUnlock && state.urgency.isBusy))
 
         if shouldAnimate {
             if animationTimer == nil {
-                let timer = Timer.scheduledTimer(withTimeInterval: 0.55, repeats: true) { [weak self] _ in
+                let timer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
                     Task { @MainActor [weak self] in
                         guard let self, self.isActivityActive else { return }
                         self.animPhase = (self.animPhase + 1) % 36
                         self.syncDemand(allowStart: false, force: false)
                     }
                 }
-                timer.tolerance = 0.08
+                timer.tolerance = 0.20
                 animationTimer = timer
             }
         } else {
@@ -988,6 +990,7 @@ final class NativeDynamicIslandController: ObservableObject {
                     startTimesByKey.removeValue(forKey: item.id)
                     seenStepsByKey.removeValue(forKey: item.id)
                     peakAgentProgressByKey.removeValue(forKey: item.id)
+                    recentActionHistoryByKey.removeValue(forKey: item.id)
                 }
                 dismissedCompletionIDs.remove(item.id)
                 localAgentCompletionNotices.removeValue(forKey: item.id)
@@ -1022,6 +1025,9 @@ final class NativeDynamicIslandController: ObservableObject {
         }
         if peakAgentProgressByKey.count > 40 {
             peakAgentProgressByKey = peakAgentProgressByKey.filter { activeSeen.contains($0.key) }
+        }
+        if recentActionHistoryByKey.count > 40 {
+            recentActionHistoryByKey = recentActionHistoryByKey.filter { activeSeen.contains($0.key) }
         }
     }
 
@@ -1250,6 +1256,9 @@ final class NativeDynamicIslandController: ObservableObject {
             peakAgentProgressByKey[item.id] = monotonic
             return monotonic
         }()
+        let actionLogs = kind == .agent
+            ? recordAndCollectActionLogs(for: item, currentSubtitle: subtitle, urgency: urgency)
+            : []
         return NotchHarborIslandContentState(
             activityID: item.id,
             targetTab: tab,
@@ -1283,8 +1292,62 @@ final class NativeDynamicIslandController: ObservableObject {
             agentBrandGroups: brandGroups,
             agentSwitchers: switchers,
             headphonePayload: kind == .headphones ? unified.headphoneAlert.map(makeHeadphonePayload) : nil,
+            recentActionLogs: actionLogs,
             animPhase: animPhase
         )
+    }
+
+    private func recordAndCollectActionLogs(
+        for item: IslandActivity,
+        currentSubtitle: String,
+        urgency: NativeIslandUrgency
+    ) -> [String] {
+        var history = recentActionHistoryByKey[item.id] ?? []
+        let boilerplate: Set<String> = [
+            "思考中", "正在处理", "正在处理任务", "状态尚未更新", "本地会话", "最近会话"
+        ]
+
+        func appendUnique(_ raw: String) {
+            let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).islandClipped(46)
+            guard !cleaned.isEmpty, !boilerplate.contains(cleaned) else { return }
+            if history.last != cleaned {
+                history.removeAll { $0 == cleaned }
+                history.append(cleaned)
+            }
+        }
+
+        if let tools = item.progress?.recentTools {
+            for tool in tools.suffix(4) {
+                let readable = shortReadableToolName(tool.tool)
+                guard !readable.isEmpty else { continue }
+                let verb = tool.returned ? "已完成" : "正在执行"
+                appendUnique("\(verb) \(readable)")
+            }
+        }
+
+        if let statusText = item.progress?.statusText {
+            appendUnique(statusText)
+        }
+
+        let liveAction = item.agentCurrentAction.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !liveAction.isEmpty {
+            appendUnique(liveAction)
+        }
+
+        if !currentSubtitle.isEmpty {
+            appendUnique(currentSubtitle)
+        }
+
+        if history.count > 3 {
+            history = Array(history.suffix(3))
+        }
+        recentActionHistoryByKey[item.id] = history
+
+        if history.isEmpty {
+            let fallback = currentSubtitle.isEmpty ? urgency.fullLabel : currentSubtitle
+            return [fallback.islandClipped(46)]
+        }
+        return history
     }
 
     private func makeHeadphonePayload(_ hp: DeviceAlert) -> NativeIslandHeadphonePayload {
@@ -2176,6 +2239,11 @@ final class NativeDynamicIslandController: ObservableObject {
                 )
             ],
             agentSwitchers: [],
+            recentActionLogs: [
+                "检查灵动岛布局结构与展开区稳定性",
+                "收敛全模块视觉为极简黑白层次",
+                "完成编译校验并就绪展示"
+            ],
             animPhase: animPhase
         )
     }
@@ -2430,7 +2498,8 @@ final class NativeDynamicIslandController: ObservableObject {
         let q1 = s.quotaPrimaryRemaining.map { Int(($0 * 100).rounded()) } ?? -1
         let q2 = s.quotaSecondaryRemaining.map { Int(($0 * 100).rounded()) } ?? -1
         let prog = s.progressFraction.map { Int(($0 * 100).rounded()) } ?? -1
-        let base = "\(s.activityID)|\(s.kind.rawValue)|\(s.brand.rawValue)|\(s.urgency.rawValue)|\(s.title)|\(s.subtitle)|\(s.currentToolName)|\(s.statusSummaryLabel)|\(s.quotaBadgeText)|\(s.activeCount)|\(s.attentionCount)|\(s.stepCount)|\(s.orbDesign.rawValue)|\(q1)|\(q2)|\(s.badgeValueText)|\(prog)|\(s.pinnedModule.rawValue)|\(groups)|\(switchers)|\(hpSig)|\(artSig)"
+        let logsSig = s.recentActionLogs.joined(separator: ";")
+        let base = "\(s.activityID)|\(s.kind.rawValue)|\(s.brand.rawValue)|\(s.urgency.rawValue)|\(s.title)|\(s.subtitle)|\(s.currentToolName)|\(s.statusSummaryLabel)|\(s.quotaBadgeText)|\(s.activeCount)|\(s.attentionCount)|\(s.stepCount)|\(s.orbDesign.rawValue)|\(q1)|\(q2)|\(s.badgeValueText)|\(prog)|\(s.pinnedModule.rawValue)|\(groups)|\(switchers)|\(hpSig)|\(artSig)|\(logsSig)"
         return includePhase ? "\(base)|\(s.animPhase)" : base
     }
 }
