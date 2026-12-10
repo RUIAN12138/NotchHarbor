@@ -37,10 +37,21 @@ while Date() < deadline {
                     abs(window.rect.midX - screen.midX) < 12 && abs(window.rect.minY - screen.minY) < 12
                 }
         }
+        // The app has two presentation modes: the notch panel sits top-centred,
+        // while the floating dock hugs a screen edge. Accept either, otherwise
+        // installing in floating-dock mode always times out.
+        let dockReady = ownedWindows.contains { window in
+            window.layer > 0 && window.rect.width >= 200 && window.rect.height >= 200
+                && screens.contains { screen in
+                    abs(window.rect.maxX - screen.maxX) < 48
+                        || abs(window.rect.minX - screen.minX) < 48
+                }
+        }
+        let panelReady = notchReady || dockReady
         let settingsVisible = ownedWindows.contains {
             $0.onScreen && $0.layer == 0 && $0.rect.width >= 640 && $0.rect.height >= 450
         }
-        if notchReady && !settingsVisible {
+        if panelReady && !settingsVisible {
             let now = Date()
             if let quietSince, now.timeIntervalSince(quietSince) >= 0.55 {
                 print(app.processIdentifier)
@@ -56,6 +67,6 @@ while Date() < deadline {
     RunLoop.current.run(until: Date().addingTimeInterval(0.15))
 }
 
-fputs(verifyQuietLaunch ? "Notch Harbor did not start with a notch window and closed settings.\n"
+fputs(verifyQuietLaunch ? "Notch Harbor did not start with an island or floating-dock panel and closed settings.\n"
                         : "Notch Harbor did not finish launching.\n", stderr)
 exit(EXIT_FAILURE)
