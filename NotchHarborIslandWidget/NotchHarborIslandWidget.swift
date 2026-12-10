@@ -449,19 +449,18 @@ struct NotchHarborLiveActivityWidget: Widget {
                 }
                 .frame(width: 19, height: 19)
             } else if s.urgency.isBusy {
-                let frac = max(0.14, min(0.95, s.progressFraction ?? (s.urgency == .runningTool ? 0.56 : 0.28)))
-                ZStack {
+                HStack(spacing: 2.5) {
                     Circle()
-                        .stroke(Color.white.opacity(0.14), lineWidth: 1.6)
+                        .fill(Color.white.opacity(0.34))
+                        .frame(width: 3.2, height: 3.2)
                     Circle()
-                        .trim(from: 0, to: frac)
-                        .stroke(Color.white.opacity(0.88), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
+                        .fill(Color.white.opacity(0.66))
+                        .frame(width: 3.2, height: 3.2)
                     Circle()
-                        .fill(Color.white.opacity(0.92))
-                        .frame(width: 4.5, height: 4.5)
+                        .fill(Color.white.opacity(0.96))
+                        .frame(width: 3.2, height: 3.2)
                 }
-                .frame(width: 19, height: 19)
+                .frame(height: 19)
             } else if s.urgency == .done {
                 ZStack {
                     Circle()
@@ -533,30 +532,26 @@ struct NotchHarborLiveActivityWidget: Widget {
         if s.kind == .agent {
             let switchers = s.agentSwitchers
             if switchers.count > 1 {
-                let focusedIndex = (switchers.firstIndex(where: { $0.isFocused }) ?? 0) + 1
-                HStack(spacing: 6) {
-                    ForEach(switchers) { item in
+                HStack(spacing: 5) {
+                    ForEach(switchers.prefix(3)) { item in
                         Button(intent: FocusIslandAgentIntent(agentID: item.id)) {
                             if item.isFocused {
-                                HStack(spacing: 5.5) {
+                                HStack(spacing: 5) {
                                     AgentHUDQuotaAvatar(
                                         brand: item.brand,
                                         quotaPrimary: item.quotaPrimaryRemaining,
                                         quotaSecondary: item.quotaSecondaryRemaining,
                                         urgency: item.urgency,
-                                        size: 17,
+                                        size: 16,
                                         subscriptNumber: item.sessionIndex
                                     )
                                     Text(item.brand.shortBrandTitle)
-                                        .font(.system(size: 13, weight: .semibold))
+                                        .font(.system(size: 12.5, weight: .semibold))
                                         .foregroundStyle(.white.opacity(0.96))
                                         .lineLimit(1)
-                                    Text("\(focusedIndex)/\(switchers.count)")
-                                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                                        .foregroundStyle(.white.opacity(0.48))
                                 }
-                                .padding(.horizontal, 8.5)
-                                .padding(.vertical, 3.5)
+                                .padding(.horizontal, 7.5)
+                                .padding(.vertical, 3)
                                 .background(Color.white.opacity(0.12), in: Capsule(style: .continuous))
                             } else {
                                 AgentHUDQuotaAvatar(
@@ -564,7 +559,7 @@ struct NotchHarborLiveActivityWidget: Widget {
                                     quotaPrimary: item.quotaPrimaryRemaining,
                                     quotaSecondary: item.quotaSecondaryRemaining,
                                     urgency: item.urgency,
-                                    size: 19,
+                                    size: 17,
                                     subscriptNumber: item.sessionIndex
                                 )
                                 .opacity(item.urgency.requiresIntervention ? 1.0 : 0.72)
@@ -786,19 +781,6 @@ struct NotchHarborLiveActivityWidget: Widget {
             approvalActionRow(reqID: reqID, sesID: sesID, state: s)
         } else {
             agentLiveActionRow(s, maxLines: timelineLimit)
-            if s.urgency != .idle {
-                let defaultFraction: Double = {
-                    switch s.urgency {
-                    case .idle: return 0.0
-                    case .thinking: return 0.25
-                    case .runningTool, .playing: return 0.58
-                    case .approval, .attention: return 0.68
-                    case .done: return 1.0
-                    }
-                }()
-                progressBarRow(fraction: s.progressFraction ?? defaultFraction)
-                    .padding(.top, 2)
-            }
         }
 
         if !s.secondaryChips.isEmpty {
@@ -1421,18 +1403,6 @@ private struct HarborBannerCard: View {
                 }
             }
 
-            if state.kind == .agent, let frac = state.progressFraction, state.urgency != .idle {
-                let clamped = max(0.06, min(1.0, frac))
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.12))
-                    Rectangle()
-                        .fill(Color.white.opacity(0.88))
-                        .scaleEffect(x: clamped, y: 1, anchor: .leading)
-                }
-                .frame(maxWidth: .infinity)
-                .frame(height: 2.5)
-                .clipShape(Capsule())
-            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)

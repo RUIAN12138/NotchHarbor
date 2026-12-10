@@ -5012,11 +5012,11 @@ private final class HoloCardPhysicsEngine {
         let subSteps = dt > 0.018 ? 2 : 1
         let h = dt / Double(subSteps)
         for _ in 0..<subSteps {
-            integrate(&tiltX, &vTiltX, target: targetTiltX, stiffness: 160.0, damping: 21.5, dt: h)
-            integrate(&tiltY, &vTiltY, target: targetTiltY, stiffness: 160.0, damping: 21.5, dt: h)
-            integrate(&hover, &vHover, target: targetHovered, stiffness: 140.0, damping: 20.0, dt: h)
-            integrate(&lightX, &vLightX, target: targetLightX, stiffness: 320.0, damping: 32.0, dt: h)
-            integrate(&lightY, &vLightY, target: targetLightY, stiffness: 320.0, damping: 32.0, dt: h)
+            integrate(&tiltX, &vTiltX, target: targetTiltX, stiffness: 115.0, damping: 19.5, dt: h)
+            integrate(&tiltY, &vTiltY, target: targetTiltY, stiffness: 115.0, damping: 19.5, dt: h)
+            integrate(&hover, &vHover, target: targetHovered, stiffness: 62.0, damping: 16.0, dt: h)
+            integrate(&lightX, &vLightX, target: targetLightX, stiffness: 220.0, damping: 27.0, dt: h)
+            integrate(&lightY, &vLightY, target: targetLightY, stiffness: 220.0, damping: 27.0, dt: h)
         }
         hover = min(1.0, max(0.0, hover))
         lightX = min(1.0, max(0.0, lightX))
@@ -5076,23 +5076,25 @@ private struct HoloExpandedAccountCard<Content: View>: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        let shouldTick = !reduceMotion && isActiveFace && (isHovering || isCeremonyActive || !physics.isSettled)
-        // 仅在悬浮/仪式/回弹阶段按显示器 VSync 全速驱动，静止时完全暂停零 GPU 占用
-        TimelineView(.animation(paused: !shouldTick)) { timeline in
+        // 展开态单卡通过外层 drawingGroup 拍平为单张 Metal 纹理，保持 VSync 丝滑呼吸与自然淡入淡出
+        TimelineView(.animation(paused: reduceMotion || !isActiveFace)) { timeline in
             let now = timeline.date.timeIntervalSinceReferenceDate
             let _ = physics.step(at: now, reduceMotion: reduceMotion)
             let hoverAmount = physics.hover
             let unit = CGPoint(x: physics.lightX, y: physics.lightY)
             let idleWeight = 1.0 - hoverAmount
-            let tiltX = physics.tiltX + ceremonyTiltX
-            let tiltY = physics.tiltY + ceremonyTiltY
+            let idleTiltX = reduceMotion ? 0.0 : sin(now * 0.85) * 0.90 * idleWeight
+            let idleTiltY = reduceMotion ? 0.0 : cos(now * 0.68) * 1.10 * idleWeight
+            let idleLiftY = reduceMotion ? 0.0 : sin(now * 0.95) * 1.20 * idleWeight
+            let tiltX = idleTiltX + physics.tiltX + ceremonyTiltX
+            let tiltY = idleTiltY + physics.tiltY + ceremonyTiltY
             let parallax = CGSize(
                 width: CGFloat(physics.tiltY) * 0.48 + CGFloat(ceremonyTiltY) * 0.35 * idleWeight,
                 height: CGFloat(-physics.tiltX) * 0.44 + CGFloat(-ceremonyTiltX) * 0.35 * idleWeight
             )
-            let heat = isCeremonyActive ? 1.0 : (0.66 + 0.34 * hoverAmount)
+            let heat = isCeremonyActive ? 1.0 : (0.42 + 0.58 * hoverAmount)
 
-            renderCard(shape: shape, time: now, unit: unit, hoverAmount: hoverAmount, tiltX: tiltX, tiltY: tiltY, idleLiftY: 0, parallax: parallax, heat: heat)
+            renderCard(shape: shape, time: now, unit: unit, hoverAmount: hoverAmount, tiltX: tiltX, tiltY: tiltY, idleLiftY: idleLiftY, parallax: parallax, heat: heat)
         }
         .background {
             GeometryReader { proxy in
@@ -5349,9 +5351,14 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                 ZStack {
                     HoloExpandedFoil(unit: unit, hoverAmount: hoverAmount, strength: heat, isDark: isDark, tier: tier, time: time)
                     HoloExpandedGlare(unit: unit, hoverAmount: hoverAmount, isDark: isDark)
-                    if tier != .locked && (hoverAmount > 0.02 || isCeremonyActive) {
+                    if tier != .locked {
+                        let baseParticleOpacity = tier == .standard ? 0.16 : 0.26
+                        let hoverParticleOpacity = tier == .standard ? 0.42 : 0.68
+                        let particleOpacity = isCeremonyActive
+                            ? 0.88
+                            : (baseParticleOpacity + (hoverParticleOpacity - baseParticleOpacity) * hoverAmount)
                         HoloExpandedParticles(unit: unit, hoverAmount: isCeremonyActive ? 1.0 : hoverAmount, time: time)
-                            .opacity(tier == .standard ? 0.38 : (isCeremonyActive ? 0.88 : 0.62))
+                            .opacity(particleOpacity)
                     }
                     if sheenToken > 0 && tier != .locked {
                         HoloCardInSurfaceSheen(tier: tier, token: sheenToken)
