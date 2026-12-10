@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Defaults
+import QuartzCore
 import SwiftUI
 
 // MARK: - 边缘吸附浮窗四态可见性 & 状态模型（贴边 → 图标栏 → 悬停简略信息条 → 点击展开完整窗口）
@@ -205,6 +206,254 @@ private final class HarborFloatingDockPanel: NSPanel, NSWindowDelegate, NSDraggi
     }
 }
 
+// MARK: - 轻量纯 AppKit / CALayer 拖拽水滴代理（与重型 SwiftUI 面板/模式切换完全解耦）
+
+private enum HarborDragProxyStage: Equatable {
+    case droplet
+    case edge(HarborFloatingDockEdge)
+    case notchMerge
+}
+
+@MainActor
+private final class HarborDragDropletProxyPanel: NSPanel {
+    private static let canvasSize = CGSize(width: 92, height: 92)
+    private static let bodyDiameter: CGFloat = 56
+
+    private let bodyLayer = CALayer()
+    private let rimLayer = CALayer()
+    private let specularLayer = CAGradientLayer()
+    private let shadowLayer = CAGradientLayer()
+    private let symbolView = NSImageView()
+    private var currentStage: HarborDragProxyStage = .droplet
+    private var animationToken = UUID()
+
+    init() {
+        super.init(
+            contentRect: NSRect(origin: .zero, size: Self.canvasSize),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        ignoresMouseEvents = true
+        level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+        hidesOnDeactivate = false
+        isMovable = false
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+
+        let root = NSView(frame: NSRect(origin: .zero, size: Self.canvasSize))
+        root.wantsLayer = true
+        root.layer?.backgroundColor = NSColor.clear.cgColor
+        contentView = root
+
+        let mid = Self.canvasSize.width / 2
+        let d = Self.bodyDiameter
+
+        // 零窗口系统阴影开销的柔和径向投影
+        shadowLayer.type = .radial
+        shadowLayer.frame = CGRect(x: 4, y: 2, width: Self.canvasSize.width - 8, height: Self.canvasSize.height - 8)
+        shadowLayer.colors = [
+            NSColor.black.withAlphaComponent(0.42).cgColor,
+            NSColor.black.withAlphaComponent(0.14).cgColor,
+            NSColor.clear.cgColor,
+        ]
+        shadowLayer.locations = [0.0, 0.55, 1.0]
+        shadowLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
+        shadowLayer.endPoint = CGPoint(x: 1.0, y: 1.0)
+        root.layer?.addSublayer(shadowLayer)
+
+        // 液态黑曜石水滴主体
+        bodyLayer.bounds = CGRect(x: 0, y: 0, width: d, height: d)
+        bodyLayer.position = CGPoint(x: mid, y: mid)
+        bodyLayer.cornerRadius = d / 2
+        bodyLayer.masksToBounds = true
+        bodyLayer.backgroundColor = NSColor(calibratedRed: 0.08, green: 0.09, blue: 0.12, alpha: 0.94).cgColor
+        root.layer?.addSublayer(bodyLayer)
+
+        // 顶部柔和液态高光
+        specularLayer.frame = CGRect(x: 6, y: d * 0.48, width: d - 12, height: d * 0.44)
+        specularLayer.cornerRadius = (d - 12) * 0.36
+        specularLayer.colors = [
+            NSColor.white.withAlphaComponent(0.32).cgColor,
+            NSColor.white.withAlphaComponent(0.06).cgColor,
+            NSColor.clear.cgColor,
+        ]
+        specularLayer.locations = [0.0, 0.55, 1.0]
+        specularLayer.startPoint = CGPoint(x: 0.5, y: 1.0)
+        specularLayer.endPoint = CGPoint(x: 0.5, y: 0.0)
+        bodyLayer.addSublayer(specularLayer)
+
+        // 精致金属描边环
+        rimLayer.bounds = bodyLayer.bounds
+        rimLayer.position = bodyLayer.position
+        rimLayer.cornerRadius = d / 2
+        rimLayer.borderWidth = 1.25
+        rimLayer.borderColor = NSColor.white.withAlphaComponent(0.36).cgColor
+        root.layer?.addSublayer(rimLayer)
+
+        // 中心图标
+        symbolView.frame = NSRect(x: mid - 12, y: mid - 12, width: 24, height: 24)
+        symbolView.imageScaling = .scaleProportionallyDown
+        symbolView.contentTintColor = .white
+        root.addSubview(symbolView)
+        applyStageAppearance(.droplet, force: true)
+    }
+
+    func show(centeredAt screenPoint: NSPoint) {
+        animationToken = UUID()
+        let origin = NSPoint(x: screenPoint.x - Self.canvasSize.width / 2, y: screenPoint.y - Self.canvasSize.height / 2)
+        setFrameOrigin(origin)
+        applyStageAppearance(.droplet, force: true)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bodyLayer.transform = CATransform3DMakeScale(0.76, 0.76, 1)
+        rimLayer.transform = CATransform3DMakeScale(0.76, 0.76, 1)
+        shadowLayer.opacity = 0.0
+        CATransaction.commit()
+        alphaValue = 0
+        orderFrontRegardless()
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.12
+            ctx.allowsImplicitAnimation = true
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.20, 1.0, 0.34, 1.0)
+            animator().alphaValue = 1
+        }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.14)
+        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.20, 1.0, 0.34, 1.0))
+        bodyLayer.transform = CATransform3DIdentity
+        rimLayer.transform = CATransform3DIdentity
+        shadowLayer.opacity = 1.0
+        CATransaction.commit()
+    }
+
+    func move(centeredAt screenPoint: NSPoint) {
+        let origin = NSPoint(x: screenPoint.x - Self.canvasSize.width / 2, y: screenPoint.y - Self.canvasSize.height / 2)
+        setFrameOrigin(origin)
+    }
+
+    func setVisualStage(_ stage: HarborDragProxyStage) {
+        applyStageAppearance(stage, force: false)
+    }
+
+    private func applyStageAppearance(_ stage: HarborDragProxyStage, force: Bool) {
+        guard force || stage != currentStage else { return }
+        currentStage = stage
+        let symbolName: String
+        let rimColor: NSColor
+        let scale: CGFloat
+        switch stage {
+        case .droplet:
+            symbolName = "drop.fill"
+            rimColor = NSColor.white.withAlphaComponent(0.36)
+            scale = 1.0
+        case .notchMerge:
+            symbolName = "arrow.up.to.line.compact"
+            rimColor = NSColor(calibratedRed: 0.48, green: 0.84, blue: 1.0, alpha: 0.88)
+            scale = 1.08
+        case .edge(let edge):
+            switch edge {
+            case .left: symbolName = "sidebar.left"
+            case .right: symbolName = "sidebar.right"
+            case .top: symbolName = "dock.arrow.up.rectangle"
+            case .bottom: symbolName = "dock.arrow.down.rectangle"
+            }
+            rimColor = NSColor.white.withAlphaComponent(0.60)
+            scale = 1.02
+        }
+        let cfg = NSImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
+        symbolView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?.withSymbolConfiguration(cfg)
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(force ? 0 : 0.14)
+        rimLayer.borderColor = rimColor.cgColor
+        rimLayer.borderWidth = stage == .notchMerge ? 1.8 : 1.25
+        bodyLayer.transform = CATransform3DMakeScale(scale, scale, 1)
+        rimLayer.transform = CATransform3DMakeScale(scale, scale, 1)
+        CATransaction.commit()
+    }
+
+    func animateMergeIntoNotch(targetCenter: NSPoint, completion: @escaping @MainActor () -> Void) {
+        let token = UUID()
+        animationToken = token
+        let targetOrigin = NSPoint(x: targetCenter.x - Self.canvasSize.width / 2, y: targetCenter.y - Self.canvasSize.height / 2)
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        guard !reduceMotion else {
+            dismissImmediately()
+            completion()
+            return
+        }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.19)
+        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.34, 0.0, 0.22, 1.0))
+        bodyLayer.transform = CATransform3DMakeScale(0.28, 0.28, 1)
+        rimLayer.transform = CATransform3DMakeScale(0.28, 0.28, 1)
+        shadowLayer.opacity = 0
+        CATransaction.commit()
+
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.19
+            ctx.allowsImplicitAnimation = true
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.34, 0.0, 0.22, 1.0)
+            animator().setFrameOrigin(targetOrigin)
+            animator().alphaValue = 0
+        }, completionHandler: {
+            Task { @MainActor [weak self] in
+                guard let self, self.animationToken == token else { return }
+                self.dismissImmediately()
+                completion()
+            }
+        })
+    }
+
+    func animateSnapToPoint(_ targetCenter: NSPoint, completion: @escaping @MainActor () -> Void) {
+        let token = UUID()
+        animationToken = token
+        let targetOrigin = NSPoint(x: targetCenter.x - Self.canvasSize.width / 2, y: targetCenter.y - Self.canvasSize.height / 2)
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        guard !reduceMotion else {
+            dismissImmediately()
+            completion()
+            return
+        }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.14)
+        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0))
+        bodyLayer.transform = CATransform3DMakeScale(0.62, 0.62, 1)
+        rimLayer.transform = CATransform3DMakeScale(0.62, 0.62, 1)
+        shadowLayer.opacity = 0
+        CATransaction.commit()
+
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.14
+            ctx.allowsImplicitAnimation = true
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+            animator().setFrameOrigin(targetOrigin)
+            animator().alphaValue = 0
+        }, completionHandler: {
+            Task { @MainActor [weak self] in
+                guard let self, self.animationToken == token else { return }
+                self.dismissImmediately()
+                completion()
+            }
+        })
+    }
+
+    func dismissImmediately() {
+        animationToken = UUID()
+        orderOut(nil)
+        alphaValue = 1
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bodyLayer.transform = CATransform3DIdentity
+        rimLayer.transform = CATransform3DIdentity
+        shadowLayer.opacity = 1.0
+        CATransaction.commit()
+    }
+}
+
 // MARK: - 边缘吸附浮窗控制器
 
 @MainActor
@@ -248,6 +497,9 @@ final class HarborFloatingDockController: NSObject {
         return value
     }
     private var notchPreviewHost: NSHostingController<AnyView>?
+    private var dragProxyPanel: HarborDragDropletProxyPanel?
+    private var dragProxyStage: HarborDragProxyStage = .droplet
+    private var isDragFromNotch: Bool = false
     private(set) var isDetachingFromNotch: Bool = false
     private var suppressNotchPreviewUntilMovedAway: Bool = false
     private var externalDragGlobalMonitor: Any?
@@ -353,7 +605,8 @@ final class HarborFloatingDockController: NSObject {
             return
         }
 
-        if animated {
+        // 若重型侧边栏面板已在解耦水滴融合阶段隐藏，直接静默卸载，避免二次动画卡顿
+        if animated && activePanel.alphaValue > 0.02 {
             let workID = UUID()
             stopWorkID = workID
             if state.isExpanded || state.isPreviewing {
@@ -365,22 +618,11 @@ final class HarborFloatingDockController: NSObject {
                 }
             }
             let screen = activePanel.screen ?? targetScreen()
-            let notch = physicalNotchRect(for: screen)
-            let targetOrigin: NSPoint
-            if mergingDroplet {
-                // 水珠直接向上吸入物理刘海中心融化
-                let railCenterInPanel = CGPoint(x: activePanel.frame.width / 2, y: activePanel.frame.height / 2)
-                targetOrigin = NSPoint(
-                    x: notch.midX - railCenterInPanel.x,
-                    y: screen.frame.maxY - railCenterInPanel.y - notch.height * 0.4
-                )
-            } else {
-                let notchPullX = (screen.frame.midX - activePanel.frame.midX) * 0.42
-                let notchPullY = min(140, max(48, screen.frame.maxY - activePanel.frame.maxY + 48))
-                targetOrigin = NSPoint(x: activePanel.frame.origin.x + notchPullX, y: activePanel.frame.origin.y + notchPullY)
-            }
+            let notchPullX = (screen.frame.midX - activePanel.frame.midX) * 0.42
+            let notchPullY = min(140, max(48, screen.frame.maxY - activePanel.frame.maxY + 48))
+            let targetOrigin = NSPoint(x: activePanel.frame.origin.x + notchPullX, y: activePanel.frame.origin.y + notchPullY)
             NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = mergingDroplet ? 0.16 : 0.20
+                ctx.duration = 0.20
                 ctx.allowsImplicitAnimation = true
                 ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0.0, 0.18, 1.0)
                 activePanel.animator().alphaValue = 0
@@ -405,6 +647,7 @@ final class HarborFloatingDockController: NSObject {
         panel?.contentViewController = nil
         panel = nil
         hostingController = nil
+        dragProxyPanel?.dismissImmediately()
         notchPreviewPanel?.orderOut(nil)
         notchPreviewPanel?.contentViewController = nil
         notchPreviewPanel = nil
@@ -839,57 +1082,71 @@ final class HarborFloatingDockController: NSObject {
         }
     }
 
-    // MARK: - 原生 AppKit 拖拽处理
+    // MARK: - 原生 AppKit 轻量水滴代理拖拽（与重型组件/模式切换完全解耦）
 
-    /// 长按/下拉刘海脱出为悬浮液态水滴，靠近任意屏边再舒展为侧边栏（参考 Agent HUD 原生 AppKit 零卡顿拖拽）
+    private func ensureDragProxyPanel() -> HarborDragDropletProxyPanel {
+        if let existing = dragProxyPanel { return existing }
+        let proxy = HarborDragDropletProxyPanel()
+        dragProxyPanel = proxy
+        return proxy
+    }
+
+    private func edgeAnchorPoint(for edge: HarborFloatingDockEdge, ratio: Double, in visible: CGRect) -> NSPoint {
+        let env = envelopeSize(for: edge, in: visible)
+        let clampedRatio = CGFloat(min(1, max(0, ratio)))
+        switch edge {
+        case .left:
+            let minY = visible.minY + edgeInset
+            let span = max(1, visible.height - env.height + shadowMargin * 2 - edgeInset * 2)
+            let centerY = minY + clampedRatio * span - shadowMargin + env.height / 2
+            return NSPoint(x: visible.minX + 26, y: centerY)
+        case .right:
+            let minY = visible.minY + edgeInset
+            let span = max(1, visible.height - env.height + shadowMargin * 2 - edgeInset * 2)
+            let centerY = minY + clampedRatio * span - shadowMargin + env.height / 2
+            return NSPoint(x: visible.maxX - 26, y: centerY)
+        case .top:
+            let minX = visible.minX + edgeInset
+            let span = max(1, visible.width - env.width + shadowMargin * 2 - edgeInset * 2)
+            let centerX = minX + clampedRatio * span - shadowMargin + env.width / 2
+            return NSPoint(x: centerX, y: visible.maxY - 26)
+        case .bottom:
+            let minX = visible.minX + edgeInset
+            let span = max(1, visible.width - env.width + shadowMargin * 2 - edgeInset * 2)
+            let centerX = minX + clampedRatio * span - shadowMargin + env.width / 2
+            return NSPoint(x: centerX, y: visible.minY + 26)
+        }
+    }
+
+    /// 从刘海拖出：不立即切换模式、不启动重型侧边栏，仅生成纯 CALayer 轻量水滴代理跟手；待放下后再在落点处切换并浮现侧边栏
     func beginDragFromNotch(at screenPoint: NSPoint) {
-        isDetachingFromNotch = true
-        suppressNotchPreviewUntilMovedAway = true
         stopExternalNotchDragMonitors()
-
-        if !isStarted {
-            start(animated: false)
-        }
-        guard let panel else {
-            isDetachingFromNotch = false
-            return
-        }
+        stopDockDragSafetyMonitors()
         cancelAllTimers()
-        state.phase = .rail
-        state.hoveredPage = nil
+
+        isDetachingFromNotch = true
+        isDragFromNotch = true
+        suppressNotchPreviewUntilMovedAway = true
+        dragStartSnapshot = nil
+        dragProxyStage = .droplet
         state.notchDragStage = .inactive
         state.dragForm = .droplet
         state.isDraggingDock = true
-        floatingVM.close(allowDuringGuide: true)
 
-        let screen = NSScreen.screens.first(where: { $0.frame.contains(screenPoint) }) ?? targetScreen()
-        let size = envelopeSize(for: state.edge, in: screen.visibleFrame)
-        panel.setContentSize(size)
+        let proxy = ensureDragProxyPanel()
+        proxy.show(centeredAt: screenPoint)
 
-        let centeredOrigin = NSPoint(x: screenPoint.x - size.width / 2, y: screenPoint.y - size.height / 2)
-        panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
-        panel.setFrameOrigin(centeredOrigin)
-        dragStartSnapshot = (frame: NSRect(origin: centeredOrigin, size: size), edge: state.edge)
-        panel.ignoresMouseEvents = false
-        panel.alphaValue = 0
-        panel.orderFrontRegardless()
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.14
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.18, 1.0, 0.32, 1.0)
-            panel.animator().alphaValue = 1
-        }
-
-        let dragMask: NSEvent.EventTypeMask = [.leftMouseDragged, .mouseMoved, .leftMouseUp]
+        let dragMask: NSEvent.EventTypeMask = [.leftMouseDragged, .mouseMoved, .leftMouseUp, .keyDown]
         let processDragEvent: @MainActor (NSEvent) -> Void = { [weak self] event in
-            guard let self, self.isDetachingFromNotch else { return }
-            let pt = NSEvent.mouseLocation
+            guard let self, self.isDragFromNotch else { return }
+            if event.type == .keyDown && event.keyCode == 53 {
+                self.cancelDragAndRestore()
+                return
+            }
             if event.type == .leftMouseUp || (NSEvent.pressedMouseButtons & 1) == 0 {
-                self.isDetachingFromNotch = false
-                self.suppressNotchPreviewUntilMovedAway = false
-                self.stopExternalNotchDragMonitors()
                 self.finishDragAndSnap()
             } else {
-                self.updateDragAtCursor(pt)
+                self.updateDragAtCursor(NSEvent.mouseLocation)
             }
         }
         let handleEvent: (NSEvent) -> Void = { event in
@@ -917,7 +1174,7 @@ final class HarborFloatingDockController: NSObject {
         guard dockDragSafetyGlobalMonitor == nil, dockDragSafetyLocalMonitor == nil else { return }
         let mask: NSEvent.EventTypeMask = [.leftMouseUp, .leftMouseDragged, .mouseMoved]
         let handleSafety: @MainActor (NSEvent) -> Void = { [weak self] event in
-            guard let self, self.state.isDraggingDock, !self.isDetachingFromNotch else { return }
+            guard let self, self.state.isDraggingDock, !self.isDragFromNotch else { return }
             if event.type == .leftMouseUp || (NSEvent.pressedMouseButtons & 1) == 0 {
                 self.finishDragAndSnap()
             } else {
@@ -945,30 +1202,33 @@ final class HarborFloatingDockController: NSObject {
         dockDragSafetyLocalMonitor = nil
     }
 
-    /// 原生 AppKit 1:1 光标跟手拖拽：面板中心直锁鼠标，零每像素 SwiftUI 重排，仅在跨区阈值时平滑变形（水滴 ↔ 侧边栏 ↔ 融入刘海）
+    /// 原生 AppKit 1:1 光标跟手拖拽：拖起瞬间隐藏重型侧边栏面板，全程仅移动 92×92 纯 CALayer 水滴代理，实现 120Hz 零卡顿拖拽
     fileprivate func updateDragAtCursor(_ cursor: NSPoint) {
-        guard let panel else { return }
         if !state.isDraggingDock {
+            guard let panel else { return }
             dragStartSnapshot = (frame: panel.frame, edge: state.edge)
             cancelAllTimers()
             state.phase = .rail
             state.hoveredPage = nil
+            state.notchDragStage = .inactive
             state.dragForm = .droplet
             state.isDraggingDock = true
+            dragProxyStage = .droplet
             floatingVM.close(allowDuringGuide: true)
-            panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
-            panel.ignoresMouseEvents = false
-            panel.orderFrontRegardless()
-            if !isDetachingFromNotch {
-                installDockDragSafetyMonitors()
-            }
+
+            // 立即隐身重型 SwiftUI 侧边栏，避免拖拽期间搬运 600×420 玻璃视图造成卡顿
+            panel.alphaValue = 0
+            panel.ignoresMouseEvents = true
+
+            let proxy = ensureDragProxyPanel()
+            proxy.show(centeredAt: cursor)
+            installDockDragSafetyMonitors()
         }
 
         let activeScreen = NSScreen.screens.first(where: { $0.frame.contains(cursor) }) ?? targetScreen()
         let clampedX = min(max(cursor.x, activeScreen.frame.minX + 18), activeScreen.frame.maxX - 18)
         let clampedY = min(max(cursor.y, activeScreen.frame.minY + 18), activeScreen.frame.maxY - 14)
-        let centeredOrigin = NSPoint(x: clampedX - panel.frame.width / 2, y: clampedY - panel.frame.height / 2)
-        panel.setFrameOrigin(centeredOrigin)
+        dragProxyPanel?.move(centeredAt: NSPoint(x: clampedX, y: clampedY))
         updateDiscreteDragForm(at: cursor, on: activeScreen)
     }
 
@@ -985,12 +1245,13 @@ final class HarborFloatingDockController: NSObject {
         }
 
         let inNotchZone: Bool = !suppressNotchPreviewUntilMovedAway && (
-            state.dragForm == .notchMerge ? notchDist <= 96 : notchDist <= 78
+            dragProxyStage == .notchMerge ? notchDist <= 96 : notchDist <= 78
         )
         if inNotchZone {
-            if state.dragForm != .notchMerge {
-                state.dragForm = .notchMerge
+            if dragProxyStage != .notchMerge {
+                dragProxyStage = .notchMerge
                 state.notchDragStage = .primed
+                dragProxyPanel?.setVisualStage(.notchMerge)
                 if Defaults[.enableHaptics] {
                     NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
                 }
@@ -1000,8 +1261,7 @@ final class HarborFloatingDockController: NSObject {
         }
 
         if state.notchDragStage != .inactive {
-            state.notchDragStage = .inactive
-            notchPreviewPanel?.orderOut(nil)
+            hideNotchDropPreview()
         }
 
         let visible = screen.visibleFrame
@@ -1015,18 +1275,16 @@ final class HarborFloatingDockController: NSObject {
         let enterThreshold: CGFloat = 78
         let exitThreshold: CGFloat = 94
         let isCurrentlyEdge: Bool = {
-            if case .edgePreview = state.dragForm { return true }
+            if case .edge = dragProxyStage { return true }
             return false
         }()
-        let nextForm: HarborDockDragForm
-        if nearest.1 <= (isCurrentlyEdge ? exitThreshold : enterThreshold) {
-            nextForm = .edgePreview(nearest.0)
-        } else {
-            nextForm = .droplet
-        }
-        if state.dragForm != nextForm {
-            state.dragForm = nextForm
-            if case .edgePreview = nextForm, Defaults[.enableHaptics] {
+        let nextStage: HarborDragProxyStage = nearest.1 <= (isCurrentlyEdge ? exitThreshold : enterThreshold)
+            ? .edge(nearest.0)
+            : .droplet
+        if dragProxyStage != nextStage {
+            dragProxyStage = nextStage
+            dragProxyPanel?.setVisualStage(nextStage)
+            if case .edge = nextStage, Defaults[.enableHaptics] {
                 NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
             }
         }
@@ -1034,25 +1292,49 @@ final class HarborFloatingDockController: NSObject {
 
     fileprivate func finishDragAndSnap() {
         stopDockDragSafetyMonitors()
+        stopExternalNotchDragMonitors()
         panel?.resetDragTracking()
         guard state.isDraggingDock else {
             panel?.level = .floating
             return
         }
-        if state.dragForm == .notchMerge || state.notchDragStage.isPrimed {
-            commitNotchDrop()
-            return
-        }
-        panel?.level = .floating
+
+        let wasFromNotch = isDragFromNotch
+        let shouldMergeNotch = (dragProxyStage == .notchMerge || state.notchDragStage.isPrimed)
+        isDragFromNotch = false
+        isDetachingFromNotch = false
+        suppressNotchPreviewUntilMovedAway = false
+        state.dragForm = .dock
+        state.isDraggingDock = false
         hideNotchDropPreview()
-        dragStartSnapshot = nil
 
         let cursor = NSEvent.mouseLocation
         let screen = NSScreen.screens.first(where: { $0.frame.contains(cursor) }) ?? targetScreen()
-        let visible = screen.visibleFrame
 
+        if shouldMergeNotch {
+            dragStartSnapshot = nil
+            let notch = physicalNotchRect(for: screen)
+            let notchCenter = NSPoint(x: notch.midX, y: screen.frame.maxY - max(16, notch.height * 0.48))
+            if wasFromNotch {
+                // 从刘海拖出后又放回刘海：仅播放水滴回吸动画，不触发任何模式切换
+                dragProxyPanel?.animateMergeIntoNotch(targetCenter: notchCenter) {}
+            } else {
+                // 解耦融合：先完整流畅播完轻量水滴吸入刘海动画，动画结束后再切换真实模式
+                if let proxy = dragProxyPanel, proxy.isVisible {
+                    proxy.animateMergeIntoNotch(targetCenter: notchCenter) { [weak self] in
+                        self?.commitNotchDrop()
+                    }
+                } else {
+                    commitNotchDrop()
+                }
+            }
+            return
+        }
+
+        dragStartSnapshot = nil
+        let visible = screen.visibleFrame
         let nearest: HarborFloatingDockEdge
-        if case .edgePreview(let previewEdge) = state.dragForm {
+        if case .edge(let previewEdge) = dragProxyStage {
             nearest = previewEdge
         } else {
             let distances: [(HarborFloatingDockEdge, CGFloat)] = [
@@ -1064,8 +1346,6 @@ final class HarborFloatingDockController: NSObject {
             nearest = distances.min(by: { $0.1 < $1.1 })?.0 ?? state.edge
         }
 
-        state.dragForm = .dock
-        state.isDraggingDock = false
         state.phase = .rail
         state.edge = nearest
         Defaults[.floatingDockEdge] = nearest
@@ -1088,8 +1368,40 @@ final class HarborFloatingDockController: NSObject {
             ratio = Double(min(1, max(0, (targetLeftX - minX) / span)))
         }
         Defaults[.floatingDockOffsetRatio] = ratio
-        repositionPanel(animated: true)
-        evaluatePointerState(at: cursor)
+        let snapPoint = edgeAnchorPoint(for: nearest, ratio: ratio, in: visible)
+
+        if wasFromNotch {
+            // 解耦拖出：水滴先丝滑落到目标屏边，再切换为侧边栏模式让真实侧边栏从该处浮现
+            let activateDock: @MainActor () -> Void = {
+                Defaults[.harborPresentationMode] = .floatingDock
+            }
+            if let proxy = dragProxyPanel, proxy.isVisible {
+                proxy.animateSnapToPoint(snapPoint, completion: activateDock)
+            } else {
+                activateDock()
+            }
+        } else {
+            // 侧边栏换边：先在隐身状态将真实侧边栏就位，待水滴轻落屏边后再淡入浮现
+            panel?.level = .floating
+            repositionPanel(animated: false)
+            let revealDock: @MainActor () -> Void = { [weak self] in
+                guard let self, let panel = self.panel, self.isStarted else { return }
+                panel.ignoresMouseEvents = false
+                panel.orderFrontRegardless()
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.16
+                    ctx.allowsImplicitAnimation = true
+                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                    panel.animator().alphaValue = 1
+                }
+                self.evaluatePointerState(at: NSEvent.mouseLocation)
+            }
+            if let proxy = dragProxyPanel, proxy.isVisible {
+                proxy.animateSnapToPoint(snapPoint, completion: revealDock)
+            } else {
+                revealDock()
+            }
+        }
     }
 
     // MARK: - 拖近刘海的可取消切换预告
@@ -1211,31 +1523,55 @@ final class HarborFloatingDockController: NSObject {
 
     fileprivate func cancelDragAndRestore() {
         stopDockDragSafetyMonitors()
+        stopExternalNotchDragMonitors()
         panel?.resetDragTracking()
         panel?.level = .floating
         guard state.isDraggingDock else { return }
+        let wasFromNotch = isDragFromNotch
+        isDragFromNotch = false
+        isDetachingFromNotch = false
+        suppressNotchPreviewUntilMovedAway = false
         state.dragForm = .dock
         state.isDraggingDock = false
         hideNotchDropPreview()
-        defer { dragStartSnapshot = nil }
-        guard let panel, let snapshot = dragStartSnapshot else { return }
-        state.edge = snapshot.edge
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            panel.setFrame(snapshot.frame, display: true)
-        } else {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.26
-                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                panel.animator().setFrame(snapshot.frame, display: true)
-            }
+        let snapshot = dragStartSnapshot
+        dragStartSnapshot = nil
+
+        if wasFromNotch {
+            let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? targetScreen()
+            let notch = physicalNotchRect(for: screen)
+            let notchCenter = NSPoint(x: notch.midX, y: screen.frame.maxY - max(16, notch.height * 0.48))
+            dragProxyPanel?.animateMergeIntoNotch(targetCenter: notchCenter) {}
+            return
         }
-        updatePointerRouting()
+
+        guard let panel, let snapshot else {
+            dragProxyPanel?.dismissImmediately()
+            return
+        }
+        state.edge = snapshot.edge
+        panel.setFrame(snapshot.frame, display: true)
+        let restoreCenter = NSPoint(x: snapshot.frame.midX, y: snapshot.frame.midY)
+        let revealRestored: @MainActor () -> Void = { [weak self, weak panel] in
+            guard let self, let panel, self.isStarted else { return }
+            panel.ignoresMouseEvents = false
+            panel.alphaValue = 1
+            self.updatePointerRouting()
+        }
+        if let proxy = dragProxyPanel, proxy.isVisible {
+            proxy.animateSnapToPoint(restoreCenter, completion: revealRestored)
+        } else {
+            revealRestored()
+        }
     }
 
     private func commitNotchDrop() {
         stopDockDragSafetyMonitors()
         stopExternalNotchDragMonitors()
+        isDragFromNotch = false
         isDetachingFromNotch = false
+        suppressNotchPreviewUntilMovedAway = false
+        dragProxyPanel?.dismissImmediately()
         panel?.resetDragTracking()
         panel?.level = .floating
         state.dragForm = .dock

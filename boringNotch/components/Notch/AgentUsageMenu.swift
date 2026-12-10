@@ -3,6 +3,8 @@ import Charts
 import Collaboration
 import Darwin
 import Defaults
+import Observation
+import QuartzCore
 import Security
 import SwiftUI
 
@@ -5356,6 +5358,36 @@ private final class HoloCardPhysicsEngine {
     }
 }
 
+/// 独立于 AppKit 非激活面板节流的 60fps 帧时钟：确保鼠标移开卡片后闲置悬浮呼吸动画依然保持满帧丝滑。
+@MainActor
+@Observable
+private final class HoloCardDisplayClock {
+    var now: TimeInterval = CACurrentMediaTime()
+    @ObservationIgnored private var timer: Timer?
+
+    func setRunning(_ running: Bool) {
+        if running {
+            guard timer == nil else { return }
+            now = CACurrentMediaTime()
+            let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.now = CACurrentMediaTime()
+                }
+            }
+            t.tolerance = 0
+            RunLoop.main.add(t, forMode: .common)
+            timer = t
+        } else {
+            timer?.invalidate()
+            timer = nil
+        }
+    }
+
+    deinit {
+        timer?.invalidate()
+    }
+}
+
 private struct HoloExpandedAccountCard<Content: View>: View {
     let brandID: String
     let tier: AIAccountCardTier
@@ -5369,6 +5401,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var physics = HoloCardPhysicsEngine()
+    @State private var displayClock = HoloCardDisplayClock()
     @State private var cardSize = CGSize(width: 292, height: 206)
     private let content: (CGSize) -> Content
 
@@ -5400,26 +5433,35 @@ private struct HoloExpandedAccountCard<Content: View>: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        // 展开态单卡通过外层 drawingGroup 拍平为单张 Metal 纹理，保持 VSync 丝滑呼吸与自然淡入淡出
-        TimelineView(.animation(paused: reduceMotion || !isActiveFace)) { timeline in
-            let now = timeline.date.timeIntervalSinceReferenceDate
-            let _ = physics.step(at: now, reduceMotion: reduceMotion)
-            let hoverAmount = physics.hover
-            let unit = CGPoint(x: physics.lightX, y: physics.lightY)
-            let idleWeight = 1.0 - hoverAmount
-            let idleTiltX = reduceMotion ? 0.0 : sin(now * 0.85) * 0.90 * idleWeight
-            let idleTiltY = reduceMotion ? 0.0 : cos(now * 0.68) * 1.10 * idleWeight
-            let idleLiftY = reduceMotion ? 0.0 : sin(now * 0.95) * 1.20 * idleWeight
-            let tiltX = idleTiltX + physics.tiltX + ceremonyTiltX
-            let tiltY = idleTiltY + physics.tiltY + ceremonyTiltY
-            let parallax = CGSize(
-                width: CGFloat(physics.tiltY) * 0.48 + CGFloat(ceremonyTiltY) * 0.35 * idleWeight,
-                height: CGFloat(-physics.tiltX) * 0.44 + CGFloat(-ceremonyTiltX) * 0.35 * idleWeight
-            )
-            let heat = isCeremonyActive ? 1.0 : (0.42 + 0.58 * hoverAmount)
+        let now = displayClock.now
+        let _ = physics.step(at: now, reduceMotion: reduceMotion)
+        let hoverAmount = physics.hover
+        let unit = CGPoint(x: physics.lightX, y: physics.lightY)
+        let idleWeight = 1.0 - hoverAmount
+        let idleTiltX = reduceMotion ? 0.0 : sin(now * 0.92) * 1.65 * idleWeight
+        let idleTiltY = reduceMotion ? 0.0 : cos(now * 0.72) * 2.10 * idleWeight
+        let idleLiftY = reduceMotion ? 0.0 : sin(now * 1.05) * 2.60 * idleWeight
+        let tiltX = idleTiltX + physics.tiltX + ceremonyTiltX
+        let tiltY = idleTiltY + physics.tiltY + ceremonyTiltY
+        let parallax = CGSize(
+            width: CGFloat(physics.tiltY) * 0.48 + CGFloat(ceremonyTiltY) * 0.35 * idleWeight,
+            height: CGFloat(-physics.tiltX) * 0.44 + CGFloat(-ceremonyTiltX) * 0.35 * idleWeight
+        )
+        let heat = isCeremonyActive ? 1.0 : (0.42 + 0.58 * hoverAmount)
 
-            renderCard(shape: shape, time: now, unit: unit, hoverAmount: hoverAmount, tiltX: tiltX, tiltY: tiltY, idleLiftY: idleLiftY, parallax: parallax, heat: heat, rimPhase: physics.rimPhase)
-        }
+        renderCard(shape: shape, time: now, unit: unit, hoverAmount: hoverAmount, tiltX: tiltX, tiltY: tiltY, idleLiftY: idleLiftY, parallax: parallax, heat: heat, rimPhase: physics.rimPhase)
+            .onAppear {
+                displayClock.setRunning(isActiveFace && !reduceMotion)
+            }
+            .onChange(of: isActiveFace) { _, active in
+                displayClock.setRunning(active && !reduceMotion)
+            }
+            .onChange(of: reduceMotion) { _, reduced in
+                displayClock.setRunning(isActiveFace && !reduced)
+            }
+            .onDisappear {
+                displayClock.setRunning(false)
+            }
         .background {
             GeometryReader { proxy in
                 Color.clear
@@ -5714,55 +5756,67 @@ private struct HoloExpandedAccountCard<Content: View>: View {
             .offset(y: -3.5 * hoverAmount + idleLiftY)
 
         return cardFace
-            // 零高斯模糊开销的柔和接触阴影（纯 GPU 椭圆渐变，60fps 丝滑无掉帧）
+            // 零高斯模糊开销的柔和接触阴影（endRadiusFraction 严格 < 0.50，彻底消除底部硬截断边）
             .background {
                 EllipticalGradient(
                     stops: [
-                        .init(color: Color.black.opacity((isDark ? 0.52 : 0.22) + 0.08 * hoverAmount), location: 0.0),
-                        .init(color: Color.black.opacity((isDark ? 0.28 : 0.10) + 0.05 * hoverAmount), location: 0.52),
+                        .init(color: Color.black.opacity((isDark ? 0.50 : 0.20) + 0.08 * hoverAmount), location: 0.0),
+                        .init(color: Color.black.opacity((isDark ? 0.24 : 0.08) + 0.04 * hoverAmount), location: 0.50),
                         .init(color: .clear, location: 1.0),
                     ],
                     center: .center,
                     startRadiusFraction: 0.04,
-                    endRadiusFraction: 0.56
+                    endRadiusFraction: 0.46
                 )
-                .padding(-28)
+                .padding(-52)
                 .scaleEffect(x: 0.96 + 0.02 * hoverAmount, y: 0.94 + 0.02 * hoverAmount)
-                .offset(x: -tiltY * 1.4, y: 15 + tiltX * 0.90)
+                .offset(x: -tiltY * 1.4, y: 14 + tiltX * 0.90)
                 .allowsHitTesting(false)
             }
-            // 零高斯模糊开销的柔和分层霓虹背光（纯 GPU 径向/椭圆渐变，与鼠标点光源 1:1 丝滑联动）
+            // 零高斯模糊开销的柔和分层霓虹背光（大外扩容器 + 软羽化椭圆遮罩，保证四边自然衰减至 0 永不截断）
             .background {
-                let spotlightCenter = UnitPoint(x: 0.15 + unit.x * 0.70, y: 0.15 + unit.y * 0.70)
+                let spotlightCenter = UnitPoint(x: 0.24 + unit.x * 0.52, y: 0.24 + unit.y * 0.52)
                 ZStack {
                     EllipticalGradient(
                         stops: [
                             .init(color: tier.accentGlow.opacity(isDark ? 0.34 : 0.24), location: 0.0),
-                            .init(color: tier.accentGlow.opacity(isDark ? 0.14 : 0.09), location: 0.56),
+                            .init(color: tier.accentGlow.opacity(isDark ? 0.14 : 0.09), location: 0.52),
                             .init(color: .clear, location: 1.0),
                         ],
                         center: .center,
-                        startRadiusFraction: 0.06,
-                        endRadiusFraction: 0.54
+                        startRadiusFraction: 0.05,
+                        endRadiusFraction: 0.46
                     )
                     RadialGradient(
                         stops: [
-                            .init(color: tier.accentGlow.opacity(isDark ? 0.62 : 0.44), location: 0.0),
-                            .init(color: tier.accentGlow.opacity(isDark ? 0.22 : 0.14), location: 0.42),
+                            .init(color: tier.accentGlow.opacity(isDark ? 0.58 : 0.42), location: 0.0),
+                            .init(color: tier.accentGlow.opacity(isDark ? 0.20 : 0.13), location: 0.44),
                             .init(color: .clear, location: 1.0),
                         ],
                         center: spotlightCenter,
                         startRadius: 8,
-                        endRadius: 175
+                        endRadius: 148
                     )
                     .opacity(0.18 + 0.78 * hoverAmount)
                 }
-                .padding(-36)
+                .mask {
+                    EllipticalGradient(
+                        stops: [
+                            .init(color: .white, location: 0.0),
+                            .init(color: .white, location: 0.60),
+                            .init(color: .clear, location: 1.0),
+                        ],
+                        center: .center,
+                        startRadiusFraction: 0.0,
+                        endRadiusFraction: 0.49
+                    )
+                }
+                .padding(-88)
                 .opacity((tier == .flagship ? 0.64 : 0.52) * heat * (0.84 + 0.16 * (0.5 + 0.5 * sin(time * 1.15))) * (isCeremonyActive ? 1.22 : 1.0))
                 .scaleEffect(isCeremonyActive ? 1.07 : (1.01 + 0.03 * hoverAmount))
                 .offset(
-                    x: (unit.x - 0.5) * 14.0 * hoverAmount,
-                    y: (unit.y - 0.5) * 10.0 * hoverAmount
+                    x: (unit.x - 0.5) * 12.0 * hoverAmount,
+                    y: (unit.y - 0.5) * 9.0 * hoverAmount
                 )
                 .allowsHitTesting(false)
             }

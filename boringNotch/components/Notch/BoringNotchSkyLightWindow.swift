@@ -221,8 +221,8 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
         if Defaults[.enableHaptics] {
             NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
         }
+        // 解耦拖拽：仅唤起轻量纯 AppKit 水滴代理跟手，待用户放下水滴后再切换至侧边栏模式，彻底消除拖出瞬间卡顿
         HarborFloatingDockController.shared.beginDragFromNotch(at: cursor)
-        Defaults[.harborPresentationMode] = .floatingDock
     }
 
     private func scheduleNotchDetachIfEligible() {
