@@ -1951,7 +1951,7 @@ struct NotchWingActivityView: View {
                 Button(action: open) {
                     Group {
                         if activity.kind == "music" {
-                            TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 60), paused: reduceMotion || reveal == 0 || !signal.audible)) { _ in
+                            TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 30), paused: reduceMotion || reveal == 0 || !signal.audible)) { _ in
                                 let bands = signal.lightResponse()
                                 let accent = Color(nsColor: wingAccent)
                                 HStack(spacing: 1.8) {

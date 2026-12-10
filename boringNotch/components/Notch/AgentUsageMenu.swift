@@ -3603,10 +3603,12 @@ private struct HoloCardCelebrationBurst: View {
         }
     }
 
+    @State private var finished = false
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+        TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 60), paused: finished)) { timeline in
             let elapsed = max(0, timeline.date.timeIntervalSince(startDate))
-            if elapsed < duration + 0.08 {
+            if !finished && elapsed < duration + 0.08 {
                 let t = min(1.0, elapsed / duration)
                 Canvas { ctx, size in
                     ctx.blendMode = .plusLighter
@@ -3636,8 +3638,20 @@ private struct HoloCardCelebrationBurst: View {
             }
         }
         .allowsHitTesting(false)
-        .onAppear { startDate = .now }
-        .onChange(of: token) { _, _ in startDate = .now }
+        .onAppear {
+            finished = false
+            startDate = .now
+        }
+        .onChange(of: token) { _, _ in
+            finished = false
+            startDate = .now
+        }
+        .task(id: startDate) {
+            try? await Task.sleep(for: .seconds(duration + 0.12))
+            if !Task.isCancelled {
+                finished = true
+            }
+        }
     }
 
     // MARK: - Locked: Frost Mist Seal Reveal（霜雾封缄 — 信息未读全，仅做点破冰）
@@ -4879,7 +4893,7 @@ private struct HoloCardStarDust: View {
     ]
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: hovered ? 30 : 15), paused: reduceMotion)) { timeline in
+        TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: hovered ? 24 : 8), paused: reduceMotion || !hovered)) { timeline in
             Canvas { context, size in
                 let t = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
                 let dx = CGFloat(unit.x - 0.5) * 15
@@ -5388,6 +5402,100 @@ private final class HoloCardDisplayClock {
     }
 }
 
+/// 将闲置悬浮呼吸 3D 变换完全下放至 CoreAnimation WindowServer GPU（120Hz 零 CPU 零 SwiftUI 重绘）。
+private struct HoloCardGPUFloatContainer<Content: View>: NSViewRepresentable {
+    let isFloating: Bool
+    let content: Content
+
+    final class ContainerView: NSView {
+        let hostingView: NSHostingView<Content>
+        private var isAnimating = false
+        private var lastAnimatedSize: CGSize = .zero
+
+        init(rootView: Content) {
+            self.hostingView = NSHostingView(rootView: rootView)
+            super.init(frame: .zero)
+            wantsLayer = true
+            layer?.masksToBounds = false
+            hostingView.wantsLayer = true
+            hostingView.layer?.masksToBounds = false
+            hostingView.sizingOptions = [.intrinsicContentSize]
+            hostingView.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(hostingView)
+            NSLayoutConstraint.activate([
+                hostingView.leadingAnchor.constraint(equalTo: leadingAnchor),
+                hostingView.trailingAnchor.constraint(equalTo: trailingAnchor),
+                hostingView.topAnchor.constraint(equalTo: topAnchor),
+                hostingView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            ])
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func layout() {
+            super.layout()
+            if isAnimating && bounds.size != lastAnimatedSize && bounds.width > 1 && bounds.height > 1 {
+                installFloatAnimation()
+            }
+        }
+
+        func setFloating(_ floating: Bool) {
+            guard floating != isAnimating else { return }
+            isAnimating = floating
+            if floating {
+                installFloatAnimation()
+            } else {
+                hostingView.layer?.removeAnimation(forKey: "harbor.holoCard.gpuIdleFloat")
+            }
+        }
+
+        private func installFloatAnimation() {
+            guard let targetLayer = hostingView.layer else { return }
+            let w = bounds.width > 1 ? bounds.width : 292
+            let h = bounds.height > 1 ? bounds.height : 206
+            lastAnimatedSize = CGSize(width: w, height: h)
+            let cx = w * 0.5
+            let cy = h * 0.5
+            let toOrigin = CATransform3DMakeTranslation(-cx, -cy, 0)
+            let samples = 24
+            var values: [NSValue] = []
+            values.reserveCapacity(samples + 1)
+            for i in 0...samples {
+                let phase = Double(i) / Double(samples) * Double.pi * 2.0
+                let rx = CGFloat(sin(phase) * 1.65 * .pi / 180.0)
+                let ry = CGFloat(cos(phase) * 2.10 * .pi / 180.0)
+                let ty = CGFloat(sin(phase) * 2.60)
+                var r = CATransform3DIdentity
+                r.m34 = -1.0 / 650.0
+                r = CATransform3DRotate(r, rx, 1, 0, 0)
+                r = CATransform3DRotate(r, ry, 0, 1, 0)
+                let back = CATransform3DMakeTranslation(cx, cy + ty, 0)
+                let m = CATransform3DConcat(CATransform3DConcat(toOrigin, r), back)
+                values.append(NSValue(caTransform3D: m))
+            }
+            let anim = CAKeyframeAnimation(keyPath: "transform")
+            anim.values = values
+            anim.duration = 6.8
+            anim.repeatCount = .infinity
+            anim.calculationMode = .cubicPaced
+            anim.isRemovedOnCompletion = false
+            targetLayer.add(anim, forKey: "harbor.holoCard.gpuIdleFloat")
+        }
+    }
+
+    func makeNSView(context: Context) -> ContainerView {
+        let view = ContainerView(rootView: content)
+        view.setFloating(isFloating)
+        return view
+    }
+
+    func updateNSView(_ nsView: ContainerView, context: Context) {
+        nsView.hostingView.rootView = content
+        nsView.setFloating(isFloating)
+    }
+}
+
 private struct HoloExpandedAccountCard<Content: View>: View {
     let brandID: String
     let tier: AIAccountCardTier
@@ -5402,6 +5510,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var physics = HoloCardPhysicsEngine()
     @State private var displayClock = HoloCardDisplayClock()
+    @State private var isPointerInside = false
     @State private var cardSize = CGSize(width: 292, height: 206)
     private let content: (CGSize) -> Content
 
@@ -5437,31 +5546,32 @@ private struct HoloExpandedAccountCard<Content: View>: View {
         let _ = physics.step(at: now, reduceMotion: reduceMotion)
         let hoverAmount = physics.hover
         let unit = CGPoint(x: physics.lightX, y: physics.lightY)
+        let isSettledAtRest = !isPointerInside && !isCeremonyActive
+            && hoverAmount < 0.002 && abs(physics.tiltX) < 0.02 && abs(physics.tiltY) < 0.02
+        let isGPUIdleFloating = isActiveFace && !reduceMotion && isSettledAtRest
+        let shouldRunClock = isActiveFace && !reduceMotion && !isSettledAtRest
         let idleWeight = 1.0 - hoverAmount
-        let idleTiltX = reduceMotion ? 0.0 : sin(now * 0.92) * 1.65 * idleWeight
-        let idleTiltY = reduceMotion ? 0.0 : cos(now * 0.72) * 2.10 * idleWeight
-        let idleLiftY = reduceMotion ? 0.0 : sin(now * 1.05) * 2.60 * idleWeight
-        let tiltX = idleTiltX + physics.tiltX + ceremonyTiltX
-        let tiltY = idleTiltY + physics.tiltY + ceremonyTiltY
+        let tiltX = physics.tiltX + ceremonyTiltX
+        let tiltY = physics.tiltY + ceremonyTiltY
         let parallax = CGSize(
             width: CGFloat(physics.tiltY) * 0.48 + CGFloat(ceremonyTiltY) * 0.35 * idleWeight,
             height: CGFloat(-physics.tiltX) * 0.44 + CGFloat(-ceremonyTiltX) * 0.35 * idleWeight
         )
         let heat = isCeremonyActive ? 1.0 : (0.42 + 0.58 * hoverAmount)
 
-        renderCard(shape: shape, time: now, unit: unit, hoverAmount: hoverAmount, tiltX: tiltX, tiltY: tiltY, idleLiftY: idleLiftY, parallax: parallax, heat: heat, rimPhase: physics.rimPhase)
-            .onAppear {
-                displayClock.setRunning(isActiveFace && !reduceMotion)
-            }
-            .onChange(of: isActiveFace) { _, active in
-                displayClock.setRunning(active && !reduceMotion)
-            }
-            .onChange(of: reduceMotion) { _, reduced in
-                displayClock.setRunning(isActiveFace && !reduced)
-            }
-            .onDisappear {
-                displayClock.setRunning(false)
-            }
+        HoloCardGPUFloatContainer(
+            isFloating: isGPUIdleFloating,
+            content: renderCard(shape: shape, time: now, unit: unit, hoverAmount: hoverAmount, tiltX: tiltX, tiltY: tiltY, idleLiftY: 0, parallax: parallax, heat: heat, rimPhase: physics.rimPhase)
+        )
+        .onAppear {
+            displayClock.setRunning(shouldRunClock)
+        }
+        .onChange(of: shouldRunClock) { _, run in
+            displayClock.setRunning(run)
+        }
+        .onDisappear {
+            displayClock.setRunning(false)
+        }
         .background {
             GeometryReader { proxy in
                 Color.clear
@@ -5473,11 +5583,14 @@ private struct HoloExpandedAccountCard<Content: View>: View {
         .onContinuousHover { phase in
             switch phase {
             case .active(let point):
+                isPointerInside = true
                 physics.setPointer(
                     x: Double(point.x / max(1, cardSize.width)),
                     y: Double(point.y / max(1, cardSize.height))
                 )
+                displayClock.setRunning(isActiveFace && !reduceMotion)
             case .ended:
+                isPointerInside = false
                 physics.endPointer()
             }
         }

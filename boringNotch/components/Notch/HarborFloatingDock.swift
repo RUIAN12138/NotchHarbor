@@ -216,15 +216,20 @@ private enum HarborDragProxyStage: Equatable {
 
 @MainActor
 private final class HarborDragDropletProxyPanel: NSPanel {
-    private static let canvasSize = CGSize(width: 92, height: 92)
-    private static let bodyDiameter: CGFloat = 56
+    private static let canvasSize = CGSize(width: 116, height: 116)
+    private static let bodyDiameter: CGFloat = 58
 
-    private let bodyLayer = CALayer()
+    private let dropletHostView = NSView()
     private let rimLayer = CALayer()
     private let specularLayer = CAGradientLayer()
+    private let causticLayer = CAGradientLayer()
     private let shadowLayer = CAGradientLayer()
     private let symbolView = NSImageView()
     private var currentStage: HarborDragProxyStage = .droplet
+    private var baseStageScale: CGFloat = 1.0
+    private var lastMovePoint: NSPoint?
+    private var lastMoveTime: CFTimeInterval = 0
+    private var settleWorkItem: DispatchWorkItem?
     private var animationToken = UUID()
 
     init() {
@@ -246,17 +251,19 @@ private final class HarborDragDropletProxyPanel: NSPanel {
         let root = NSView(frame: NSRect(origin: .zero, size: Self.canvasSize))
         root.wantsLayer = true
         root.layer?.backgroundColor = NSColor.clear.cgColor
+        root.layer?.masksToBounds = false
         contentView = root
 
         let mid = Self.canvasSize.width / 2
         let d = Self.bodyDiameter
+        let half = d / 2
 
         // 零窗口系统阴影开销的柔和径向投影
         shadowLayer.type = .radial
-        shadowLayer.frame = CGRect(x: 4, y: 2, width: Self.canvasSize.width - 8, height: Self.canvasSize.height - 8)
+        shadowLayer.frame = CGRect(x: 12, y: 10, width: Self.canvasSize.width - 24, height: Self.canvasSize.height - 24)
         shadowLayer.colors = [
-            NSColor.black.withAlphaComponent(0.42).cgColor,
-            NSColor.black.withAlphaComponent(0.14).cgColor,
+            NSColor.black.withAlphaComponent(0.32).cgColor,
+            NSColor.black.withAlphaComponent(0.10).cgColor,
             NSColor.clear.cgColor,
         ]
         shadowLayer.locations = [0.0, 0.55, 1.0]
@@ -264,68 +271,131 @@ private final class HarborDragDropletProxyPanel: NSPanel {
         shadowLayer.endPoint = CGPoint(x: 1.0, y: 1.0)
         root.layer?.addSublayer(shadowLayer)
 
-        // 液态黑曜石水滴主体
-        bodyLayer.bounds = CGRect(x: 0, y: 0, width: d, height: d)
-        bodyLayer.position = CGPoint(x: mid, y: mid)
-        bodyLayer.cornerRadius = d / 2
-        bodyLayer.masksToBounds = true
-        bodyLayer.backgroundColor = NSColor(calibratedRed: 0.08, green: 0.09, blue: 0.12, alpha: 0.94).cgColor
-        root.layer?.addSublayer(bodyLayer)
+        // 液态玻璃水滴容器（macOS 26+ 使用原生 NSGlassEffectView 真实光学折射，旧系统回退 HUD 毛玻璃）
+        dropletHostView.frame = NSRect(x: mid - half, y: mid - half, width: d, height: d)
+        dropletHostView.wantsLayer = true
+        dropletHostView.layer?.cornerRadius = half
+        dropletHostView.layer?.masksToBounds = true
+        root.addSubview(dropletHostView)
 
-        // 顶部柔和液态高光
-        specularLayer.frame = CGRect(x: 6, y: d * 0.48, width: d - 12, height: d * 0.44)
-        specularLayer.cornerRadius = (d - 12) * 0.36
+        if #available(macOS 26.0, *) {
+            let glassView = NSGlassEffectView(frame: dropletHostView.bounds)
+            glassView.autoresizingMask = [.width, .height]
+            glassView.style = .clear
+            glassView.cornerRadius = half
+            glassView.tintColor = NSColor(calibratedRed: 0.12, green: 0.15, blue: 0.22, alpha: 0.24)
+            dropletHostView.addSubview(glassView)
+        } else {
+            let blurView = NSVisualEffectView(frame: dropletHostView.bounds)
+            blurView.autoresizingMask = [.width, .height]
+            blurView.material = .hudWindow
+            blurView.blendingMode = .behindWindow
+            blurView.state = .active
+            blurView.wantsLayer = true
+            blurView.layer?.cornerRadius = half
+            blurView.layer?.masksToBounds = true
+            dropletHostView.addSubview(blurView)
+        }
+
+        // 顶部柔和液态半月高光
+        specularLayer.frame = CGRect(x: 6, y: d * 0.48, width: d - 12, height: d * 0.46)
+        specularLayer.cornerRadius = (d - 12) * 0.38
         specularLayer.colors = [
-            NSColor.white.withAlphaComponent(0.32).cgColor,
-            NSColor.white.withAlphaComponent(0.06).cgColor,
+            NSColor.white.withAlphaComponent(0.46).cgColor,
+            NSColor.white.withAlphaComponent(0.10).cgColor,
             NSColor.clear.cgColor,
         ]
-        specularLayer.locations = [0.0, 0.55, 1.0]
+        specularLayer.locations = [0.0, 0.52, 1.0]
         specularLayer.startPoint = CGPoint(x: 0.5, y: 1.0)
         specularLayer.endPoint = CGPoint(x: 0.5, y: 0.0)
-        bodyLayer.addSublayer(specularLayer)
+        dropletHostView.layer?.addSublayer(specularLayer)
 
-        // 精致金属描边环
-        rimLayer.bounds = bodyLayer.bounds
-        rimLayer.position = bodyLayer.position
-        rimLayer.cornerRadius = d / 2
-        rimLayer.borderWidth = 1.25
-        rimLayer.borderColor = NSColor.white.withAlphaComponent(0.36).cgColor
-        root.layer?.addSublayer(rimLayer)
+        // 底部微弱光学焦散反光
+        causticLayer.frame = CGRect(x: 8, y: 3, width: d - 16, height: d * 0.28)
+        causticLayer.cornerRadius = (d - 16) * 0.35
+        causticLayer.colors = [
+            NSColor.white.withAlphaComponent(0.24).cgColor,
+            NSColor.clear.cgColor,
+        ]
+        causticLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        causticLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        dropletHostView.layer?.addSublayer(causticLayer)
+
+        // 精致液态玻璃折射描边环
+        rimLayer.frame = dropletHostView.bounds
+        rimLayer.cornerRadius = half
+        rimLayer.borderWidth = 1.15
+        rimLayer.borderColor = NSColor.white.withAlphaComponent(0.52).cgColor
+        dropletHostView.layer?.addSublayer(rimLayer)
 
         // 中心图标
-        symbolView.frame = NSRect(x: mid - 12, y: mid - 12, width: 24, height: 24)
+        symbolView.frame = NSRect(x: half - 12, y: half - 12, width: 24, height: 24)
         symbolView.imageScaling = .scaleProportionallyDown
         symbolView.contentTintColor = .white
-        root.addSubview(symbolView)
+        dropletHostView.addSubview(symbolView)
         applyStageAppearance(.droplet, force: true)
+    }
+
+    private func centeredTransform(_ inner: CATransform3D) -> CATransform3D {
+        let half = Self.bodyDiameter / 2
+        let toOrigin = CATransform3DMakeTranslation(-half, -half, 0)
+        let back = CATransform3DMakeTranslation(half, half, 0)
+        return CATransform3DConcat(CATransform3DConcat(toOrigin, inner), back)
+    }
+
+    private func setDropletTransform(_ inner: CATransform3D, duration: CFTimeInterval, spring: Bool = false) {
+        guard let layer = dropletHostView.layer else { return }
+        let target = centeredTransform(inner)
+        if spring && duration > 0 {
+            let anim = CASpringAnimation(keyPath: "transform")
+            anim.fromValue = layer.presentation()?.transform ?? layer.transform
+            anim.toValue = target
+            anim.mass = 0.72
+            anim.stiffness = 280
+            anim.damping = 17
+            anim.duration = anim.settlingDuration
+            layer.transform = target
+            layer.add(anim, forKey: "harbor.droplet.fluid")
+        } else {
+            layer.removeAnimation(forKey: "harbor.droplet.fluid")
+            CATransaction.begin()
+            if duration <= 0 {
+                CATransaction.setDisableActions(true)
+            } else {
+                CATransaction.setAnimationDuration(duration)
+                CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0))
+            }
+            layer.transform = target
+            CATransaction.commit()
+        }
     }
 
     func show(centeredAt screenPoint: NSPoint) {
         animationToken = UUID()
+        settleWorkItem?.cancel()
+        settleWorkItem = nil
+        lastMovePoint = screenPoint
+        lastMoveTime = CACurrentMediaTime()
         let origin = NSPoint(x: screenPoint.x - Self.canvasSize.width / 2, y: screenPoint.y - Self.canvasSize.height / 2)
         setFrameOrigin(origin)
         applyStageAppearance(.droplet, force: true)
+        setDropletTransform(CATransform3DMakeScale(0.72, 0.72, 1), duration: 0)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        bodyLayer.transform = CATransform3DMakeScale(0.76, 0.76, 1)
-        rimLayer.transform = CATransform3DMakeScale(0.76, 0.76, 1)
         shadowLayer.opacity = 0.0
         CATransaction.commit()
         alphaValue = 0
         orderFrontRegardless()
 
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.12
+            ctx.duration = 0.14
             ctx.allowsImplicitAnimation = true
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.20, 1.0, 0.34, 1.0)
             animator().alphaValue = 1
         }
+        setDropletTransform(CATransform3DMakeScale(baseStageScale, baseStageScale, 1), duration: 0.24, spring: true)
         CATransaction.begin()
-        CATransaction.setAnimationDuration(0.14)
-        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.20, 1.0, 0.34, 1.0))
-        bodyLayer.transform = CATransform3DIdentity
-        rimLayer.transform = CATransform3DIdentity
+        CATransaction.setAnimationDuration(0.16)
         shadowLayer.opacity = 1.0
         CATransaction.commit()
     }
@@ -333,6 +403,36 @@ private final class HarborDragDropletProxyPanel: NSPanel {
     func move(centeredAt screenPoint: NSPoint) {
         let origin = NSPoint(x: screenPoint.x - Self.canvasSize.width / 2, y: screenPoint.y - Self.canvasSize.height / 2)
         setFrameOrigin(origin)
+
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let now = CACurrentMediaTime()
+        if let prev = lastMovePoint {
+            let dx = screenPoint.x - prev.x
+            let dy = screenPoint.y - prev.y
+            let dt = max(0.008, now - lastMoveTime)
+            let speed = hypot(dx, dy) / dt
+            let stretch = min(0.26, max(0, (speed - 110) / 1800))
+            if stretch > 0.014 {
+                let angle = atan2(dy, dx)
+                let sx = baseStageScale * (1.0 + stretch)
+                let sy = baseStageScale / (1.0 + stretch * 0.62)
+                let rotTo = CATransform3DMakeRotation(-angle, 0, 0, 1)
+                let scale = CATransform3DMakeScale(sx, sy, 1)
+                let rotBack = CATransform3DMakeRotation(angle, 0, 0, 1)
+                let fluid = CATransform3DConcat(CATransform3DConcat(rotTo, scale), rotBack)
+                setDropletTransform(fluid, duration: 0.055)
+            }
+        }
+        lastMovePoint = screenPoint
+        lastMoveTime = now
+
+        settleWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.setDropletTransform(CATransform3DMakeScale(self.baseStageScale, self.baseStageScale, 1), duration: 0.26, spring: true)
+        }
+        settleWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.065, execute: work)
     }
 
     func setVisualStage(_ stage: HarborDragProxyStage) {
@@ -348,12 +448,12 @@ private final class HarborDragDropletProxyPanel: NSPanel {
         switch stage {
         case .droplet:
             symbolName = "drop.fill"
-            rimColor = NSColor.white.withAlphaComponent(0.36)
+            rimColor = NSColor.white.withAlphaComponent(0.52)
             scale = 1.0
         case .notchMerge:
             symbolName = "arrow.up.to.line.compact"
-            rimColor = NSColor(calibratedRed: 0.48, green: 0.84, blue: 1.0, alpha: 0.88)
-            scale = 1.08
+            rimColor = NSColor(calibratedRed: 0.50, green: 0.86, blue: 1.0, alpha: 0.92)
+            scale = 1.09
         case .edge(let edge):
             switch edge {
             case .left: symbolName = "sidebar.left"
@@ -361,23 +461,25 @@ private final class HarborDragDropletProxyPanel: NSPanel {
             case .top: symbolName = "dock.arrow.up.rectangle"
             case .bottom: symbolName = "dock.arrow.down.rectangle"
             }
-            rimColor = NSColor.white.withAlphaComponent(0.60)
-            scale = 1.02
+            rimColor = NSColor.white.withAlphaComponent(0.72)
+            scale = 1.03
         }
+        baseStageScale = scale
         let cfg = NSImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
         symbolView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?.withSymbolConfiguration(cfg)
         CATransaction.begin()
         CATransaction.setAnimationDuration(force ? 0 : 0.14)
         rimLayer.borderColor = rimColor.cgColor
-        rimLayer.borderWidth = stage == .notchMerge ? 1.8 : 1.25
-        bodyLayer.transform = CATransform3DMakeScale(scale, scale, 1)
-        rimLayer.transform = CATransform3DMakeScale(scale, scale, 1)
+        rimLayer.borderWidth = stage == .notchMerge ? 1.85 : 1.15
         CATransaction.commit()
+        setDropletTransform(CATransform3DMakeScale(scale, scale, 1), duration: force ? 0 : 0.22, spring: !force)
     }
 
     func animateMergeIntoNotch(targetCenter: NSPoint, completion: @escaping @MainActor () -> Void) {
         let token = UUID()
         animationToken = token
+        settleWorkItem?.cancel()
+        settleWorkItem = nil
         let targetOrigin = NSPoint(x: targetCenter.x - Self.canvasSize.width / 2, y: targetCenter.y - Self.canvasSize.height / 2)
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         guard !reduceMotion else {
@@ -385,11 +487,10 @@ private final class HarborDragDropletProxyPanel: NSPanel {
             completion()
             return
         }
+        // 融入刘海时纵向拉长并液化收缩，呈现真实水滴被吸入刘海的质感
+        setDropletTransform(CATransform3DMakeScale(0.24, 0.34, 1), duration: 0.19)
         CATransaction.begin()
         CATransaction.setAnimationDuration(0.19)
-        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.34, 0.0, 0.22, 1.0))
-        bodyLayer.transform = CATransform3DMakeScale(0.28, 0.28, 1)
-        rimLayer.transform = CATransform3DMakeScale(0.28, 0.28, 1)
         shadowLayer.opacity = 0
         CATransaction.commit()
 
@@ -411,6 +512,8 @@ private final class HarborDragDropletProxyPanel: NSPanel {
     func animateSnapToPoint(_ targetCenter: NSPoint, completion: @escaping @MainActor () -> Void) {
         let token = UUID()
         animationToken = token
+        settleWorkItem?.cancel()
+        settleWorkItem = nil
         let targetOrigin = NSPoint(x: targetCenter.x - Self.canvasSize.width / 2, y: targetCenter.y - Self.canvasSize.height / 2)
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         guard !reduceMotion else {
@@ -418,11 +521,9 @@ private final class HarborDragDropletProxyPanel: NSPanel {
             completion()
             return
         }
+        setDropletTransform(CATransform3DMakeScale(0.58, 0.58, 1), duration: 0.14)
         CATransaction.begin()
         CATransaction.setAnimationDuration(0.14)
-        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0))
-        bodyLayer.transform = CATransform3DMakeScale(0.62, 0.62, 1)
-        rimLayer.transform = CATransform3DMakeScale(0.62, 0.62, 1)
         shadowLayer.opacity = 0
         CATransaction.commit()
 
@@ -443,12 +544,14 @@ private final class HarborDragDropletProxyPanel: NSPanel {
 
     func dismissImmediately() {
         animationToken = UUID()
+        settleWorkItem?.cancel()
+        settleWorkItem = nil
+        lastMovePoint = nil
         orderOut(nil)
         alphaValue = 1
+        setDropletTransform(CATransform3DIdentity, duration: 0)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        bodyLayer.transform = CATransform3DIdentity
-        rimLayer.transform = CATransform3DIdentity
         shadowLayer.opacity = 1.0
         CATransaction.commit()
     }
@@ -1233,19 +1336,19 @@ final class HarborFloatingDockController: NSObject {
     }
 
     private func updateDiscreteDragForm(at point: NSPoint, on screen: NSScreen) {
-        let notch = physicalNotchRect(for: screen).insetBy(dx: -8, dy: -8)
-        let ndx = max(notch.minX - point.x, 0, point.x - notch.maxX)
-        let ndy = max(notch.minY - point.y, 0, point.y - notch.maxY)
-        let notchDist = hypot(ndx, ndy)
+        // 严格限定到物理刘海区域内才触发准备切换，未真正拖到刘海位置时绝不提前预热或弹出预览
+        let physicalNotch = physicalNotchRect(for: screen)
+        let enterRect = physicalNotch.insetBy(dx: -10, dy: -6)
+        let exitRect = physicalNotch.insetBy(dx: -18, dy: -12)
 
         if suppressNotchPreviewUntilMovedAway {
-            if notchDist > 96 {
+            if !physicalNotch.insetBy(dx: -24, dy: -20).contains(point) {
                 suppressNotchPreviewUntilMovedAway = false
             }
         }
 
         let inNotchZone: Bool = !suppressNotchPreviewUntilMovedAway && (
-            dragProxyStage == .notchMerge ? notchDist <= 96 : notchDist <= 78
+            dragProxyStage == .notchMerge ? exitRect.contains(point) : enterRect.contains(point)
         )
         if inNotchZone {
             if dragProxyStage != .notchMerge {
@@ -1256,7 +1359,7 @@ final class HarborFloatingDockController: NSObject {
                     NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
                 }
             }
-            showNotchDropPreview(.primed, on: screen, notchRect: notch)
+            showNotchDropPreview(.primed, on: screen, notchRect: physicalNotch)
             return
         }
 
@@ -1681,7 +1784,7 @@ final class HarborFloatingDockController: NSObject {
         programmaticOpenGraceUntil = .distantPast
         awaitingPointerEntryAfterOpen = false
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        withAnimation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.close()) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
             state.phase = .rail
             state.hoveredPage = nil
             floatingVM.close(allowDuringGuide: true)
@@ -2836,6 +2939,7 @@ private struct HarborFloatingDockView: View {
                     .zIndex(1)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: railAnchor)
     }
 
     private var previewPanelOffset: CGSize {
@@ -3012,9 +3116,12 @@ private struct HarborFloatingDockView: View {
         .shadow(color: Color.black.opacity(isDockBorderless ? 0 : (resolvedScheme == .dark ? 0.36 : 0.14) * (1.0 - Double(p) * 0.5)), radius: 14, x: 0, y: 4)
         .scaleEffect(x: scaleX, y: scaleY, anchor: .center)
         .opacity(1.0 - Double(p) * 0.35)
+        .transaction { transaction in
+            if !state.isDraggingDock {
+                transaction.animation = nil
+            }
+        }
         .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.70), value: state.notchDragStage)
-        .animation(reduceMotion ? nil : HarborMotion.bouncy, value: state.activePage)
-        .animation(reduceMotion ? nil : HarborMotion.snappy, value: state.isExpanded)
 
         return content
             .background(

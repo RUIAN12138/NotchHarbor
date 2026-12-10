@@ -1219,7 +1219,7 @@ struct HarborShimmerBlock: View {
             shape.fill(Color.primary.opacity(baseAlpha))
                 .accessibilityHidden(true)
         } else {
-            TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 30))) { timeline in
+            TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 20))) { timeline in
                 let phase = timeline.date.timeIntervalSinceReferenceDate
                     .truncatingRemainder(dividingBy: 1.45) / 1.45
                 let shift = -0.6 + phase * 2.2
@@ -1268,7 +1268,7 @@ struct HarborAnimatedSignalBadge: View {
             .frame(width: size, height: size)
             .accessibilityHidden(true)
         } else {
-            TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 24))) { timeline in
+            TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 15))) { timeline in
                 let period: Double = isSearching ? 1.8 : 2.8
                 let t = timeline.date.timeIntervalSinceReferenceDate
                     .truncatingRemainder(dividingBy: period) / period

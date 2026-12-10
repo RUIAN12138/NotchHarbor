@@ -96,6 +96,9 @@ type PopToken = {
     endTime: number;
 };
 
+const CJK_CHAR_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
+const CLOSING_PUNCT_RE = /^[,.;:!?\'"’”)\]]/;
+
 function tokenizeForPop(line: {startTime: number; endTime: number; fullText: string; words: SnapshotWord[]}): PopToken[] {
     const out: PopToken[] = [];
     const hasWordLevel = line.words.length > 1;
@@ -103,7 +106,7 @@ function tokenizeForPop(line: {startTime: number; endTime: number; fullText: str
         for (const w of line.words) {
             if (!w.text) continue;
             const chars = Array.from(w.text);
-            const hasCJK = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(w.text);
+            const hasCJK = CJK_CHAR_RE.test(w.text);
             if (hasCJK && chars.length > 1) {
                 const span = Math.max(0.06, w.endTime - w.startTime);
                 const step = span / chars.length;
@@ -111,6 +114,16 @@ function tokenizeForPop(line: {startTime: number; endTime: number; fullText: str
                     out.push({text: ch, startTime: w.startTime + idx * step, endTime: w.startTime + (idx + 1) * step});
                 });
             } else {
+                if (out.length > 0) {
+                    const prev = out[out.length - 1];
+                    const prevEndsSpace = /\s$/.test(prev.text);
+                    const prevEndsCJK = CJK_CHAR_RE.test(prev.text.slice(-1));
+                    const nextStartsSpace = /^\s/.test(w.text);
+                    const nextStartsCJK = CJK_CHAR_RE.test(w.text[0] ?? '');
+                    if (!prevEndsSpace && !prevEndsCJK && !nextStartsSpace && !nextStartsCJK && !CLOSING_PUNCT_RE.test(w.text)) {
+                        prev.text = prev.text + ' ';
+                    }
+                }
                 out.push({text: w.text, startTime: w.startTime, endTime: w.endTime});
             }
         }
@@ -128,6 +141,125 @@ function tokenizeForPop(line: {startTime: number; endTime: number; fullText: str
         cursor += dur;
     }
     return out;
+}
+
+function computeLineSweepPercent(line: {startTime: number; endTime: number; fullText: string; words: SnapshotWord[]}, time: number): number {
+    if (time <= line.startTime) return 0;
+    if (time >= line.endTime) return 100;
+    if (line.words.length > 1) {
+        const totalChars = Math.max(1, line.words.reduce((sum, w) => sum + Math.max(1, w.text.length), 0));
+        let doneChars = 0;
+        for (const w of line.words) {
+            const weight = Math.max(1, w.text.length);
+            if (time >= w.endTime) {
+                doneChars += weight;
+            } else if (time > w.startTime) {
+                const frac = (time - w.startTime) / Math.max(0.03, w.endTime - w.startTime);
+                doneChars += weight * Math.max(0, Math.min(1, frac));
+                break;
+            } else {
+                break;
+            }
+        }
+        return Math.max(0, Math.min(100, (doneChars / totalChars) * 100));
+    }
+    return Math.max(0, Math.min(100, ((time - line.startTime) / Math.max(0.1, line.endTime - line.startTime)) * 100));
+}
+
+function DesktopLyricsStage({
+    lines,
+    currentIndex,
+    clock,
+    fontPx,
+    fontStack,
+    color,
+    singleLine,
+    horizontal,
+    reduced,
+    onSeek,
+}: {
+    lines: {startTime: number; endTime: number; fullText: string; words: SnapshotWord[]}[];
+    currentIndex: number;
+    clock: ReturnType<typeof useMotionValue<number>>;
+    fontPx: number;
+    fontStack: string;
+    color: string;
+    singleLine: boolean;
+    horizontal: boolean;
+    reduced: boolean;
+    onSeek: (time: number) => void;
+}) {
+    const safeIndex = Math.max(0, currentIndex);
+    const activeLine = lines[safeIndex] ?? null;
+    const [sweepPct, setSweepPct] = useState(0);
+
+    useEffect(() => {
+        if (!activeLine) {
+            setSweepPct(0);
+            return;
+        }
+        const update = (time: number) => {
+            const next = Math.round(computeLineSweepPercent(activeLine, time) * 2) / 2;
+            setSweepPct(prev => (prev === next ? prev : next));
+        };
+        update(clock.get());
+        return clock.on('change', update);
+    }, [activeLine, clock]);
+
+    const renderLine = (line: {startTime: number; endTime: number; fullText: string; words: SnapshotWord[]} | undefined, idx: number, isActive: boolean, align: 'left' | 'center' | 'right', sizePx: number) => {
+        if (!line) return <div key={`empty-${idx}`} />;
+        const pct = isActive ? sweepPct : (idx < safeIndex ? 100 : 0);
+        const activeStyle: React.CSSProperties = isActive ? {
+            backgroundImage: `linear-gradient(90deg, ${color} ${pct}%, color-mix(in srgb, ${color} 44%, transparent) ${pct}%)`,
+            WebkitBackgroundClip: 'text',
+            backgroundClip: 'text',
+            WebkitTextFillColor: 'transparent',
+            filter: 'drop-shadow(0 1.5px 5px rgba(0,0,0,0.58))',
+        } : {
+            color,
+            opacity: idx < safeIndex ? 0.56 : 0.62,
+            textShadow: '0 1px 4px rgba(0,0,0,0.45)',
+        };
+        return (
+            <div
+                key={`desk-${idx}-${line.startTime}`}
+                role="button"
+                tabIndex={0}
+                className="desktop-lyric-line"
+                onClick={() => onSeek(line.startTime)}
+                onKeyDown={e => { if (e.key === 'Enter') onSeek(line.startTime); }}
+                style={{
+                    fontSize: sizePx,
+                    fontWeight: isActive ? 700 : 600,
+                    textAlign: align,
+                    transform: reduced ? undefined : (isActive ? 'scale(1)' : 'scale(0.96)'),
+                    ...activeStyle,
+                }}
+            >
+                {line.fullText}
+            </div>
+        );
+    };
+
+    if (horizontal) {
+        const pairStart = 2 * Math.floor(safeIndex / 2);
+        const leftLine = lines[pairStart];
+        const rightLine = lines[pairStart + 1];
+        return (
+            <div className="desktop-lyrics-stage horizontal" style={{fontFamily: fontStack}}>
+                {renderLine(leftLine, pairStart, pairStart === safeIndex, 'left', fontPx)}
+                {renderLine(rightLine, pairStart + 1, pairStart + 1 === safeIndex, 'right', fontPx)}
+            </div>
+        );
+    }
+
+    const nextLine = singleLine ? undefined : lines[safeIndex + 1];
+    return (
+        <div className="desktop-lyrics-stage" style={{fontFamily: fontStack}}>
+            {renderLine(activeLine ?? undefined, safeIndex, true, 'center', fontPx)}
+            {!singleLine && nextLine ? renderLine(nextLine, safeIndex + 1, false, 'center', Math.max(14, Math.round(fontPx * 0.78))) : null}
+        </div>
+    );
 }
 
 function WordPopLyrics({
@@ -196,10 +328,8 @@ function WordPopLyrics({
                             cursor: 'pointer',
                             maxWidth: '100%',
                             width: '100%',
-                            display: 'flex',
-                            flexWrap: 'wrap',
-                            justifyContent: 'center',
-                            alignItems: 'baseline',
+                            display: 'block',
+                            textAlign: 'center',
                             textWrap: 'balance',
                             wordBreak: 'break-word',
                             textShadow: '0 1.5px 5px rgba(0,0,0,0.62)',
@@ -207,10 +337,10 @@ function WordPopLyrics({
                     >
                         {visibleTokens.map((tok, idx) => {
                             const isNewest = idx === visibleTokens.length - 1;
+                            const rendered = tok.text.replace(/ /g, '\u00A0');
                             return (
                                 <motion.span
                                     key={`${currentIndex}-${idx}`}
-                                    layout={reduced ? false : 'position'}
                                     initial={reduced ? {opacity: 1} : {opacity: 0, y: 10, scale: 0.78}}
                                     animate={{
                                         opacity: 1,
@@ -230,7 +360,7 @@ function WordPopLyrics({
                                         willChange: 'transform, opacity',
                                     }}
                                 >
-                                    {tok.text}
+                                    {rendered}
                                 </motion.span>
                             );
                         })}
@@ -439,9 +569,9 @@ function Rail() {
         const check = () => {
             frame = null;
             if (document.hidden) return;
-            const rail = document.querySelector('#rail .word-pop-stage, #rail .lyrics-layout .relative, #rail .compact-overflow');
+            const rail = document.querySelector('#rail .word-pop-stage, #rail .desktop-lyrics-stage, #rail .lyrics-layout .relative, #rail .compact-overflow');
             const bounds = rail?.getBoundingClientRect();
-            const visible = bounds && (rail!.classList.contains('word-pop-stage')
+            const visible = bounds && (rail!.classList.contains('word-pop-stage') || rail!.classList.contains('desktop-lyrics-stage')
                 || [...rail!.querySelectorAll('[role=button]')].some(row => {
                     const rect = row.getBoundingClientRect();
                     return rect.height > 0 && rect.bottom > bounds.top && rect.top < bounds.bottom
@@ -485,6 +615,24 @@ function Rail() {
                     fontPx={desktopFont}
                     fontStack={fonts}
                     color={theme.primaryColor}
+                    reduced={snapshot.reduced}
+                    onSeek={elapsed => (window as any).webkit.messageHandlers.foliaSeek.postMessage(elapsed)}
+                />
+            </div>
+        </MotionConfig>;
+    }
+    if (snapshot.desktop) {
+        return <MotionConfig reducedMotion={snapshot.reduced ? 'always' : 'never'}>
+            <div className={layoutClass}>
+                <DesktopLyricsStage
+                    lines={lines}
+                    currentIndex={current}
+                    clock={clock}
+                    fontPx={desktopFont}
+                    fontStack={fonts}
+                    color={theme.primaryColor}
+                    singleLine={singleLine}
+                    horizontal={Boolean(snapshot.horizontal)}
                     reduced={snapshot.reduced}
                     onSeek={elapsed => (window as any).webkit.messageHandlers.foliaSeek.postMessage(elapsed)}
                 />

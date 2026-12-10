@@ -760,7 +760,7 @@ struct CompactAlertEdgeLight: View {
 
     var body: some View {
         ZStack {
-            TimelineView(.animation(minimumInterval: reduceMotion ? 0.25 : HarborMotion.frameInterval(fps: 60),
+            TimelineView(.animation(minimumInterval: reduceMotion ? 0.25 : HarborMotion.frameInterval(fps: 30),
                                     paused: countdown.isPaused || hovered)) { _ in
                 let now = ContinuousClock.now
                 let remaining = countdown.fractionRemaining(at: now)
@@ -841,7 +841,7 @@ struct AgentCompletionHalo: View {
 
     var body: some View {
         let base = targetSize
-        TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 60), paused: reduceMotion)) { timeline in
+        TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 30), paused: reduceMotion)) { timeline in
             let elapsed = max(0, timeline.date.timeIntervalSince(startedAt))
             let progress = min(1, elapsed / max(0.2, duration))
             let fade = reduceMotion ? 0.85 : notchPhase(progress, from: 0, to: 0.06)
