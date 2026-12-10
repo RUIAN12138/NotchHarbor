@@ -4715,17 +4715,23 @@ private struct HoloCompactBrushedLines: View, Equatable {
     var body: some View {
         Canvas { context, size in
             let baseInk = isDark ? Color.white : Color.black
-            // 1. 细腻水平金属拉丝微纹（阳极氧化金属底质感）
-            var grain = Path()
-            var y: CGFloat = 2.0
-            while y < size.height {
-                grain.move(to: CGPoint(x: 0, y: y))
-                grain.addLine(to: CGPoint(x: size.width, y: y))
-                y += 3.0
+            // 1. 细腻阳极氧化金属喷砂微颗粒（确定性分布，静态离屏缓存仅绘制一次）
+            var lightSpecks = Path()
+            var darkSpecks = Path()
+            var seed: UInt64 = 0x51A7_9E37
+            let speckCount = 260
+            for i in 0..<speckCount {
+                seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                let rx = CGFloat((seed >> 33) & 0x7FFF) / 32767.0 * size.width
+                seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                let ry = CGFloat((seed >> 33) & 0x7FFF) / 32767.0 * size.height
+                let r = CGRect(x: rx, y: ry, width: 1.0, height: 1.0)
+                if i % 2 == 0 { lightSpecks.addRect(r) } else { darkSpecks.addRect(r) }
             }
-            context.stroke(grain, with: .color(baseInk.opacity(isDark ? 0.032 : 0.024)), lineWidth: 0.45)
+            context.fill(lightSpecks, with: .color(Color.white.opacity(isDark ? 0.055 : 0.085)))
+            context.fill(darkSpecks, with: .color(Color.black.opacity(isDark ? 0.14 : 0.048)))
 
-            // 2. 精密 45° 建筑感微拉丝斜纹 + 1px 刻蚀微凹影（合批绘制，静态离屏缓存零每帧开销）
+            // 2. 精密 45° 建筑感微拉丝斜纹 + 1px 刻蚀微凹影（合批绘制）
             let step: CGFloat = 5.0
             let diag = size.width + size.height
             var x: CGFloat = -size.height
@@ -4738,8 +4744,8 @@ private struct HoloCompactBrushedLines: View, Equatable {
                 shadow.addLine(to: CGPoint(x: x + size.height + 0.65, y: size.height + 0.65))
                 x += step
             }
-            context.stroke(shadow, with: .color(Color.black.opacity(isDark ? 0.14 : 0.045)), lineWidth: 0.55)
-            context.stroke(primary, with: .color(baseInk.opacity(isDark ? 0.068 : 0.052)), lineWidth: 0.55)
+            context.stroke(shadow, with: .color(Color.black.opacity(isDark ? 0.15 : 0.048)), lineWidth: 0.55)
+            context.stroke(primary, with: .color(baseInk.opacity(isDark ? 0.072 : 0.055)), lineWidth: 0.55)
         }
         .allowsHitTesting(false)
     }
@@ -5770,25 +5776,26 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                                     .drawingGroup(opaque: false)
                             }
                         }
-                        .opacity(0.86 + 0.14 * hoverAmount)
-                        .offset(x: (unit.x - 0.5) * 4.5 * CGFloat(hoverAmount), y: (unit.y - 0.5) * 3.0 * CGFloat(hoverAmount))
-                        .allowsHitTesting(false)
-
-                        // 零 Canvas 重绘的各向异性金属扫光带：与静态刻蚀底纹叠乘出跟手反光质感
-                        let sheenCenter = max(0.08, min(0.92, 0.38 + (unit.x - 0.5) * 0.85 + tiltY * 0.018))
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: max(0.0, sheenCenter - 0.24)),
-                                .init(color: Color.white.opacity((isDark ? 0.075 : 0.14) + (isDark ? 0.085 : 0.10) * hoverAmount), location: sheenCenter),
-                                .init(color: tier.accentGlow.opacity((isDark ? 0.045 : 0.05) + 0.055 * hoverAmount), location: min(1.0, sheenCenter + 0.10)),
-                                .init(color: .clear, location: min(1.0, sheenCenter + 0.28)),
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                        .blendMode(.plusLighter)
+                        .opacity(0.88 + 0.12 * hoverAmount)
+                        .offset(x: (unit.x - 0.5) * 4.0 * CGFloat(hoverAmount), y: (unit.y - 0.5) * 2.5 * CGFloat(hoverAmount))
                         .allowsHitTesting(false)
                     }
+                    // 整卡 1px CNC 金属内倒角高光与底边微阴影（无斜向光柱，强化实体金属板质感）
+                    shape
+                        .inset(by: 0.8)
+                        .strokeBorder(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: Color.white.opacity(isDark ? 0.20 : 0.45), location: 0.0),
+                                    .init(color: Color.white.opacity(isDark ? 0.04 : 0.10), location: 0.35),
+                                    .init(color: Color.black.opacity(isDark ? 0.22 : 0.08), location: 1.0),
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 0.9
+                        )
+                        .allowsHitTesting(false)
                     if !isBackFace && !dailyActivity.isEmpty {
                         // 半隐 Token 活动热力图背景（Equatable + 静态缓存 + 离屏 Metal 纹理，零每帧 DateFormatter 开销）
                         HoloCardSubtleHeatmap(points: dailyActivity, isDark: isDark)
@@ -6269,16 +6276,32 @@ private struct HoloCardTierPattern: View, Equatable {
             let shiftX = (unit.x - 0.5) * 6.0 * CGFloat(hoverAmount)
             let shiftY = (unit.y - 0.5) * 4.0 * CGFloat(hoverAmount)
 
-            // 全档位共享的超细阳极氧化金属底纹（静态离屏缓存仅绘制一次，零每帧开销）
+            // 全档位共享的阳极氧化喷砂金属颗粒 + 超细拉丝底纹（静态离屏缓存仅绘制一次，零每帧开销）
             do {
+                var lightSpecks = Path()
+                var darkSpecks = Path()
+                var seed: UInt64 = 0x9E37_79B9_7F4A_7C15
+                let speckCount = 720
+                for i in 0..<speckCount {
+                    seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                    let rx = CGFloat((seed >> 33) & 0x7FFF) / 32767.0 * size.width
+                    seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                    let ry = CGFloat((seed >> 33) & 0x7FFF) / 32767.0 * size.height
+                    let sz: CGFloat = (i % 5 == 0) ? 1.25 : 0.9
+                    let r = CGRect(x: rx, y: ry, width: sz, height: sz)
+                    if i % 2 == 0 { lightSpecks.addRect(r) } else { darkSpecks.addRect(r) }
+                }
+                ctx.fill(lightSpecks, with: .color(Color.white.opacity(isDark ? 0.058 : 0.09)))
+                ctx.fill(darkSpecks, with: .color(Color.black.opacity(isDark ? 0.16 : 0.055)))
+
                 var microGrain = Path()
-                var gy: CGFloat = 2.5
+                var gy: CGFloat = 2.4
                 while gy < size.height {
                     microGrain.move(to: CGPoint(x: 0, y: gy))
                     microGrain.addLine(to: CGPoint(x: size.width, y: gy))
-                    gy += 3.2
+                    gy += 3.0
                 }
-                ctx.stroke(microGrain, with: .color((isDark ? Color.white : Color.black).opacity(isDark ? 0.026 : 0.020)), lineWidth: 0.4)
+                ctx.stroke(microGrain, with: .color((isDark ? Color.white : Color.black).opacity(isDark ? 0.030 : 0.022)), lineWidth: 0.42)
             }
 
             func strokeEmbossed(_ path: Path, color: Color, lineWidth: CGFloat) {
