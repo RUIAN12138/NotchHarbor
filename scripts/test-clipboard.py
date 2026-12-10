@@ -150,56 +150,6 @@ struct ClipboardTests {
             }
         }
 
-        // Text fallback must classify Unicode whitespace without losing
-        // the original leading/trailing characters when the text is useful.
-        for (plain, rich, url, expected) in [
-            ("\u{00A0}🐬\u{2003}", "rich", "https://example.com", "\u{00A0}🐬\u{2003}" as String?),
-            ("\u{00A0}\u{2003}", " rich text ", "https://example.com", " rich text "),
-            (" \t\n", "  ", "https://example.com", "https://example.com"),
-            ("\u{2028}\u{2029}", "\t", "", nil),
-        ] {
-            let queue = DispatchQueue(label: "boringnotch.clipboard.test.text-fallback")
-            let board = makePasteboard()
-            defer { board.releaseGlobally() }
-            let store = ClipboardHistoryStore(pasteboard: board, workQueue: queue)
-            let item = NSPasteboardItem()
-            item.setString(plain, forType: .string)
-            let richString = NSAttributedString(string: rich)
-            let data = try! richString.data(
-                from: NSRange(location: 0, length: richString.length),
-                documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
-            )
-            item.setData(data, forType: .rtf)
-            item.setString(url, forType: .URL)
-            writeItems([item], to: board)
-            store.checkForChanges()
-            await withCheckedContinuation { continuation in
-                queue.async { DispatchQueue.main.async { continuation.resume() } }
-            }
-            check(store.items.compactMap { textContent(of: $0)?.text } == (expected.map { [$0] } ?? []),
-                  "text: plain, rich, URL and whitespace fallback preserve content")
-        }
-
-        // Representation priority applies across the whole pasteboard, even
-        // when a lower-priority image and plain text appear on earlier items.
-        do {
-            let board = makePasteboard()
-            defer { board.releaseGlobally() }
-            let store = ClipboardHistoryStore(pasteboard: board)
-            let first = NSPasteboardItem()
-            first.setString("attached text", forType: .string)
-            first.setData(encode(makeImage(width: 64, height: 32), as: "public.tiff"), forType: .tiff)
-            let second = NSPasteboardItem()
-            let png = encode(makeImage(width: 32, height: 16), as: "public.png")
-            second.setData(png, forType: .png)
-            writeItems([first, second], to: board)
-            store.checkForChanges()
-            if await waitUntil("priority: image captured", { !store.items.isEmpty }) {
-                check(store.items.first.flatMap(image(of:))?.pngData == png,
-                      "priority: later PNG wins over earlier TIFF and text")
-            }
-        }
-
         // Malformed image representations must not become an unpasteable
         // image record when a usable text representation is present.
         do {

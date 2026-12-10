@@ -15,9 +15,9 @@
     <key>CFBundlePackageType</key>
     <string>XPC!</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.17.0</string>
+    <string>2.16.0</string>
     <key>CFBundleVersion</key>
-    <string>295</string>
+    <string>293</string>
     <key>LSMinimumSystemVersion</key>
     <string>27.3</string>
     <key>NSExtension</key>
