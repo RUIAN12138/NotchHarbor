@@ -4509,6 +4509,7 @@ private struct HoloCardInSurfaceSheen: View {
     let token: Int
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var startedAt = Date.distantPast
+    @State private var finished = true
 
     private struct SparkSeed {
         let u: CGFloat
@@ -4551,9 +4552,9 @@ private struct HoloCardInSurfaceSheen: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
         GeometryReader { geo in
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion || token == 0)) { timeline in
+            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion || token == 0 || finished)) { timeline in
                 let elapsed = timeline.date.timeIntervalSince(startedAt)
-                if token > 0, elapsed >= 0, elapsed < 1.85 {
+                if !finished, token > 0, elapsed >= 0, elapsed < 1.85 {
                     let sweepP = min(1.0, elapsed / 1.15)
                     let easedSweep = sweepP < 0.5 ? 2 * sweepP * sweepP : 1 - pow(-2 * sweepP + 2, 2) / 2
                     let rimP = min(1.0, elapsed / 1.75)
@@ -4681,10 +4682,25 @@ private struct HoloCardInSurfaceSheen: View {
         }
         .allowsHitTesting(false)
         .onAppear {
-            if token > 0 { startedAt = Date() }
+            if token > 0 {
+                finished = false
+                startedAt = Date()
+            }
         }
         .onChange(of: token) { _, newValue in
-            if newValue > 0 { startedAt = Date() }
+            if newValue > 0 {
+                finished = false
+                startedAt = Date()
+            } else {
+                finished = true
+            }
+        }
+        .task(id: startedAt) {
+            guard token > 0, !finished else { return }
+            try? await Task.sleep(for: .seconds(1.9))
+            if !Task.isCancelled {
+                finished = true
+            }
         }
     }
 }

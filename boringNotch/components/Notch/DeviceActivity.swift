@@ -422,14 +422,22 @@ struct HeadphoneBatteryRing: View {
     var charging: Bool? = nil
     private var value: String { level.map { "\($0)%" } ?? "—" }
     private var stroke: CGFloat { size * 0.09 }
+    private var ringColor: Color {
+        if charging == true { return .green }
+        guard let level else { return .green }
+        if level <= 15 { return .red }
+        if level <= 25 { return .orange }
+        return .green
+    }
     var body: some View {
         VStack(spacing: size * 0.18) {
             ZStack {
                 Circle().stroke(Color.secondary.opacity(0.16), lineWidth: stroke)
                 if let level {
                     Circle().trim(from: 0, to: CGFloat(min(100, max(0, level))) / 100)
-                        .stroke(Color.green, style: StrokeStyle(lineWidth: stroke, lineCap: .round))
+                        .stroke(ringColor, style: StrokeStyle(lineWidth: stroke, lineCap: .round))
                         .rotationEffect(.degrees(-90))
+                        .animation(.easeOut(duration: 0.35), value: level)
                 }
                 if charging == true {
                     HarborIcon(systemName: "bolt.fill")
@@ -439,7 +447,9 @@ struct HeadphoneBatteryRing: View {
             }.padding(stroke / 2).frame(width: size, height: size)
             if showsValue {
                 Text(value).notchReadableText().harborFont(size * 0.43, weight: .regular)
-                    .monospacedDigit().foregroundStyle(.primary)
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .foregroundStyle(.primary)
             }
         }
         .accessibilityElement(children: .ignore)
@@ -897,6 +907,21 @@ final class AirPodsBottomSheetController: NSObject, ObservableObject {
         }
 
         let timeout: TimeInterval = alert.isPreview ? 7.5 : 6.2
+        scheduleDismiss(after: timeout)
+    }
+
+    func setHovered(_ hovering: Bool) {
+        guard isPresented else { return }
+        if hovering {
+            dismissTask?.cancel()
+            dismissTask = nil
+        } else {
+            scheduleDismiss(after: 2.2)
+        }
+    }
+
+    private func scheduleDismiss(after timeout: TimeInterval) {
+        dismissTask?.cancel()
         dismissTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(timeout))
             guard !Task.isCancelled else { return }
@@ -941,6 +966,7 @@ private struct AirPodsBottomSheetView: View {
     @Environment(\.colorScheme) private var systemScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var closeHovered = false
 
     private var resolvedScheme: ColorScheme { appAppearance.colorScheme ?? systemScheme }
 
@@ -976,11 +1002,17 @@ private struct AirPodsBottomSheetView: View {
                             } label: {
                                 Image(systemName: "xmark")
                                     .font(.system(size: 11, weight: .bold))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(closeHovered ? .primary : .secondary)
                                     .frame(width: 26, height: 26)
-                                    .background(Color.primary.opacity(isDark ? 0.14 : 0.08), in: Circle())
+                                    .background(Color.primary.opacity(closeHovered ? (isDark ? 0.24 : 0.15) : (isDark ? 0.14 : 0.08)), in: Circle())
+                                    .scaleEffect(closeHovered && !reduceMotion ? 1.07 : 1.0)
                             }
                             .buttonStyle(.plain)
+                            .onHover { hovering in
+                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                                    closeHovered = hovering
+                                }
+                            }
                             .accessibilityLabel("关闭耳机连接弹窗")
                         }
                     }
@@ -1046,6 +1078,7 @@ private struct AirPodsBottomSheetView: View {
                     }
                 }
                 .shadow(color: .black.opacity(isDark ? 0.34 : 0.16), radius: 22, y: 10)
+                .onHover { controller.setHovered($0) }
                 .offset(y: controller.sheetVisible ? 0 : 120)
                 .scaleEffect(controller.sheetVisible ? 1.0 : 0.90, anchor: .bottom)
                 .opacity(controller.sheetVisible ? 1.0 : 0.0)
