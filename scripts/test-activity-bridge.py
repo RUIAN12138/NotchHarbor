@@ -17,8 +17,10 @@ assert b.normalize(dict(base, event='PermissionRequest', status='waiting_for_app
 assert b.normalize(dict(base, event='PermissionRequest', status='waiting_for_approval', approval_request_id=request_id, pid=2147483647), 1001) is None
 assert 'PRIVATE' not in json.dumps(b.normalize(base, 1001))
 active = dict(base, source='antigravity', event='PreInvocation', status='processing')
-assert b.normalize(active, 1119)['progress']['phase'] == 'processing'
-assert b.normalize(active, 1120) is None
+# The shipped long-running hook timeout is 15 minutes, including events without a PID.
+assert b.normalize(active, 1120)['progress']['phase'] == 'processing'
+assert b.normalize(active, 1899)['progress']['phase'] == 'processing'
+assert b.normalize(active, 1900) is None
 assert b.normalize(dict(active, pid=2147483647), 1001) is None
 assert b.normalize(dict(base, event='StopFailure'), 1001)['title'].endswith('异常结束')
 with tempfile.TemporaryDirectory() as d:
@@ -236,3 +238,60 @@ with tempfile.TemporaryDirectory() as directory:
             assert ([i['title'].split(' · ')[-1] for i in items]
                     == ([expected] if expected else [])), (expected, items)
 print('PASS: confirmed approvals and terminal events survive duplicate hook ordering')
+
+# A failed state send must not suppress quota, or suppress a retry next poll.
+from contextlib import ExitStack, redirect_stderr
+from io import StringIO
+from unittest.mock import patch
+import subprocess
+
+with tempfile.TemporaryDirectory() as d, ExitStack() as patches:
+    home = Path(d)
+    patches.enter_context(patch.object(b.Path, 'home', return_value=home))
+    for name in ('collect', 'enrich_session_titles', 'enrich_progress', 'enrich_antigravity_sessions',
+                 'collect_usage', 'collect_provider_usage'):
+        patches.enter_context(patch.object(b, name, return_value=[{'title': 'PRIVATE'}]))
+    failure = subprocess.CalledProcessError(65, ['test-helper'])
+    errors = StringIO()
+    with patch.object(b.subprocess, 'run', side_effect=[failure, None, None, failure, None, None]) as send, redirect_stderr(errors):
+        assert [b.publish_snapshots(home) for _ in range(3)] == [False, False, True]
+    assert [c.args[0][1:] for c in send.call_args_list] == [[], ['--usage']] * 3
+    assert 'PRIVATE' not in errors.getvalue()
+
+# Use a private notification name; the running app must never receive test messages.
+import select
+with tempfile.TemporaryDirectory() as d:
+    folder = Path(d)
+    channel = 'local.notchharbor.test.' + uuid4().hex
+    source = Path(__file__).with_name('activity-notify.swift').read_text().replace('local.boringnotch', channel)
+    listener = '''
+if let i = CommandLine.arguments.firstIndex(of: "--listen-test") {
+    let name = Notification.Name("CHANNEL." + CommandLine.arguments[i + 1])
+    let token = DistributedNotificationCenter.default().addObserver(forName: name, object: nil, queue: nil) { event in
+        FileHandle.standardOutput.write(Data((event.object as? String ?? "").utf8))
+        exit(0)
+    }
+    FileHandle.standardOutput.write(Data("ready\\n".utf8))
+    withExtendedLifetime(token) { RunLoop.main.run(until: Date().addingTimeInterval(10)) }
+    exit(1)
+}
+'''.replace('CHANNEL', channel)
+    swift = folder / 'main.swift'
+    swift.write_text(source.replace('import Foundation', 'import Foundation\n' + listener, 1))
+    exe = str(folder / 'notify')
+    subprocess.run(['xcrun', 'swiftc', str(swift), '-o', exe], check=True)
+    for name, args, limit in [('agent-state', [], 131072), ('agent-usage', ['--usage'], 262144)]:
+        # A valid JSON string with multibyte UTF-8, exactly one byte below the cap.
+        msg = b'"' + ('额' * ((limit - 3)//3)).encode() + b'x' * ((limit - 3)%3) + b'"'
+        assert len(msg) == limit - 1
+        with subprocess.Popen([exe, '--listen-test', name], stdout=subprocess.PIPE) as receiver:
+            try:
+                assert select.select([receiver.stdout], [], [], 10)[0] and receiver.stdout.readline() == b'ready\n'
+                subprocess.run([exe, *args], input=msg, check=True, timeout=8)
+                assert receiver.communicate(timeout=10)[0] == msg and receiver.returncode == 0
+            finally:
+                if receiver.poll() is None:
+                    receiver.kill()
+        for invalid in (msg + b' ', b'\xff'):
+            assert subprocess.run([exe, *args], input=invalid, stderr=subprocess.DEVNULL, timeout=5).returncode == 65
+print('PASS: independent state/quota delivery, next-poll retry and byte-exact macOS notifications at both limits')

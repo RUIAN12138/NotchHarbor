@@ -20,6 +20,8 @@ import uuid
 
 USAGE_CACHE_SECONDS = 6
 HISTORY_CACHE_SECONDS = 20
+HISTORY_CACHE_VERSION = 9
+CODEX_SESSION_CACHE_VERSION = 2
 CLI_POLL_CACHE_SECONDS = 75
 CLI_POLL_FAILURE_SECONDS = 900
 # Limit only the spawned usage query. A failed authentication must not launch
@@ -1331,7 +1333,7 @@ def _load_local_history_cache(home, now):
             info = cache_path.stat()
             if info.st_uid == os.getuid() and info.st_size <= 262_144:
                 cached = json.loads(cache_path.read_text())
-                if isinstance(cached, dict) and cached.get('version') == 8:
+                if isinstance(cached, dict) and cached.get('version') == HISTORY_CACHE_VERSION:
                     stamp = number(cached.get('checkedAt'))
                     data = cached.get('data')
                     if stamp is not None and 0 <= now - stamp < HISTORY_CACHE_SECONDS and isinstance(data, dict):
@@ -1464,7 +1466,7 @@ def _load_local_history_cache(home, now):
             tmp = cache_path.with_name(cache_path.name + '.' + uuid.uuid4().hex + '.tmp')
             fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             with os.fdopen(fd, 'w') as stream:
-                json.dump({'version': 8, 'checkedAt': now, 'data': data}, stream)
+                json.dump({'version': HISTORY_CACHE_VERSION, 'checkedAt': now, 'data': data}, stream)
             tmp.replace(cache_path)
         except OSError:
             pass
@@ -2058,7 +2060,8 @@ def _parse_codex_stream(stream, fallback_mtime, cutoff, now):
     file_costs = {}
     file_plan = None
     session_model = 'gpt-5-codex'
-    prev_total = 0
+    previous_total = None
+    accounted_total = 0
     for line in stream:
         if b'"token_count"' not in line and b'"rate_limits"' not in line and b'"model"' not in line:
             continue
@@ -2084,22 +2087,31 @@ def _parse_codex_stream(stream, fallback_mtime, cutoff, now):
             continue
         last_u = info.get('last_token_usage') if isinstance(info.get('last_token_usage'), dict) else None
         tot_u = info.get('total_token_usage') if isinstance(info.get('total_token_usage'), dict) else None
+        total = tot_u.get('total_tokens') if tot_u else None
+        total = total if type(total) is int and 0 <= total <= 2**63 - 1 else None
+        # A rate-limit refresh can replay the last increment with a new timestamp.
+        # Equal per-request amounts alone cannot identify replays.
+        if total is not None and total == previous_total:
+            continue
         inp = out = cached = 0
         delta = 0
         if last_u:
             inp = int(number(last_u.get('input_tokens')) or 0)
             cached = int(number(last_u.get('cached_input_tokens')) or 0)
-            out = int(number(last_u.get('output_tokens')) or 0) + int(number(last_u.get('reasoning_output_tokens')) or 0)
+            # Codex copies reasoning_output_tokens from output_tokens_details:
+            # it is already part of output_tokens when that total is available.
+            output = number(last_u.get('output_tokens'))
+            out = int(output if output is not None else number(last_u.get('reasoning_output_tokens')) or 0)
             delta = int(number(last_u.get('total_tokens')) or (inp + out))
-        elif tot_u:
-            cur_tot = int(number(tot_u.get('total_tokens')) or 0)
-            if cur_tot > prev_total:
-                delta = cur_tot - prev_total
-                inp = delta
-            prev_total = max(prev_total, cur_tot)
-        if tot_u:
-            cur_tot = int(number(tot_u.get('total_tokens')) or 0)
-            prev_total = max(prev_total, cur_tot)
+        elif total is not None:
+            # A decrease with no explicit increment only establishes a new baseline.
+            delta = max(0, total - accounted_total)
+            inp = delta
+        if total is not None:
+            previous_total = accounted_total = total
+        elif 0 < delta <= 10**12:
+            previous_total = None
+            accounted_total += delta
         if delta <= 0 or delta > 10**12:
             continue
         ts = snapshot_time(rec.get('timestamp')) or fallback_mtime
@@ -2129,7 +2141,7 @@ def _scan_codex_history(home, now):
             st_c = cache_path.lstat()
             if stat.S_ISREG(st_c.st_mode) and st_c.st_uid == os.getuid() and st_c.st_size <= 8_388_608:
                 loaded = json.loads(cache_path.read_text())
-                if isinstance(loaded, dict) and loaded.get('version') == 1 and isinstance(loaded.get('files'), dict):
+                if isinstance(loaded, dict) and loaded.get('version') == CODEX_SESSION_CACHE_VERSION and isinstance(loaded.get('files'), dict):
                     cached_files = loaded['files']
     except (OSError, ValueError, TypeError):
         cached_files = {}
@@ -2248,7 +2260,7 @@ def _scan_codex_history(home, now):
             tmp = cache_path.with_name(cache_path.name + '.' + uuid.uuid4().hex + '.tmp')
             fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             with os.fdopen(fd, 'w') as stream:
-                json.dump({'version': 1, 'files': new_cache_files}, stream)
+                json.dump({'version': CODEX_SESSION_CACHE_VERSION, 'files': new_cache_files}, stream)
             tmp.replace(cache_path)
         except OSError:
             pass

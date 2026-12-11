@@ -158,6 +158,7 @@ def doubao_tool_tasks(directory, now, source):
         'file_tool:get_info': '检查文件', 'file_tool:list': '浏览目录', 'file_tool:search': '检索代码',
         'file:read_to_temp_url': '读取文件', 'browser:open': '浏览网页', 'web:search': '联网搜索',
     }
+    marker = b' agent_infra invoke, method=local_runtime:'
     latest = {}
     for path in sorted(directory.glob('agent_infra_*.log'), reverse=True)[:2]:
         try:
@@ -165,10 +166,14 @@ def doubao_tool_tasks(directory, now, source):
                 continue
             with path.open('rb') as stream:
                 stream.seek(max(0, path.stat().st_size - 262144))
-                lines = stream.read(262144).splitlines()
+                data = stream.read(262144)
         except OSError:
             continue
-        for raw in lines:
+        if marker not in data:
+            continue
+        for raw in data.splitlines():
+            if marker not in raw:
+                continue
             match = re.search(rb'^\[([^]]+)\].*? agent_infra invoke, method=local_runtime:([^, ]+), sdk_call_id=(\{[^}]+\}), task_id=\d+', raw)
             if not match:
                 continue
@@ -205,10 +210,12 @@ def doubao_cli_events(directory, now):
                 continue
             with path.open('rb') as stream:
                 stream.seek(max(0, path.stat().st_size - 1048576))
-                lines = stream.read(1048576).splitlines()
+                data = stream.read(1048576)
         except OSError:
             continue
-        for raw in lines:
+        if b'[cli-chat] ' not in data:
+            continue
+        for raw in data.splitlines():
             prefix, marker, payload = raw.partition(b'[cli-chat] ')
             if not marker or not any(event in payload for event in events):
                 continue
@@ -403,23 +410,36 @@ def collect(directory, now, codex_root=None, doubao_logs=None, doubao_cli_logs=N
 
 
 
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--source', type=Path, default=Path.home()/'.multiagent-notch/session-state')
-    args = parser.parse_args()
+def notify(helper, payload, *, usage=False):
+    command = [str(helper), '--usage'] if usage else [str(helper)]
+    try:
+        data = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode()
+        subprocess.run(command, input=data, check=True, timeout=5)
+    except (OSError, subprocess.SubprocessError, UnicodeError) as error:
+        print(f"{'Usage' if usage else 'Activity'} delivery failed ({type(error).__name__})", file=sys.stderr)
+        return False
+    return True
+
+
+def publish_snapshots(directory):
     helper = Path(__file__).with_name('activity-notify')
-    items = collect(args.source, time.time(), Path.home()/'.codex/sessions',
+    items = collect(directory, time.time(), Path.home()/'.codex/sessions',
                     Path.home()/'Library/Application Support/Doubao/sdk_storage/log/agent_infra',
                     Path.home()/'Library/Application Support/doubao_cli/logs')
     enrich_session_titles(items, Path.home()/'.codex/session_index.jsonl')
     enrich_progress(items, Path.home()/'.codex/sessions', Path.home()/'.cache/boringnotch-agent-log-index.json')
     enrich_antigravity_sessions(items, Path.home())
-    subprocess.run([str(helper)], input=json.dumps(items, ensure_ascii=False).encode(), check=True, timeout=5)
+    state_sent = notify(helper, items)
 
     now = time.time()
     usage = collect_usage(Path.home()/'.codex/sessions', now, Path.home()/'.cache/boringnotch-agent-usage.json')
     usage = collect_provider_usage(Path.home(), now, usage)
-    try:
-        subprocess.run([str(helper), '--usage'], input=json.dumps(usage, ensure_ascii=False).encode(), check=True, timeout=5)
-    except (OSError, subprocess.SubprocessError) as error:
-        print(f'Usage delivery failed: {error}', file=sys.stderr)
+    usage_sent = notify(helper, usage, usage=True)
+    return state_sent and usage_sent
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--source', type=Path, default=Path.home()/'.multiagent-notch/session-state')
+    args = parser.parse_args()
+    sys.exit(0 if publish_snapshots(args.source) else 1)

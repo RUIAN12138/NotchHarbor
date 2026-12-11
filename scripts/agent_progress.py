@@ -331,13 +331,15 @@ def enrich_progress(items, root, cache):
             progress = item['progress']
             observed = progress.get('observedAt')
             has_pending_tool = any(not step.get('returned', False) for step in steps)
-            if lifecycle and not has_pending_tool and type(observed) in (float, int) and progress.get('phase') in (
+            if lifecycle and type(observed) in (float, int) and progress.get('phase') in (
                 'processing', 'running_tool', 'compacting'
             ):
                 kind, timestamp = lifecycle[-1]
-                # Require strictly newer terminal timestamp (> observed + 1.0s) so clock skew or
-                # a prior turn's task_complete never prematurely marks an active turn as finished.
-                if kind != 'task_started' and (observed + 1.0) < timestamp <= time.time() + 5:
+                # An explicit abort can leave a tool without a return. Only a newer
+                # root event from the current turn may end the displayed session.
+                aborted = kind == 'turn_aborted' and timestamp > observed
+                completed = kind == 'task_complete' and not has_pending_tool and timestamp > observed + 1.0
+                if (aborted or completed) and meta.get('turnStartedAt', 0) <= timestamp <= time.time() + 5:
                     progress.update(phase='finished', observedAt=timestamp, children=[])
                     item.update(title='Codex · ' + ('本轮已停止' if kind == 'turn_aborted' else '本轮回复结束'),
                                 priority=50, expires=timestamp + 20)

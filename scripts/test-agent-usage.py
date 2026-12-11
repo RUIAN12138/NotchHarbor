@@ -518,3 +518,69 @@ with tempfile.TemporaryDirectory() as directory:
         cache.write_text(invalid)
         assert agent_usage._load_local_history_cache(home, now) == {}
 print('PASS: malformed local history cache does not interrupt quota collection')
+
+# Codex re-emits the previous increment when only rate limits change.
+import io
+
+def codex_usage_row(index, last, total):
+    info = {}
+    if last is not None:
+        info['last_token_usage'] = {'input_tokens': last, 'total_tokens': last}
+    if total is not None:
+        info['total_token_usage'] = {'total_tokens': total}
+    stamp = datetime.fromtimestamp(now-60+index, timezone.utc).isoformat()
+    return json.dumps({'timestamp': stamp, 'payload': {'type': 'token_count', 'info': info,
+                       'rate_limits': {'primary': {'used_percent': index}}}}).encode() + b'\n'
+
+def codex_totals(rows):
+    raw = b''.join(codex_usage_row(i, *row) for i, row in enumerate(rows))
+    days, _ = agent_usage._parse_codex_stream(io.BytesIO(raw), now, now - 86400, now)
+    return sum(v[0] for v in days.values()), sum(v[1] for v in days.values())
+
+assert codex_totals([(100,100), (100,100), (50,150)]) == codex_totals([(100,100), (50,150)])
+assert codex_totals([(100,100), (100,200)])[0] == 200        # Same-size distinct turns
+assert codex_totals([(100,None), (100,None)])[0] == 200     # Legacy increments
+assert codex_totals([(100,100), (50,None), (None,200)])[0] == 200
+assert codex_totals([(100,100), (30,30), (30,30), (20,50)])[0] == 150
+assert codex_totals([(None,100), (None,10), (None,20)])[0] == 110
+assert codex_totals([(100,100), (None,None), (100,100)])[0] == 100
+
+with tempfile.TemporaryDirectory() as directory:
+    home = Path(directory)
+    history_dir = home/'.multiagent-notch'
+    history_dir.mkdir()
+    logs = home/'.codex/sessions/2027/01/01'
+    logs.mkdir(parents=True)
+    logfile = logs/'rollout-test.jsonl'
+    logfile.write_bytes(b''.join(codex_usage_row(i, *row)
+                                 for i,row in enumerate([(100,100), (100,100), (50,150)])))
+    import os
+    os.utime(logfile, (now, now))
+    st = logfile.stat()
+    day_key = datetime.fromtimestamp(now-60).astimezone().strftime('%Y-%m-%d')
+    per_file = history_dir/'codex-session-usage-cache.json'
+    per_file.write_text(json.dumps({'version': 1, 'files': {str(logfile): {
+        'size': st.st_size, 'mtimeNs': st.st_mtime_ns, 'days': {day_key: [250, 1234.5]}}}}))
+    aggregate = history_dir/'token-history-cache.json'
+    aggregate.write_text(json.dumps({'version': 8, 'checkedAt': now, 'data': {'codex': {'tokensAllTime': 250}}}))
+    corrected = agent_usage._load_local_history_cache(home, now)['codex']
+    assert corrected['tokensAllTime'] == 150 and corrected['daily'][0]['costUSD'] != 1234.5
+    assert json.loads(per_file.read_text())['version'] == agent_usage.CODEX_SESSION_CACHE_VERSION
+    assert json.loads(aggregate.read_text())['version'] == agent_usage.HISTORY_CACHE_VERSION
+    with patch.object(agent_usage, '_parse_codex_stream', side_effect=AssertionError('warm cache reparsed')):
+        assert agent_usage._load_local_history_cache(home, now + 1)['codex'] == corrected
+        assert agent_usage._load_local_history_cache(home, now + 30)['codex'] == corrected
+print('PASS: Codex rate-limit replays, equal requests, legacy counts, counter resets and warm cache migration')
+
+# The upstream Codex fixture has 100 input, 10 output (5 reasoning), 110 total.
+for explicit_output, expected in ((10, 10), (None, 5)):
+    row = json.loads(codex_usage_row(0, 100, None))
+    last = {'input_tokens': 100, 'cached_input_tokens': 40, 'reasoning_output_tokens': 5}
+    if explicit_output is not None:
+        last['output_tokens'] = explicit_output
+    row['payload']['info']['last_token_usage'] = last
+    with patch.object(agent_usage, '_estimate_model_cost_usd', return_value=0.125) as price:
+        days, _ = agent_usage._parse_codex_stream(io.BytesIO(json.dumps(row).encode()), now, now-60, now)
+    assert sum(v[0] for v in days.values()) == 100 + expected
+    assert price.call_args.args[1:] == (60, expected) and price.call_args.kwargs['cache_read_tokens'] == 40
+print('PASS: reasoning is included once in output billing and in the missing-total fallback')

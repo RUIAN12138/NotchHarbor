@@ -23,7 +23,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert last_tool(log) is None
     log.write_text(json.dumps(dict(payload=dict(type='function_call',name='PRIVATE bad name',arguments='PRIVATE'))) + '\n')
     assert last_tool(log) is None
-    now = time.time()
+    now = int(time.time())
     def lifecycle_event(kind, timestamp):
         return json.dumps(dict(type='event_msg', payload=dict(type=kind),
             timestamp=datetime.fromtimestamp(timestamp, timezone.utc).isoformat()))
@@ -40,6 +40,34 @@ with tempfile.TemporaryDirectory() as directory:
     enrich_progress([current],root,cache)
     assert current['progress']['phase'] == 'processing'
     assert 'PRIVATE' not in cache.read_text()
+
+    # An interrupted tool often never writes its return event. A late completion or
+    # an old abort must not hide a newer turn (timestamps below have exact seconds).
+    def outcome(kind, delta, *, pending=False, newer_start=False):
+        observed = now - 6
+        lines = [lifecycle_event('task_started', observed + 2 if newer_start else observed - 2)]
+        if pending:
+            lines.append(json.dumps(dict(type='response_item', payload=dict(
+                type='function_call', name='test.tool', call_id='unfinished'))))
+        lines.append(lifecycle_event(kind, observed + delta))
+        log.write_text('\n'.join(lines) + '\n')
+        row = dict(source='codex', sessionID=identity, progress=dict(
+            phase='running_tool', observedAt=observed, children=['child']))
+        enrich_progress([row], root, cache)
+        return row
+
+    for kind in ('turn_aborted', 'task_complete'):
+        for delta in (-1, 0):
+            kept = outcome(kind, delta)
+            assert kept['progress']['phase'] == 'running_tool' and kept['progress']['children'] == ['child']
+    stopped = outcome('turn_aborted', 0.25, pending=True)
+    assert stopped['progress']['phase'] == 'finished' and stopped['progress']['children'] == []
+    assert not stopped['progress']['recentTools'][0]['returned'] and stopped['title'].endswith('已停止')
+    assert outcome('turn_aborted', 1, pending=True, newer_start=True)['progress']['phase'] == 'running_tool'
+    assert outcome('task_complete', 1)['progress']['phase'] == 'running_tool'
+    assert outcome('task_complete', 2, pending=True)['progress']['phase'] == 'running_tool'
+    assert outcome('task_complete', 2)['progress']['phase'] == 'finished'
+    assert outcome('turn_aborted', 600)['progress']['phase'] == 'running_tool'
 print('PASS: real tool-name extraction, no arguments/messages, invalid names, symlinks and stable session lookup')
 
 with tempfile.TemporaryDirectory() as directory:

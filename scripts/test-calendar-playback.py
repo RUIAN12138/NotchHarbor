@@ -89,6 +89,22 @@ assert(stale.elapsed == 30 && stale.anchor == previous.lastUpdated)
 let backSeek = PlaybackPositionClock.merge(previous: previous, elapsed: 9, stamp: now,
     now: now, sameTrack: true, playing: true, rate: 1)
 assert(backSeek.elapsed == 9 && backSeek.anchor == now)
+var nearEnd = previous
+nearEnd.currentTime = 177
+nearEnd.repeatMode = .one
+let oldStamp = Date(timeIntervalSince1970: 980)
+let wrapped = PlaybackPositionClock.merge(previous: nearEnd, elapsed: 2, stamp: oldStamp,
+    now: now, sameTrack: true, playing: true, rate: 1)
+assert(wrapped.elapsed == 2 && wrapped.anchor == now)
+nearEnd.currentTime = wrapped.elapsed
+nearEnd.lastUpdated = wrapped.anchor
+let lateAgain = PlaybackPositionClock.merge(previous: nearEnd, elapsed: 2, stamp: oldStamp,
+    now: now.addingTimeInterval(8), sameTrack: true, playing: true, rate: 1)
+assert(lateAgain.elapsed == 2 && lateAgain.anchor == now)
+let outOfOrderPause = PlaybackPositionClock.merge(previous: previous, elapsed: 2, stamp: oldStamp,
+    now: now, sameTrack: true, playing: false, rate: 0)
+assert(outOfOrderPause.elapsed == 40 && outOfOrderPause.anchor == now)
+
 let song = PlaybackState(bundleIdentifier: "com.netease.163music", isPlaying: true, title: "歌曲")
 let browser = PlaybackState(bundleIdentifier: "com.apple.Safari", isPlaying: true, title: "直播",
                             mediaType: "kMRMediaRemoteNowPlayingInfoTypeVideo")

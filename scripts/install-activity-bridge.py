@@ -5,6 +5,7 @@ import subprocess
 import sys
 import os
 import time
+import tempfile
 from pathlib import Path
 from agent_usage import WIDGET_SNAPSHOT
 label='local.boringnotch.activity-bridge'
@@ -21,7 +22,11 @@ if path.exists():
     old=plistlib.loads(path.read_bytes())
     if old.get('Label') != label or old.get('ProgramArguments',[])[-1:] != [str(root/'activity-bridge.py')]:
         raise SystemExit('Existing configuration differs; review it before replacing.')
-subprocess.run(['xcrun','swiftc',str(root/'activity-notify.swift'),'-o',str(root/'activity-notify')],check=True)
+# The watcher may be running during a rebuild. Replace the executable only after a clean compile.
+with tempfile.TemporaryDirectory(dir=root, prefix='.notify-build-') as build:
+    binary = Path(build) / 'activity-notify'
+    subprocess.run(['xcrun', 'swiftc', '-O', str(root/'activity-notify.swift'), '-o', str(binary)], check=True)
+    os.replace(binary, root/'activity-notify')
 path.parent.mkdir(exist_ok=True)
 path.write_bytes(plistlib.dumps(payload))
 subprocess.run(['launchctl','bootout',f'gui/{os.getuid()}/{label}'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)

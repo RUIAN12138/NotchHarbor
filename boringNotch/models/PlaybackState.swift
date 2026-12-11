@@ -167,7 +167,7 @@ enum PlaybackPositionClock {
                 rate: previous.playbackRate,
                 playing: previous.isPlaying,
                 duration: previous.duration,
-                repeatOne: previous.repeatMode == .one,
+                repeatOne: false, // Keep the end boundary visible even after the displayed clock wraps.
                 now: now
             )
             // A single-track loop or backward seek (especially from third-party players
@@ -177,13 +177,15 @@ enum PlaybackPositionClock {
                 let clamped = min($0, now)
                 return now.timeIntervalSince(clamped) <= 3.0 ? clamped : nil
             }
-            let loopedToStart = sameTrack && playing
+            let loopedToStart = sameTrack && playing && previous.isPlaying
                 && previous.duration.isFinite && previous.duration > 5
                 && previousEstimated >= previous.duration - 3.0
                 && elapsed <= 5.0
-            let jumpedBackward = sameTrack && elapsed + 5.0 < previousEstimated
+            // A late mid-track report cannot establish a seek. At the physical end
+            // some players reuse the old timestamp when playback actually restarts.
+            let jumpedBackward = sameTrack && observed >= previous.lastUpdated && elapsed + 5.0 < previousEstimated
             if loopedToStart || jumpedBackward {
-                return (elapsed, freshStamp ?? now)
+                return (elapsed, observed >= previous.lastUpdated ? (freshStamp ?? now) : now)
             }
             // Only suppress a repeated untimed sample when the clock is still near
             // that same elapsed value; a single-track loop jumping from the end
