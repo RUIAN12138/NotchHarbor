@@ -365,6 +365,7 @@ struct EventListView: View {
     var compact = false
     @Default(.autoScrollToNextEvent) private var autoScrollToNextEvent
     @Default(.showFullEventTitles) private var showFullEventTitles
+    @State private var hoveredRowID: String?
 
 
     static func filteredEvents(events: [EventModel]) -> [EventModel] {
@@ -462,106 +463,87 @@ struct EventListView: View {
     }
 
     private func selectableRow(_ event: EventModel, day: Date?) -> some View {
-        Button {
+        let id = rowID(event, day: day)
+        let isHovered = hoveredRowID == id
+        let calendarColor = Color(event.calendar.color)
+        let isLive = !event.isAllDay && !event.type.isReminder && event.eventStatus == .inProgress
+        let isEndedToday = !event.isAllDay && event.eventStatus == .ended && Calendar.current.isDateInToday(event.start)
+        return Button {
             if let url = event.calendarAppURL() { openURL(url) }
         } label: {
-            if compact {
-                HStack(spacing: 4) {
-                    Circle().fill(Color(event.calendar.color)).frame(width: 4, height: 4)
-                    Text(event.title).notchReadableText().font(.caption).lineLimit(1)
-                    Spacer(minLength: 3)
-                    if event.isAllDay { Text("全天").font(.caption2) }
-                    else { Text(event.start, style: .time).notchReadableText().font(.caption2) }
+            Group {
+                if compact {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(calendarColor)
+                            .frame(width: isLive ? 5 : 4, height: isLive ? 5 : 4)
+                        Text(event.title).notchReadableText().font(.caption).lineLimit(1)
+                        Spacer(minLength: 3)
+                        if isLive {
+                            Text("进行中")
+                                .harborFont(8.5, weight: .semibold)
+                                .foregroundStyle(calendarColor)
+                                .padding(.horizontal, 4.5)
+                                .padding(.vertical, 1)
+                                .background(calendarColor.opacity(0.16), in: Capsule())
+                        } else if event.isAllDay {
+                            Text("全天").font(.caption2).foregroundStyle(.secondary)
+                        } else {
+                            Text(event.start, style: .time).notchReadableText().font(.caption2).monospacedDigit()
+                        }
+                    }
+                    .frame(minHeight: 19)
+                    .opacity(isEndedToday ? 0.55 : 1.0)
+                } else {
+                    eventRow(event, isLive: isLive, isEndedToday: isEndedToday)
                 }
-                .frame(minHeight: 19)
-                .contentShape(Rectangle())
-            } else {
-                eventRow(event)
             }
+            .padding(.horizontal, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isHovered ? Color.white.opacity(0.08) : (isLive ? calendarColor.opacity(0.08) : Color.clear))
+            )
+            .contentShape(Rectangle())
         }
-        .id(rowID(event, day: day))
+        .id(id)
         .buttonStyle(NotchControlStyle())
-        .listRowInsets(EdgeInsets(top: compact ? 0 : 3, leading: 7, bottom: compact ? 0 : 3, trailing: 7))
+        .onHover { hovering in
+            hoveredRowID = hovering ? id : (hoveredRowID == id ? nil : hoveredRowID)
+        }
+        .listRowInsets(EdgeInsets(top: compact ? 0 : 2, leading: 3, bottom: compact ? 0 : 2, trailing: 3))
         .listRowSeparator(.automatic)
         .listRowSeparatorTint(.gray.opacity(0.2))
         .listRowBackground(Color.clear)
     }
 
-    private func eventRow(_ event: EventModel) -> some View {
+    @ViewBuilder
+    private func eventRow(_ event: EventModel, isLive: Bool, isEndedToday: Bool) -> some View {
         if event.type.isReminder {
-            let isCompleted: Bool
-            if case .reminder(let completed) = event.type {
-                isCompleted = completed
-            } else {
-                isCompleted = false
-            }
-            return AnyView(
-                HStack(spacing: 8) {
-                    ReminderToggle(
-                        isOn: Binding(
-                            get: { isCompleted },
-                            set: { newValue in
-                                Task {
-                                    await calendarManager.setReminderCompleted(
-                                        reminderID: event.id, completed: newValue
-                                    )
-                                }
-                            }
-                        ),
-                        color: Color(event.calendar.color)
-                    )
-                    .opacity(1.0)  // Ensure the toggle is always fully opaque
-                    HStack {
-                        Text(event.title).notchReadableText()
-                            .font(.callout)
-                            .foregroundColor(.primary)
-                            .lineLimit(showFullEventTitles ? nil : 1)
-                        Spacer(minLength: 0)
-                        VStack(alignment: .trailing, spacing: 4) {
-                            if event.isAllDay {
-                                Text("全天")
-                                    .font(.caption)
-                                    .fontWeight(.medium)
-                                    .foregroundColor(.primary)
-                                    .lineLimit(1)
-                            } else {
-                                Text(event.start, style: .time).notchReadableText()
-                                    .foregroundColor(.primary)
-                                    .font(.caption)
+            let isCompleted: Bool = {
+                if case .reminder(let completed) = event.type { return completed }
+                return false
+            }()
+            HStack(spacing: 8) {
+                ReminderToggle(
+                    isOn: Binding(
+                        get: { isCompleted },
+                        set: { newValue in
+                            Task {
+                                await calendarManager.setReminderCompleted(
+                                    reminderID: event.id, completed: newValue
+                                )
                             }
                         }
-                    }
-                    .opacity(
-                        isCompleted
-                            ? 0.4
-                            : event.start < Date.now && Calendar.current.isDateInToday(event.start)
-                                ? 0.6 : 1.0
-                    )
-                }
-                .padding(.vertical, 4)
-            )
-        } else {
-            return AnyView(
-                HStack(alignment: .top, spacing: 4) {
-                    Rectangle()
-                        .fill(Color(event.calendar.color))
-                        .frame(width: 3)
-                        .cornerRadius(1.5)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(event.title).notchReadableText()
-                            .font(.callout)
-                            .fontWeight(.medium)
-                            .foregroundColor(.primary)
-                            .lineLimit(showFullEventTitles ? nil : 2)
-
-                        if let location = event.location, !location.isEmpty {
-                            Text(location)
-                                .font(.caption)
-                                .foregroundColor(Color.secondary)
-                                .lineLimit(1)
-                        }
-                    }
+                    ),
+                    color: Color(event.calendar.color)
+                )
+                .opacity(1.0)  // Ensure the toggle is always fully opaque
+                HStack {
+                    Text(event.title).notchReadableText()
+                        .font(.callout)
+                        .strikethrough(isCompleted, color: .secondary)
+                        .foregroundColor(.primary)
+                        .lineLimit(showFullEventTitles ? nil : 1)
                     Spacer(minLength: 0)
                     VStack(alignment: .trailing, spacing: 4) {
                         if event.isAllDay {
@@ -573,17 +555,73 @@ struct EventListView: View {
                         } else {
                             Text(event.start, style: .time).notchReadableText()
                                 .foregroundColor(.primary)
-                            Text(event.end, style: .time)
-                                .foregroundColor(Color.secondary)
+                                .font(.caption)
+                                .monospacedDigit()
                         }
                     }
-                    .font(.caption)
-                    .frame(minWidth: 44, alignment: .trailing)
                 }
                 .opacity(
-                    event.eventStatus == .ended && Calendar.current.isDateInToday(event.start)
-                        ? 0.6 : 1.0)
-            )
+                    isCompleted
+                        ? 0.4
+                        : event.start < Date.now && Calendar.current.isDateInToday(event.start)
+                            ? 0.6 : 1.0
+                )
+            }
+            .padding(.vertical, 4)
+        } else {
+            let calendarColor = Color(event.calendar.color)
+            HStack(alignment: .top, spacing: 5) {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(calendarColor)
+                    .frame(width: 3)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text(event.title).notchReadableText()
+                            .font(.callout)
+                            .fontWeight(.medium)
+                            .foregroundColor(.primary)
+                            .lineLimit(showFullEventTitles ? nil : 2)
+                        if isLive {
+                            Text("进行中")
+                                .harborFont(9, weight: .semibold)
+                                .foregroundStyle(calendarColor)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(calendarColor.opacity(0.16), in: Capsule())
+                                .fixedSize()
+                        }
+                    }
+
+                    if let location = event.location, !location.isEmpty {
+                        Text(location)
+                            .font(.caption)
+                            .foregroundColor(Color.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+                VStack(alignment: .trailing, spacing: 4) {
+                    if event.isAllDay {
+                        Text("全天")
+                            .font(.caption)
+                            .fontWeight(.medium)
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+                    } else {
+                        Text(event.start, style: .time).notchReadableText()
+                            .foregroundColor(.primary)
+                            .monospacedDigit()
+                        Text(event.end, style: .time)
+                            .foregroundColor(Color.secondary)
+                            .monospacedDigit()
+                    }
+                }
+                .font(.caption)
+                .frame(minWidth: 44, alignment: .trailing)
+            }
+            .padding(.vertical, 3)
+            .opacity(isEndedToday ? 0.58 : 1.0)
         }
     }
 }
