@@ -1086,6 +1086,10 @@ enum MusicLyricText {
     }
 
     private static let inlineWordTagRegex = try? NSRegularExpression(pattern: #"<(\d{1,3}):([0-5]\d)(?:\.(\d{1,3}))?>"#)
+    private static let lrcStampRegex = try? NSRegularExpression(pattern: #"\[(\d{1,3}):([0-5]\d)(?:\.(\d{1,3}))?\]"#)
+    private static let lrcOffsetRegex = try? NSRegularExpression(pattern: #"(?i)\[offset:\s*([+-]?\d+)\s*\]"#)
+    private static let yrcLineHeadRegex = try? NSRegularExpression(pattern: #"^\[(\d+),(\d+)\](.*)$"#)
+    private static let yrcWordTokenRegex = try? NSRegularExpression(pattern: #"\((\d+),(\d+),\d+\)([^\(\r\n]*)"#)
 
     static func simplified(_ text: String) -> String {
         text.applyingTransform(StringTransform("Traditional-Simplified"), reverse: false) ?? text
@@ -1110,8 +1114,7 @@ enum MusicLyricText {
     }
 
     static func parse(_ source: String) -> [(time: Double, text: String)] {
-        guard let stamp = try? NSRegularExpression(pattern: #"\[(\d{1,3}):([0-5]\d)(?:\.(\d{1,3}))?\]"#),
-              let offset = try? NSRegularExpression(pattern: #"(?i)\[offset:\s*([+-]?\d+)\s*\]"#) else { return [] }
+        guard let stamp = lrcStampRegex, let offset = lrcOffsetRegex else { return [] }
         let raw = source as NSString
         let shift = offset.matches(in: source, range: NSRange(location: 0, length: raw.length)).last
             .flatMap { Double(raw.substring(with: $0.range(at: 1))) }.map { $0 / 1000 } ?? 0
@@ -1137,8 +1140,7 @@ enum MusicLyricText {
     }
 
     static func parseYRC(_ source: String) -> [TimedLine] {
-        guard let lineHead = try? NSRegularExpression(pattern: #"^\[(\d+),(\d+)\](.*)$"#),
-              let wordToken = try? NSRegularExpression(pattern: #"\((\d+),(\d+),\d+\)([^\(\r\n]*)"#) else { return [] }
+        guard let lineHead = yrcLineHeadRegex, let wordToken = yrcWordTokenRegex else { return [] }
         var lines: [(line: TimedLine, order: Int)] = []
         for rawLine in source.components(separatedBy: .newlines) {
             let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1175,8 +1177,8 @@ enum MusicLyricText {
                 return parsedYRC
             }
         }
-        guard let stamp = try? NSRegularExpression(pattern: #"\[(\d{1,3}):([0-5]\d)(?:\.(\d{1,3}))?\]"#),
-              let offset = try? NSRegularExpression(pattern: #"(?i)\[offset:\s*([+-]?\d+)\s*\]"#),
+        guard let stamp = lrcStampRegex,
+              let offset = lrcOffsetRegex,
               let inlineTag = inlineWordTagRegex else { return [] }
         let raw = lrc as NSString
         let shift = offset.matches(in: lrc, range: NSRange(location: 0, length: raw.length)).last

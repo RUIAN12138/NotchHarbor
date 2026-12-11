@@ -88,6 +88,21 @@ extension EventModel {
 
     var isMeeting: Bool { !participants.isEmpty }
 
+    private static let recurrenceUTCFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ssZ"
+        return formatter
+    }()
+
+    private static let recurrenceLocalFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ssZ"
+        return formatter
+    }()
+
     func calendarAppURL() -> URL? {
 
         guard let id = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
@@ -100,11 +115,7 @@ extension EventModel {
 
         let date: String
         if hasRecurrenceRules {
-            let formatter = DateFormatter()
-            formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ssZ"
-            if !isAllDay {
-                formatter.timeZone = .init(secondsFromGMT: 0)
-            }
+            let formatter = isAllDay ? Self.recurrenceLocalFormatter : Self.recurrenceUTCFormatter
             if let formattedDate = formatter.string(for: start) {
                 date = "/\(formattedDate)"
             } else {

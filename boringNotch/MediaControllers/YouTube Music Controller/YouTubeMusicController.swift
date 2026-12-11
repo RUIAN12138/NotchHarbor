@@ -65,6 +65,12 @@ final class YouTubeMusicController: MediaControllerProtocol {
             await initializeIfAppActive()
         }
     }
+
+    deinit {
+        updateTimer?.invalidate()
+        appStateObserver?.cancel()
+        artworkFetchTask?.cancel()
+    }
     
     // MARK: - MediaControllerProtocol Implementation
     func play() async { await sendCommand(endpoint: "/play", method: "POST") }
@@ -228,7 +234,7 @@ final class YouTubeMusicController: MediaControllerProtocol {
         do {
             try await client.connect(to: wsURL, with: token)
             webSocketClient = client
-            stopPeriodicUpdates() // WebSocket will provide real-time updates
+            await stopPeriodicUpdates() // WebSocket will provide real-time updates
             reconnectDelay = configuration.reconnectDelay.lowerBound
         } catch {
             print("[YouTubeMusicController] WebSocket connection failed: \(error)")
@@ -317,18 +323,23 @@ final class YouTubeMusicController: MediaControllerProtocol {
         }
     }
     
-    private func startPeriodicUpdates() async {
+    @MainActor
+    private func startPeriodicUpdates() {
         guard isActive() && webSocketClient == nil else { return }
         
         stopPeriodicUpdates()
         
-        updateTimer = Timer.scheduledTimer(withTimeInterval: configuration.updateInterval, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: configuration.updateInterval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 await self?.updatePlaybackInfo()
             }
         }
+        timer.tolerance = min(0.5, configuration.updateInterval * 0.25)
+        RunLoop.main.add(timer, forMode: .common)
+        updateTimer = timer
     }
     
+    @MainActor
     private func stopPeriodicUpdates() {
         updateTimer?.invalidate()
         updateTimer = nil

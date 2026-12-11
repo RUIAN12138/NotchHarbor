@@ -15,6 +15,7 @@ struct ShelfView: View {
     @StateObject var tvm = ShelfStateViewModel.shared
     @StateObject var selection = ShelfSelectionModel.shared
     @StateObject private var quickLookService = QuickLookService()
+    @State private var isHoveringClearStaged = false
     private let spacing: CGFloat = 8
 
     private var isPanelTargeted: Bool {
@@ -224,13 +225,15 @@ struct ShelfView: View {
         } label: {
             HarborIcon(systemName: "trash")
                 .harborFont(10, weight: .medium)
-                .foregroundStyle(.primary.opacity(0.76))
+                .foregroundStyle(isHoveringClearStaged ? Color.red.opacity(0.92) : Color.primary.opacity(0.76))
                 .frame(width: 22, height: 22)
                 .background {
                     Circle()
                         .fill(
                             LinearGradient(
-                                colors: [.white.opacity(0.12), .black.opacity(0.22)],
+                                colors: isHoveringClearStaged
+                                    ? [Color.red.opacity(0.22), Color.red.opacity(0.10)]
+                                    : [.white.opacity(0.12), .black.opacity(0.22)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
@@ -238,7 +241,9 @@ struct ShelfView: View {
                         .overlay(
                             Circle().strokeBorder(
                                 LinearGradient(
-                                    colors: [.white.opacity(0.30), .white.opacity(0.06)],
+                                    colors: isHoveringClearStaged
+                                        ? [Color.red.opacity(0.45), Color.red.opacity(0.16)]
+                                        : [.white.opacity(0.30), .white.opacity(0.06)],
                                     startPoint: .top,
                                     endPoint: .bottom
                                 ),
@@ -246,9 +251,15 @@ struct ShelfView: View {
                             )
                         )
                 }
+                .scaleEffect(isHoveringClearStaged && !reduceMotion ? 1.06 : 1.0)
                 .contentShape(Circle())
         }
         .buttonStyle(NotchControlStyle())
+        .onHover { hovering in
+            harborAnimate(HarborMotion.snappy) {
+                isHoveringClearStaged = hovering
+            }
+        }
         .help("清除自动暂留的文件，手动拖入的会保留")
         .accessibilityLabel("清除暂留文件")
         .transition(.opacity.combined(with: .scale(scale: 0.9)))
@@ -264,11 +275,15 @@ struct ShelfView: View {
             } else {
                 HarborIcon(systemName: isReceivingHint ? "arrow.down.doc.fill" : "tray.and.arrow.down")
                     .harborFont(19, weight: .medium)
+                    .contentTransition(.symbolEffect(.replace))
+                    .scaleEffect(isReceivingHint && !reduceMotion ? 1.1 : 1.0)
+                    .animation(hintAnimation, value: isReceivingHint)
             }
 
             if !vm.externalFileDragActive {
                 Text(hintText)
                     .harborFont(12, weight: .semibold)
+                    .contentTransition(.numericText())
                 if hint == .empty {
                     Text("任意文件、链接或文字")
                         .harborFont(10)
