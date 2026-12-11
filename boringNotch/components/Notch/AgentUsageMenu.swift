@@ -1175,9 +1175,7 @@ struct AgentUsagePopover: View {
                                     .padding(.vertical, 2)
                                     .background(palette.subtleFill, in: Capsule())
                             } else {
-                                Text(relativeResetLabel(primary, now: now))
-                                    .harborFont(10, weight: .medium)
-                                    .foregroundStyle(palette.tertiary)
+                                QuotaResetCountdown(window: primary, palette: palette, compact: true)
                             }
                         }
 
@@ -1519,11 +1517,7 @@ struct AgentUsagePopover: View {
 
                     Spacer(minLength: 4)
 
-                    Text(relativeResetLabel(featured, now: now))
-                        .harborFont(10.5, weight: .medium)
-                        .foregroundStyle(palette.tertiary)
-                        .monospacedDigit()
-                        .lineLimit(1)
+                    QuotaResetCountdown(window: featured, palette: palette)
                 }
 
                 // Giant remaining % + used %
@@ -2828,26 +2822,6 @@ struct AgentUsagePopover: View {
         }
         let pct = provider.isCurrent(win, at: now) ? "\(Int(win.remaining.rounded()))%" : "—"
         return "\(shortName) \(pct)"
-    }
-
-    private func relativeResetLabel(_ window: AgentUsageWindow, now: Double) -> String {
-        guard let resetsAt = window.resetsAt else {
-            return window.usedPercent == 0 ? "满额待命" : "周期滚动"
-        }
-        let remainingSeconds = Int(resetsAt - now)
-        if remainingSeconds <= 0 {
-            return "即将重置"
-        }
-        let days = remainingSeconds / 86_400
-        let hours = (remainingSeconds % 86_400) / 3_600
-        let minutes = max(1, (remainingSeconds % 3_600) / 60)
-        if days > 0 {
-            return "\(days)天\(hours)时重置"
-        }
-        if hours > 0 {
-            return "\(hours)时\(minutes)分重置"
-        }
-        return "\(minutes)分后重置"
     }
 
     private func compactTokens(_ count: Int?) -> String {
@@ -6603,6 +6577,89 @@ private struct HoloExpandedParticles: View {
     }
 }
 
+// Refresh only the countdown, once a minute and at the exact reset boundary.
+// A finite schedule avoids keeping a timer alive after the window has expired.
+private struct QuotaResetSchedule: TimelineSchedule {
+    let resetDate: Date
+
+    func entries(from startDate: Date, mode: TimelineScheduleMode) -> AnySequence<Date> {
+        AnySequence {
+            var next = startDate
+            var finished = startDate > resetDate
+            var isFirst = true
+            return AnyIterator<Date> {
+                guard !finished else { return nil }
+                let date = next
+                if date >= resetDate {
+                    finished = true
+                } else if isFirst {
+                    // Align subsequent ticks to displayed minute boundaries.
+                    let wholeMinutes = floor(resetDate.timeIntervalSince(date) / 60)
+                    next = resetDate.addingTimeInterval(-wholeMinutes * 60)
+                    if next <= date { next = min(date.addingTimeInterval(60), resetDate) }
+                    isFirst = false
+                } else {
+                    next = min(date.addingTimeInterval(60), resetDate)
+                }
+                return date
+            }
+        }
+    }
+}
+
+private struct QuotaResetCountdown: View {
+    let window: AgentUsageWindow
+    let palette: HarborPalette
+    var compact = false
+
+    var body: some View {
+        if let reset = window.resetsAt, reset > Date().timeIntervalSince1970 {
+            TimelineView(QuotaResetSchedule(resetDate: Date(timeIntervalSince1970: reset))) { timeline in
+                label(now: timeline.date.timeIntervalSince1970)
+            }
+        } else {
+            label(now: Date().timeIntervalSince1970)
+        }
+    }
+
+    private func label(now: Double) -> some View {
+        HStack(spacing: 3) {
+            if !compact {
+                Image(systemName: "clock")
+                    .font(.system(size: 9, weight: .semibold))
+                    .accessibilityHidden(true)
+            }
+            Text(resetText(now: now))
+                .harborFont(compact ? 10 : 10.5, weight: .semibold, design: .rounded)
+                .monospacedDigit()
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .foregroundStyle(palette.secondary)
+        .padding(.horizontal, compact ? 0 : 6)
+        .padding(.vertical, compact ? 0 : 3)
+        .background {
+            if !compact { Capsule().fill(palette.subtleFill) }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func resetText(now: Double) -> String {
+        guard let reset = window.resetsAt else {
+            return window.usedPercent == 0 ? "满额待命" : "周期滚动"
+        }
+        let seconds = reset - now
+        guard seconds > 0 else { return "等待重置" }
+        let totalMinutes = max(1, Int(ceil(seconds / 60)))
+        let days = totalMinutes / 1_440
+        let hours = (totalMinutes % 1_440) / 60
+        let minutes = totalMinutes % 60
+        if days > 0 { return "\(days)天\(hours)时后重置" }
+        if hours > 0 { return minutes == 0 ? "\(hours)小时后重置" : "\(hours)时\(minutes)分后重置" }
+        return "\(minutes)分后重置"
+    }
+}
+
 // MARK: - Animated Quota Bar, 22-Day Cost Spark Bars & 7x28 Token Activity Heatmap
 
 private struct QuotaAnimatedProgressBar: View {
@@ -6630,11 +6687,11 @@ private struct QuotaAnimatedProgressBar: View {
             ZStack(alignment: .leading) {
                 Capsule()
                     .fill(palette.trackFill)
-                if fillW > 1 {
+                    .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.6))
+                if fillW > 0 {
                     Capsule()
                         .fill(LinearGradient(colors: fillColors, startPoint: .leading, endPoint: .trailing))
-                        .frame(width: max(height, fillW))
-                        .shadow(color: fillColors[0].opacity(palette.isDark ? 0.35 : 0.22), radius: 5, x: 0, y: 0)
+                        .frame(width: fillW)
                 }
             }
         }
@@ -6670,9 +6727,8 @@ private struct QuotaCostSparkBars: View {
         let hasAny = values.contains { $0 > 0 }
         let peak = max(0.0001, values.max() ?? 1)
         let ink = colorScheme == .dark ? Color.white : Color(red: 0.10, green: 0.13, blue: 0.20)
-        TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 30), paused: reduceMotion || (hasAny && revealDone))) { timeline in
+        TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 30), paused: reduceMotion || !hasAny || revealDone)) { timeline in
             let elapsed = (reduceMotion || revealDone) ? 2.0 : max(0, timeline.date.timeIntervalSince(revealAt))
-            let t = timeline.date.timeIntervalSinceReferenceDate
             Canvas { context, size in
                 let n = CGFloat(Self.dayCount)
                 let spacing: CGFloat = 3.0
@@ -6680,12 +6736,11 @@ private struct QuotaCostSparkBars: View {
                 for (idx, val) in values.enumerated() {
                     let x = CGFloat(idx) * (barW + spacing)
                     if !hasAny {
-                        let wave = reduceMotion ? 0.0 : (0.5 + 0.5 * sin(t * 2.2 - Double(idx) * 0.26))
-                        let idleH: CGFloat = 2.5 + CGFloat(wave) * 3.0
+                        let idleH: CGFloat = 2.5
                         let rect = CGRect(x: x, y: size.height - idleH, width: barW, height: idleH)
                         context.fill(
                             Path(roundedRect: rect, cornerRadius: 2.0),
-                            with: .color(ink.opacity((colorScheme == .dark ? 0.11 : 0.09) + wave * 0.07))
+                            with: .color(ink.opacity(colorScheme == .dark ? 0.14 : 0.12))
                         )
                         continue
                     }
@@ -6719,7 +6774,8 @@ private struct QuotaCostSparkBars: View {
         .task(id: points.count) {
             revealAt = Date()
             revealDone = false
-            try? await Task.sleep(for: .milliseconds(850))
+            do { try await Task.sleep(for: .milliseconds(850)) }
+            catch { return }
             revealDone = true
         }
         .accessibilityHidden(true)

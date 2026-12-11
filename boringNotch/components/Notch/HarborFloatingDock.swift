@@ -1761,7 +1761,10 @@ final class HarborFloatingDockController: NSObject {
         programmaticOpenGraceUntil = .distantPast
         awaitingPointerEntryAfterOpen = false
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+        // Same curve family as opening it: a cubic ease-out decelerates on a
+        // fixed schedule and is the one cue that reads as "not made by Apple",
+        // especially when it has to reverse halfway.
+        withAnimation(reduceMotion ? nil : NotchPanelMotion.close(compact: true)) {
             state.phase = .rail
             state.hoveredPage = nil
             floatingVM.close(allowDuringGuide: true)
@@ -2481,19 +2484,65 @@ private struct FloatingDockGlassSurface: View {
                 }
 
                 if !borderless {
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: isDark
-                                ? [Color.white.opacity(0.34), Color.white.opacity(0.10), Color.white.opacity(0.18)]
-                                : [Color.white.opacity(0.92), Color.white.opacity(0.38), Color.black.opacity(0.08)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 0.85
+                    // Same rim construction as every other glass surface, held
+                    // back to 0.78 because a 9 pt perimeter over wallpaper
+                    // reads far brighter than the same alpha on a capsule.
+                    HarborLiquidRim(
+                        shape: shape,
+                        spec: HarborGlassSpec(dark: isDark),
+                        lineWidth: HarborMetrics.Stroke.rim,
+                        intensity: isDark ? 0.78 : 1.45
                     )
                 }
             }
         }
+    }
+}
+
+/// The rail's selected page pill, built from the same pieces as the header's
+/// travelling capsule: a lit arc, a shaded underside and a short meniscus.
+/// A selection that looks the same in both surfaces is what makes the two
+/// halves of the shell feel like one material rather than two designs.
+private struct FloatingDockSelectionPill: View {
+    var cornerRadius: CGFloat = HarborMetrics.Radius.pill
+    var scheme: ColorScheme
+    var emphasized: Bool = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let isDark = scheme == .dark
+        let spec = HarborGlassSpec(reduceTransparency: reduceTransparency, contrast: contrast, dark: isDark)
+        let strength: Double = emphasized ? 1.25 : 1.0
+
+        ZStack {
+            if reduceTransparency {
+                shape.fill(Color.primary.opacity(emphasized ? 0.24 : 0.18))
+            } else {
+                shape.fill(
+                    LinearGradient(
+                        stops: [
+                            .init(color: (isDark ? Color.white : Color.black).opacity((isDark ? 0.24 : 0.10) * strength), location: 0.0),
+                            .init(color: (isDark ? Color.white : Color.black).opacity((isDark ? 0.15 : 0.055) * strength), location: 0.56),
+                            .init(color: Color.black.opacity(isDark ? 0.13 : 0.05), location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                HarborLiquidRim(
+                    shape: shape,
+                    spec: spec,
+                    lineWidth: HarborMetrics.Stroke.rim,
+                    sheenBand: max(3, cornerRadius * 0.85),
+                    sheenOpacity: spec.meniscus * (isDark ? 1.25 : 1.0) * strength,
+                    contour: false
+                )
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -2810,8 +2859,17 @@ private struct HarborFloatingDockView: View {
                 tuckedEdgeHandle
                     .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: unitAnchor)))
             } else {
+                // The rail grows out of the edge it is docked to. Scale alone
+                // pops; five points of travel in the edge's own direction is
+                // what makes it read as sliding out of the screen bezel.
                 dockContainer
-                    .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: unitAnchor)))
+                    .transition(
+                        reduceMotion
+                        ? .opacity
+                        : .opacity
+                            .combined(with: .scale(scale: 0.94, anchor: unitAnchor))
+                            .combined(with: .offset(edgeSlide(5)))
+                    )
             }
         }
         .padding(16)
@@ -2900,6 +2958,19 @@ private struct HarborFloatingDockView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: railAnchor)
+    }
+
+    /// How far a panel travels when it arrives from (or leaves toward) the edge
+    /// it is docked to. A transition that only scales reads as a pop; a short
+    /// move out of the rail reads as the panel being *pulled* from under the
+    /// icon that was clicked.
+    private func edgeSlide(_ magnitude: CGFloat) -> CGSize {
+        switch state.edge {
+        case .left: return CGSize(width: -magnitude, height: 0)
+        case .right: return CGSize(width: magnitude, height: 0)
+        case .top: return CGSize(width: 0, height: -magnitude)
+        case .bottom: return CGSize(width: 0, height: magnitude)
+        }
     }
 
     private var previewPanelOffset: CGSize {
@@ -3044,7 +3115,7 @@ private struct HarborFloatingDockView: View {
         .overlay {
             FloatingDockCompletionPrismGlow(cornerRadius: 20 + 14 * p, active: agentCompletionGlow && p < 0.15)
         }
-        .shadow(color: Color.black.opacity(isDockBorderless ? 0 : (resolvedScheme == .dark ? 0.36 : 0.14) * (1.0 - Double(p) * 0.5)), radius: 14, x: 0, y: 4)
+        .shadow(color: Color.black.opacity(isDockBorderless ? 0 : (resolvedScheme == .dark ? 0.34 : 0.13)), radius: 12, x: 0, y: 3)
         .scaleEffect(x: scaleX, y: scaleY, anchor: .center)
         .opacity(1.0 - Double(p) * 0.35)
         .transaction { transaction in
@@ -3219,26 +3290,30 @@ private struct HarborFloatingDockView: View {
                 .background {
                     ZStack {
                         if isActive {
-                            RoundedRectangle(cornerRadius: 9.5, style: .continuous)
-                                .fill(Color.primary.opacity(resolvedScheme == .dark ? 0.24 : 0.14))
+                            FloatingDockSelectionPill(cornerRadius: HarborMetrics.Radius.pill, scheme: resolvedScheme)
                                 .matchedGeometryEffect(id: "dockRailActivePill", in: dockRailNamespace)
+                                // The rail strips implicit animation above so a
+                                // drag never animates its own resize; asking for
+                                // this one here keeps the pill's travel intact.
+                                // Same slot, same rim, one damped spring: the
+                                // selection slides instead of teleporting.
+                                .animation(reduceMotion ? nil : HarborMotion.glide, value: state.activePage)
                         } else if isShelfDragCue {
-                            RoundedRectangle(cornerRadius: 9.5, style: .continuous)
-                                .fill(Color.primary.opacity(resolvedScheme == .dark ? 0.24 : 0.14))
+                            FloatingDockSelectionPill(cornerRadius: HarborMetrics.Radius.pill, scheme: resolvedScheme, emphasized: true)
                         } else if isHovered {
-                            RoundedRectangle(cornerRadius: 9.5, style: .continuous)
+                            RoundedRectangle(cornerRadius: HarborMetrics.Radius.pill, style: .continuous)
                                 .fill(Color.primary.opacity(0.09))
                         }
                     }
                 }
                 .overlay {
                     if isShelfDragCue {
-                        RoundedRectangle(cornerRadius: 9.5, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.55), lineWidth: 1.0)
+                        RoundedRectangle(cornerRadius: HarborMetrics.Radius.pill, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.48), lineWidth: HarborMetrics.Stroke.rim)
                     }
                 }
                 .scaleEffect(isShelfDragCue ? 1.08 : (isHovered && !isActive ? 1.06 : 1.0))
-                .animation(HarborMotion.micro, value: isHovered)
+                .animation(reduceMotion ? nil : HarborMotion.hover, value: isHovered)
                 .animation(HarborMotion.snappy, value: isShelfDragCue)
 
                 // 非 Agent 图标状态全部使用简约黑白徽章/打勾，绝不用彩色圆点
@@ -3298,6 +3373,7 @@ private struct HarborFloatingDockView: View {
         }
         let pillSize = HarborFloatingDockController.shared.previewPillSize(for: page)
         let corner: CGFloat = pillSize.height > 48 ? 16 : 18
+        let slide = edgeSlide(5)
 
         Button(action: onClickPreview) {
             hoverPreviewContent(for: page)
@@ -3307,17 +3383,25 @@ private struct HarborFloatingDockView: View {
                 .clipped()
                 .background(FloatingDockGlassSurface(cornerRadius: corner, scheme: resolvedScheme))
                 .contentShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
-                .shadow(color: Color.black.opacity(isDockBorderless ? 0 : (resolvedScheme == .dark ? 0.34 : 0.14)), radius: 14, x: 0, y: 4)
+                .shadow(color: Color.black.opacity(isDockBorderless ? 0 : (resolvedScheme == .dark ? 0.30 : 0.12)), radius: 10, x: 0, y: 3)
         }
         .buttonStyle(.plain)
         .frame(width: pillSize.width, height: pillSize.height)
         .id(page)
+        // Slide out of the rail with its own edge, not just a scale: the pill
+        // has to look like it came from under the icon the pointer is on. The
+        // curve is whatever the phase change supplies, so the user's open/close
+        // speed setting still governs it.
         .transition(
             reduceMotion
             ? .opacity
             : .asymmetric(
-                insertion: .opacity.combined(with: .scale(scale: 0.94, anchor: transitionAnchor)),
-                removal: .opacity.combined(with: .scale(scale: 0.96, anchor: transitionAnchor))
+                insertion: .opacity
+                    .combined(with: .scale(scale: 0.955, anchor: transitionAnchor))
+                    .combined(with: .offset(slide)),
+                removal: .opacity
+                    .combined(with: .scale(scale: 0.975, anchor: transitionAnchor))
+                    .combined(with: .offset(CGSize(width: slide.width * 0.6, height: slide.height * 0.6)))
             )
         )
     }
@@ -3395,7 +3479,7 @@ private struct HarborFloatingDockView: View {
                         } else {
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(.tertiary)
+                                .harborText(.tertiary)
                         }
                     }
 
@@ -3447,7 +3531,7 @@ private struct HarborFloatingDockView: View {
                         Spacer(minLength: 4)
                         Text(activities.agentSessions.isEmpty ? "暂无近期会话" : "最近 \(activities.agentSessions.count) 条")
                             .font(.system(size: 10, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.tertiary)
+                            .harborText(.tertiary)
                     }
                     if !quotaEntries.isEmpty {
                         HStack(spacing: 6) {
@@ -3553,7 +3637,7 @@ private struct HarborFloatingDockView: View {
                     Spacer(minLength: 4)
                     Text("\(shelfStore.items.count) 项")
                         .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.tertiary)
+                        .harborText(.tertiary)
                 }
                 if shelfStore.sortedItems.isEmpty {
                     Text("文件架为空 · 拖入文件或点击暂存")
@@ -3599,7 +3683,7 @@ private struct HarborFloatingDockView: View {
                         Spacer(minLength: 4)
                         Text("\(clipboardStore.items.count) 条")
                             .font(.system(size: 10, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.tertiary)
+                            .harborText(.tertiary)
                     }
                     switch latest.kind {
                     case .image(let img):
@@ -3629,7 +3713,7 @@ private struct HarborFloatingDockView: View {
                                 }
                                 Text("点击展开或复制")
                                     .font(.system(size: 10))
-                                    .foregroundStyle(.tertiary)
+                                    .harborText(.tertiary)
                             }
                         }
                     case .text(let txt):
@@ -3681,7 +3765,7 @@ private struct HarborFloatingDockView: View {
                     if let w = activities.currentWeather {
                         Text(w.detail.isEmpty ? w.title : "\(w.title) · \(w.detail)")
                             .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.tertiary)
+                            .harborText(.tertiary)
                             .lineLimit(1)
                     }
                 }
@@ -3710,7 +3794,7 @@ private struct HarborFloatingDockView: View {
                         .foregroundStyle(.primary.opacity(0.85))
                     Text("点击查看完整日程与气象详情")
                         .font(.system(size: 10.5))
-                        .foregroundStyle(.tertiary)
+                        .harborText(.tertiary)
                         .lineLimit(1)
                 }
             }
@@ -3759,12 +3843,7 @@ private struct HarborFloatingDockView: View {
         case .top: .top
         case .bottom: .bottom
         }
-        let slideOffset: CGSize = switch state.edge {
-        case .left: CGSize(width: -12, height: 0)
-        case .right: CGSize(width: 12, height: 0)
-        case .top: CGSize(width: 0, height: -12)
-        case .bottom: CGSize(width: 0, height: 12)
-        }
+        let slideOffset = edgeSlide(10)
 
         let contentViewportH = max(84, cardSize.height - 46)
         let showsHeaderTitle = state.activePage != .clipboard && state.activePage != .agent
@@ -3775,10 +3854,10 @@ private struct HarborFloatingDockView: View {
                     HStack(spacing: 5) {
                         Image(systemName: state.activePage.symbolName)
                             .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                            .harborText(.secondary)
                         Text(state.activePage.title)
                             .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.primary.opacity(0.86))
+                            .harborText(.primary)
                     }
                     .id(state.activePage)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 3)))
@@ -3824,7 +3903,7 @@ private struct HarborFloatingDockView: View {
         .padding(.bottom, 10)
         .frame(width: cardSize.width, height: cardSize.height, alignment: .top)
         .background(FloatingDockGlassSurface(cornerRadius: CGFloat(dockGlassCornerRadius), scheme: resolvedScheme))
-        .shadow(color: Color.black.opacity(isDockBorderless ? 0 : (resolvedScheme == .dark ? 0.38 : 0.16)), radius: 18, x: 0, y: 8)
+        .shadow(color: Color.black.opacity(isDockBorderless ? 0 : (resolvedScheme == .dark ? 0.34 : 0.14)), radius: 14, x: 0, y: 5)
         .animation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.presentation(), value: cardSize)
         .animation(reduceMotion ? HarborMotion.snappy : NotchPanelMotion.presentation(compact: true), value: state.activePage)
         .transition(
@@ -3832,11 +3911,11 @@ private struct HarborFloatingDockView: View {
             ? .opacity
             : .asymmetric(
                 insertion: .opacity
-                    .combined(with: .scale(scale: 0.94, anchor: transitionAnchor))
+                    .combined(with: .scale(scale: 0.965, anchor: transitionAnchor))
                     .combined(with: .offset(slideOffset)),
                 removal: .opacity
-                    .combined(with: .scale(scale: 0.96, anchor: transitionAnchor))
-                    .combined(with: .offset(slideOffset))
+                    .combined(with: .scale(scale: 0.975, anchor: transitionAnchor))
+                    .combined(with: .offset(CGSize(width: slideOffset.width * 0.7, height: slideOffset.height * 0.7)))
             )
         )
     }

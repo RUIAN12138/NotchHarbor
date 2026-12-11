@@ -91,14 +91,18 @@ final class NativeAgentStepWatcher: ObservableObject {
     private var snapshotsByKey: [String: AgentWatchSessionSnapshot] = [:]
     private var engine: AgentWatchFSEventsEngine?
     private var isRunning = false
+    private var generation: UInt64 = 0
 
     private init() {}
 
     func start() {
         guard !isRunning else { return }
         isRunning = true
+        generation &+= 1
+        let activeGeneration = generation
         let newEngine = AgentWatchFSEventsEngine { [weak self] updatedSnapshots in
             Task { @MainActor [weak self] in
+                guard self?.generation == activeGeneration else { return }
                 self?.applySnapshots(updatedSnapshots)
             }
         }
@@ -109,6 +113,7 @@ final class NativeAgentStepWatcher: ObservableObject {
     func stop() {
         guard isRunning else { return }
         isRunning = false
+        generation &+= 1
         engine?.stop()
         engine = nil
     }
@@ -140,11 +145,14 @@ final class NativeAgentStepWatcher: ObservableObject {
                 .filter({ snap in
                     let sid = snap.sessionID.lowercased()
                     guard sid.count >= 8 else { return false }
-                    return rawIDs.contains(where: { $0.contains(sid) || sid.contains($0) })
+                    return rawIDs.contains(where: { $0.count >= 8 && ($0.contains(sid) || sid.contains($0)) })
                 })
                 .max(by: { $0.updatedAt < $1.updatedAt }) {
                 return partial
             }
+            // A known identifier that does not match is safer left unresolved than
+            // showing another session's steps under the same brand.
+            return nil
         }
 
         // 3. 兜底匹配：同品牌 2 分钟内最活跃的会话日志
@@ -154,15 +162,42 @@ final class NativeAgentStepWatcher: ObservableObject {
     }
 
     private func applySnapshots(_ updates: [AgentWatchSessionSnapshot]) {
-        guard !updates.isEmpty else { return }
+        guard isRunning, !updates.isEmpty else { return }
         var changed = false
         let now = Date().timeIntervalSince1970
-        for snap in updates {
+        for incoming in updates {
+            var snap = incoming
             let key = "\(snap.brand.rawValue)|\(snap.sessionID.lowercased())"
-            if snapshotsByKey[key] != snap {
-                snapshotsByKey[key] = snap
+            if let previous = snapshotsByKey[key] {
+                // A missing event timestamp falls back to file mtime. Keep its original
+                // value for the same call so unrelated log writes do not restart the timer.
+                let oldSteps = Dictionary(previous.recentSteps.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+                let stableSteps = snap.recentSteps.map { step -> AgentWatchStep in
+                    guard let old = oldSteps[step.id], step.timestamp == snap.updatedAt else { return step }
+                    return AgentWatchStep(id: step.id, toolName: step.toolName, verb: step.verb,
+                                          safeTarget: step.safeTarget, durationMs: step.durationMs,
+                                          isCompleted: step.isCompleted, isError: step.isError,
+                                          timestamp: old.timestamp)
+                }
+                snap = AgentWatchSessionSnapshot(
+                    brand: snap.brand, sessionID: snap.sessionID, filePath: snap.filePath,
+                    updatedAt: snap.updatedAt, recentSteps: stableSteps, totalStepCount: snap.totalStepCount,
+                    todoProgress: snap.todoProgress, activeSubagentCount: snap.activeSubagentCount,
+                    isCompacting: snap.isCompacting, stuckLoopWarning: snap.stuckLoopWarning,
+                    latestReasoningHeading: snap.latestReasoningHeading
+                )
+                if previous.filePath != snap.filePath || previous.recentSteps != snap.recentSteps
+                    || previous.totalStepCount != snap.totalStepCount || previous.todoProgress != snap.todoProgress
+                    || previous.activeSubagentCount != snap.activeSubagentCount || previous.isCompacting != snap.isCompacting
+                    || previous.stuckLoopWarning != snap.stuckLoopWarning
+                    || previous.latestReasoningHeading != snap.latestReasoningHeading {
+                    changed = true
+                }
+            } else {
                 changed = true
             }
+            // Refresh recency for session selection without publishing mtime-only writes.
+            snapshotsByKey[key] = snap
         }
         // 清理超过 30 分钟未更新的旧快照，控制内存常驻极小
         if snapshotsByKey.count > 24 {
@@ -213,8 +248,7 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
     }
 
     func stop() {
-        queue.async { [weak self] in
-            guard let self else { return }
+        queue.async { [self] in
             self.debounceWorkItem?.cancel()
             self.debounceWorkItem = nil
             self.pendingPaths.removeAll()
@@ -280,15 +314,18 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
         }
         guard accepted else { return }
 
-        debounceWorkItem?.cancel()
+        // Coalesce bursts in a bounded window: continually arriving writes must not
+        // postpone the next visible update indefinitely.
+        guard debounceWorkItem == nil else { return }
         let work = DispatchWorkItem { [weak self] in
             self?.flushPendingPathsOnQueue()
         }
         debounceWorkItem = work
-        queue.asyncAfter(deadline: .now() + 0.15, execute: work)
+        queue.asyncAfter(deadline: .now() + 0.25, execute: work)
     }
 
     private func flushPendingPathsOnQueue() {
+        debounceWorkItem = nil
         let batch = pendingPaths
         pendingPaths.removeAll()
         guard !batch.isEmpty else { return }
@@ -451,6 +488,7 @@ private enum AgentWatchParser {
         var sessionID = URL(fileURLWithPath: filePath).deletingPathExtension().lastPathComponent
         var steps: [AgentWatchStep] = []
         var stepIndexByCallID: [String: Int] = [:]
+        var callsWithTimestamp: Set<String> = []
         var activeSubagentIDs: Set<String> = []
         var todoProgress: AgentWatchTodoProgress?
         var isCompacting = false
@@ -466,7 +504,8 @@ private enum AgentWatchParser {
                 sessionID = sid
             }
 
-            let ts = parseTimestamp(obj["timestamp"]) ?? mtime
+            let eventTimestamp = parseTimestamp(obj["timestamp"])
+            let ts = eventTimestamp ?? mtime
 
             if (obj["isCompactSummary"] as? Bool) == true
                 || (obj["subtype"] as? String) == "compact_boundary" {
@@ -488,7 +527,9 @@ private enum AgentWatchParser {
                     let input = block["input"] as? [String: Any] ?? [:]
 
                     isCompacting = false
+                    if stepIndexByCallID[callID] != nil { continue }
                     totalStepCount += 1
+                    if eventTimestamp != nil { callsWithTimestamp.insert(callID) }
 
                     if toolName == "TodoWrite", let parsedTodo = parseClaudeTodoWrite(input) {
                         todoProgress = parsedTodo
@@ -516,8 +557,8 @@ private enum AgentWatchParser {
                     activeSubagentIDs.remove(callID)
                     if let idx = stepIndexByCallID[callID], idx < steps.count {
                         let old = steps[idx]
-                        let deltaMs: Int? = ts >= old.timestamp
-                            ? Int(((ts - old.timestamp) * 1000.0).rounded())
+                        let deltaMs: Int? = eventTimestamp != nil && callsWithTimestamp.contains(callID) && ts >= old.timestamp
+                            ? Int(min((ts - old.timestamp) * 1000.0, Double(Int.max / 2)).rounded())
                             : nil
                         steps[idx] = AgentWatchStep(
                             id: old.id,
@@ -563,6 +604,7 @@ private enum AgentWatchParser {
             ?? URL(fileURLWithPath: filePath).deletingPathExtension().lastPathComponent
         var steps: [AgentWatchStep] = []
         var stepIndexByCallID: [String: Int] = [:]
+        var callsWithTimestamp: Set<String> = []
         var activeSubagentIDs: Set<String> = []
         var todoProgress: AgentWatchTodoProgress?
         var isCompacting = false
@@ -576,7 +618,8 @@ private enum AgentWatchParser {
             }
 
             let entryType = (obj["type"] as? String) ?? ""
-            let ts = parseTimestamp(obj["timestamp"]) ?? mtime
+            let eventTimestamp = parseTimestamp(obj["timestamp"])
+            let ts = eventTimestamp ?? mtime
             let payload = obj["payload"] as? [String: Any] ?? [:]
 
             if entryType == "session_meta" {
@@ -607,7 +650,9 @@ private enum AgentWatchParser {
                 let callID = (payload["call_id"] as? String) ?? "\(toolName)-\(totalStepCount)"
 
                 isCompacting = false
+                if stepIndexByCallID[callID] != nil { continue }
                 totalStepCount += 1
+                if eventTimestamp != nil { callsWithTimestamp.insert(callID) }
 
                 let argsDict = parseArgumentsDict(payload["arguments"] ?? payload["input"])
 
@@ -646,8 +691,8 @@ private enum AgentWatchParser {
                     && !outputStr.contains("Process exited with code 0")
                 if let idx = stepIndexByCallID[callID], idx < steps.count {
                     let old = steps[idx]
-                    let deltaMs: Int? = ts >= old.timestamp
-                        ? Int(((ts - old.timestamp) * 1000.0).rounded())
+                    let deltaMs: Int? = eventTimestamp != nil && callsWithTimestamp.contains(callID) && ts >= old.timestamp
+                        ? Int(min((ts - old.timestamp) * 1000.0, Double(Int.max / 2)).rounded())
                         : nil
                     steps[idx] = AgentWatchStep(
                         id: old.id,
@@ -842,56 +887,32 @@ private enum AgentWatchParser {
         return nil
     }
 
-    /// 仅保留命令头与安全子命令（最多 2-3 个 token），剥离路径、密钥参数、长字符串与管道后半段
+    /// Only executable names and explicitly known subcommands are displayed.
+    /// Command arguments and environment values can contain credentials or private text.
     private static func sanitizeShellCommandHead(_ raw: String) -> String {
-        let firstLine = raw
-            .split(whereSeparator: \.isNewline)
-            .first
-            .map(String.init)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !firstLine.isEmpty else { return "" }
-
-        // 截断管道/串联符之后的部分
-        let headSegment = firstLine
-            .components(separatedBy: "&&").first?
-            .components(separatedBy: "|").first?
-            .components(separatedBy: ";").first?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-
-        let rawTokens = headSegment.split(whereSeparator: \.isWhitespace).map(String.init)
-        var safeTokens: [String] = []
-        let secretMarkers = ["token", "secret", "key", "password", "passwd", "auth", "bearer", "cookie"]
-
-        for tok in rawTokens {
-            // 跳过环境变量赋值（如 API_KEY=...）
-            if tok.contains("=") && !tok.hasPrefix("-") {
-                continue
-            }
-            let lower = tok.lowercased()
-            if secretMarkers.contains(where: { lower.contains($0) }) {
-                break
-            }
-            if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
-                if let host = URL(string: tok)?.host {
-                    safeTokens.append(host)
-                }
-                break
-            }
-            if tok.hasPrefix("'") || tok.hasPrefix("\"") {
-                break
-            }
-            // 将绝对/相对路径收敛为 basename
-            if tok.contains("/") && !tok.hasPrefix("-") {
-                let base = URL(fileURLWithPath: tok).lastPathComponent
-                if !base.isEmpty {
-                    safeTokens.append(base)
-                }
-            } else {
-                safeTokens.append(tok)
-            }
-            if safeTokens.count >= 3 { break }
-        }
-        return safeTokens.joined(separator: " ").islandClipped(26)
+        let tokens = raw.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard let executable = tokens.first(where: { !$0.contains("=") }) else { return "" }
+        let name = URL(fileURLWithPath: executable).lastPathComponent.lowercased()
+        let allowedCommands: Set<String> = [
+            "git", "swift", "swiftc", "xcrun", "xcodebuild", "rg", "grep", "find", "ls", "cat",
+            "sed", "awk", "python", "python3", "node", "npm", "pnpm", "yarn", "cargo", "go",
+            "make", "cmake", "curl", "mkdir", "cp", "mv", "rm", "open", "gh", "brew", "pytest"
+        ]
+        guard allowedCommands.contains(name) else { return "命令" }
+        let allowedSubcommands: [String: Set<String>] = [
+            "git": ["status", "diff", "log", "show", "branch", "fetch", "pull", "push", "add", "commit", "switch", "checkout"],
+            "swift": ["build", "test", "run", "package"],
+            "npm": ["test", "run", "install", "ci", "build"],
+            "pnpm": ["test", "run", "install", "build"],
+            "yarn": ["test", "run", "install", "build"],
+            "cargo": ["build", "test", "check", "run"],
+            "go": ["build", "test", "run", "fmt", "vet"],
+            "gh": ["pr", "issue", "repo"],
+            "brew": ["list", "info", "install", "update"]
+        ]
+        guard let index = tokens.firstIndex(of: executable), tokens.indices.contains(index + 1),
+              let commands = allowedSubcommands[name], commands.contains(tokens[index + 1]) else { return name }
+        return "\(name) \(tokens[index + 1])"
     }
 
     private static func sanitizeQueryToken(_ raw: String) -> String {

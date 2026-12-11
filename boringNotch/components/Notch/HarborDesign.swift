@@ -24,6 +24,29 @@ enum HarborMetrics {
         max(0, outer - inset)
     }
 
+    /// The radii the shell actually uses. Five steps, one centre of curvature:
+    /// a 9.5 pt control pill inside a 20 pt rail reads as the same material,
+    /// because the ratio matches what the platform draws.
+    enum Radius {
+        /// Inside a 29 pt control: the selection pill.
+        static let pill: CGFloat = 9.5
+        /// A small button face.
+        static let control: CGFloat = 11
+        /// An inset card on glass.
+        static let card: CGFloat = 15
+        /// The popover / expanded panel itself.
+        static let panel: CGFloat = 20
+        /// Hairline capsule, edge handles.
+        static let hairline: CGFloat = 6
+    }
+
+    /// Strokes are one physical pixel or a hair thinner; anything heavier turns
+    /// a glass edge into a painted border.
+    enum Stroke {
+        static let rim: CGFloat = 0.75
+        static let contour: CGFloat = 0.5
+    }
+
     static let hairline: CGFloat = 1
 }
 
@@ -73,11 +96,22 @@ struct HarborGlassSpec {
     var dark: Bool = true
 
     var rimTop: Double { contrast == .increased ? 0.78 : 0.56 }
-    var rimSide: Double { contrast == .increased ? 0.30 : 0.16 }
+    var rimSide: Double { contrast == .increased ? 0.30 : 0.15 }
+    /// The lit belly. A rim that fades to nothing at the bottom loses the
+    /// volume: glass catches light underneath as well as on top.
+    var rimBottom: Double { contrast == .increased ? 0.46 : 0.30 }
     /// The dark edge is what keeps a light glass capsule from dissolving into a
     /// light background — the change Apple made for readability in 27.
     var edge: Double { contrast == .increased ? 0.42 : 0.26 }
     var specular: Double { contrast == .increased ? 0.50 : 0.36 }
+    /// The meniscus: a 2–4 pt sheen immediately under the top rim. It is the
+    /// cue that reads as wet rather than painted, and it is a gradient — never
+    /// a blur pass, because this sits on layers that animate every frame.
+    var meniscus: Double { contrast == .increased ? 0.34 : 0.20 }
+    /// The quiet inner shade along the bottom, which gives a capsule weight
+    /// without a drop shadow (a shadow on an animating layer is a raster pass
+    /// per frame; this is a fill the compositor already has).
+    var innerShade: Double { dark ? 0.18 : 0.05 }
     var bodyTop: Double {
         if reduceTransparency { return dark ? 0.34 : 0.96 }
         return dark ? 0.27 : 0.86
@@ -118,6 +152,17 @@ enum HarborMotion {
     /// than `reversible` and a touch springier, the way iOS 27 grows a control
     /// out of the thing you tapped.
     static let morph = Animation.spring(duration: 0.38, bounce: 0.14)
+
+    /// Travel, not shape change: a selection pill sliding between two slots, a
+    /// panel settling into its new height. Damped just below critical so it
+    /// lands with weight and stops — no wobble, because the eye is tracking an
+    /// edge across the screen, and any overshoot reads as a misalignment.
+    static let glide = Animation.spring(response: 0.34, dampingFraction: 0.86, blendDuration: 0.10)
+
+    /// Pointer feedback: tiny, immediate, and interruptible. `interactive`
+    /// keeps whatever velocity the pointer already had, so moving off a control
+    /// reverses from where it got to instead of restarting.
+    static let hover = Animation.interactiveSpring(response: 0.20, dampingFraction: 0.86, blendDuration: 0.06)
 
     /// Stagger for content that arrives after its container: the container
     /// lands on `morph`, the pieces follow 18 ms apart.
@@ -273,24 +318,44 @@ extension View {
 
 /// Calibrated semantic ink, surface, divider, and accent tokens for both Light and Dark modes.
 /// Never relies on naive color inversion or muddy grays.
+///
+/// The three ink levels are the whole hierarchy: a label, its supporting value,
+/// and the metadata that is meant to be found only when looked for. They are
+/// held far enough apart to survive a translucent backdrop — on glass, a 60%
+/// and a 70% ink are the same colour to the eye, so the steps here are wider
+/// than a flat background would need.
 struct HarborPalette {
     let scheme: ColorScheme
     var isDark: Bool { scheme == .dark }
 
+    /// Level 1 — the one thing the surface is about.
     var primary: Color {
-        isDark ? Color.white : Color(red: 0.08, green: 0.09, blue: 0.11)
+        isDark ? Color.white : Color(red: 0.07, green: 0.08, blue: 0.10)
     }
 
+    /// Level 2 — values, timings, the line under the title. Reads as a second
+    /// voice, never as disabled.
     var secondary: Color {
-        isDark ? Color.white.opacity(0.76) : Color(red: 0.12, green: 0.14, blue: 0.18).opacity(0.84)
+        isDark ? Color.white.opacity(0.74) : Color(red: 0.13, green: 0.15, blue: 0.19).opacity(0.88)
     }
 
+    /// Level 3 — counts, hints, chevrons. Present, quiet, never competing.
     var tertiary: Color {
-        isDark ? Color.white.opacity(0.54) : Color(red: 0.18, green: 0.21, blue: 0.27).opacity(0.72)
+        isDark ? Color.white.opacity(0.48) : Color(red: 0.21, green: 0.24, blue: 0.30).opacity(0.68)
+    }
+
+    /// The three ink levels, addressable as a value so views can carry a level
+    /// instead of three separate opacity numbers.
+    func color(for level: HarborTextLevel) -> Color {
+        switch level {
+        case .primary: return primary
+        case .secondary: return secondary
+        case .tertiary: return tertiary
+        }
     }
 
     var hairline: Color {
-        isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.11)
+        isDark ? Color.white.opacity(0.13) : Color.black.opacity(0.10)
     }
 
     var subtleFill: Color {
@@ -327,6 +392,103 @@ struct HarborPalette {
 
     var outerRim: Color {
         isDark ? Color.black.opacity(0.52) : Color.black.opacity(0.14)
+    }
+}
+
+/// The three ink levels, named so a call site says what the text *is* rather
+/// than what colour it should be.
+enum HarborTextLevel {
+    case primary, secondary, tertiary
+}
+
+private struct HarborTextLevelModifier: ViewModifier {
+    var level: HarborTextLevel
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        content.foregroundStyle(HarborPalette(scheme: colorScheme).color(for: level))
+    }
+}
+
+extension View {
+    /// Applies one of the three calibrated ink levels for the current scheme.
+    /// Prefer this over `.opacity()` on `.primary`: opacity compounds with the
+    /// glass behind the text and drifts between light and dark.
+    func harborText(_ level: HarborTextLevel) -> some View {
+        modifier(HarborTextLevelModifier(level: level))
+    }
+}
+
+// MARK: - Shared Liquid Glass Rim
+
+/// One rim, drawn the same way everywhere: a lit top arc, quiet sides, a lit
+/// belly, plus an optional meniscus band a few points high.
+///
+/// Everything here is a gradient or a stroke, so it composits on the GPU with
+/// no raster pass. That matters because these rims sit on layers that animate
+/// on every scroll, hover and page change — a blur or a drop shadow on the same
+/// layer would force a re-render per frame and drop the panel off 120 Hz.
+struct HarborLiquidRim<S: InsettableShape>: View {
+    var shape: S
+    var spec: HarborGlassSpec
+    var lineWidth: CGFloat = HarborMetrics.Stroke.rim
+    /// Height of the sheen band under the top rim; `nil` draws the rim alone.
+    var sheenBand: CGFloat? = nil
+    /// Overrides the spec's meniscus strength for this surface.
+    var sheenOpacity: Double? = nil
+    /// A hairline dark contour outside the rim. Off for surfaces that already
+    /// sit on a dark panel, where a contour would double the edge.
+    var contour: Bool = false
+    /// Scales the whole rim. Large surfaces (a dock panel) want a quieter edge
+    /// than a 20 pt capsule, because the same alpha over a longer perimeter
+    /// reads much brighter.
+    var intensity: Double = 1
+
+    var body: some View {
+        let strong = sheenOpacity ?? spec.meniscus
+        let gain = max(0, intensity)
+        ZStack {
+            shape.strokeBorder(
+                LinearGradient(
+                    stops: [
+                        .init(color: Color.white.opacity(spec.rimTop * gain), location: 0.0),
+                        .init(color: Color.white.opacity(spec.rimSide * gain), location: 0.30),
+                        .init(color: (spec.dark ? Color.white : Color.black).opacity((spec.dark ? 0.06 : 0.07) * gain), location: 0.62),
+                        .init(color: Color.white.opacity(spec.rimBottom * gain), location: 1.0),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                lineWidth: lineWidth
+            )
+
+            if let band = sheenBand, strong > 0.001, gain > 0.001 {
+                shape
+                    .fill(
+                        LinearGradient(
+                            stops: [
+                                .init(color: Color.white.opacity(strong * gain), location: 0.0),
+                                .init(color: Color.white.opacity(strong * 0.32 * gain), location: 0.58),
+                                .init(color: Color.clear, location: 1.0),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .mask(alignment: .top) {
+                        Rectangle().frame(height: max(1, band))
+                    }
+            }
+
+            if contour {
+                shape.stroke(
+                    Color.black.opacity(spec.dark ? 0.34 : 0.08),
+                    lineWidth: HarborMetrics.Stroke.contour
+                )
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -566,12 +728,17 @@ struct HarborPopoverLiquidGlassBackground: View {
 
 /// 内嵌液态玻璃卡片：适配上黑下透的夜间/日间双模式，保证透明区域文字依然清晰锐利。
 struct HarborLiquidGlassCard: ViewModifier {
-    var radius: CGFloat = 15
+    var radius: CGFloat = HarborMetrics.Radius.card
     var emphasized: Bool = false
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private var isDark: Bool { colorScheme == .dark }
+
+    private var spec: HarborGlassSpec {
+        HarborGlassSpec(reduceTransparency: reduceTransparency, contrast: contrast, dark: isDark)
+    }
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
@@ -594,12 +761,27 @@ struct HarborLiquidGlassCard: ViewModifier {
                                 ? Color.black.opacity(emphasized ? 0.34 : 0.24)
                                 : Color.white.opacity(emphasized ? 0.56 : 0.44)
                         )
-                        // Subtle top inner glass reflection
+                        // Top inner reflection: narrow and bright at the very rim,
+                        // gone by a quarter of the height. A wide wash is what
+                        // makes hand-mixed glass look like fog.
                         shape.fill(
                             LinearGradient(
                                 stops: [
-                                    .init(color: Color.white.opacity(isDark ? (emphasized ? 0.08 : 0.045) : (emphasized ? 0.36 : 0.24)), location: 0.0),
-                                    .init(color: Color.clear, location: 0.22),
+                                    .init(color: Color.white.opacity(isDark ? (emphasized ? 0.085 : 0.05) : (emphasized ? 0.34 : 0.22)), location: 0.0),
+                                    .init(color: Color.white.opacity(isDark ? 0.018 : 0.07), location: 0.14),
+                                    .init(color: Color.clear, location: 0.30),
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        // Belly caustic: the card needs a floor, otherwise a
+                        // translucent panel on white paper has no lower edge.
+                        shape.fill(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: Color.clear, location: 0.66),
+                                    .init(color: Color.white.opacity(isDark ? 0.05 : 0.16), location: 1.0),
                                 ],
                                 startPoint: .top,
                                 endPoint: .bottom
@@ -608,25 +790,19 @@ struct HarborLiquidGlassCard: ViewModifier {
                     }
                 }
                 .overlay {
-                    // Slender top arc highlight + 1px micro-glow rim
-                    shape.strokeBorder(
-                        LinearGradient(
-                            stops: [
-                                .init(color: Color.white.opacity(isDark ? (emphasized ? 0.28 : 0.18) : (emphasized ? 0.86 : 0.68)), location: 0.0),
-                                .init(color: Color.white.opacity(isDark ? (emphasized ? 0.10 : 0.065) : 0.28), location: 0.20),
-                                .init(color: (isDark ? Color.white : Color.black).opacity(isDark ? 0.05 : 0.06), location: 0.60),
-                                .init(color: Color.white.opacity(isDark ? 0.12 : 0.34), location: 1.0),
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.9
-                    )
-                }
-                .overlay {
-                    shape.stroke(
-                        isDark ? Color.black.opacity(0.28) : Color.black.opacity(0.06),
-                        lineWidth: 0.5
+                    // One rim, same construction as every other glass surface:
+                    // lit arc, quiet sides, lit belly, plus a short meniscus.
+                    HarborLiquidRim(
+                        shape: shape,
+                        spec: spec,
+                        lineWidth: HarborMetrics.Stroke.rim,
+                        sheenBand: max(5, radius * 0.5),
+                        sheenOpacity: spec.meniscus * (emphasized ? 1.3 : 1.0),
+                        contour: true,
+                        // Light glass carries a bright rim the way the system's
+                        // own material does; on dark glass the same alpha is
+                        // already an edge.
+                        intensity: isDark ? 1.0 : 1.35
                     )
                 }
         }

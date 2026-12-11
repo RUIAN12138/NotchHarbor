@@ -12,11 +12,347 @@ import NaturalLanguage
 import Pow
 import SwiftUI
 
+private enum ClipboardSemanticKind: Equatable {
+    case text
+    case link
+    case code
+    case image
+    case color(Color, hexLabel: String)
+    case files(count: Int)
+
+    var badgeTitle: String {
+        switch self {
+        case .text: return "文本"
+        case .link: return "链接"
+        case .code: return "代码"
+        case .image: return "图片"
+        case .color: return "颜色"
+        case .files(let count): return count > 1 ? "\(count) 文件" : "文件"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .text: return "text.alignleft"
+        case .link: return "link"
+        case .code: return "chevron.left.forwardslash.chevron.right"
+        case .image: return "photo"
+        case .color: return "paintpalette.fill"
+        case .files(let count): return count > 1 ? "doc.on.doc" : "doc"
+        }
+    }
+
+    var searchKeywords: String {
+        switch self {
+        case .text: return "文本 文字 text plain"
+        case .link: return "链接 网址 url link http https"
+        case .code: return "代码 源码 命令 code snippet json"
+        case .image: return "图片 图像 截图 image photo"
+        case .color(_, let label): return "颜色 色值 color hex rgb \(label.lowercased())"
+        case .files: return "文件 文件夹 file folder"
+        }
+    }
+
+    func tint(for scheme: ColorScheme) -> Color {
+        let palette = HarborPalette(scheme: scheme)
+        switch self {
+        case .text:
+            return scheme == .dark ? Color.white.opacity(0.84) : Color(red: 0.18, green: 0.21, blue: 0.27)
+        case .link:
+            return palette.blue
+        case .code:
+            return scheme == .dark
+                ? Color(red: 0.75, green: 0.60, blue: 1.00)
+                : Color(red: 0.44, green: 0.24, blue: 0.84)
+        case .image:
+            return palette.emerald
+        case .color:
+            return scheme == .dark
+                ? Color(red: 0.96, green: 0.72, blue: 0.34)
+                : Color(red: 0.76, green: 0.42, blue: 0.06)
+        case .files:
+            return palette.amber
+        }
+    }
+}
+
+@MainActor
+private enum ClipboardSemanticClassifier {
+    private static var cache: [String: ClipboardSemanticKind] = [:]
+
+    static func classify(_ entry: ClipboardHistoryEntry) -> ClipboardSemanticKind {
+        if let cached = cache[entry.fingerprint] {
+            if case .files = entry.kind {
+                let count = max(1, entry.fileDisplayNames.count)
+                return .files(count: count)
+            }
+            return cached
+        }
+        let result = compute(for: entry)
+        if cache.count >= 256 {
+            cache.removeAll(keepingCapacity: true)
+        }
+        cache[entry.fingerprint] = result
+        return result
+    }
+
+    private static func compute(for entry: ClipboardHistoryEntry) -> ClipboardSemanticKind {
+        switch entry.kind {
+        case .image:
+            return .image
+        case .files(let urls):
+            return .files(count: max(1, max(entry.fileDisplayNames.count, urls.count)))
+        case .text(let content):
+            let sample = String(content.text.prefix(1800))
+            let trimmed = sample.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let parsedColor = parseColor(trimmed) {
+                return .color(parsedColor.color, hexLabel: parsedColor.label)
+            }
+            if isStandaloneLink(trimmed, explicitURL: content.url) {
+                return .link
+            }
+            if looksLikeCode(sample, trimmed: trimmed) {
+                return .code
+            }
+            return .text
+        }
+    }
+
+    private static func parseColor(_ trimmed: String) -> (color: Color, label: String)? {
+        guard trimmed.count >= 3, trimmed.count <= 48, !trimmed.contains("\n") else { return nil }
+        let clean = trimmed.hasSuffix(";") ? String(trimmed.dropLast()).trimmingCharacters(in: .whitespaces) : trimmed
+
+        if clean.hasPrefix("#") {
+            let hex = String(clean.dropFirst())
+            let count = hex.count
+            guard (count == 3 || count == 4 || count == 6 || count == 8),
+                  hex.unicodeScalars.allSatisfy({
+                      ($0.value >= 48 && $0.value <= 57)
+                      || ($0.value >= 65 && $0.value <= 70)
+                      || ($0.value >= 97 && $0.value <= 102)
+                  }) else { return nil }
+
+            let expanded: String
+            if count == 3 || count == 4 {
+                expanded = hex.map { "\($0)\($0)" }.joined()
+            } else {
+                expanded = hex
+            }
+            guard let value = UInt64(expanded, radix: 16) else { return nil }
+            let r, g, b, a: Double
+            if expanded.count == 8 {
+                r = Double((value >> 24) & 0xFF) / 255.0
+                g = Double((value >> 16) & 0xFF) / 255.0
+                b = Double((value >> 8) & 0xFF) / 255.0
+                a = Double(value & 0xFF) / 255.0
+            } else {
+                r = Double((value >> 16) & 0xFF) / 255.0
+                g = Double((value >> 8) & 0xFF) / 255.0
+                b = Double(value & 0xFF) / 255.0
+                a = 1.0
+            }
+            return (Color(.sRGB, red: r, green: g, blue: b, opacity: a), "#" + hex.uppercased())
+        }
+
+        let lower = clean.lowercased()
+        if (lower.hasPrefix("rgb(") || lower.hasPrefix("rgba(")), lower.hasSuffix(")") {
+            guard let open = clean.firstIndex(of: "("), let close = clean.lastIndex(of: ")"), open < close else { return nil }
+            let inner = clean[clean.index(after: open)..<close]
+            let parts = inner
+                .replacingOccurrences(of: "/", with: ",")
+                .split(whereSeparator: { $0 == "," || $0.isWhitespace })
+                .map(String.init)
+            guard parts.count == 3 || parts.count == 4 else { return nil }
+            func parseChannel(_ raw: String) -> Double? {
+                if raw.hasSuffix("%"), let pct = Double(raw.dropLast()) {
+                    return min(1, max(0, pct / 100.0))
+                }
+                guard let num = Double(raw), (0...255).contains(num) else { return nil }
+                return num / 255.0
+            }
+            guard let r = parseChannel(parts[0]),
+                  let g = parseChannel(parts[1]),
+                  let b = parseChannel(parts[2]) else { return nil }
+            let a: Double
+            if parts.count == 4 {
+                let rawA = parts[3]
+                if rawA.hasSuffix("%"), let pct = Double(rawA.dropLast()) {
+                    a = min(1, max(0, pct / 100.0))
+                } else if let val = Double(rawA), (0...1).contains(val) {
+                    a = val
+                } else {
+                    return nil
+                }
+            } else {
+                a = 1.0
+            }
+            let hexLabel = String(format: "#%02X%02X%02X", Int(round(r * 255)), Int(round(g * 255)), Int(round(b * 255)))
+            return (Color(.sRGB, red: r, green: g, blue: b, opacity: a), hexLabel)
+        }
+
+        if (lower.hasPrefix("hsl(") || lower.hasPrefix("hsla(")), lower.hasSuffix(")") {
+            guard let open = clean.firstIndex(of: "("), let close = clean.lastIndex(of: ")"), open < close else { return nil }
+            let inner = clean[clean.index(after: open)..<close]
+            let parts = inner
+                .replacingOccurrences(of: "/", with: ",")
+                .split(whereSeparator: { $0 == "," || $0.isWhitespace })
+                .map(String.init)
+            guard parts.count == 3 || parts.count == 4 else { return nil }
+            let hRaw = parts[0].replacingOccurrences(of: "deg", with: "", options: .caseInsensitive)
+            guard let deg = Double(hRaw),
+                  parts[1].hasSuffix("%"), let sPct = Double(parts[1].dropLast()),
+                  parts[2].hasSuffix("%"), let lPct = Double(parts[2].dropLast()) else { return nil }
+            let h = ((deg.truncatingRemainder(dividingBy: 360)) + 360).truncatingRemainder(dividingBy: 360) / 360.0
+            let s = min(1, max(0, sPct / 100.0))
+            let l = min(1, max(0, lPct / 100.0))
+            let a: Double
+            if parts.count == 4 {
+                if parts[3].hasSuffix("%"), let pct = Double(parts[3].dropLast()) {
+                    a = min(1, max(0, pct / 100.0))
+                } else if let val = Double(parts[3]), (0...1).contains(val) {
+                    a = val
+                } else {
+                    return nil
+                }
+            } else {
+                a = 1.0
+            }
+            // Convert HSL to HSB for SwiftUI Color
+            let brightness = l + s * min(l, 1 - l)
+            let saturation = brightness == 0 ? 0 : 2 * (1 - l / brightness)
+            return (Color(hue: h, saturation: saturation, brightness: brightness, opacity: a), clean)
+        }
+
+        return nil
+    }
+
+    private static func isStandaloneLink(_ trimmed: String, explicitURL: URL?) -> Bool {
+        guard !trimmed.isEmpty, trimmed.count <= 2048 else { return false }
+        if explicitURL != nil, !trimmed.contains(where: \.isNewline), !trimmed.contains(" ") {
+            return true
+        }
+        guard !trimmed.contains(where: \.isWhitespace) else { return false }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("ftp://") || lower.hasPrefix("ssh://") {
+            if let components = URLComponents(string: trimmed), let host = components.host, !host.isEmpty {
+                return true
+            }
+        }
+        if lower.hasPrefix("mailto:"), trimmed.contains("@") {
+            return true
+        }
+        if lower.hasPrefix("www."), trimmed.dropFirst(4).contains(".") {
+            return true
+        }
+        return false
+    }
+
+    private static func looksLikeCode(_ sample: String, trimmed: String) -> Bool {
+        guard trimmed.count >= 4 else { return false }
+        if (trimmed.hasPrefix("{") && trimmed.hasSuffix("}") && sample.contains("\":"))
+            || (trimmed.hasPrefix("[") && trimmed.hasSuffix("]") && sample.contains("\":")) {
+            return true
+        }
+        if trimmed.hasPrefix("#!/") || trimmed.hasPrefix("#include ") || trimmed.hasPrefix("#import ") || trimmed.hasPrefix("<?") {
+            return true
+        }
+        if sample.contains("</") && sample.contains("<") && sample.contains(">") {
+            return true
+        }
+
+        var score = 0
+        let lines = sample.split(separator: "\n", omittingEmptySubsequences: false)
+        let codeLinePrefixes = [
+            "func ", "private func ", "public func ", "@MainActor", "let ", "var ", "const ",
+            "import ", "export ", "class ", "struct ", "enum ", "protocol ", "extension ",
+            "interface ", "typealias ", "def ", "async def ", "pub fn ", "fn ", "impl ",
+            "package ", "return ", "guard ", "if let ", "SELECT ", "INSERT INTO ", "CREATE TABLE ",
+        ]
+        for rawLine in lines.prefix(18) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if codeLinePrefixes.contains(where: { line.hasPrefix($0) }) {
+                score += 2
+                break
+            }
+        }
+        let cliPrefixes = [
+            "git ", "npm ", "pnpm ", "yarn ", "brew ", "cargo ", "swift ", "xcodebuild ",
+            "docker ", "kubectl ", "curl ", "python ", "python3 ", "pip ", "cd ", "export ",
+        ]
+        if let first = lines.first?.trimmingCharacters(in: .whitespaces),
+           cliPrefixes.contains(where: { first.hasPrefix($0) }),
+           (first.contains(" -") || first.contains(" && ") || first.contains(" | ") || first.contains("/")) {
+            score += 2
+        }
+
+        if sample.contains("=>") || sample.contains("->") || sample.contains("===") || sample.contains("!==") || sample.contains("::") {
+            score += 2
+        }
+        if sample.contains("{") && sample.contains("}") {
+            score += 1
+        }
+        if lines.contains(where: { $0.trimmingCharacters(in: .whitespaces).hasSuffix(";") }) {
+            score += 1
+        }
+        let indentedCount = lines.prefix(24).filter { $0.hasPrefix("  ") || $0.hasPrefix("\t") }.count
+        if indentedCount >= 2 {
+            score += 1
+        }
+        if sample.contains(" = ") && sample.contains("(") && sample.contains(")") {
+            score += 1
+        }
+        return score >= 2
+    }
+}
+
+private struct ClipboardTypeBadge: View {
+    let kind: ClipboardSemanticKind
+    var compact: Bool = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        let accent = kind.tint(for: colorScheme)
+        HStack(spacing: compact ? 3 : 3.5) {
+            if case .color(let swatch, _) = kind {
+                Circle()
+                    .fill(swatch)
+                    .frame(width: compact ? 7 : 8, height: compact ? 7 : 8)
+                    .overlay {
+                        Circle().strokeBorder(Color.primary.opacity(isDark ? 0.42 : 0.24), lineWidth: 0.6)
+                    }
+            } else {
+                HarborIcon(systemName: kind.systemImage)
+                    .harborFont(compact ? 8.2 : 8.8, weight: .semibold)
+            }
+            Text(kind.badgeTitle)
+                .harborFont(compact ? 9.2 : 9.8, weight: .semibold, design: .rounded)
+                .lineLimit(1)
+        }
+        .foregroundStyle(accent)
+        .padding(.horizontal, compact ? 5 : 6)
+        .padding(.vertical, compact ? 1.5 : 2)
+        .background(
+            Capsule(style: .continuous)
+                .fill(accent.opacity(isDark ? 0.15 : 0.11))
+        )
+        .overlay {
+            Capsule(style: .continuous)
+                .strokeBorder(accent.opacity(isDark ? 0.28 : 0.22), lineWidth: 0.6)
+        }
+        .fixedSize()
+        .accessibilityHidden(true)
+    }
+}
+
 private enum ClipboardFilter: String, CaseIterable, Identifiable {
     case all
     case pinned
     case text
+    case link
+    case code
     case image
+    case color
     case files
 
     var id: String { rawValue }
@@ -25,8 +361,11 @@ private enum ClipboardFilter: String, CaseIterable, Identifiable {
         switch self {
         case .all: return "全部"
         case .pinned: return "已固定"
-        case .text: return "文字"
+        case .text: return "文本"
+        case .link: return "链接"
+        case .code: return "代码"
         case .image: return "图片"
+        case .color: return "颜色"
         case .files: return "文件"
         }
     }
@@ -36,19 +375,36 @@ private enum ClipboardFilter: String, CaseIterable, Identifiable {
         case .all: return "square.grid.2x2"
         case .pinned: return "pin"
         case .text: return "text.alignleft"
+        case .link: return "link"
+        case .code: return "chevron.left.forwardslash.chevron.right"
         case .image: return "photo"
+        case .color: return "paintpalette"
         case .files: return "doc"
         }
     }
 
+    @MainActor
     func matches(_ entry: ClipboardHistoryEntry) -> Bool {
-        switch (self, entry.kind) {
-        case (.all, _): return true
-        case (.pinned, _): return entry.isPinned
-        case (.text, .text): return true
-        case (.image, .image): return true
-        case (.files, .files): return true
-        default: return false
+        switch self {
+        case .all:
+            return true
+        case .pinned:
+            return entry.isPinned
+        case .text:
+            return ClipboardSemanticClassifier.classify(entry) == .text
+        case .link:
+            return ClipboardSemanticClassifier.classify(entry) == .link
+        case .code:
+            return ClipboardSemanticClassifier.classify(entry) == .code
+        case .image:
+            if case .image = entry.kind { return true }
+            return false
+        case .color:
+            if case .color = ClipboardSemanticClassifier.classify(entry) { return true }
+            return false
+        case .files:
+            if case .files = entry.kind { return true }
+            return false
         }
     }
 }

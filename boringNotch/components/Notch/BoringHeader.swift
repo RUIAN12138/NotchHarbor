@@ -128,6 +128,7 @@ struct BoringHeader: View {
     @ObservedObject var coordinator = BoringViewCoordinator.shared
     @Default(.boringShelf) private var shelfEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var hoveredDestination: NotchPage?
     @State private var showsTools = false
     @State private var detail: HarborToolDetail?
@@ -258,19 +259,47 @@ struct BoringHeader: View {
     private var navBar: some View {
         GeometryReader { proxy in
             let destinations = availablePages
-            let gap: CGFloat = 2
+            // Three points between slots, not two: at a 17 pt slot the extra
+            // point is the difference between "five icons in a row" and five
+            // icons that each own a place. The slot shrinks to pay for it, and
+            // the glyph is scaled off the slot rather than the header, so the
+            // rail stays optically even on a 14" wing.
+            let gap: CGFloat = 3
             let totalGap = CGFloat(max(0, destinations.count - 1)) * gap
-            let width = min(24, max(16, (proxy.size.width - totalGap) / CGFloat(destinations.count)))
+            let slot = min(24, max(15, (proxy.size.width - totalGap) / CGFloat(max(1, destinations.count))))
             let hoveredIndex = hoveredDestination.flatMap { destinations.firstIndex(of: $0) }
-            HarborSelectionTrack(items: destinations, selection: currentPage, height: controlHitHeight, spacing: gap) {
-                HarborGlassKnob(width: max(0, width - 2), height: min(19, controlCapsuleHeight), stretch: wheelKnobStretch)
+            // The travelling capsule is inset off the slot edge, not off the
+            // glyph: 2 pt of air on each side is what makes it read as a
+            // separate piece of glass rather than a highlight behind the icon.
+            let knobInset = min(2.5, max(1.5, slot * 0.11))
+
+            ZStack(alignment: .leading) {
+                if let index = destinations.firstIndex(of: currentPage) {
+                    HarborGlassKnob(
+                        width: max(0, slot - knobInset * 2),
+                        height: min(18.5, controlCapsuleHeight - 1),
+                        stretch: wheelKnobStretch
+                    )
+                    .offset(x: CGFloat(index) * (slot + gap) + knobInset)
                     .offset(y: vm.closedNotchSize.height > 0 ? 3 : 0)
-            } item: { destination in
-                let index = destinations.firstIndex(of: destination)
-                let adjacent = index.flatMap { index in hoveredIndex.map { abs($0 - index) == 1 } } ?? false
-                navButton(destination, width: width, adjacentToHover: adjacent)
+                    // One spring for the whole travel, on the offset only: the
+                    // capsule keeps its geometry and its rim is drawn once, so
+                    // a page hop is a compositor move, not a re-render.
+                    .animation(reduceMotion ? nil : HarborMotion.glide, value: currentPage)
+                    .zIndex(0)
+                }
+
+                HStack(spacing: gap) {
+                    ForEach(destinations) { destination in
+                        let index = destinations.firstIndex(of: destination)
+                        let adjacent = index.flatMap { index in hoveredIndex.map { abs($0 - index) == 1 } } ?? false
+                        navButton(destination, width: slot, adjacentToHover: adjacent)
+                            .frame(width: slot, height: controlHitHeight)
+                            .zIndex(1)
+                    }
+                }
             }
-            .frame(width: width * CGFloat(destinations.count) + totalGap)
+            .frame(width: slot * CGFloat(destinations.count) + totalGap)
             .frame(maxWidth: .infinity, alignment: .trailing)
             .contentShape(Rectangle())
             .onChange(of: currentPage) { _, _ in
@@ -293,9 +322,13 @@ struct BoringHeader: View {
     private func navButton(_ destination: NotchPage, width: CGFloat, adjacentToHover: Bool) -> some View {
         let selected = currentPage == destination
         let hovered = hoveredDestination == destination
-        let magnification: CGFloat = reduceMotion ? 0 : (hovered ? 1 : adjacentToHover ? 0.25 : 0)
-        let iconSize = min(13.5, max(11, width * 0.54))
-        let capsuleH = min(19, controlCapsuleHeight)
+        let magnification: CGFloat = reduceMotion ? 0 : (hovered ? 1 : adjacentToHover ? 0.22 : 0)
+        // 50% of the slot, capped: the glyph is never closer than 2 pt to the
+        // capsule wall, which is what "spacing" actually means at this size.
+        let iconSize = min(13, max(10, width * 0.50))
+        let knobInset = min(2.5, max(1.5, width * 0.11))
+        let capsuleH = min(18.5, controlCapsuleHeight - 1)
+        let palette = HarborPalette(scheme: colorScheme)
 
         return Button {
             if let previewPage {
@@ -307,14 +340,21 @@ struct BoringHeader: View {
         } label: {
             ZStack {
                 NotchControlSurface(shape: Capsule(), isHovered: hovered)
-                    .frame(width: max(0, width - 2), height: capsuleH)
+                    .frame(width: max(0, width - knobInset * 2), height: capsuleH)
                     .opacity(hovered && !selected ? 1 : 0)
+                    .animation(reduceMotion ? nil : HarborMotion.hover, value: hovered)
                     .accessibilityHidden(true)
 
                 navGlyph(destination, size: iconSize, hovered: hovered)
-                    .foregroundStyle(selected || hovered ? Color.primary : Color.primary.opacity(0.76))
-                    .shadow(color: selected ? Color.primary.opacity(0.45) : .clear,
-                            radius: selected ? 4 : 0)
+                    // Three levels, not one opacity: resting icons sit on the
+                    // secondary ink so the selected one has somewhere to rise to.
+                    .foregroundStyle(selected ? palette.primary : (hovered ? palette.primary.opacity(0.94) : palette.secondary))
+                    // A tight dark contact shadow only where dark ink meets
+                    // light glass; a white halo behind a white glyph just
+                    // smears it.
+                    .shadow(color: colorScheme == .light ? Color.black.opacity(0.22) : .clear,
+                            radius: selected ? 1.6 : 0,
+                            x: 0, y: 0.5)
 
                 if destination == .agent, activities.hasPendingAgentApprovals {
                     Circle().fill(.red).frame(width: 5, height: 5)
@@ -322,7 +362,7 @@ struct BoringHeader: View {
                         .accessibilityHidden(true)
                 }
             }
-            .scaleEffect(1 + magnification * 0.08, anchor: .center)
+            .scaleEffect(1 + magnification * 0.07, anchor: .center)
             .offset(y: vm.closedNotchSize.height > 0 ? 3 : 0)
             .allowsHitTesting(false)
             .frame(width: width, height: controlHitHeight)
@@ -331,7 +371,9 @@ struct BoringHeader: View {
         }
         .buttonStyle(NotchControlStyle())
         .onHover { hovering in
-            withAnimation(reduceMotion ? nil : .interactiveSpring(response: 0.24, dampingFraction: 0.88)) {
+            // Interruptible by construction: the spring keeps pointer velocity,
+            // so leaving a control midway reverses from where it got to.
+            withAnimation(reduceMotion ? nil : HarborMotion.hover) {
                 if hovering { hoveredDestination = destination }
                 else if hoveredDestination == destination { hoveredDestination = nil }
             }
@@ -702,10 +744,11 @@ enum HarborToolDetail: String, Identifiable {
 
 
 /// The travelling page capsule, rebuilt as a small piece of liquid glass:
-/// a lit top edge, a shaded belly and a specular sheen that stretches while
-/// the wheel is moving. Apple's own control keeps the same three cues — rim
-/// highlights, inner refraction and a specular top — just without the blur,
-/// because a 20 pt capsule over a black notch has nothing to refract.
+/// a lit top edge, a lit belly, a shaded underside and a specular meniscus that
+/// brightens while the wheel is moving. Apple's own control keeps the same
+/// three cues — rim highlights, inner refraction and a specular top — just
+/// without the blur, because a 20 pt capsule over a black notch has nothing to
+/// refract, and a blur on a layer that moves every frame costs the frame.
 struct HarborGlassKnob: View {
     var width: CGFloat
     var height: CGFloat
@@ -726,7 +769,11 @@ struct HarborGlassKnob: View {
     var body: some View {
         glassCore
             .frame(width: width, height: height)
-            .scaleEffect(x: 1 + knobs * 0.18, y: 1 - knobs * 0.08, anchor: .center)
+            // The wheel's momentum is expressed as a slight liquid stretch, not
+            // as a scale of the whole capsule: 16% wider and 6% shallower is
+            // enough to read as travelling, and small enough that the rim never
+            // visibly thickens at the ends.
+            .scaleEffect(x: 1 + knobs * 0.16, y: 1 - knobs * 0.06, anchor: .center)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
@@ -734,60 +781,54 @@ struct HarborGlassKnob: View {
     /// On 26 and later the capsule *is* Liquid Glass: Apple's own diffusion,
     /// darkened edge and specular, and it follows the system's transparency
     /// slider for free. The hand-mixed stack below only exists for older Macs.
-    @ViewBuilder
+    /// Either way the shared rim is drawn on top, so the specular weight is the
+    /// same on both paths and matches every other glass surface in the shell.
     private var glassCore: some View {
         let shape = Capsule(style: .continuous)
-        if #available(macOS 26.0, *) {
-            // A light tint keeps the glass readable on the notch's black panel:
-            // untinted, the material samples black and reads as nothing. The
-            // thin top-lit rim is the same separation cue the system draws.
-            shape
-                .fill(.clear)
-                .glassEffect(.clear.tint(.white.opacity(0.14)), in: shape)
-                .overlay {
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: [.white.opacity(0.46), .white.opacity(0.10), .white.opacity(0.22)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.7
-                    )
-                }
-        } else {
-            legacyGlass(shape)
-        }
-    }
-
-    private func legacyGlass(_ shape: Capsule) -> some View {
-        let spec = self.spec
+        let dark = colorScheme == .dark
         return ZStack {
-            if !reduceTransparency {
+            if reduceTransparency {
+                shape.fill(dark ? Color.white.opacity(0.22) : Color.black.opacity(0.12))
+            } else if #available(macOS 26.0, *) {
+                // A light tint keeps the glass readable on the notch's black panel:
+                // untinted, the material samples black and reads as nothing.
+                shape
+                    .fill(.clear)
+                    .glassEffect(.clear.tint(.white.opacity(dark ? 0.16 : 0.30)), in: shape)
+            } else {
                 shape.fill(.ultraThinMaterial)
-            }
-            shape.fill(
-                LinearGradient(colors: [.white.opacity(spec.bodyTop), .white.opacity(spec.bodyBottom)],
-                               startPoint: .top, endPoint: .bottom)
-            )
-            shape
-                .fill(
-                    LinearGradient(colors: [.white.opacity(spec.specular), .white.opacity(0.02), .clear],
-                                   startPoint: .top, endPoint: .bottom)
+                shape.fill(
+                    LinearGradient(
+                        colors: [.white.opacity(spec.bodyTop), .white.opacity(spec.bodyBottom)],
+                        startPoint: .top, endPoint: .bottom
+                    )
                 )
-                .mask(alignment: .top) {
-                    Rectangle().frame(height: height * 0.55)
-                }
-                .blur(radius: 0.5)
-            shape
-                .strokeBorder(.black.opacity(spec.edge), lineWidth: 1)
-                .mask(shape)
-            shape.strokeBorder(
-                LinearGradient(colors: [.white.opacity(spec.rimTop), .white.opacity(spec.rimSide)],
-                               startPoint: .top, endPoint: .bottom),
-                lineWidth: 0.7
+            }
+
+            // Belly shade: the underside of a glass bead is darker than its
+            // waist. A fill, not a shadow — the compositor already has this.
+            shape.fill(
+                LinearGradient(
+                    stops: [
+                        .init(color: Color.clear, location: 0.52),
+                        .init(color: Color.black.opacity(spec.innerShade * 0.75), location: 1.0),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+
+            HarborLiquidRim(
+                shape: shape,
+                spec: spec,
+                lineWidth: HarborMetrics.Stroke.rim,
+                sheenBand: max(3, height * 0.44),
+                // The meniscus lifts with the wheel: glass that is moving
+                // catches more light, and that is the whole travel cue.
+                sheenOpacity: spec.meniscus * (1 + Double(knobs) * 0.6) * (dark ? 1.15 : 1.0),
+                contour: false
             )
         }
-        .shadow(color: .white.opacity(colorScheme == .dark ? 0.05 : 0.14), radius: 2, y: 0.5)
     }
 }
 

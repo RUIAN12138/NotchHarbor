@@ -38,15 +38,16 @@ final class NativeDynamicIslandController: ObservableObject {
 
     private var cancellables: Set<AnyCancellable> = []
     private var notificationObservers: [NSObjectProtocol] = []
-    private var animationTimer: Timer?
+    private var faceUnlockAnimationTimer: Timer?
     private var transientExpiryTask: Task<Void, Never>?
     private var stateObservationTask: Task<Void, Never>?
     private var helperWindow: NSWindow?
 
     private var animPhase: Int = 0
     private var lastSemanticKey: String = ""
-    private var lastSentFingerprint: String = ""
     private var lastPushAt: Date = .distantPast
+    private var lastPushedUrgency: NativeIslandUrgency?
+    private var lastPushedActivityID: String?
     private var isRequesting = false
     private var isSystemSuspended = false
     private var nextRetryAfter: Date = .distantPast
@@ -102,7 +103,8 @@ final class NativeDynamicIslandController: ObservableObject {
     #if ENABLE_MACOS_NATIVE_ISLAND
     private var currentActivity: Activity<NotchHarborIslandAttributes>?
     private var isPushingUpdate = false
-    private var pendingUpdatePayload: (activity: Activity<NotchHarborIslandAttributes>, state: NotchHarborIslandContentState, alert: AlertConfiguration?)?
+    private var pendingUpdatePayload: (activity: Activity<NotchHarborIslandAttributes>, state: NotchHarborIslandContentState)?
+    private var pendingAlertPayloads: [(activity: Activity<NotchHarborIslandAttributes>, state: NotchHarborIslandContentState, alert: AlertConfiguration)] = []
     #endif
 
     private init() {
@@ -237,8 +239,7 @@ final class NativeDynamicIslandController: ObservableObject {
 
     func stopSync() {
         NativeAgentStepWatcher.shared.stop()
-        animationTimer?.invalidate()
-        animationTimer = nil
+        stopFaceUnlockAnimationTimer()
         scheduledPushTask?.cancel()
         scheduledPushTask = nil
         transientExpiryTask?.cancel()
@@ -260,11 +261,10 @@ final class NativeDynamicIslandController: ObservableObject {
     }
 
     func stopAsync() async {
+        stopFaceUnlockAnimationTimer()
         if !isModePermitted || !Defaults[.nativeDynamicIslandEnabled] {
             NativeAgentStepWatcher.shared.stop()
         }
-        animationTimer?.invalidate()
-        animationTimer = nil
         scheduledPushTask?.cancel()
         scheduledPushTask = nil
         transientExpiryTask?.cancel()
@@ -290,7 +290,7 @@ final class NativeDynamicIslandController: ObservableObject {
             wsCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.isSystemSuspended = true
-                    self?.stopAnimationTimer()
+                    self?.stopFaceUnlockAnimationTimer()
                 }
             }
         )
@@ -308,7 +308,7 @@ final class NativeDynamicIslandController: ObservableObject {
         notificationObservers.append(
             distCenter.addObserver(forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.stopAnimationTimer()
+                    self?.stopFaceUnlockAnimationTimer()
                 }
             }
         )
@@ -464,7 +464,7 @@ final class NativeDynamicIslandController: ObservableObject {
 
     private func syncDemand(allowStart: Bool, force: Bool) {
         guard isModePermitted else {
-            stopAnimationTimer()
+            stopFaceUnlockAnimationTimer()
             if currentActivity != nil {
                 Task { await self.stopAsync() }
             } else {
@@ -512,7 +512,7 @@ final class NativeDynamicIslandController: ObservableObject {
             }
             pendingAgentDismissTask?.cancel()
             pendingAgentDismissTask = nil
-            stopAnimationTimer()
+            stopFaceUnlockAnimationTimer()
             if currentActivity != nil || !Activity<NotchHarborIslandAttributes>.activities.isEmpty {
                 Task { await self.stopAsync() }
             } else {
@@ -531,6 +531,9 @@ final class NativeDynamicIslandController: ObservableObject {
 
         if let existing = Activity<NotchHarborIslandAttributes>.activities.first(where: { $0.activityState == .active }) {
             currentActivity = existing
+            lastSemanticKey = ""
+            lastPushedUrgency = nil
+            lastPushedActivityID = nil
             isActivityActive = true
             observeActivityLifecycle(existing)
             pruneStrayActivities(keeping: existing.id)
@@ -584,24 +587,17 @@ final class NativeDynamicIslandController: ObservableObject {
             )
             currentActivity = activity
             isActivityActive = true
-            lastSentFingerprint = fingerprint(state, includePhase: true)
             lastSemanticKey = fingerprint(state, includePhase: false)
             lastPushAt = Date()
+            lastPushedUrgency = state.urgency
+            lastPushedActivityID = state.activityID
             statusDescription = "运行中 · \(statusModuleTag(state))"
             NSLog("✅ [NativeIsland] 已上岛 id=%@ kind=%@", activity.id, state.kind.rawValue)
-            refreshAnimationTimer(for: state)
+            refreshFaceUnlockAnimationTimer(for: state)
             observeActivityLifecycle(activity)
 
             if let alert {
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(180))
-                    guard self.currentActivity?.id == activity.id,
-                          activity.activityState == .active else { return }
-                    await activity.update(
-                        ActivityContent(state: state, staleDate: nil),
-                        alertConfiguration: alert
-                    )
-                }
+                enqueueUpdate(state, to: activity, alert: alert)
             }
         } catch {
             isActivityActive = false
@@ -620,7 +616,7 @@ final class NativeDynamicIslandController: ObservableObject {
                 if newState == .dismissed || newState == .ended {
                     self.currentActivity = nil
                     self.isActivityActive = false
-                    self.stopAnimationTimer()
+                    self.stopFaceUnlockAnimationTimer()
                     if Defaults[.nativeDynamicIslandEnabled] {
                         self.statusDescription = "系统已收起（有动态将自动上岛）"
                     }
@@ -635,15 +631,18 @@ final class NativeDynamicIslandController: ObservableObject {
         to activity: Activity<NotchHarborIslandAttributes>,
         force: Bool
     ) {
-        refreshAnimationTimer(for: state)
+        refreshFaceUnlockAnimationTimer(for: state)
         let sem = fingerprint(state, includePhase: false)
         let alert = pendingAlertConfiguration(for: state)
 
-        // 仅在语义内容真实变化、强制刷新或有提醒时才推送，彻底消除无意义的整岛重绘闪烁
+        // 即使调用方要求立即同步，相同的语义内容也无需重复刷新。
         let semanticChanged = sem != lastSemanticKey
-        if !force && alert == nil && !semanticChanged { return }
+        if alert == nil && !semanticChanged { return }
 
-        let isUrgent = force || alert != nil || state.urgency.requiresIntervention || state.urgency == .done
+        // 等待审批、完成等状态仅在切换时立即送达，持续状态中的细节仍合并节流。
+        let urgentTransition = (state.activityID != lastPushedActivityID || state.urgency != lastPushedUrgency)
+            && (state.urgency.requiresIntervention || state.urgency == .done)
+        let isUrgent = force || alert != nil || urgentTransition
         let elapsed = Date().timeIntervalSince(lastPushAt)
         if !isUrgent && elapsed < minRoutinePushInterval {
             let delay = max(0.08, minRoutinePushInterval - elapsed)
@@ -661,26 +660,52 @@ final class NativeDynamicIslandController: ObservableObject {
 
         let stateToSend = state
         lastSemanticKey = sem
-        lastSentFingerprint = sem
         lastPushAt = Date()
+        lastPushedUrgency = state.urgency
+        lastPushedActivityID = state.activityID
         statusDescription = "运行中 · \(statusModuleTag(stateToSend))"
 
-        let mergedAlert = alert ?? pendingUpdatePayload?.alert
-        pendingUpdatePayload = (activity: activity, state: stateToSend, alert: mergedAlert)
+        enqueueUpdate(stateToSend, to: activity, alert: alert)
+    }
+
+    private func enqueueUpdate(
+        _ stateToSend: NotchHarborIslandContentState,
+        to activity: Activity<NotchHarborIslandAttributes>,
+        alert: AlertConfiguration?
+    ) {
+        // 保留每条提醒，普通状态只保留最新值；更新进行中到达的事件不会互相覆盖。
+        if let alert {
+            pendingAlertPayloads.append((activity: activity, state: stateToSend, alert: alert))
+        }
+        pendingUpdatePayload = (activity: activity, state: stateToSend)
         guard !isPushingUpdate else { return }
         isPushingUpdate = true
 
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.isPushingUpdate = false }
-            while let next = self.pendingUpdatePayload {
-                self.pendingUpdatePayload = nil
-                guard self.currentActivity?.id == next.activity.id,
-                      next.activity.activityState == .active else { continue }
-                await next.activity.update(
-                    ActivityContent(state: next.state, staleDate: nil),
-                    alertConfiguration: next.alert
-                )
+            while true {
+                if !self.pendingAlertPayloads.isEmpty {
+                    let next = self.pendingAlertPayloads.removeFirst()
+                    guard self.currentActivity?.id == next.activity.id,
+                          next.activity.activityState == .active else { continue }
+                    await next.activity.update(
+                        ActivityContent(state: next.state, staleDate: nil),
+                        alertConfiguration: next.alert
+                    )
+                    if let pending = self.pendingUpdatePayload,
+                       pending.activity.id == next.activity.id,
+                       self.fingerprint(pending.state, includePhase: false) == self.fingerprint(next.state, includePhase: false) {
+                        self.pendingUpdatePayload = nil
+                    }
+                } else if let next = self.pendingUpdatePayload {
+                    self.pendingUpdatePayload = nil
+                    guard self.currentActivity?.id == next.activity.id,
+                          next.activity.activityState == .active else { continue }
+                    await next.activity.update(ActivityContent(state: next.state, staleDate: nil))
+                } else {
+                    break
+                }
             }
         }
     }
@@ -699,6 +724,7 @@ final class NativeDynamicIslandController: ObservableObject {
         scheduledPushTask?.cancel()
         scheduledPushTask = nil
         pendingUpdatePayload = nil
+        pendingAlertPayloads.removeAll()
         stateObservationTask?.cancel()
         stateObservationTask = nil
         for old in Activity<NotchHarborIslandAttributes>.activities {
@@ -756,55 +782,47 @@ final class NativeDynamicIslandController: ObservableObject {
     }
     #endif
 
-    // MARK: - 动画时钟 & TTL 自动收回调度
+    // MARK: - 面容解锁动画与 TTL 自动收回调度
 
-    private func refreshAnimationTimer(for state: NotchHarborIslandContentState) {
-        let needsAnimation = (state.kind == .agent || state.kind == .faceUnlock) && state.urgency.isBusy
-        guard needsAnimation else {
-            stopAnimationTimer()
+    // Agent 长会话只在语义变化时更新；短暂的面容解锁保留原有动画。
+    private func refreshFaceUnlockAnimationTimer(for state: NotchHarborIslandContentState) {
+        guard state.kind == .faceUnlock && state.urgency.isBusy else {
+            stopFaceUnlockAnimationTimer()
             return
         }
-        guard animationTimer == nil else { return }
+        guard faceUnlockAnimationTimer == nil else { return }
         let timer = Timer(timeInterval: 0.42, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.advanceAnimationPhaseTick()
-            }
+            MainActor.assumeIsolated { self?.advanceFaceUnlockAnimation() }
         }
         timer.tolerance = 0.06
         RunLoop.main.add(timer, forMode: .common)
-        animationTimer = timer
+        faceUnlockAnimationTimer = timer
     }
 
-    private func advanceAnimationPhaseTick() {
-        guard let activity = currentActivity,
-              activity.activityState == .active,
+    private func advanceFaceUnlockAnimation() {
+        #if ENABLE_MACOS_NATIVE_ISLAND
+        guard let activity = currentActivity, activity.activityState == .active,
               !isPushingUpdate else { return }
         let decision = evaluateDesiredState()
-        let needsAnimation = (decision.state.kind == .agent || decision.state.kind == .faceUnlock) && decision.state.urgency.isBusy
-        guard decision.shouldBeActive && needsAnimation else {
-            stopAnimationTimer()
+        guard decision.shouldBeActive, decision.state.kind == .faceUnlock,
+              decision.state.urgency.isBusy else {
+            stopFaceUnlockAnimationTimer()
+            return
+        }
+        guard fingerprint(decision.state, includePhase: false) == lastSemanticKey else {
+            syncDemand(allowStart: false, force: false)
             return
         }
         animPhase = (animPhase + 1) % 240
         var nextState = decision.state
         nextState.animPhase = animPhase
-        lastSentFingerprint = fingerprint(nextState, includePhase: true)
-        isPushingUpdate = true
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer { self.isPushingUpdate = false }
-            guard self.currentActivity?.id == activity.id,
-                  activity.activityState == .active else { return }
-            await activity.update(
-                ActivityContent(state: nextState, staleDate: nil),
-                alertConfiguration: nil
-            )
-        }
+        enqueueUpdate(nextState, to: activity, alert: nil)
+        #endif
     }
 
-    private func stopAnimationTimer() {
-        animationTimer?.invalidate()
-        animationTimer = nil
+    private func stopFaceUnlockAnimationTimer() {
+        faceUnlockAnimationTimer?.invalidate()
+        faceUnlockAnimationTimer = nil
     }
 
     private func scheduleTransientExpiry(until expiry: Date?) {
@@ -2670,7 +2688,7 @@ final class NativeDynamicIslandController: ObservableObject {
             hasThought: false,
             thoughtNote: "",
             symbolName: "checkmark.circle.fill",
-            startDate: Date(),
+            startDate: startDate(for: "harbor:test-notify:\(testNotificationBrand.rawValue)", turnStartedAt: nil, observedAt: nil),
             activeCount: 1,
             attentionCount: 0,
             stepCount: 3,
@@ -2958,7 +2976,8 @@ final class NativeDynamicIslandController: ObservableObject {
         let q2 = s.quotaSecondaryRemaining.map { Int(($0 * 20).rounded()) } ?? -1
         let prog = s.progressFraction.map { Int(($0 * 20).rounded()) } ?? -1
         let logsSig = s.recentActionLogs.joined(separator: ";")
-        let base = "\(s.activityID)|\(s.kind.rawValue)|\(s.brand.rawValue)|\(s.urgency.rawValue)|\(s.title)|\(s.subtitle)|\(s.currentToolName)|\(s.statusSummaryLabel)|\(s.quotaBadgeText)|\(s.activeCount)|\(s.attentionCount)|\(s.stepCount)|\(s.orbDesign.rawValue)|\(q1)|\(q2)|\(s.badgeValueText)|\(prog)|\(s.pinnedModule.rawValue)|\(groups)|\(switchers)|\(chipsSig)|\(hpSig)|\(artSig)|\(logsSig)"
+        let agentTiming = s.kind == .agent ? String(s.startDate.timeIntervalSince1970) : ""
+        let base = "\(agentTiming)|\(s.approvalRequestID ?? "")|\(s.approvalSessionID ?? "")|\(s.actionURL ?? "")|\(s.actionLabel ?? "")|\(s.activityID)|\(s.kind.rawValue)|\(s.brand.rawValue)|\(s.urgency.rawValue)|\(s.title)|\(s.subtitle)|\(s.currentToolName)|\(s.statusSummaryLabel)|\(s.quotaBadgeText)|\(s.activeCount)|\(s.attentionCount)|\(s.stepCount)|\(s.orbDesign.rawValue)|\(q1)|\(q2)|\(s.badgeValueText)|\(prog)|\(s.pinnedModule.rawValue)|\(groups)|\(switchers)|\(chipsSig)|\(hpSig)|\(artSig)|\(logsSig)"
         return includePhase ? "\(base)|\(s.animPhase)" : base
     }
 }

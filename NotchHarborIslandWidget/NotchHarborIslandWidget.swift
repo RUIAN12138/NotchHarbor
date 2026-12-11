@@ -313,7 +313,7 @@ private struct HarborOrbIndicator: View {
     }
 }
 
-// MARK: - NotchHarbor 原生灵动岛 Widget（去重高可读 · 无时间 · 图标切换 Agent · 紧凑多 Agent 叠加/下标 · 非 Agent 全黑白）
+// MARK: - NotchHarbor 原生灵动岛 Widget
 
 struct NotchHarborLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
@@ -704,10 +704,10 @@ struct NotchHarborLiveActivityWidget: Widget {
             }
         }
         .fixedSize(horizontal: true, vertical: false)
-        .padding(.horizontal, needsAttention ? 9 : 0)
-        .padding(.vertical, needsAttention ? 3.5 : 0)
+        .padding(.horizontal, s.kind == .agent ? 9 : 0)
+        .padding(.vertical, s.kind == .agent ? 4 : 0)
         .background(
-            needsAttention ? Color.white.opacity(0.14) : Color.clear,
+            s.kind == .agent ? Color.white.opacity(needsAttention ? 0.17 : 0.09) : Color.clear,
             in: Capsule(style: .continuous)
         )
     }
@@ -759,6 +759,9 @@ struct NotchHarborLiveActivityWidget: Widget {
     @ViewBuilder
     private func agentExpandedBody(_ s: NotchHarborIslandContentState) -> some View {
         let displayTitle = s.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasApprovalControls = s.urgency == .approval
+            && s.approvalRequestID?.isEmpty == false
+            && s.approvalSessionID?.isEmpty == false
         HStack(alignment: .center, spacing: 10) {
             Text(displayTitle.isEmpty ? "\(s.brand.shortBrandTitle) 实时会话" : displayTitle)
                 .font(.system(size: 15.5, weight: .bold))
@@ -769,17 +772,27 @@ struct NotchHarborLiveActivityWidget: Widget {
 
             Spacer(minLength: 6)
 
-            if s.stepCount > 0 {
-                Text("第 \(s.stepCount) 步")
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.44))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+            HStack(spacing: 7) {
+                if s.stepCount > 0 {
+                    Text("第 \(s.stepCount) 步")
+                }
+                if s.urgency.isBusy || s.urgency.requiresIntervention {
+                    HStack(spacing: 3) {
+                        Image(systemName: "clock")
+                            .accessibilityLabel("运行耗时")
+                        // 系统负责计时显示，不因每秒变化推送 Live Activity。
+                        Text(s.startDate, style: .timer)
+                    }
+                }
             }
+            .font(.system(size: 11, weight: .medium).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.62))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
         }
 
         let timelineLimit = (s.urgency == .approval || !s.secondaryChips.isEmpty) ? 2 : 3
-        if s.urgency == .approval,
+        if hasApprovalControls,
            let reqID = s.approvalRequestID, let sesID = s.approvalSessionID {
             agentLiveActionRow(s, maxLines: timelineLimit)
             approvalActionRow(reqID: reqID, sesID: sesID, state: s)
@@ -787,20 +800,27 @@ struct NotchHarborLiveActivityWidget: Widget {
             agentLiveActionRow(s, maxLines: timelineLimit)
         }
 
-        if !s.quotaBadgeText.isEmpty {
-            HStack(spacing: 6) {
+        HStack(spacing: 6) {
+            if !s.quotaBadgeText.isEmpty {
                 Image(systemName: "gauge.with.dots.needle.33percent")
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.42))
+                    .foregroundStyle(.white.opacity(0.48))
                 Text(s.quotaBadgeText)
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.56))
+                    .foregroundStyle(.white.opacity(0.62))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                Spacer(minLength: 0)
             }
-            .padding(.top, 1)
+            Spacer(minLength: 4)
+            if !hasApprovalControls,
+               let actionURLString = s.actionURL,
+               let url = URL(string: actionURLString) {
+                Link(destination: url) {
+                    islandActionPill(s.actionLabel ?? "查看会话", trailingImage: "arrow.up.right")
+                }
+            }
         }
+        .padding(.top, 1)
 
         // 顶部已有切换栏，底部不再重复渲染同源切换胶囊
     }

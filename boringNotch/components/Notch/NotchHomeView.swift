@@ -928,11 +928,12 @@ struct AlbumArtView: View {
     @ObservedObject var musicManager = MusicManager.shared
     @ObservedObject var vm: BoringViewModel
     let albumArtNamespace: Namespace.ID
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
 
     var body: some View {
         let auraColor = Color(nsColor: musicManager.avgColor)
-        let targetScale: CGFloat = musicManager.isPlaying ? (hovering ? 1.04 : 1.0) : (hovering ? 0.96 : 0.93)
+        let targetScale: CGFloat = musicManager.isPlaying ? (hovering ? 1.045 : 1.0) : (hovering ? 0.965 : 0.93)
 
         Button(action: musicManager.openMusicApp) {
             ZStack(alignment: .bottomTrailing) {
@@ -943,11 +944,11 @@ struct AlbumArtView: View {
                         Circle()
                             .strokeBorder(
                                 LinearGradient(
-                                    colors: [.white.opacity(0.42), .white.opacity(0.10), .white.opacity(0.20)],
+                                    colors: [.white.opacity(0.46), .white.opacity(0.10), .white.opacity(0.24)],
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing
                                 ),
-                                lineWidth: 0.85
+                                lineWidth: 0.9
                             )
                             .allowsHitTesting(false)
                     }
@@ -957,11 +958,13 @@ struct AlbumArtView: View {
         .buttonStyle(NotchControlStyle())
         .accessibilityLabel("打开播放应用")
         .shadow(
-            color: auraColor.opacity(musicManager.isPlaying ? 0.42 : 0.14),
-            radius: musicManager.isPlaying ? 10 : 5,
+            color: auraColor.opacity(musicManager.isPlaying ? (hovering ? 0.48 : 0.42) : 0.14),
+            radius: musicManager.isPlaying ? (hovering ? 12 : 10) : 5,
             y: 3
         )
         .scaleEffect(targetScale)
+        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.78), value: hovering)
+        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.80), value: musicManager.isPlaying)
         .onHover { hovering = $0 }
         .harborAnimation(.spring(response: 0.42, dampingFraction: 0.78), value: musicManager.isPlaying)
         .harborAnimation(.spring(response: 0.28, dampingFraction: 0.8), value: hovering)
@@ -1549,8 +1552,10 @@ private struct MusicDeckButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(NotchControlStyle())
+        .scaleEffect(hovering ? (prominent ? 1.06 : 1.04) : 1.0)
         .changeEffect(.pulse(shape: Capsule(), style: Color.white.opacity(0.20), drawingMode: .stroke),
                       value: icon, isEnabled: prominent && !reduceMotion)
+        .animation(reduceMotion ? nil : HarborMotion.snappy, value: active)
         .onHover { value in
             withAnimation(reduceMotion ? nil : HarborMotion.snappy) { hovering = value }
         }
