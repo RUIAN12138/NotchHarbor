@@ -1386,7 +1386,7 @@ private struct GuideMorphingStageDemo: View {
     let reduceMotion: Bool
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
             let t = reduceMotion ? 0.5 : timeline.date.timeIntervalSinceReferenceDate
             let cycle = (sin(t * 1.15) + 1.0) * 0.5
             let eased = cycle < 0.5 ? 2 * cycle * cycle : 1 - pow(-2 * cycle + 2, 2) / 2
@@ -1552,7 +1552,7 @@ private struct GuideAgentHoloStageDemo: View {
     let reduceMotion: Bool
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
             let t = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
             let tiltY = sin(t * 1.4) * 14
             let tiltX = cos(t * 1.1) * 7

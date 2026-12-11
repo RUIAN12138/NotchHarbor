@@ -81,17 +81,19 @@ enum HarborWaveMetric: String, CaseIterable, Identifiable, Sendable {
 
     var isPower: Bool { self == .system || self == .battery }
 
+    private static let temperatureTint = Color(nsColor: NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return NSColor(srgbRed: isDark ? 0.98 : 0.84, green: isDark ? 0.66 : 0.45,
+                       blue: isDark ? 0.30 : 0.06, alpha: 1)
+    })
+
     var tint: Color {
         switch self {
         case .cpu: HarborHardwareRings.cpuTint
         case .gpu: HarborHardwareRings.gpuTint
         case .memory: HarborHardwareRings.memoryTint
         case .system, .battery: .primary
-        case .temperature: Color(nsColor: NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            return NSColor(srgbRed: isDark ? 0.98 : 0.84, green: isDark ? 0.66 : 0.45,
-                           blue: isDark ? 0.30 : 0.06, alpha: 1)
-        })
+        case .temperature: Self.temperatureTint
         }
     }
 }
@@ -339,7 +341,7 @@ struct HarborWaveChart: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var shown: [HarborWavePoint] = []
-    @State private var tweenFrom: [HarborWavePoint] = []
+    @State private var tweenFromLookup: [Date: Double] = [:]
     @State private var tweenWindow: ClosedRange<Date>?
     @State private var progress: Double = 1
     @State private var revealProgress: CGFloat = 0
@@ -383,7 +385,11 @@ struct HarborWaveChart: View {
             shown = points
             tween(from: from)
         }
-        .onDisappear { ticker?.cancel() }
+        .onDisappear {
+            ticker?.cancel()
+            ticker = nil
+            tweenFromLookup.removeAll()
+        }
     }
 
     private func triggerRevealIfReady() {
@@ -408,10 +414,8 @@ struct HarborWaveChart: View {
         let natural = HarborWaveGeometry.window(of: points)
         guard progress < 1, let oldWindow = tweenWindow else { return (points, natural) }
         let p = progress
-        var lookup: [Date: Double] = [:]
-        for sample in tweenFrom { lookup[sample.date] = sample.value }
         let samples = points.map { sample -> HarborWavePoint in
-            let from = lookup[sample.date] ?? sample.value
+            let from = tweenFromLookup[sample.date] ?? sample.value
             return HarborWavePoint(date: sample.date, value: from + (sample.value - from) * p)
         }
         let start = oldWindow.lowerBound.addingTimeInterval(
@@ -426,15 +430,19 @@ struct HarborWaveChart: View {
               previous.last?.date != points.last?.date || progress < 1 else {
             progress = 1
             tweenWindow = nil
+            tweenFromLookup.removeAll()
             return
         }
         // A first appearance has nothing to travel from.
         guard previous.count > 1, points.count > 1 else {
             progress = 1
             tweenWindow = nil
+            tweenFromLookup.removeAll()
             return
         }
-        tweenFrom = previous
+        var lookup = Dictionary<Date, Double>(minimumCapacity: previous.count)
+        for sample in previous { lookup[sample.date] = sample.value }
+        tweenFromLookup = lookup
         tweenWindow = HarborWaveGeometry.window(of: previous)
         progress = 0
         // 6 frames over 300ms keeps the scroll silky while cutting Canvas redraws in half.
@@ -448,6 +456,7 @@ struct HarborWaveChart: View {
                 progress = 1 - pow(1 - t, 3)
             }
             tweenWindow = nil
+            tweenFromLookup.removeAll()
             progress = 1
         }
     }
@@ -482,12 +491,17 @@ private struct HarborWaveCanvas: View, Animatable {
                 samples, domain: domain, in: size, window: window)
             guard rawCoordinates.count > 1 else { return }
 
-            let baselineY = size.height - 2
-            let riseT = min(1, p * 1.35)
-            let riseEase = 1 - pow(1 - riseT, 3)
-            let liftFactor = 0.68 + 0.32 * riseEase
-            let coordinates = rawCoordinates.map { pt in
-                CGPoint(x: pt.x, y: baselineY + (pt.y - baselineY) * liftFactor)
+            let coordinates: [CGPoint]
+            if p < 0.999 {
+                let baselineY = size.height - 2
+                let riseT = min(1, p * 1.35)
+                let riseEase = 1 - pow(1 - riseT, 3)
+                let liftFactor = 0.68 + 0.32 * riseEase
+                coordinates = rawCoordinates.map { pt in
+                    CGPoint(x: pt.x, y: baselineY + (pt.y - baselineY) * liftFactor)
+                }
+            } else {
+                coordinates = rawCoordinates
             }
 
             let fullCurve = HarborWaveGeometry.path(coordinates)
