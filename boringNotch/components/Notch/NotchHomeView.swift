@@ -534,13 +534,30 @@ private struct DesktopLyricsView: View {
           ZStack(alignment: .top) {
             HStack(spacing: showsDisc ? 14 : 0) {
                 if showsDisc {
-                    RotatingAlbumDisc(image: musicManager.albumArt, isPlaying: musicManager.isPlaying, showSpindle: true)
-                        .frame(width: discDiameter, height: discDiameter)
-                        .overlay {
-                            Circle().strokeBorder(.white.opacity(0.28), lineWidth: 0.8)
-                        }
-                        .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
-                        .transition(.scale(scale: 0.82).combined(with: .opacity))
+                    Button {
+                        musicManager.togglePlay()
+                    } label: {
+                        RotatingAlbumDisc(image: musicManager.albumArt, isPlaying: musicManager.isPlaying, showSpindle: true)
+                            .frame(width: discDiameter, height: discDiameter)
+                            .overlay {
+                                Circle().strokeBorder(
+                                    LinearGradient(
+                                        colors: [.white.opacity(0.42), .white.opacity(0.10), .white.opacity(0.22)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    ),
+                                    lineWidth: 0.85
+                                )
+                            }
+                            .shadow(color: auraColor.opacity(musicManager.isPlaying ? 0.36 : 0.16), radius: musicManager.isPlaying ? 9 : 5, y: 2)
+                            .shadow(color: .black.opacity(0.32), radius: 5, y: 2)
+                            .scaleEffect(musicManager.isPlaying ? 1.0 : 0.94)
+                            .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.78), value: musicManager.isPlaying)
+                    }
+                    .buttonStyle(.plain)
+                    .help(musicManager.isPlaying ? "点击暂停" : "点击播放")
+                    .accessibilityLabel(musicManager.isPlaying ? "暂停播放" : "继续播放")
+                    .transition(.scale(scale: 0.82).combined(with: .opacity))
                 }
                 Group {
                     if controller.isEditing && musicManager.syncedLyrics.isEmpty {

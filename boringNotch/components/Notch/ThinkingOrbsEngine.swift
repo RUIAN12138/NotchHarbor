@@ -161,7 +161,7 @@ struct ThinkingOrbLiveView: View {
                     rendersAsynchronously: false
                 )
             } else {
-                TimelineView(.animation) { timeline in
+                TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 30))) { timeline in
                     let elapsed = timeline.date.timeIntervalSinceReferenceDate
                     OrbCanvasRenderer(
                         resolved: resolved,

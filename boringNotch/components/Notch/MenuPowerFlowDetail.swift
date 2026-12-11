@@ -1165,14 +1165,15 @@ private struct PowerWaitingWaveOverlay: View {
                     .foregroundStyle(ink)
             }
         } else {
-            TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 30))) { timeline in
+            TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 20))) { timeline in
                 let t = timeline.date.timeIntervalSinceReferenceDate
+                let pulse = 0.5 + 0.5 * sin(t * 2.4)
                 ZStack {
                     Canvas { context, size in
                         let midY = size.height * 0.56
                         let amp: CGFloat = compact ? 5.5 : 7.5
                         var path = Path()
-                        let steps = 36
+                        let steps = 32
                         for i in 0...steps {
                             let frac = CGFloat(i) / CGFloat(steps)
                             let x = 6 + frac * max(1, size.width - 12)
@@ -1188,7 +1189,15 @@ private struct PowerWaitingWaveOverlay: View {
                         )
                     }
                     VStack(spacing: 3) {
-                        HarborAnimatedSignalBadge(glyph: .gauge, tint: ink, size: compact ? 22 : 26, isSearching: true)
+                        ZStack {
+                            Circle()
+                                .fill(ink.opacity(0.08 + 0.06 * pulse))
+                                .scaleEffect(0.94 + CGFloat(pulse) * 0.08)
+                            LucideIcon(glyph: .gauge, size: (compact ? 22 : 26) * 0.46, strokeWidth: 1.75)
+                                .foregroundStyle(ink.opacity(0.76 + 0.24 * pulse))
+                        }
+                        .frame(width: compact ? 22 : 26, height: compact ? 22 : 26)
+                        .accessibilityHidden(true)
                         Text("正在采样读数…")
                             .harborFont(compact ? 9 : 10, weight: .medium)
                             .foregroundStyle(ink.opacity(0.85))

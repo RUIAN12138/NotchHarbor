@@ -80,6 +80,11 @@ struct SettingsView: View {
             sidebar
                 .frame(width: 184)
                 .background(sidebarPaper)
+                .overlay(alignment: .trailing) {
+                    Rectangle()
+                        .fill(monochromeInk.opacity(effectiveScheme == .dark ? 0.09 : 0.08))
+                        .frame(width: 0.75)
+                }
 
             VStack(alignment: .leading, spacing: 0) {
                 heading
