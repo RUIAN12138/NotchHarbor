@@ -340,7 +340,7 @@ struct HarborMetricRing: View {
                 // its own track.
                 Circle()
                     .inset(by: lineWidth / 2)
-                    .stroke(.primary.opacity(0.07), lineWidth: lineWidth)
+                    .stroke(.primary.opacity(0.085), lineWidth: lineWidth)
                 // A round-capped zero-length trim still paints one dot, which
                 // read as a stray purple pixel at 0 % GPU. Draw the arc only
                 // once there is a visible amount of it.
@@ -348,14 +348,24 @@ struct HarborMetricRing: View {
                     Circle()
                         .inset(by: lineWidth / 2)
                         .trim(from: 0, to: min(1, fraction))
-                        .stroke(tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                        .stroke(
+                            LinearGradient(
+                                colors: [tint.opacity(0.82), tint],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+                        )
                         .rotationEffect(.degrees(-90))
+                        .shadow(color: tint.opacity(0.28), radius: 3, y: 0)
                         .animation(animates ? HarborMotion.smooth : nil, value: fraction)
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
                     Text(text)
                         .harborFont(13, weight: .semibold, relativeTo: .subheadline, design: .rounded)
                         .monospacedDigit()
+                        .contentTransition(.numericText())
+                        .animation(animates ? .smooth(duration: 0.24) : nil, value: text)
                     if let unit {
                         Text(unit)
                             .harborFont(8, weight: .semibold, relativeTo: .caption2)
@@ -374,8 +384,18 @@ struct HarborMetricRing: View {
         }
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity)
-        .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: HarborIOS.Radius.card, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: HarborIOS.Radius.card, style: .continuous).strokeBorder(.primary.opacity(0.055)))
+        .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: HarborIOS.Radius.card, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: HarborIOS.Radius.card, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [.white.opacity(0.14), .primary.opacity(0.05)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.75
+                )
+        )
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken)
         .accessibilityValue(spokenValue)
@@ -457,6 +477,8 @@ struct HarborHardwareInfoBar: View {
                     .harborFont(12, weight: .bold, relativeTo: .caption, design: .rounded)
                     .foregroundStyle(palette.primary)
                     .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .animation(.smooth(duration: 0.24), value: value)
                     .lineLimit(1)
                     .minimumScaleFactor(0.72)
                 if let unit {

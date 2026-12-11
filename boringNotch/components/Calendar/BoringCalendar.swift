@@ -28,6 +28,12 @@ struct WheelPicker: View {
     let config: Config
     var rowHeight: CGFloat = 50
 
+    private static let weekdayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "E"
+        return formatter
+    }()
+
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: config.spacing) {
@@ -92,15 +98,27 @@ struct WheelPicker: View {
         date: Date, isSelected: Bool, id: Int, onClick: @escaping () -> Void
     ) -> some View {
         let isToday = Calendar.current.isDateInToday(date)
+        let pill = RoundedRectangle(cornerRadius: 9, style: .continuous)
         return Button(action: onClick) {
             VStack(spacing: rowHeight < 45 ? 2 : 8) {
                 dayText(date: dateToString(for: date), isToday: isToday, isSelected: isSelected)
                 dateCircle(date: date, isToday: isToday, isSelected: isSelected)
             }
-            .padding(.vertical, rowHeight < 45 ? 1 : 4)
+            .padding(.vertical, rowHeight < 45 ? 1.5 : 4)
             .padding(.horizontal, 4)
-            .background(isSelected ? Color.effectiveAccentBackground : Color.clear)
-            .cornerRadius(8)
+            .background(isSelected ? Color.effectiveAccentBackground : Color.clear, in: pill)
+            .overlay {
+                if isSelected {
+                    pill.strokeBorder(
+                        LinearGradient(
+                            colors: [.white.opacity(0.32), .white.opacity(0.08)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.7
+                    )
+                }
+            }
         }
         .buttonStyle(NotchControlStyle())
         .id(id)
@@ -108,8 +126,8 @@ struct WheelPicker: View {
 
     private func dayText(date: String, isToday: Bool, isSelected: Bool) -> some View {
         Text(date)
-            .font(.caption)
-            .foregroundStyle(isSelected ? Color.white : Color.secondary)
+            .harborFont(10, weight: isSelected || isToday ? .semibold : .medium)
+            .foregroundStyle(isSelected ? Color.white : (isToday ? Color.primary.opacity(0.85) : Color.secondary))
     }
 
     private func dateCircle(date: Date, isToday: Bool, isSelected: Bool) -> some View {
@@ -117,13 +135,9 @@ struct WheelPicker: View {
             Circle()
                 .fill(isToday ? Color.effectiveAccent : .clear)
                 .frame(width: 20, height: 20)
-                .overlay(
-                    Circle()
-                        .stroke(Color.gray.opacity(0.3), lineWidth: 0)
-                )
             Text("\(date.date)")
-                .font(.body)
-                .fontWeight(.medium)
+                .harborFont(12.5, weight: isSelected || isToday ? .semibold : .medium)
+                .monospacedDigit()
                 .foregroundStyle(isSelected || isToday ? Color.white : Color.secondary)
         }
     }
@@ -176,9 +190,7 @@ struct WheelPicker: View {
     }
 
     private func dateToString(for date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "E"
-        return formatter.string(from: date)
+        Self.weekdayFormatter.string(from: date)
     }
 }
 
@@ -189,16 +201,32 @@ struct CalendarView: View {
     var body: some View {
         VStack(spacing: 2) {
             HStack(alignment: .center, spacing: 7) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(selectedDate.formatted(.dateTime.month(.abbreviated))).notchReadableText()
-                        .font(.subheadline)
-                        .fontWeight(.semibold)
-                        .foregroundColor(.primary)
-                    Text(selectedDate.formatted(.dateTime.year()))
-                        .font(.caption)
-                        .fontWeight(.light)
-                        .foregroundColor(Color.secondary)
+                let viewingToday = Calendar.current.isDateInToday(selectedDate)
+                Button {
+                    withAnimation(HarborMotion.snappy) {
+                        selectedDate = Date()
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        Text(selectedDate.formatted(.dateTime.month(.abbreviated))).notchReadableText()
+                            .harborFont(12.5, weight: .semibold)
+                            .foregroundStyle(.primary)
+                        HStack(spacing: 3) {
+                            Text(selectedDate.formatted(.dateTime.year()))
+                                .harborFont(10, weight: .medium)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                            if !viewingToday {
+                                Text("· 今")
+                                    .harborFont(9.5, weight: .semibold)
+                                    .foregroundStyle(Color.effectiveAccent)
+                            }
+                        }
+                    }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .help(viewingToday ? "当前为今天" : "点击快速回到今天")
                 .fixedSize(horizontal: true, vertical: false)
 
                 WheelPicker(selectedDate: $selectedDate, config: Config(), rowHeight: 33)
