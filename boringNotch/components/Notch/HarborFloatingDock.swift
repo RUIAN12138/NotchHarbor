@@ -3802,10 +3802,14 @@ private struct HarborFloatingDockView: View {
         }
     }
 
-    private func calendarEventRangeText(_ event: EventModel) -> String {
+    private static let dockClockFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm"
-        return "\(formatter.string(from: event.start))–\(formatter.string(from: event.end))"
+        return formatter
+    }()
+
+    private func calendarEventRangeText(_ event: EventModel) -> String {
+        "\(Self.dockClockFormatter.string(from: event.start))–\(Self.dockClockFormatter.string(from: event.end))"
     }
 
     private func calendarEventTimeTag(_ event: EventModel, now: Date) -> String {
@@ -3813,9 +3817,7 @@ private struct HarborFloatingDockView: View {
             return "进行中"
         }
         let mins = Int(ceil(event.start.timeIntervalSince(now) / 60))
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm"
-        let clock = formatter.string(from: event.start)
+        let clock = Self.dockClockFormatter.string(from: event.start)
         if mins <= 60 {
             return "\(mins)分后 · \(clock)"
         }

@@ -22,7 +22,7 @@ struct Logger {
         line: Int = #line
     ) {
         let fileName = (file as NSString).lastPathComponent
-        let timestamp = ISO8601DateFormatter().string(from: Date())
+        let timestamp = Date().ISO8601Format()
         print("\(category.rawValue) [\(timestamp)] [\(fileName):\(line)] \(function) - \(message)")
     }
     

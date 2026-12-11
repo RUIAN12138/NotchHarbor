@@ -11,13 +11,15 @@ struct EmptyStateView: View {
     @State private var isVisible = true
     
     var body: some View {
-        HStack {
+        HStack(spacing: 10) {
             MinimalFaceFeatures(
                 height: 70, width: 80)
             Text(message)
-                .harborFont(14)
-                .foregroundColor(.gray)
-        }.transition(.blurReplace.animation(HarborMotion.respecting(.spring(.bouncy(duration: 0.3)))))
+                .harborFont(13.5, weight: .medium)
+                .foregroundStyle(.secondary)
+                .notchReadableText()
+        }
+        .transition(.blurReplace.animation(HarborMotion.respecting(.spring(.bouncy(duration: 0.3)))))
     }
 }
 
