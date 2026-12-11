@@ -786,12 +786,12 @@ struct CompactAlertEdgeLight: View {
                 guard size.width > 6, size.height > 6 else { return }
                 let bounds = CGRect(origin: .zero, size: size).insetBy(dx: 2, dy: 2)
                 let rim = shape.path(in: bounds)
-                context.drawLayer { bloom in
-                    bloom.addFilter(.blur(radius: 3))
-                    bloom.stroke(rim, with: .color(.white.opacity(0.24)),
-                                 style: StrokeStyle(lineWidth: 4, lineJoin: .round))
-                }
-                context.stroke(rim, with: .color(.white.opacity(0.33)),
+                // 双层柔光描边替代离屏模糊滤镜，保持柔和光晕同时消除每帧 GPU 模糊开销
+                context.stroke(rim, with: .color(.white.opacity(0.08)),
+                               style: StrokeStyle(lineWidth: 5.5, lineJoin: .round))
+                context.stroke(rim, with: .color(.white.opacity(0.16)),
+                               style: StrokeStyle(lineWidth: 2.8, lineJoin: .round))
+                context.stroke(rim, with: .color(.white.opacity(0.36)),
                                style: StrokeStyle(lineWidth: 0.9, lineJoin: .round))
             }
             .opacity(hovered ? 1 : 0)
@@ -850,6 +850,7 @@ struct AgentCompletionHalo: View {
             let angle = Angle.degrees(reduceMotion ? 35 : elapsed * 115)
 
             Canvas { context, size in
+                guard fade > 0.002 else { return }
                 let padX: CGFloat = 22
                 if isFullIsland {
                     let islandRect = CGRect(x: padX, y: 3, width: base.width, height: base.height)

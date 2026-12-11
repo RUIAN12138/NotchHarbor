@@ -55,11 +55,11 @@ struct InlineHUD: View {
                 .symbolVariant(.fill)
                 
                 Text(Type2Name(type))
-                    .font(.subheadline)
-                    .fontWeight(.medium)
+                    .harborFont(12.5, weight: .semibold)
+                    .foregroundStyle(.white.opacity(0.92))
                     .lineLimit(1)
                     .allowsTightening(true)
-                    .contentTransition(.numericText())
+                    .contentTransition(.opacity)
             }
             .frame(width: 100 - (hoverAnimation ? 0 : 12) + gestureProgress / 2, height: vm.notchSize.height - (hoverAnimation ? 0 : 12), alignment: .leading)
             
@@ -69,15 +69,18 @@ struct InlineHUD: View {
             
             HStack {
                 if (type == .mic) {
-                    Text(value.isZero ? "muted" : "unmuted")
-                        .foregroundStyle(.gray)
+                    Text(value.isZero ? "已静音" : "已开启")
+                        .harborFont(11.5, weight: .semibold)
+                        .foregroundStyle(value.isZero ? Color.red.opacity(0.88) : Color.white.opacity(0.84))
                         .lineLimit(1)
                         .allowsTightening(true)
                         .multilineTextAlignment(.trailing)
                         .frame(maxWidth: .infinity, alignment: .trailing)
-                        .contentTransition(.interpolate)
+                        .contentTransition(.opacity)
                 } else {
-                        HStack {
+                    let clamped = value.isFinite ? max(0, min(value, 1)) : 0
+                    let percent = Int((clamped * 100).rounded())
+                    HStack(spacing: 6) {
                         DraggableProgressBar(value: $value, controlLabel: type.hudControlLabel, onChange: { v in
                             if type == .volume {
                                 VolumeManager.shared.setAbsolute(Float32(v))
@@ -87,14 +90,20 @@ struct InlineHUD: View {
                                 KeyboardBacklightManager.shared.setAbsolute(value: Float32(v))
                             }
                         })
-                        if (type == .volume && value.isZero) {
-                            Text("muted")
-                                .font(.caption)
-                                .fontWeight(.medium)
-                                .foregroundStyle(.gray)
+                        if type == .volume && clamped.isZero {
+                            Text("静音")
+                                .harborFont(10.5, weight: .semibold)
+                                .foregroundStyle(.white.opacity(0.58))
                                 .lineLimit(1)
                                 .allowsTightening(true)
-                                .multilineTextAlignment(.trailing)
+                        } else {
+                            Text("\(percent)%")
+                                .harborFont(10.5, weight: .semibold)
+                                .monospacedDigit()
+                                .foregroundStyle(.white.opacity(0.76))
+                                .frame(minWidth: 28, alignment: .trailing)
+                                .contentTransition(.numericText())
+                                .lineLimit(1)
                         }
                     }
                 }
@@ -135,13 +144,13 @@ struct InlineHUD: View {
     func Type2Name(_ type: SneakContentType) -> String {
         switch(type) {
             case .volume:
-                return "Volume"
+                return "音量"
             case .brightness:
-                return "Brightness"
+                return "亮度"
             case .backlight:
-                return "Backlight"
+                return "键盘灯"
             case .mic:
-                return "Mic"
+                return "麦克风"
             default:
                 return ""
         }

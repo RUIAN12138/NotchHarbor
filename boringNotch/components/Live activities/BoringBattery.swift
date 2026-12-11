@@ -52,13 +52,21 @@ struct BatteryView: View {
                     width: batteryWidth + 1
                 )
 
-            RoundedRectangle(cornerRadius: 2.5)
-                .fill(batteryColor)
+            let clampedLevel = max(0, min(100, CGFloat(levelBattery.isFinite ? levelBattery : 0)))
+            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [batteryColor, batteryColor.opacity(0.82)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
                 .frame(
-                    width: CGFloat(((CGFloat(CFloat(levelBattery)) / 100) * (batteryWidth - 6))),
+                    width: (clampedLevel / 100) * max(0, batteryWidth - 6),
                     height: batteryWidth * 0.30
                 )
                 .padding(.leading, 2)
+                .animation(.smooth(duration: 0.24), value: clampedLevel)
 
             if iconStatus != "" && (isForNotification || showPowerStatusIcons) {
                 ZStack {

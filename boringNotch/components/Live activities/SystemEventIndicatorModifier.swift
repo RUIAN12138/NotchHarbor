@@ -83,35 +83,51 @@ struct DraggableProgressBar: View {
     var onChange: ((CGFloat) -> Void)? = nil
     
     @State private var isDragging = false
+    @State private var isHovered = false
 
     private var normalizedValue: CGFloat { value.isFinite ? max(0, min(value, 1)) : 0 }
     
     var body: some View {
+        let expandedTrack = isDragging || isHovered
         VStack {
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule()
-                        .fill(.tertiary)
+                        .fill(Color.white.opacity(0.16))
+                        .overlay {
+                            Capsule()
+                                .strokeBorder(Color.white.opacity(expandedTrack ? 0.22 : 0.12), lineWidth: 0.6)
+                        }
                     Capsule()
                         .fill(
                             Defaults[.enableGradient] ?
                                 AnyShapeStyle(LinearGradient(
                                     colors: Defaults[.systemEventIndicatorUseAccent] ?
-                                        [Color.effectiveAccent, Color.effectiveAccent.ensureMinimumBrightness(factor: 0.2)] :
-                                        [Color.white, Color.white.opacity(0.2)],
+                                        [Color.effectiveAccent, Color.effectiveAccent.ensureMinimumBrightness(factor: 0.28)] :
+                                        [Color.white, Color.white.opacity(0.45)],
                                     startPoint: .trailing,
                                     endPoint: .leading
                                 )) :
                                 AnyShapeStyle(Defaults[.systemEventIndicatorUseAccent] ? Color.effectiveAccent : Color.white)
                         )
+                        .overlay(alignment: .top) {
+                            Capsule()
+                                .fill(Color.white.opacity(0.32))
+                                .frame(height: 1.2)
+                                .padding(.horizontal, 1.5)
+                        }
                         .frame(width: max(0, min(geo.size.width * normalizedValue, geo.size.width)))
                         .shadow(color: Defaults[.systemEventIndicatorShadow] ?
                             (Defaults[.systemEventIndicatorUseAccent] ?
                                 Color.effectiveAccent.ensureMinimumBrightness(factor: 0.7) :
-                                Color.white) :
+                                Color.white.opacity(0.65)) :
                             Color.clear,
-                            radius: 8, x: 3)
+                            radius: expandedTrack ? 7 : 5, x: 2)
                         .opacity(normalizedValue.isZero ? 0 : 1)
+                        .animation(
+                            (isDragging || reduceMotion) ? nil : .spring(response: 0.22, dampingFraction: 0.86),
+                            value: normalizedValue
+                        )
                         .transaction { transaction in
                             if isDragging || reduceMotion {
                                 transaction.animation = nil
@@ -119,10 +135,11 @@ struct DraggableProgressBar: View {
                             }
                         }
                 }
-                .frame(height: Defaults[.inlineHUD] ? (isDragging ? 8 : 5) : (isDragging ? 9 : 6))
-                .animation(reduceMotion ? nil : HarborMotion.snappy, value: isDragging)
+                .frame(height: Defaults[.inlineHUD] ? (isDragging ? 8 : (isHovered ? 6.5 : 5)) : (isDragging ? 9 : (isHovered ? 7.5 : 6)))
+                .animation(reduceMotion ? nil : HarborMotion.snappy, value: expandedTrack)
                 .frame(height: geo.size.height)
                 .contentShape(Rectangle())
+                .onHover { isHovered = $0 }
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { gesture in
