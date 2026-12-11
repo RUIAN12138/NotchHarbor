@@ -82,7 +82,7 @@ class AudioSpectrum: NSView {
     }
     
     private func updateBars() {
-        let timing = CAMediaTimingFunction(name: .easeInOut)
+        let timing = CAMediaTimingFunction(name: .easeInEaseOut)
         for (i, barLayer) in barLayers.enumerated() {
             let currentScale = barScales[i]
             let targetScale = CGFloat.random(in: 0.35 ... 1.0)
