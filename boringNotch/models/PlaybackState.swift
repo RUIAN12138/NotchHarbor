@@ -146,13 +146,21 @@ extension PlaybackState: Equatable {
 
 /// The media timestamp is an anchor, not a timer that resets on metadata updates.
 enum PlaybackPositionClock {
-    static func timestamp(_ value: String?) -> Date? {
-        guard let value else { return nil }
+    private static let fractionalISOFormatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: value) { return date }
+        return formatter
+    }()
+
+    private static let standardISOFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: value)
+        return formatter
+    }()
+
+    static func timestamp(_ value: String?) -> Date? {
+        guard let value else { return nil }
+        return fractionalISOFormatter.date(from: value) ?? standardISOFormatter.date(from: value)
     }
     /// Elapsed time and media timestamp are one sample. A standalone
     /// timestamp must not move the read head or rewind it on pause/resume.

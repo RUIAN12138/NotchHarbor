@@ -88,15 +88,25 @@ enum NotchForecast {
                 (province.isEmpty || office.hasPrefix(province) || office.hasPrefix(place.name + "气象台"))
         }
 
-        static func issuedDate(_ value: String) -> Date? {
+        private static let issuedFormatters: [DateFormatter] = [
+            "yyyy/MM/dd HH:mm",
+            "yyyy-MM-dd HH:mm:ss",
+            "yyyy-MM-dd HH:mm"
+        ].map { format in
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
-            for format in ["yyyy/MM/dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm"] {
-                formatter.dateFormat = format
+            formatter.dateFormat = format
+            return formatter
+        }
+
+        private static let issuedISOFormatter = ISO8601DateFormatter()
+
+        static func issuedDate(_ value: String) -> Date? {
+            for formatter in issuedFormatters {
                 if let date = formatter.date(from: value) { return date }
             }
-            return ISO8601DateFormatter().date(from: value)
+            return issuedISOFormatter.date(from: value)
         }
 
         func expires(at issued: Date) -> Date {

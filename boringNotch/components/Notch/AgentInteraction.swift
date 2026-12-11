@@ -90,6 +90,16 @@ final class AgentInteraction: ObservableObject {
         var errorDescription: String? { message }
     }
 
+    private static let doubaoISOFormatter = ISO8601DateFormatter()
+    private static let doubaoFractionalISOFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions.insert(.withFractionalSeconds)
+        return formatter
+    }()
+    private static let sentenceBoundaryRegex = try? NSRegularExpression(
+        pattern: #"`[^`]+`|!?\[[^\]]+\]\([^)]*\)|\*\*.+?\*\*|__.+?__|\*[^*]+\*|_[^_]+_|([。！？!?]|\.\s)"#
+    )
+
     private var doubaoTranscripts: [UUID: DoubaoTranscript] = [:]
     private var doubaoLoads: [UUID: Task<DoubaoTranscript, Error>] = [:]
 
@@ -111,14 +121,13 @@ final class AgentInteraction: ObservableObject {
         guard let text = result.text, let list = try? JSONDecoder().decode(Listing.self, from: Data(text.utf8)) else {
             throw DoubaoHistoryError(message: result.error ?? "豆包 CLI 无法读取会话，请确认已登录")
         }
-        let iso = ISO8601DateFormatter()
-        let fractionalISO = ISO8601DateFormatter()
-        fractionalISO.formatOptions.insert(.withFractionalSeconds)
         var seen = Set<UInt64>()
         return list.result.sessions.prefix(8).compactMap { row -> IslandActivity? in
             guard let number = UInt64(row.session_id), number > 0, seen.insert(number).inserted else { return nil }
             let id = String(format: "00000000-0000-d0ba-%04llx-%012llx", number >> 48, number & 0xffffffffffff)
-            let date = row.updated_at.flatMap { iso.date(from: $0) ?? fractionalISO.date(from: $0) }
+            let date = row.updated_at.flatMap {
+                Self.doubaoISOFormatter.date(from: $0) ?? Self.doubaoFractionalISOFormatter.date(from: $0)
+            }
             let title = (row.title ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
             return IslandActivity(id: id, kind: "agent", title: "豆包 CLI", detail: "最近会话",
                                   symbol: "terminal", priority: 10, expires: 0, source: "doubao",
@@ -359,11 +368,9 @@ final class AgentInteraction: ObservableObject {
             ?? lines.first { $0.count >= 3 }
         guard let relevant else { return nil }
         // Skip punctuation inside inline code, links and emphasis when finding the first sentence.
-        let sentenceBoundary = #"`[^`]+`|!?\[[^\]]+\]\([^)]*\)|\*\*.+?\*\*|__.+?__|\*[^*]+\*|_[^_]+_|([。！？!?]|\.\s)"#
         let bounded = String(relevant.prefix(500))
-        let regex = try? NSRegularExpression(pattern: sentenceBoundary)
         let range = NSRange(bounded.startIndex..<bounded.endIndex, in: bounded)
-        if let boundary = regex?.matches(in: bounded, range: range).first(where: {
+        if let boundary = Self.sentenceBoundaryRegex?.matches(in: bounded, range: range).first(where: {
             $0.range(at: 1).location != NSNotFound
         }), let index = Range(boundary.range, in: bounded)?.lowerBound, index > bounded.startIndex {
             return String(bounded[..<index])

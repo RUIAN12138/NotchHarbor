@@ -27,12 +27,20 @@ final class ClipboardShelfBridge {
     func start() {
         guard timer == nil else { return }
         lastChangeCount = NSPasteboard.general.changeCount
-        let timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.poll() }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.poll() }
         }
+        timer.tolerance = 0.25
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
         log.info("clipboard shelf watch started")
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        for task in expiryTasks.values { task.cancel() }
+        expiryTasks.removeAll()
     }
 
     private func poll() {
