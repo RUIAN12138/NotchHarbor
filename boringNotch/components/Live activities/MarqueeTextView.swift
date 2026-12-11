@@ -31,6 +31,7 @@ struct MarqueeText: View {
     let minDuration: Double
     let frameWidth: CGFloat
     
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var animate = false
     @State private var textSize: CGSize = .zero
     @State private var offset: CGFloat = 0
@@ -46,7 +47,7 @@ struct MarqueeText: View {
     }
     
     private var needsScrolling: Bool {
-        textSize.width > frameWidth
+        !reduceMotion && textSize.width > frameWidth
     }
     
     var body: some View {
@@ -64,7 +65,7 @@ struct MarqueeText: View {
                 .offset(x: self.animate ? offset : 0)
                 .animation(
                     self.animate ?
-                        .linear(duration: Double(textSize.width / 30))
+                        .linear(duration: Double(max(1, textSize.width) / 30))
                         .delay(minDuration)
                         .repeatForever(autoreverses: false) : .none,
                     value: self.animate
@@ -79,12 +80,24 @@ struct MarqueeText: View {
                         if needsScrolling {
                             self.animate = true
                             self.offset = -(textSize.width + 10)
-                            
                         }
                     }
                 }
             }
             .frame(width: frameWidth, alignment: .leading)
+            .mask {
+                if needsScrolling {
+                    HStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: 10)
+                        Rectangle().fill(.black)
+                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: 12)
+                    }
+                } else {
+                    Rectangle().fill(.black)
+                }
+            }
             .clipped()
         }
         .frame(height: textSize.height * 1.3)

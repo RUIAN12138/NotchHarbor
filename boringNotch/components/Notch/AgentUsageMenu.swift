@@ -2343,13 +2343,17 @@ struct AgentUsagePopover: View {
         }
     }
 
+    private static let resetExpiryFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "MM月dd日 HH:mm"
+        return fmt
+    }()
+
     private func resetExpiryDateText(for provider: AgentProviderUsage, now: Double) -> String {
         let ordered = heroOrderedWindows(provider)
         if let resetEpoch = ordered.compactMap(\.resetsAt).filter({ $0 > now }).max() ?? ordered.compactMap(\.resetsAt).max() {
             let date = Date(timeIntervalSince1970: resetEpoch)
-            let fmt = DateFormatter()
-            fmt.dateFormat = "MM月dd日 HH:mm"
-            return fmt.string(from: date)
+            return Self.resetExpiryFormatter.string(from: date)
         }
         return "周期结束自动更新"
     }
@@ -4241,11 +4245,15 @@ final class AIAccountMembershipRegistry: ObservableObject {
         let registeredAt: Double
         let serial: String
 
-        var formattedRegistrationDate: String {
-            let date = Date(timeIntervalSince1970: registeredAt)
+        private static let registrationDateFormatter: DateFormatter = {
             let f = DateFormatter()
             f.dateFormat = "yyyy.MM.dd"
-            return f.string(from: date)
+            return f
+        }()
+
+        var formattedRegistrationDate: String {
+            let date = Date(timeIntervalSince1970: registeredAt)
+            return Self.registrationDateFormatter.string(from: date)
         }
     }
 

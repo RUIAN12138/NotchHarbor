@@ -54,8 +54,22 @@ class AudioSpectrum: NSView {
         }
     }
     
+    deinit {
+        animationTimer?.invalidate()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            animationTimer?.invalidate()
+            animationTimer = nil
+        } else if isPlaying {
+            startAnimating()
+        }
+    }
+
     private func startAnimating() {
-        guard animationTimer == nil else { return }
+        guard animationTimer == nil, window != nil else { return }
         animationTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
             self?.updateBars()
         }
@@ -68,6 +82,7 @@ class AudioSpectrum: NSView {
     }
     
     private func updateBars() {
+        let timing = CAMediaTimingFunction(name: .easeInOut)
         for (i, barLayer) in barLayers.enumerated() {
             let currentScale = barScales[i]
             let targetScale = CGFloat.random(in: 0.35 ... 1.0)
@@ -76,6 +91,7 @@ class AudioSpectrum: NSView {
             animation.fromValue = currentScale
             animation.toValue = targetScale
             animation.duration = 0.3
+            animation.timingFunction = timing
             animation.autoreverses = true
             animation.fillMode = .forwards
             animation.isRemovedOnCompletion = false
@@ -95,10 +111,11 @@ class AudioSpectrum: NSView {
     }
     
     func setPlaying(_ playing: Bool) {
+        let changed = isPlaying != playing
         isPlaying = playing
         if isPlaying {
             startAnimating()
-        } else {
+        } else if changed || animationTimer != nil {
             stopAnimating()
         }
     }
