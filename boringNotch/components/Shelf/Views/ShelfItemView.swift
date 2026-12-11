@@ -16,8 +16,11 @@ struct ShelfItemView: View {
     @ObservedObject var selection = ShelfSelectionModel.shared
     @StateObject private var viewModel: ShelfItemViewModel
     @EnvironmentObject private var quickLookService: QuickLookService
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var cachedPreviewImage: NSImage?
     @State private var debouncedDropTarget = false
+    @State private var dropTargetDebounceTask: Task<Void, Never>?
+    @State private var isHovering = false
 
     private var isSelected: Bool { viewModel.isSelected }
     private var shouldHideDuringDrag: Bool { selection.isDragging && selection.isSelected(item.id) && false }
@@ -42,9 +45,11 @@ struct ShelfItemView: View {
                 .padding(.vertical, 4)
                 .padding(.horizontal, 5)
                 .background(backgroundView)
+                .scaleEffect(isHovering && !reduceMotion && !viewModel.isRenaming ? 1.03 : 1.0)
                 .contentShape(Rectangle())
                 .harborAnimation(HarborMotion.quick, value: debouncedDropTarget)
                 .harborAnimation(HarborMotion.quick, value: isSelected)
+                .harborAnimation(HarborMotion.quick, value: isHovering)
 
                 if !viewModel.isRenaming {
                     DraggableClickHandler(
@@ -67,12 +72,20 @@ struct ShelfItemView: View {
                     .padding(.horizontal, 5)
             }
         }
+        .onHover { hovering in
+            isHovering = hovering
+        }
         .onChange(of: viewModel.isDropTargeted) { _, targeted in
-            // Debounce drop target state changes
-            Task { @MainActor in
+            dropTargetDebounceTask?.cancel()
+            dropTargetDebounceTask = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(50))
+                guard !Task.isCancelled else { return }
                 debouncedDropTarget = targeted
             }
+        }
+        .onDisappear {
+            dropTargetDebounceTask?.cancel()
+            dropTargetDebounceTask = nil
         }
         .onAppear {
             Task { 
@@ -164,7 +177,9 @@ struct ShelfItemView: View {
         if debouncedDropTarget {
             return Color.accentColor.opacity(0.25)
         } else if isSelected {
-            return Color.accentColor.opacity(0.15)
+            return Color.accentColor.opacity(0.16)
+        } else if isHovering {
+            return Color.white.opacity(0.08)
         } else {
             return Color.clear
         }
@@ -175,6 +190,8 @@ struct ShelfItemView: View {
             return Color.accentColor.opacity(0.9)
         } else if isSelected {
             return Color.accentColor.opacity(0.8)
+        } else if isHovering {
+            return Color.white.opacity(0.18)
         } else {
             return Color.clear
         }
@@ -182,9 +199,11 @@ struct ShelfItemView: View {
 
     private var strokeWidth: CGFloat {
         if debouncedDropTarget {
-            return 3
+            return 2.5
         } else if isSelected {
-            return 2
+            return 1.75
+        } else if isHovering {
+            return 0.8
         } else {
             return 1
         }
@@ -299,7 +318,7 @@ private struct DraggableClickHandler<Content: View>: NSViewRepresentable {
         let view = DraggableClickView()
         view.item = item
         view.viewModel = viewModel
-        view.dragPreviewImage = cachedPreviewImage ?? renderDragPreview()
+        view.dragPreviewImage = cachedPreviewImage
         view.onRightClick = onRightClick
         view.onClick = onClick
         return view

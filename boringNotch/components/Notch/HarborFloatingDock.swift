@@ -2380,28 +2380,22 @@ private struct FloatingDockCompletionPrismGlow: View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !active || reduceMotion)) { timeline in
             let angle = reduceMotion ? 0.0 : (timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3.2) / 3.2) * 360.0
+            let prism = AngularGradient(
+                colors: Self.prismColors,
+                center: .center,
+                angle: .degrees(angle)
+            )
             ZStack {
                 shape
-                    .stroke(
-                        AngularGradient(
-                            colors: Self.prismColors,
-                            center: .center,
-                            angle: .degrees(angle)
-                        ),
-                        lineWidth: 2.6
-                    )
-                    .blur(radius: 5.5)
-                    .opacity(active ? 0.78 : 0)
+                    .stroke(prism, lineWidth: 4.5)
+                    .opacity(active ? 0.26 : 0)
 
                 shape
-                    .strokeBorder(
-                        AngularGradient(
-                            colors: Self.prismColors,
-                            center: .center,
-                            angle: .degrees(angle)
-                        ),
-                        lineWidth: 1.35
-                    )
+                    .stroke(prism, lineWidth: 2.2)
+                    .opacity(active ? 0.45 : 0)
+
+                shape
+                    .strokeBorder(prism, lineWidth: 1.35)
                     .opacity(active ? 0.96 : 0)
             }
             .animation(.easeInOut(duration: 0.35), value: active)

@@ -20,12 +20,13 @@ struct FileShareView: View {
     @State private var isHovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     
+    private static let airDropServiceTitle = NSSharingService(named: .sendViaAirDrop)?.title
+
     private var selectedProvider: QuickShareProvider {
         if let provider = quickShare.availableProviders.first(where: { $0.id == quickShareProvider }) {
             return provider
         }
-        let airDrop = NSSharingService(named: .sendViaAirDrop)
-        if quickShareProvider == "AirDrop" || quickShareProvider == airDrop?.title {
+        if quickShareProvider == "AirDrop" || quickShareProvider == Self.airDropServiceTitle {
             return QuickShareProvider(id: "AirDrop", imageData: nil, supportsRawText: false)
         }
         return QuickShareProvider(id: "System Share Menu", imageData: nil, supportsRawText: true)
@@ -91,14 +92,17 @@ struct FileShareView: View {
                             }
                             .frame(width: 24, height: 24)
                             .foregroundStyle(vm.dropZoneTargeting ? Color.accentColor : Color.primary.opacity(0.90))
-                            .scaleEffect(vm.dropZoneTargeting ? 1.06 : 1)
+                            .scaleEffect(reduceMotion ? 1 : (vm.dropZoneTargeting ? 1.08 : (isHovering ? 1.04 : 1)))
                             .animation(reduceMotion ? nil : HarborMotion.bouncy,
                                        value: vm.dropZoneTargeting)
                         }
                         .frame(width: 46, height: 46)
+                        .scaleEffect(reduceMotion ? 1 : (vm.dropZoneTargeting ? 1.05 : (isHovering ? 1.02 : 1)))
                         .accessibilityHidden(true)
                     }
-                    if selectedProvider.isAirDrop {
+                    if vm.dropZoneTargeting {
+                        Text("松开分享").harborFont(12, weight: .semibold)
+                    } else if selectedProvider.isAirDrop {
                         Text("隔空投送").harborFont(12, weight: .semibold)
                     } else {
                         Text(LocalizedStringKey(selectedProvider.id == "System Share Menu" ? "分享文件" : selectedProvider.id))
