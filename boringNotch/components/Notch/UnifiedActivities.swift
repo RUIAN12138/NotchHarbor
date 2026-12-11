@@ -1951,23 +1951,33 @@ struct NotchWingActivityView: View {
                 Button(action: open) {
                     Group {
                         if activity.kind == "music" {
+                            let accent = Color(nsColor: wingAccent)
                             TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 30), paused: reduceMotion || reveal == 0 || !signal.audible)) { _ in
                                 let bands = signal.lightResponse()
-                                let accent = Color(nsColor: wingAccent)
-                                HStack(spacing: 1.8) {
-                                    ForEach(0..<5, id: \.self) { i in
+                                Canvas { context, size in
+                                    let count = 5
+                                    let barWidth: CGFloat = 2.2
+                                    let spacing: CGFloat = 1.8
+                                    let totalWidth = CGFloat(count) * barWidth + CGFloat(count - 1) * spacing
+                                    let startX = (size.width - totalWidth) / 2
+                                    let shading = GraphicsContext.Shading.linearGradient(
+                                        Gradient(colors: [.white.opacity(0.94), accent]),
+                                        startPoint: CGPoint(x: 0, y: 0),
+                                        endPoint: CGPoint(x: 0, y: size.height)
+                                    )
+                                    for i in 0..<count {
                                         let level = signal.audible ? CGFloat(min(1, max(0, bands[i * 3]))) : 0.14
-                                        Capsule()
-                                            .fill(
-                                                LinearGradient(
-                                                    colors: [.white.opacity(0.94), accent],
-                                                    startPoint: .top,
-                                                    endPoint: .bottom
-                                                )
-                                            )
-                                            .frame(width: 2.2, height: 3.5 + 12.5 * level)
+                                        let barHeight = min(size.height, 3.5 + 12.5 * level)
+                                        let rect = CGRect(
+                                            x: startX + CGFloat(i) * (barWidth + spacing),
+                                            y: (size.height - barHeight) / 2,
+                                            width: barWidth,
+                                            height: barHeight
+                                        )
+                                        context.fill(Path(roundedRect: rect, cornerRadius: barWidth / 2), with: shading)
                                     }
                                 }
+                                .frame(width: 19, height: 16)
                                 .shadow(color: accent.opacity(0.45), radius: 3)
                             }
                         } else if activity.kind == "clipboard-copy" {

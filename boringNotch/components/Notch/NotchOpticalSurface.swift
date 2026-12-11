@@ -183,7 +183,8 @@ struct NotchOpticalSurface: View {
     }
 
     var body: some View {
-        GeometryReader { proxy in
+        let resolvedTint = tintVector
+        return GeometryReader { proxy in
             let geometry = shape.surfaceGeometry(
                 in: CGRect(origin: .zero, size: proxy.size)
             )
@@ -195,7 +196,7 @@ struct NotchOpticalSurface: View {
                 let music = (reduceMotion ? nil : musicSignal)?.lightResponse()
                 Rectangle()
                     .fill(.black)
-                    .colorEffect(shader(geometry: geometry, time: time, motionLevel: level, music: music))
+                    .colorEffect(shader(geometry: geometry, time: time, motionLevel: level, tint: resolvedTint, music: music))
             }
         }
         .allowsHitTesting(false)
@@ -230,9 +231,8 @@ struct NotchOpticalSurface: View {
     }
 
     private func shader(geometry: NotchSurfaceGeometry, time: TimeInterval, motionLevel: Double,
-                        music: SIMD16<Float>?) -> Shader {
+                        tint: SIMD4<Float>, music: SIMD16<Float>?) -> Shader {
         let rect = geometry.rect
-        let tint = tintVector
         let bands = music ?? .zero
         let function = edgeOnly ? ShaderLibrary.default.notchEdgeOptics : ShaderLibrary.default.notchOpticalSurface
         return function(

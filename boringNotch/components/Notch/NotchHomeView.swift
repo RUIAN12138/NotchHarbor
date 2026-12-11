@@ -1104,7 +1104,7 @@ private struct MusicLiveMark: View {
     var body: some View {
         Group {
           if playing && signal.audible {
-            TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 60), paused: !signal.audible || reduceMotion)) { _ in
+            TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 30), paused: !signal.audible || reduceMotion)) { _ in
                 let levels = signal.lightResponse()
                 Canvas { context, size in
                     let count = 7
@@ -1971,8 +1971,20 @@ private struct MusicLyricsFocusView: View {
         }
     }
 
+    private static let creditLineRegex = try? NSRegularExpression(
+        pattern: #"^(?:作[词詞曲]|[编編]曲|[词詞曲]|[製制]作人?)\s*[:：]"#
+    )
+
+    private static func isCreditLine(_ label: String) -> Bool {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let regex = creditLineRegex else { return false }
+        let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        return regex.firstMatch(in: trimmed, range: range) != nil
+    }
+
     private var nativeRail: some View {
-        TimelineView(.animation(minimumInterval: reduceMotion ? 0.08 : HarborMotion.frameInterval(fps: 60), paused: !music.isPlaying)) { timeline in
+        let activeGlowColor = Color(nsColor: music.avgColor).opacity(0.50)
+        return TimelineView(.animation(minimumInterval: reduceMotion ? 0.08 : HarborMotion.frameInterval(fps: 60), paused: !music.isPlaying || music.syncedLyrics.isEmpty)) { timeline in
             let elapsed = music.estimatedPlaybackPosition(at: timeline.date)
             let frame = MusicLyricTimeline.frame(lines: music.syncedLyrics, plain: music.currentLyrics, elapsed: elapsed)
             let displayed = frame.isPrelude ? "前奏" : (frame.index != nil && frame.current.isEmpty) ? "间奏" : frame.current.isEmpty
@@ -1988,9 +2000,7 @@ private struct MusicLyricsFocusView: View {
                             let active = distance == 0
                             let line = index < 0 ? "前奏" : music.syncedLyrics[index].text
                             let label = line.isEmpty ? "间奏" : line
-                            let isCredit = label.trimmingCharacters(in: .whitespacesAndNewlines)
-                                .range(of: #"^(?:作[词詞曲]|[编編]曲|[词詞曲]|[製制]作人?)\s*[:：]"#,
-                                       options: .regularExpression) != nil
+                            let isCredit = Self.isCreditLine(label)
                             let start = index < 0 ? 0 : music.syncedLyrics[index].time
                             let end = index + 1 < music.syncedLyrics.count
                                 ? music.syncedLyrics[index + 1].time : max(start + 0.25, music.songDuration)
@@ -2001,7 +2011,7 @@ private struct MusicLyricsFocusView: View {
                                 lyricText(label, active: active, progress: fraction)
                                     .harborFont(desktop ? CGFloat(desktopFont) * (active ? 1 : 0.78) : (active ? (isCredit ? 12.5 : 15.5) : 12.5), weight: active ? .bold : .semibold)
                                     .shadow(color: usesLightInkSurface ? .clear : Color(red: 0.08, green: 0.10, blue: 0.16).opacity(0.72), radius: usesLightInkSurface ? 0 : 1.8, y: usesLightInkSurface ? 0 : 1)
-                                    .shadow(color: (active && !usesLightInkSurface) ? Color(nsColor: music.avgColor).opacity(0.50) : .clear, radius: 6, y: 0)
+                                    .shadow(color: (active && !usesLightInkSurface) ? activeGlowColor : .clear, radius: 6, y: 0)
                                     .lineLimit(active ? nil : 3)
                                     .multilineTextAlignment(.leading)
                                     .fixedSize(horizontal: false, vertical: true)
