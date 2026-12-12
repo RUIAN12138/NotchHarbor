@@ -113,16 +113,8 @@ struct DynamicNotchApp: App {
 
     var body: some Scene {
         Settings {
-            Color.clear
-                .frame(width: 0, height: 0)
-                .onAppear {
-                    for win in NSApp.windows where win !== SettingsWindowController.shared.window
-                        && (win.title == "Notch Harbor 设置" || win.title == "Notch Harbor Settings" || win.identifier?.rawValue.contains("Settings") == true) {
-                        win.orderOut(nil)
-                        win.close()
-                    }
-                    SettingsWindowController.shared.showWindow()
-                }
+            BlankSettingsWindowRedirector()
+                .frame(width: 1, height: 1)
         }
         .commands {
             CommandGroup(replacing: .appSettings) {
@@ -133,6 +125,35 @@ struct DynamicNotchApp: App {
             }
         }
     }
+}
+
+private struct BlankSettingsWindowRedirector: NSViewRepresentable {
+    final class CloserView: NSView {
+        private func dismissHostWindow(_ target: NSWindow?) {
+            guard let target, target !== SettingsWindowController.shared.window else { return }
+            target.alphaValue = 0
+            target.ignoresMouseEvents = true
+            target.orderOut(nil)
+            DispatchQueue.main.async {
+                target.orderOut(nil)
+                target.close()
+                SettingsWindowController.shared.showWindow()
+            }
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            super.viewWillMove(toWindow: newWindow)
+            dismissHostWindow(newWindow)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            dismissHostWindow(window)
+        }
+    }
+
+    func makeNSView(context: Context) -> CloserView { CloserView(frame: .zero) }
+    func updateNSView(_ nsView: CloserView, context: Context) {}
 }
 
 /// Preferences left behind by features that no longer exist. Purging them once

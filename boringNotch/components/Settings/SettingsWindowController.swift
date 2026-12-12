@@ -151,6 +151,15 @@ class SettingsWindowController: NSWindowController {
         // Run after the notch panel's non-activating mouse event has finished.
         DispatchQueue.main.async { [weak self, weak window] in
             guard let self, let window else { return }
+            for other in NSApp.windows where other !== window && (
+                other.identifier?.rawValue.localizedCaseInsensitiveContains("settings") == true
+                || other.title.contains("设置")
+                || other.title.localizedCaseInsensitiveContains("Settings")
+            ) {
+                other.alphaValue = 0
+                other.orderOut(nil)
+                other.close()
+            }
             if NSApp.isHidden { NSApp.unhide(nil) }
             NSApp.activate(ignoringOtherApps: true)
             if window.isMiniaturized { window.deminiaturize(nil) }
