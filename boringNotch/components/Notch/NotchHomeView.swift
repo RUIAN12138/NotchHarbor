@@ -1799,7 +1799,7 @@ private struct WeatherWarningsButton: View {
 
     var body: some View {
         Button { open.toggle() } label: {
-            HarborLabel("\(warnings.count) 条气象预警", systemImage: "exclamationmark.triangle")
+            HarborLabel("\(warnings.count) 条预警", systemImage: "exclamationmark.triangle")
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.orange)
                 .lineLimit(1)
