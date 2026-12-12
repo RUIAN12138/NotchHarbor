@@ -3887,7 +3887,8 @@ private struct HarborFloatingDockView: View {
                     state.weatherRefreshRevision += 1
                 },
                 onClipboardCopy: onClipboardCopy,
-                hasUnidentifiedAudio: false
+                hasUnidentifiedAudio: false,
+                showsClipboardTitle: false
             )
             .frame(maxWidth: .infinity, minHeight: contentViewportH, maxHeight: contentViewportH, alignment: state.activePage == .agent ? .top : .center)
             .clipped()

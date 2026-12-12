@@ -2892,6 +2892,7 @@ struct NotchPageContent: View {
     var refreshWeather: () -> Void
     var onClipboardCopy: () -> Void
     var hasUnidentifiedAudio = false
+    var showsClipboardTitle = true
 
     var body: some View {
         switch page {
@@ -2909,7 +2910,7 @@ struct NotchPageContent: View {
             ShelfView()
         case .clipboard:
             ClipboardHistoryView(viewportHeight: viewportHeight, previewColorScheme: previewColorScheme,
-                                 onCopied: onClipboardCopy)
+                                 showsTitle: showsClipboardTitle, onCopied: onClipboardCopy)
         }
     }
 }

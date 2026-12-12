@@ -616,7 +616,7 @@ func HarborLabel(_ title: LocalizedStringKey, systemImage: String) -> Label<Text
 }
 
 @_disfavoredOverload
-func HarborLabel(_ title: String, systemImage: String) -> Label<Text, HarborIcon> {
+func HarborLabel<S: StringProtocol>(_ title: S, systemImage: String) -> Label<Text, HarborIcon> {
     Label { Text(title) } icon: { HarborIcon(systemName: systemImage) }
 }
 

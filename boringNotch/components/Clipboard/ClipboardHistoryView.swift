@@ -419,6 +419,7 @@ struct ClipboardHistoryView: View {
     @ObservedObject private var store: ClipboardHistoryStore
     private let viewportHeight: CGFloat?
     private let previewColorScheme: ColorScheme?
+    private let showsTitle: Bool
     private let onCopied: () -> Void
     @Default(.boringShelf) private var boringShelf
     @EnvironmentObject private var vm: BoringViewModel
@@ -440,12 +441,14 @@ struct ClipboardHistoryView: View {
 
     @MainActor
     init(store: ClipboardHistoryStore? = nil, viewportHeight: CGFloat? = nil, previewColorScheme: ColorScheme? = nil,
+         showsTitle: Bool = true,
          onCopied: @escaping () -> Void = {}) {
         let history = store ?? .shared
         self.store = history
         self._filter = State(initialValue: ClipboardFilter(rawValue: history.carouselFilter) ?? .all)
         self.viewportHeight = viewportHeight
         self.previewColorScheme = previewColorScheme
+        self.showsTitle = showsTitle
         self.onCopied = onCopied
     }
 
@@ -522,8 +525,9 @@ struct ClipboardHistoryView: View {
 
     private var header: some View {
         HStack(spacing: 6) {
-            Text("剪贴板")
-                .harborFont(13, weight: .semibold, design: .rounded)
+            Text(showsTitle ? "剪贴板" : "最近记录")
+                .harborFont(showsTitle ? 13 : 11.5, weight: .semibold, design: .rounded)
+                .foregroundStyle(showsTitle ? .primary : .secondary)
                 .sharedGlassForeground()
 
             Text("\(store.items.count)")
