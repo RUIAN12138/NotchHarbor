@@ -38,7 +38,8 @@ final class NativeDynamicIslandController: ObservableObject {
 
     private var cancellables: Set<AnyCancellable> = []
     private var notificationObservers: [NSObjectProtocol] = []
-    private var faceUnlockAnimationTimer: Timer?
+    private var animationTimer: Timer?
+    private var animationTimerInterval: TimeInterval = 0
     private var transientExpiryTask: Task<Void, Never>?
     private var stateObservationTask: Task<Void, Never>?
     private var helperWindow: NSWindow?
@@ -239,7 +240,7 @@ final class NativeDynamicIslandController: ObservableObject {
 
     func stopSync() {
         NativeAgentStepWatcher.shared.stop()
-        stopFaceUnlockAnimationTimer()
+        stopAnimationTimer()
         scheduledPushTask?.cancel()
         scheduledPushTask = nil
         transientExpiryTask?.cancel()
@@ -261,7 +262,7 @@ final class NativeDynamicIslandController: ObservableObject {
     }
 
     func stopAsync() async {
-        stopFaceUnlockAnimationTimer()
+        stopAnimationTimer()
         if !isModePermitted || !Defaults[.nativeDynamicIslandEnabled] {
             NativeAgentStepWatcher.shared.stop()
         }
@@ -290,7 +291,7 @@ final class NativeDynamicIslandController: ObservableObject {
             wsCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.isSystemSuspended = true
-                    self?.stopFaceUnlockAnimationTimer()
+                    self?.stopAnimationTimer()
                 }
             }
         )
@@ -308,7 +309,7 @@ final class NativeDynamicIslandController: ObservableObject {
         notificationObservers.append(
             distCenter.addObserver(forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.stopFaceUnlockAnimationTimer()
+                    self?.stopAnimationTimer()
                 }
             }
         )
@@ -464,7 +465,7 @@ final class NativeDynamicIslandController: ObservableObject {
 
     private func syncDemand(allowStart: Bool, force: Bool) {
         guard isModePermitted else {
-            stopFaceUnlockAnimationTimer()
+            stopAnimationTimer()
             if currentActivity != nil {
                 Task { await self.stopAsync() }
             } else {
@@ -512,7 +513,7 @@ final class NativeDynamicIslandController: ObservableObject {
             }
             pendingAgentDismissTask?.cancel()
             pendingAgentDismissTask = nil
-            stopFaceUnlockAnimationTimer()
+            stopAnimationTimer()
             if currentActivity != nil || !Activity<NotchHarborIslandAttributes>.activities.isEmpty {
                 Task { await self.stopAsync() }
             } else {
@@ -593,7 +594,7 @@ final class NativeDynamicIslandController: ObservableObject {
             lastPushedActivityID = state.activityID
             statusDescription = "运行中 · \(statusModuleTag(state))"
             NSLog("✅ [NativeIsland] 已上岛 id=%@ kind=%@", activity.id, state.kind.rawValue)
-            refreshFaceUnlockAnimationTimer(for: state)
+            refreshAnimationTimer(for: state)
             observeActivityLifecycle(activity)
 
             if let alert {
@@ -616,7 +617,7 @@ final class NativeDynamicIslandController: ObservableObject {
                 if newState == .dismissed || newState == .ended {
                     self.currentActivity = nil
                     self.isActivityActive = false
-                    self.stopFaceUnlockAnimationTimer()
+                    self.stopAnimationTimer()
                     if Defaults[.nativeDynamicIslandEnabled] {
                         self.statusDescription = "系统已收起（有动态将自动上岛）"
                     }
@@ -631,7 +632,7 @@ final class NativeDynamicIslandController: ObservableObject {
         to activity: Activity<NotchHarborIslandAttributes>,
         force: Bool
     ) {
-        refreshFaceUnlockAnimationTimer(for: state)
+        refreshAnimationTimer(for: state)
         let sem = fingerprint(state, includePhase: false)
         let alert = pendingAlertConfiguration(for: state)
 
@@ -782,32 +783,54 @@ final class NativeDynamicIslandController: ObservableObject {
     }
     #endif
 
-    // MARK: - 面容解锁动画与 TTL 自动收回调度
+    // MARK: - 灵动岛动态效果时钟（按状态低频推进）与 TTL 自动收回调度
 
-    // Agent 长会话只在语义变化时更新；短暂的面容解锁保留原有动画。
-    private func refreshFaceUnlockAnimationTimer(for state: NotchHarborIslandContentState) {
-        guard state.kind == .faceUnlock && state.urgency.isBusy else {
-            stopFaceUnlockAnimationTimer()
-            return
+    /// 仅在面容解锁、Agent 思考/工具调用中、音乐播放中维持低频动画推进；其余状态零唤醒。
+    private func animationInterval(for state: NotchHarborIslandContentState) -> TimeInterval? {
+        guard !isSystemSuspended else { return nil }
+        switch state.kind {
+        case .faceUnlock where state.urgency.isBusy:
+            return 0.42
+        case .agent where state.urgency.isBusy:
+            return 0.65
+        case .music where state.urgency == .playing:
+            return 0.85
+        default:
+            return nil
         }
-        guard faceUnlockAnimationTimer == nil else { return }
-        let timer = Timer(timeInterval: 0.42, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.advanceFaceUnlockAnimation() }
-        }
-        timer.tolerance = 0.06
-        RunLoop.main.add(timer, forMode: .common)
-        faceUnlockAnimationTimer = timer
     }
 
-    private func advanceFaceUnlockAnimation() {
+    private func refreshAnimationTimer(for state: NotchHarborIslandContentState) {
+        guard let interval = animationInterval(for: state) else {
+            stopAnimationTimer()
+            return
+        }
+        if animationTimer != nil && abs(animationTimerInterval - interval) < 0.01 {
+            return
+        }
+        stopAnimationTimer()
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.advanceIslandAnimation() }
+        }
+        timer.tolerance = interval * 0.15
+        RunLoop.main.add(timer, forMode: .common)
+        animationTimer = timer
+        animationTimerInterval = interval
+    }
+
+    private func advanceIslandAnimation() {
         #if ENABLE_MACOS_NATIVE_ISLAND
-        guard let activity = currentActivity, activity.activityState == .active,
+        guard !isSystemSuspended,
+              let activity = currentActivity, activity.activityState == .active,
               !isPushingUpdate else { return }
         let decision = evaluateDesiredState()
-        guard decision.shouldBeActive, decision.state.kind == .faceUnlock,
-              decision.state.urgency.isBusy else {
-            stopFaceUnlockAnimationTimer()
+        guard decision.shouldBeActive,
+              let interval = animationInterval(for: decision.state) else {
+            stopAnimationTimer()
             return
+        }
+        if abs(animationTimerInterval - interval) >= 0.01 {
+            refreshAnimationTimer(for: decision.state)
         }
         guard fingerprint(decision.state, includePhase: false) == lastSemanticKey else {
             syncDemand(allowStart: false, force: false)
@@ -816,13 +839,17 @@ final class NativeDynamicIslandController: ObservableObject {
         animPhase = (animPhase + 1) % 240
         var nextState = decision.state
         nextState.animPhase = animPhase
+        if nextState.kind == .agent && nextState.urgency.isBusy {
+            nextState.elapsedLabel = formattedElapsedDuration(since: nextState.startDate, now: Date())
+        }
         enqueueUpdate(nextState, to: activity, alert: nil)
         #endif
     }
 
-    private func stopFaceUnlockAnimationTimer() {
-        faceUnlockAnimationTimer?.invalidate()
-        faceUnlockAnimationTimer = nil
+    private func stopAnimationTimer() {
+        animationTimer?.invalidate()
+        animationTimer = nil
+        animationTimerInterval = 0
     }
 
     private func scheduleTransientExpiry(until expiry: Date?) {
@@ -1603,6 +1630,9 @@ final class NativeDynamicIslandController: ObservableObject {
             agentSwitchers: switchers,
             headphonePayload: kind == .headphones ? unified.headphoneAlert.map(makeHeadphonePayload) : nil,
             recentActionLogs: actionLogs,
+            elapsedLabel: (kind == .agent && (urgency.isBusy || urgency.requiresIntervention))
+                ? formattedElapsedDuration(since: start, now: Date())
+                : nil,
             animPhase: animPhase
         )
     }
@@ -2875,17 +2905,28 @@ final class NativeDynamicIslandController: ObservableObject {
 
     private func startDate(for id: String, turnStartedAt: Double?, observedAt: Double?) -> Date {
         if let turnStartedAt, turnStartedAt.isFinite, turnStartedAt > 1_000_000_000 {
-            let exact = Date(timeIntervalSince1970: turnStartedAt)
+            let exact = Date(timeIntervalSince1970: floor(turnStartedAt))
             startTimesByKey[id] = exact
             return exact
         }
         if let existing = startTimesByKey[id] { return existing }
-        let created = observedAt.map { Date(timeIntervalSince1970: $0) } ?? Date()
+        let created = Date(timeIntervalSince1970: floor(observedAt ?? Date().timeIntervalSince1970))
         startTimesByKey[id] = created
         if startTimesByKey.count > 40 {
             startTimesByKey = startTimesByKey.filter { Date().timeIntervalSince($0.value) < 3600 }
         }
         return created
+    }
+
+    private func formattedElapsedDuration(since start: Date, now: Date) -> String {
+        let totalSeconds = max(0, Int(now.timeIntervalSince(start)))
+        let hours = totalSeconds / 3600
+        let minutes = (totalSeconds % 3600) / 60
+        let seconds = totalSeconds % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+        }
+        return String(format: "%d:%02d", minutes, seconds)
     }
 
     private func mapKind(_ item: IslandActivity) -> NativeIslandKind {
@@ -2976,7 +3017,7 @@ final class NativeDynamicIslandController: ObservableObject {
         let q2 = s.quotaSecondaryRemaining.map { Int(($0 * 20).rounded()) } ?? -1
         let prog = s.progressFraction.map { Int(($0 * 20).rounded()) } ?? -1
         let logsSig = s.recentActionLogs.joined(separator: ";")
-        let agentTiming = s.kind == .agent ? String(s.startDate.timeIntervalSince1970) : ""
+        let agentTiming = s.kind == .agent ? String(Int(s.startDate.timeIntervalSince1970)) : ""
         let base = "\(agentTiming)|\(s.approvalRequestID ?? "")|\(s.approvalSessionID ?? "")|\(s.actionURL ?? "")|\(s.actionLabel ?? "")|\(s.activityID)|\(s.kind.rawValue)|\(s.brand.rawValue)|\(s.urgency.rawValue)|\(s.title)|\(s.subtitle)|\(s.currentToolName)|\(s.statusSummaryLabel)|\(s.quotaBadgeText)|\(s.activeCount)|\(s.attentionCount)|\(s.stepCount)|\(s.orbDesign.rawValue)|\(q1)|\(q2)|\(s.badgeValueText)|\(prog)|\(s.pinnedModule.rawValue)|\(groups)|\(switchers)|\(chipsSig)|\(hpSig)|\(artSig)|\(logsSig)"
         return includePhase ? "\(base)|\(s.animPhase)" : base
     }

@@ -780,8 +780,12 @@ struct NotchHarborLiveActivityWidget: Widget {
                     HStack(spacing: 3) {
                         Image(systemName: "clock")
                             .accessibilityLabel("运行耗时")
-                        // 系统负责计时显示，不因每秒变化推送 Live Activity。
-                        Text(s.startDate, style: .timer)
+                        if let elapsed = s.elapsedLabel, !elapsed.isEmpty {
+                            Text(elapsed)
+                                .contentTransition(.identity)
+                        } else {
+                            Text(s.startDate, style: .timer)
+                        }
                     }
                 }
             }

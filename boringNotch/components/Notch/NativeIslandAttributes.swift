@@ -341,6 +341,7 @@ struct NotchHarborIslandContentState: Codable, Hashable, Sendable {
     var headphonePayload: NativeIslandHeadphonePayload? = nil
     var albumArtJPEGData: Data? = nil
     var recentActionLogs: [String] = []
+    var elapsedLabel: String? = nil
     var animPhase: Int
 
     static var idleDefault: Self {
