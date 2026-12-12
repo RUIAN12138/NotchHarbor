@@ -453,21 +453,31 @@ struct GeneralSettings: View {
                     NotificationCenter.default.post(
                         name: Notification.Name.showOnAllDisplaysChanged, object: nil)
                 }
-                Picker("Preferred display", selection: $coordinator.preferredScreenUUID) {
-                    if coordinator.preferredScreenUUID == nil {
-                        Text(screens.first?.name ?? "主显示器").tag(nil as String?)
-                    } else if let current = coordinator.preferredScreenUUID,
-                              !screens.contains(where: { $0.uuid == current }) {
-                        Text(screens.first?.name ?? "主显示器").tag(current as String?)
+                Picker("Preferred display", selection: Binding<String>(
+                    get: {
+                        if let current = coordinator.preferredScreenUUID,
+                           screens.contains(where: { $0.uuid == current }) {
+                            return current
+                        }
+                        return screens.first?.uuid ?? ""
+                    },
+                    set: { newValue in
+                        coordinator.preferredScreenUUID = newValue.isEmpty ? nil : newValue
                     }
-                    ForEach(screens, id: \.uuid) { screen in
-                        Text(screen.name).tag(screen.uuid as String?)
+                )) {
+                    if screens.isEmpty {
+                        Text("主显示器").tag("")
+                    } else {
+                        ForEach(screens, id: \.uuid) { screen in
+                            Text(screen.name.isEmpty ? "主显示器" : screen.name).tag(screen.uuid)
+                        }
                     }
                 }
                 .onAppear {
                     screens = NSScreen.screens.compactMap { screen in
                         guard let uuid = screen.displayUUID else { return nil }
-                        return (uuid, screen.localizedName)
+                        let name = screen.localizedName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return (uuid, name.isEmpty ? "主显示器" : name)
                     }
                     if let current = coordinator.preferredScreenUUID,
                        screens.contains(where: { $0.uuid == current }) {
@@ -480,7 +490,8 @@ struct GeneralSettings: View {
                 .onChange(of: NSScreen.screens) {
                     screens = NSScreen.screens.compactMap { screen in
                         guard let uuid = screen.displayUUID else { return nil }
-                        return (uuid, screen.localizedName)
+                        let name = screen.localizedName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return (uuid, name.isEmpty ? "主显示器" : name)
                     }
                 }
                 .disabled(showOnAllDisplays)
@@ -1054,7 +1065,6 @@ struct About: View {
 
                 if let updaterController {
                     UpdaterSettingsView(updater: updaterController.updater)
-                    CheckForUpdatesView(updater: updaterController.updater)
                 }
 
                 Section("引导与维护") {

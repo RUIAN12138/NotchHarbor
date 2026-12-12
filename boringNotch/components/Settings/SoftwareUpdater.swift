@@ -58,6 +58,12 @@ struct UpdaterSettingsView: View {
                 .onChange(of: automaticallyDownloadsUpdates) { _, newValue in
                     updater.automaticallyDownloadsUpdates = newValue
                 }
+
+            HStack {
+                Text("手动检查更新")
+                Spacer()
+                CheckForUpdatesView(updater: updater)
+            }
         } header: {
             HStack {
                 Text("Software updates")
