@@ -159,6 +159,10 @@ with tempfile.TemporaryDirectory(dir='/Applications', prefix='.notch-harbor-') a
         old.rename(previous)
         candidate.rename(new)
         run(lsregister, '-f', str(new), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        island_ext = new / 'Contents/PlugIns/NotchHarborIslandWidget.appex'
+        if island_ext.is_dir():
+            subprocess.run(['pluginkit', '-a', str(island_ext)], capture_output=True)
+            subprocess.run(['pkill', '-x', 'NotchHarborIslandWidget'], capture_output=True)
         if old_identity == legacy_identity:
             migrate_container()
         plist.write_bytes(plistlib.dumps(updated))

@@ -777,15 +777,23 @@ struct NotchHarborLiveActivityWidget: Widget {
                     Text("第 \(s.stepCount) 步")
                 }
                 if s.urgency.isBusy || s.urgency.requiresIntervention {
+                    let elapsedText: String = {
+                        if let label = s.elapsedLabel, !label.isEmpty {
+                            return label
+                        }
+                        let total = max(0, Int(Date().timeIntervalSince(s.startDate)))
+                        let h = total / 3600
+                        let m = (total % 3600) / 60
+                        let sec = total % 60
+                        return h > 0
+                            ? String(format: "%d:%02d:%02d", h, m, sec)
+                            : String(format: "%d:%02d", m, sec)
+                    }()
                     HStack(spacing: 3) {
                         Image(systemName: "clock")
                             .accessibilityLabel("运行耗时")
-                        if let elapsed = s.elapsedLabel, !elapsed.isEmpty {
-                            Text(elapsed)
-                                .contentTransition(.identity)
-                        } else {
-                            Text(s.startDate, style: .timer)
-                        }
+                        Text(elapsedText)
+                            .contentTransition(.identity)
                     }
                 }
             }
@@ -794,6 +802,7 @@ struct NotchHarborLiveActivityWidget: Widget {
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
 
         let timelineLimit = (s.urgency == .approval || !s.secondaryChips.isEmpty) ? 2 : 3
         if hasApprovalControls,
