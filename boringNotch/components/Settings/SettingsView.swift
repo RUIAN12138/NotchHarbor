@@ -424,7 +424,6 @@ struct GeneralSettings: View {
                 Defaults.Toggle(key: .menubarIcon) {
                     Text("Show menu bar icon")
                 }
-                .tint(.effectiveAccent)
                 Picker("菜单栏图标", selection: $menuMetric) {
                     ForEach(HarborMenuMetric.allCases, id: \.self) { metric in
                         Text(metric.title).tag(metric)
@@ -455,8 +454,27 @@ struct GeneralSettings: View {
                         name: Notification.Name.showOnAllDisplaysChanged, object: nil)
                 }
                 Picker("Preferred display", selection: $coordinator.preferredScreenUUID) {
+                    if coordinator.preferredScreenUUID == nil {
+                        Text(screens.first?.name ?? "主显示器").tag(nil as String?)
+                    } else if let current = coordinator.preferredScreenUUID,
+                              !screens.contains(where: { $0.uuid == current }) {
+                        Text(screens.first?.name ?? "主显示器").tag(current as String?)
+                    }
                     ForEach(screens, id: \.uuid) { screen in
                         Text(screen.name).tag(screen.uuid as String?)
+                    }
+                }
+                .onAppear {
+                    screens = NSScreen.screens.compactMap { screen in
+                        guard let uuid = screen.displayUUID else { return nil }
+                        return (uuid, screen.localizedName)
+                    }
+                    if let current = coordinator.preferredScreenUUID,
+                       screens.contains(where: { $0.uuid == current }) {
+                        return
+                    }
+                    if let fallback = NSScreen.main?.displayUUID ?? screens.first?.uuid {
+                        coordinator.preferredScreenUUID = fallback
                     }
                 }
                 .onChange(of: NSScreen.screens) {
@@ -1039,19 +1057,34 @@ struct About: View {
                     CheckForUpdatesView(updater: updaterController.updater)
                 }
 
-                Button("重播全屏动画引导") {
-                    NotificationCenter.default.post(name: .showOnboardingTutorial, object: "stage-spotlight")
+                Section("引导与维护") {
+                    HStack {
+                        Text("全屏动画引导")
+                        Spacer()
+                        Button("重播") {
+                            NotificationCenter.default.post(name: .showOnboardingTutorial, object: "stage-spotlight")
+                        }
+                    }
+                    HStack {
+                        Text("灵动岛点击引导")
+                        Spacer()
+                        Button("开始引导") {
+                            NotificationCenter.default.post(name: .showOnboardingTutorial, object: "spotlight-only")
+                        }
+                    }
+                    HStack {
+                        Text("权限设置向导")
+                        Spacer()
+                        Button("打开向导") {
+                            NotificationCenter.default.post(name: .showOnboardingTutorial, object: "permissions-wizard")
+                        }
+                    }
+                    HStack {
+                        Text("重新启动 Notch Harbor")
+                        Spacer()
+                        Button("立即重启") { ApplicationRelauncher.restart() }
+                    }
                 }
-
-                Button("灵动岛点击引导") {
-                    NotificationCenter.default.post(name: .showOnboardingTutorial, object: "spotlight-only")
-                }
-
-                Button("权限设置向导") {
-                    NotificationCenter.default.post(name: .showOnboardingTutorial, object: "permissions-wizard")
-                }
-
-                Button("重新启动 Notch Harbor") { ApplicationRelauncher.restart() }
 
                 Section {
                     DisclosureGroup("开源许可与致谢") {
@@ -1120,15 +1153,16 @@ struct Shelf: View {
                     Text("Stage files copied in Finder")
                 }
                 .disabled(!shelfEnabled)
-                HStack {
+                HStack(spacing: 8) {
                     Text("Staged files disappear after")
                     Spacer()
-                    Stepper(value: $clipboardShelfLifetimeMinutes, in: 1...240, step: 1) {
-                        Text("\(clipboardShelfLifetimeMinutes) min")
-                            .monospacedDigit()
-                    }
-                    .disabled(!shelfEnabled || !clipboardShelfEnabled)
+                    Text("\(clipboardShelfLifetimeMinutes) min")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                    Stepper("", value: $clipboardShelfLifetimeMinutes, in: 1...240, step: 1)
+                        .labelsHidden()
                 }
+                .disabled(!shelfEnabled || !clipboardShelfEnabled)
 
             } header: {
                 HStack {
@@ -1995,7 +2029,7 @@ private struct HarborAppearancePreviewStage: View {
                             Text(dockPreviewPage == .agent ? "Codex · 正在运行" : "实时内容自适应窗口")
                                 .harborFont(11, weight: .semibold)
                                 .foregroundStyle(.primary)
-                            Text("点击左侧图标可实时切换预览分页 · 当前风格：\(dockGlassPreset.title)")
+                            Text("点击\(floatingDockEdge == .right ? "右侧" : floatingDockEdge == .top ? "顶部" : floatingDockEdge == .bottom ? "底部" : "左侧")图标可实时切换预览分页 · 当前风格：\(dockGlassPreset.title)")
                                 .harborFont(9.5, weight: .medium)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
