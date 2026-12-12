@@ -85,7 +85,7 @@ private struct OrbCanvasRenderer: View {
                 p.move(to: CGPoint(x: dx + line.x1 * scale, y: dy + line.y1 * scale))
                 p.addLine(to: CGPoint(x: dx + line.x2 * scale, y: dy + line.y2 * scale))
                 let brightness = darkBackground ? (1.0 - line.white) : line.white
-                let col = tint.opacity(line.a * max(0.35, brightness))
+                let col = tint.opacity(line.a * max(darkBackground ? 0.42 : 0.35, brightness))
                 context.stroke(p, with: .color(col), lineWidth: max(0.5, line.w * scale))
             }
 
@@ -98,9 +98,9 @@ private struct OrbCanvasRenderer: View {
                 let color: Color
                 if darkBackground {
                     // Near bright dots lean crisp white-tinted; far dots show rich brand hue
-                    color = brightness > 0.72
-                        ? Color.white.opacity(dot.a * (0.65 + 0.35 * brightness))
-                        : tint.opacity(dot.a * (0.42 + 0.58 * brightness))
+                    color = brightness > 0.70
+                        ? Color.white.opacity(dot.a * (0.72 + 0.28 * brightness))
+                        : tint.opacity(dot.a * (0.54 + 0.46 * brightness))
                 } else {
                     color = tint.opacity(dot.a * max(0.30, 1.0 - dot.white))
                 }

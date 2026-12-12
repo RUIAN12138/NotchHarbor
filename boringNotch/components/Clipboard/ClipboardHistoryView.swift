@@ -894,7 +894,7 @@ struct ClipboardHistoryView: View {
             copyCard(entry, whole: NSEvent.modifierFlags.contains(.option))
         } label: {
             VStack(alignment: .leading, spacing: 5) {
-                preview(for: entry)
+                preview(for: entry, textLineLimit: previewH >= 52 ? 3 : 2)
                     .frame(width: 154, height: previewH, alignment: .topLeading)
                     .clipped()
 
@@ -1125,13 +1125,13 @@ struct ClipboardHistoryView: View {
     }
 
     @ViewBuilder
-    private func preview(for entry: ClipboardHistoryEntry) -> some View {
+    private func preview(for entry: ClipboardHistoryEntry, textLineLimit: Int = 2) -> some View {
         switch entry.kind {
         case .text:
             Text(entry.previewText).notchReadableText()
                 .harborFont(11, weight: .regular, design: .rounded)
                 .foregroundStyle(.primary.opacity(0.9))
-                .lineLimit(2)
+                .lineLimit(textLineLimit)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)

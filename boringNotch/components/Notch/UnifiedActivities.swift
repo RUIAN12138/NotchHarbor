@@ -1989,7 +1989,7 @@ struct NotchWingActivityView: View {
                         } else if activity.kind == "agent", let phase = activity.progress?.islandPhase {
                             let orbDesign = ThinkingOrbDesign.resolveForActivity(activity)
                             if phase == .processing || phase == .runningTool || phase == .compacting {
-                                ThinkingOrbLiveView(design: orbDesign, size: .small, diameter: 14, tint: phase.tint, darkBackground: true)
+                                ThinkingOrbLiveView(design: orbDesign, size: .small, diameter: 17, tint: phase.tint, darkBackground: true)
                             } else {
                                 HarborIcon(systemName: phase.symbol)
                                     .foregroundStyle(phase.tint)
@@ -4331,9 +4331,19 @@ struct AgentHUDDynamicQuotaAvatar: View {
         return (nil, nil)
     }
 
+    private var innerIconScale: CGFloat {
+        switch brand {
+        case .doubao: return 1.12
+        case .gemini: return 1.04
+        case .codebuddy, .opencode, .cursor: return 0.98
+        default: return 0.74
+        }
+    }
+
     var body: some View {
         let q = quotaPair
-        let lineW = max(1.4, size * 0.11)
+        let lineW = max(1.3, size * 0.095)
+        let backingSize = showRing ? size * 0.80 : size * 0.94
         ZStack(alignment: .bottomTrailing) {
             ZStack {
                 if showRing {
@@ -4360,25 +4370,32 @@ struct AgentHUDDynamicQuotaAvatar: View {
 
                 Circle()
                     .fill(Color.white)
-                    .frame(width: size * 0.78, height: size * 0.78)
-                    .shadow(color: .black.opacity(0.14), radius: 1, x: 0, y: 0.5)
+                    .frame(width: backingSize, height: backingSize)
+                    .overlay {
+                        if !showRing {
+                            Circle().strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.6)
+                        }
+                    }
+                    .shadow(color: .black.opacity(showRing ? 0.14 : 0.08), radius: 1, x: 0, y: 0.5)
 
                 if let img = AgentApplicationIcons.hudAssetImage(for: brand) {
                     Image(nsImage: img)
                         .resizable()
                         .interpolation(.high)
-                        .scaledToFit()
-                        .frame(width: size * 0.56, height: size * 0.56)
+                        .scaledToFill()
+                        .frame(width: backingSize * innerIconScale, height: backingSize * innerIconScale)
+                        .frame(width: backingSize, height: backingSize)
                         .clipShape(Circle())
                 } else if let fallback = AgentApplicationIcons.icon(for: brand.rawValue) {
                     Image(nsImage: fallback)
                         .resizable()
                         .interpolation(.high)
                         .scaledToFit()
-                        .frame(width: size * 0.56, height: size * 0.56)
+                        .frame(width: backingSize * 0.74, height: backingSize * 0.74)
+                        .clipShape(Circle())
                 } else {
                     Image(systemName: brand.taskSymbolName)
-                        .font(.system(size: size * 0.44, weight: .bold))
+                        .font(.system(size: backingSize * 0.52, weight: .bold))
                         .foregroundStyle(brand.brandColor)
                 }
             }
