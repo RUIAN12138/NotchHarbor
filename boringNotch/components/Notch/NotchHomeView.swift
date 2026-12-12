@@ -747,6 +747,7 @@ struct MusicPlayerView: View {
             }
         }
         .overlay(alignment: .topTrailing) {
+            if music.hasPanelMedia || desktopLyrics.isVisible {
             HStack(spacing: 3) {
                 Button(action: { desktopLyrics.subtitleButtonPressed() }) {
                     HarborIcon(systemName: "captions.bubble.fill")
@@ -783,6 +784,7 @@ struct MusicPlayerView: View {
                 .help(!desktopLyrics.isVisible ? "启动桌面歌词" : desktopLyrics.isEditing ? "关闭桌面歌词" : "解锁桌面歌词")
                 .accessibilityLabel(!desktopLyrics.isVisible ? "启动桌面歌词" : desktopLyrics.isEditing ? "关闭桌面歌词" : "解锁桌面歌词")
 
+            }
             }
         }
         .environment(\.notchTextContrast, contrast == .bright ? .bright : .translucent)
@@ -1797,7 +1799,7 @@ private struct WeatherWarningsButton: View {
 
     var body: some View {
         Button { open.toggle() } label: {
-            HarborLabel("气象预警 \(warnings.count)", systemImage: "exclamationmark.triangle")
+            HarborLabel("\(warnings.count) 条气象预警", systemImage: "exclamationmark.triangle")
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.orange)
                 .lineLimit(1)

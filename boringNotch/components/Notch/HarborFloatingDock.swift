@@ -3842,7 +3842,7 @@ private struct HarborFloatingDockView: View {
         let slideOffset = edgeSlide(10)
 
         let contentViewportH = max(84, cardSize.height - 46)
-        let showsHeaderTitle = state.activePage != .clipboard && state.activePage != .agent
+        let showsHeaderTitle = state.activePage != .clipboard
 
         return VStack(spacing: 5) {
             HStack(spacing: 6) {

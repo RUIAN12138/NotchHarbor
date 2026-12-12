@@ -3147,19 +3147,17 @@ private struct AgentNotchTaskRow: View {
             closePreview()
             openDetails()
         } label: {
-            HStack(spacing: 9) {
+            HStack(alignment: .center, spacing: 9) {
                 ActivityAvatar(activity: item, size: 18).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        Text(title).notchReadableText().harborFont(13, weight: .semibold).lineLimit(1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        statusLabel.fixedSize()
-                    }
+                    Text(title).notchReadableText().harborFont(13, weight: .semibold).lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     if !waiting && !item.isCompletedAgentSession {
                         Text(activity).notchReadableText().harborFont(12).foregroundStyle(.secondary).lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
+                statusLabel.fixedSize()
                 if item.hasPendingAgentApproval, let request, request.canReviewInNotch {
                     Button(reviewing ? "收起" : "审批") {
                         reveal(!reviewing)

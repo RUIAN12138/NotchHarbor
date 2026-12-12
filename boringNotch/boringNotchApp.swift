@@ -112,7 +112,26 @@ struct DynamicNotchApp: App {
     }
 
     var body: some Scene {
-        Settings { EmptyView() }
+        Settings {
+            Color.clear
+                .frame(width: 0, height: 0)
+                .onAppear {
+                    for win in NSApp.windows where win !== SettingsWindowController.shared.window
+                        && (win.title == "Notch Harbor 设置" || win.title == "Notch Harbor Settings" || win.identifier?.rawValue.contains("Settings") == true) {
+                        win.orderOut(nil)
+                        win.close()
+                    }
+                    SettingsWindowController.shared.showWindow()
+                }
+        }
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("设置…") {
+                    SettingsWindowController.shared.showWindow()
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
+        }
     }
 }
 
