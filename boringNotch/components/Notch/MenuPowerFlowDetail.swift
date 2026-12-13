@@ -172,7 +172,10 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
                 .help("查看整机功耗趋势与细分")
 
                 Spacer(minLength: 4)
-                statusCapsule
+                VStack(alignment: .trailing, spacing: 4) {
+                    statusCapsule
+                    batteryTimeEstimate
+                }
             }
 
             HStack(spacing: 6) {
@@ -653,10 +656,51 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
     }
 
     @ViewBuilder
+    private var batteryTimeEstimate: some View {
+        if let mins = sample?.batteryDetails?.timeToEmptyMinutes {
+            let finish = Date().addingTimeInterval(Double(mins) * 60)
+            VStack(alignment: .trailing, spacing: 1) {
+                Text("预计可用 \(formattedDuration(mins))")
+                    .harborFont(9.5, weight: .semibold, design: .rounded)
+                    .foregroundStyle(palette.secondary)
+                Text("约 \(Self.clockFormatter.string(from: finish)) 用尽")
+                    .harborFont(8.5, weight: .medium, design: .rounded)
+                    .foregroundStyle(palette.tertiary)
+            }
+            .monospacedDigit()
+            .lineLimit(1)
+        } else if let mins = sample?.batteryDetails?.timeToFullMinutes {
+            Text("约 \(formattedDuration(mins)) 充满")
+                .harborFont(9.5, weight: .semibold, design: .rounded)
+                .foregroundStyle(palette.emerald)
+                .monospacedDigit()
+                .lineLimit(1)
+        }
+    }
+
+    private func formattedDuration(_ minutes: Int) -> String {
+        let h = minutes / 60
+        let m = minutes % 60
+        if h > 0 && m > 0 { return "\(h)h \(m)m" }
+        if h > 0 { return "\(h)小时" }
+        return "\(m)分钟"
+    }
+
+    private static let clockFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    @ViewBuilder
     private func auxiliary(_ metric: HarborWaveMetric) -> some View {
         if metric == .battery {
             let battery = sample?.batteryDetails
             HStack(spacing: 7) {
+                if let mins = battery?.timeToEmptyMinutes {
+                    let finish = Date().addingTimeInterval(Double(mins) * 60)
+                    stat("预计用尽", value: Self.clockFormatter.string(from: finish))
+                }
                 stat("健康", value: battery?.health.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "—")
                 stat("循环", value: battery?.cycles.map { $0.formatted() } ?? "—")
                 stat("电压", value: battery?.voltage.map { "\(watts($0)) V" } ?? "—")

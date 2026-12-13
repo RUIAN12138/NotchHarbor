@@ -15,6 +15,8 @@ struct MenuPowerSample: Equatable, Sendable {
         var cycles: Int?
         var voltage: Double?
         var isFastCharging: Bool
+        var timeToEmptyMinutes: Int?
+        var timeToFullMinutes: Int?
     }
 
     struct Flow: Equatable {
@@ -69,6 +71,11 @@ actor MenuPowerTelemetry {
                   numerator >= 0, denominator > 0 else { return nil }
             return min(1, numerator / denominator)
         }
+        func validMinutes(_ key: String) -> Int? {
+            guard let raw = (property(key) as? NSNumber)?.intValue,
+                  (1...(48 * 60)).contains(raw) else { return nil }
+            return raw
+        }
         // AppleSmartBattery nests the real capacity figures inside BatteryData;
         // the top-level keys only carry the coarse 0–100 charge percentage.
         let batteryData = property("BatteryData") as? [String: NSNumber] ?? [:]
@@ -77,6 +84,7 @@ actor MenuPowerTelemetry {
         }
         let designCapacity = batteryNumber("DesignCapacity")
         let rawMaxCapacity = batteryNumber("AppleRawMaxCapacity") ?? batteryNumber("NominalChargeCapacity")
+        let rawCurrentCapacity = batteryNumber("AppleRawCurrentCapacity")
         let health: Double? = {
             guard let designCapacity, designCapacity > 0, let rawMaxCapacity else { return nil }
             return min(1, max(0, rawMaxCapacity / designCapacity))
@@ -85,27 +93,63 @@ actor MenuPowerTelemetry {
             if let direct = ratio("CurrentCapacity", "MaxCapacity") {
                 return direct
             }
-            guard let rawCurrent = batteryNumber("AppleRawCurrentCapacity"),
-                  let rawMax = batteryNumber("AppleRawMaxCapacity") ?? batteryNumber("NominalChargeCapacity"),
+            guard let rawCurrent = rawCurrentCapacity,
+                  let rawMax = rawMaxCapacity,
                   rawCurrent >= 0, rawMax > 0 else { return nil }
             return min(1, max(0, rawCurrent / rawMax))
         }()
-        let details = MenuPowerSample.BatteryDetails(
-            level: level,
-            health: health,
-            cycles: (property("CycleCount") as? NSNumber)?.intValue,
-            voltage: number("Voltage").flatMap { (5_000...25_000).contains($0) ? $0 / 1_000 : nil },
-            isFastCharging: property("IsFastCharging") as? Bool ?? false
-        )
+        let voltageV = number("Voltage").flatMap { (5_000...25_000).contains($0) ? $0 / 1_000 : nil }
+        let reportedEmptyMinutes = validMinutes("AvgTimeToEmpty") ?? validMinutes("TimeRemaining")
+        let reportedFullMinutes = validMinutes("AvgTimeToFull")
+
+        func makeDetails(batteryWatts: Double?, systemWatts: Double?) -> MenuPowerSample.BatteryDetails {
+            let discharging = !pluggedIn || (batteryWatts ?? 0) < -0.5
+            let charging = pluggedIn && (batteryWatts ?? 0) > 0.5
+            let timeToEmpty: Int? = {
+                guard discharging else { return nil }
+                if let reportedEmptyMinutes { return reportedEmptyMinutes }
+                let draw = abs(batteryWatts ?? 0) > 0.5 ? abs(batteryWatts ?? 0) : (systemWatts ?? 0)
+                guard draw > 0.5, let voltageV else { return nil }
+                let remainingMAh: Double? = rawCurrentCapacity ?? {
+                    guard let level, let rawMaxCapacity else { return nil }
+                    return level * rawMaxCapacity
+                }()
+                guard let remainingMAh, remainingMAh > 0 else { return nil }
+                let remainingWh = remainingMAh * voltageV / 1_000.0
+                let mins = Int((remainingWh / draw * 60.0).rounded())
+                return (1...(48 * 60)).contains(mins) ? mins : nil
+            }()
+            let timeToFull: Int? = {
+                guard charging else { return nil }
+                if let reportedFullMinutes { return reportedFullMinutes }
+                guard let chargeW = batteryWatts, chargeW > 0.5,
+                      let rawCurrentCapacity, let rawMaxCapacity, let voltageV,
+                      rawMaxCapacity > rawCurrentCapacity else { return nil }
+                let missingWh = (rawMaxCapacity - rawCurrentCapacity) * voltageV / 1_000.0
+                let mins = Int((missingWh / chargeW * 60.0).rounded())
+                return (1...(24 * 60)).contains(mins) ? mins : nil
+            }()
+            return MenuPowerSample.BatteryDetails(
+                level: level,
+                health: health,
+                cycles: (property("CycleCount") as? NSNumber)?.intValue,
+                voltage: voltageV,
+                isFastCharging: property("IsFastCharging") as? Bool ?? false,
+                timeToEmptyMinutes: timeToEmpty,
+                timeToFullMinutes: timeToFull
+            )
+        }
+
         if let smc,
            let current = smc.double("B0AC"), current.isFinite, abs(current) < 30_000,
            let voltage = smc.double("B0AV"), (5_000...25_000).contains(voltage) {
             let battery = abs(current) < 10 ? 0 : current * voltage / 1_000_000
             let input = pluggedIn ? smc.double("PDTR") : 0
             if let input, (0...300).contains(input), input - battery >= -0.5 {
+                let sys = max(0, input - battery)
                 return MenuPowerSample(adapter: input, battery: battery,
-                                       system: max(0, input - battery), pluggedIn: pluggedIn, isLive: true,
-                                       batteryDetails: details)
+                                       system: sys, pluggedIn: pluggedIn, isLive: true,
+                                       batteryDetails: makeDetails(batteryWatts: battery, systemWatts: sys))
             }
         }
 
@@ -134,7 +178,7 @@ actor MenuPowerTelemetry {
         let system = pluggedIn ? reportedLoad ?? estimatedLoad : estimatedLoad ?? reportedLoad
         return MenuPowerSample(adapter: adapter, battery: battery, system: system,
                                pluggedIn: pluggedIn, isLive: !pluggedIn && instantBattery != nil,
-                               batteryDetails: details)
+                               batteryDetails: makeDetails(batteryWatts: battery, systemWatts: system))
     }
 }
 
