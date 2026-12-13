@@ -804,7 +804,7 @@ struct NotchHarborLiveActivityWidget: Widget {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
 
-        let timelineLimit = (s.urgency == .approval || !s.secondaryChips.isEmpty) ? 2 : 3
+        let timelineLimit = (s.urgency.isBusy || s.urgency == .approval || !s.secondaryChips.isEmpty) ? 2 : 3
         if hasApprovalControls,
            let reqID = s.approvalRequestID, let sesID = s.approvalSessionID {
             agentLiveActionRow(s, maxLines: timelineLimit)
@@ -912,12 +912,7 @@ struct NotchHarborLiveActivityWidget: Widget {
             if !trimmedSub.isEmpty && trimmedSub != trimmedTitle {
                 return trimmedSub
             }
-            if !s.currentToolName.isEmpty {
-                return "正在执行 \(s.currentToolName)"
-            }
-            if s.urgency.isBusy {
-                return "正在深入思考并分析上下文…"
-            }
+            if s.urgency.isBusy { return "正在处理任务" }
             return s.statusSummaryLabel.isEmpty ? s.urgency.fullLabel : s.statusSummaryLabel
         }()
         let lines: [String] = {
@@ -944,7 +939,7 @@ struct NotchHarborLiveActivityWidget: Widget {
                     let isLatest = idx == lines.count - 1
                     let lineOpacity: Double = {
                         if lines.count == 1 { return 0.90 }
-                        if lines.count == 2 { return isLatest ? 0.94 : 0.44 }
+                        if lines.count == 2 { return isLatest ? 0.94 : 0.72 }
                         switch idx {
                         case 0: return 0.30
                         case 1: return 0.56
@@ -954,7 +949,7 @@ struct NotchHarborLiveActivityWidget: Widget {
                     Text(line)
                         .font(.system(size: 12, weight: isLatest ? .medium : .regular))
                         .foregroundStyle(Color.white.opacity(lineOpacity))
-                        .lineLimit(1)
+                        .lineLimit(s.urgency.isBusy && lines.count == 1 ? 2 : 1)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }

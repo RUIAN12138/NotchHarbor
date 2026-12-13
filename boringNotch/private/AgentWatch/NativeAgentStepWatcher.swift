@@ -7,7 +7,6 @@ import Foundation
 
 struct AgentWatchStep: Hashable, Sendable {
     let id: String
-    let toolName: String
     let verb: String
     let safeTarget: String
     let durationMs: Int?
@@ -17,10 +16,7 @@ struct AgentWatchStep: Hashable, Sendable {
 
     /// 供灵动岛展开态展示的紧凑单行文案（隐私安全，仅含动词、安全目标与耗时）
     var formattedLine: String {
-        var core = safeTarget.isEmpty ? verb : "\(verb) \(safeTarget)"
-        if isError {
-            core = "失败 · \(core)"
-        }
+        let core = IslandAgentProgress.label((verb, safeTarget), returned: isCompleted, failed: isError)
         if let ms = durationMs, ms >= 0 {
             let dur: String
             if ms >= 1000 {
@@ -30,15 +26,12 @@ struct AgentWatchStep: Hashable, Sendable {
             }
             return "\(core) · \(dur)"
         }
-        if !isCompleted {
-            return "正在\(core)"
-        }
         return core
     }
 
     /// 用于循环检测的归一化签名
     var loopSignature: String {
-        "\(toolName.lowercased())|\(safeTarget.lowercased())"
+        "\(verb)|\(safeTarget.lowercased())"
     }
 }
 
@@ -60,25 +53,34 @@ struct AgentWatchSessionSnapshot: Hashable, Sendable {
     let sessionID: String
     let filePath: String
     let updatedAt: TimeInterval
-    let recentSteps: [AgentWatchStep]
-    let totalStepCount: Int
-    let todoProgress: AgentWatchTodoProgress?
-    let activeSubagentCount: Int
+    var recentSteps: [AgentWatchStep]
+    var totalStepCount: Int
+    var todoProgress: AgentWatchTodoProgress?
+    var activeSubagentCount: Int
     let isCompacting: Bool
-    let stuckLoopWarning: String?
-    let latestReasoningHeading: String?
+    var stuckLoopWarning: String?
+    var publicNote: String? = nil
+    var noteAt: TimeInterval? = nil
+    var turnStartedAt: TimeInterval? = nil
+    var turnID: String? = nil
 
-    var latestStep: AgentWatchStep? {
-        recentSteps.last
+    func forTurn(startingAt start: TimeInterval?) -> Self? {
+        guard let start, start.isFinite, start > 0 else { return self }
+        guard (turnStartedAt ?? updatedAt) >= start - 0.5 else { return nil }
+        var current = self
+        current.recentSteps.removeAll { $0.timestamp < start - 0.5 }
+        if let noteAt, noteAt < start - 0.5 { current.publicNote = nil }
+        if current.recentSteps.count != recentSteps.count {
+            current.totalStepCount = current.recentSteps.count
+            current.stuckLoopWarning = nil
+            current.todoProgress = nil
+            current.activeSubagentCount = 0
+        }
+        return current
     }
 
-    var latestToolSummary: String {
-        let names = recentSteps.suffix(3).map(\.toolName).filter { !$0.isEmpty }
-        var dedup: [String] = []
-        for name in names where dedup.last != name {
-            dedup.append(name)
-        }
-        return dedup.suffix(2).joined(separator: " → ")
+    var latestStep: AgentWatchStep? {
+        recentSteps.last(where: { !$0.isCompleted }) ?? recentSteps.last
     }
 }
 
@@ -92,6 +94,12 @@ final class NativeAgentStepWatcher: ObservableObject {
     private var engine: AgentWatchFSEventsEngine?
     private var isRunning = false
     private var generation: UInt64 = 0
+    private struct BridgeSignal: Equatable {
+        let observedAt: TimeInterval
+        let latest: AgentToolStep?
+        let lastTool: String?
+    }
+    private var lastSignals: [String: BridgeSignal] = [:]
 
     private init() {}
 
@@ -116,49 +124,41 @@ final class NativeAgentStepWatcher: ObservableObject {
         generation &+= 1
         engine?.stop()
         engine = nil
+        snapshotsByKey.removeAll()
+        lastSignals.removeAll()
     }
 
     func snapshot(
         for brand: NativeIslandAgentBrand,
         sessionID: String?,
-        conversationID: String?
+        conversationID: String?,
+        progress: AgentProgress? = nil
     ) -> AgentWatchSessionSnapshot? {
-        guard !snapshotsByKey.isEmpty else { return nil }
-        let now = Date().timeIntervalSince1970
-        let candidates = snapshotsByKey.values.filter { $0.brand == brand }
-        guard !candidates.isEmpty else { return nil }
-
-        let rawIDs = [sessionID, conversationID]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-            .filter { !$0.isEmpty }
-
-        if !rawIDs.isEmpty {
-            // 1. 精确匹配 sessionID
-            if let exact = candidates.first(where: { snap in
-                let sid = snap.sessionID.lowercased()
-                return rawIDs.contains(sid)
-            }) {
-                return exact
-            }
-            // 2. 包含匹配（兼容带前缀如 "claude:<uuid>" 或文件路径 stem）
-            if let partial = candidates
-                .filter({ snap in
-                    let sid = snap.sessionID.lowercased()
-                    guard sid.count >= 8 else { return false }
-                    return rawIDs.contains(where: { $0.count >= 8 && ($0.contains(sid) || sid.contains($0)) })
-                })
-                .max(by: { $0.updatedAt < $1.updatedAt }) {
-                return partial
-            }
-            // A known identifier that does not match is safer left unresolved than
-            // showing another session's steps under the same brand.
-            return nil
+        guard isRunning, [.codex, .claude, .gemini].contains(brand) else { return nil }
+        // A brand alone never identifies a conversation. In particular, never
+        // borrow another session's summary while two windows are active.
+        let ids = [conversationID, sessionID].compactMap { value -> String? in
+            guard let id = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  !id.isEmpty else { return nil }
+            if let uuid = id.split(whereSeparator: { !$0.isHexDigit && $0 != "-" })
+                .first(where: { UUID(uuidString: String($0)) != nil }) { return String(uuid) }
+            return id
         }
-
-        // 3. 兜底匹配：同品牌 2 分钟内最活跃的会话日志
-        return candidates
-            .filter { now - $0.updatedAt <= 120 }
-            .max(by: { $0.updatedAt < $1.updatedAt })
+        guard let id = ids.first else { return nil }
+        let match = ids.lazy.compactMap { self.snapshotsByKey["\(brand.rawValue)|\($0)"] }.first
+        // Coalesced file notifications can be missing on sandboxed Macs. Let
+        // actual bridge events refresh just the active path, never the animation clock.
+        let key = "\(brand.rawValue)|\(id)"
+        if let progress {
+            let signal = BridgeSignal(observedAt: progress.observedAt, latest: progress.recentTools?.last,
+                                      lastTool: progress.lastTool)
+            if lastSignals[key] != signal {
+                if lastSignals.count > 48 { lastSignals.removeAll(keepingCapacity: true) }
+                lastSignals[key] = signal
+                engine?.observe(brand: brand, id: id, knownPath: match?.filePath)
+            }
+        }
+        return match?.forTurn(startingAt: progress?.turnStartedAt)
     }
 
     private func applySnapshots(_ updates: [AgentWatchSessionSnapshot]) {
@@ -169,28 +169,24 @@ final class NativeAgentStepWatcher: ObservableObject {
             var snap = incoming
             let key = "\(snap.brand.rawValue)|\(snap.sessionID.lowercased())"
             if let previous = snapshotsByKey[key] {
+                guard snap.updatedAt >= previous.updatedAt || previous.filePath == snap.filePath else { continue }
                 // A missing event timestamp falls back to file mtime. Keep its original
                 // value for the same call so unrelated log writes do not restart the timer.
                 let oldSteps = Dictionary(previous.recentSteps.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
                 let stableSteps = snap.recentSteps.map { step -> AgentWatchStep in
                     guard let old = oldSteps[step.id], step.timestamp == snap.updatedAt else { return step }
-                    return AgentWatchStep(id: step.id, toolName: step.toolName, verb: step.verb,
+                    return AgentWatchStep(id: step.id, verb: step.verb,
                                           safeTarget: step.safeTarget, durationMs: step.durationMs,
                                           isCompleted: step.isCompleted, isError: step.isError,
                                           timestamp: old.timestamp)
                 }
-                snap = AgentWatchSessionSnapshot(
-                    brand: snap.brand, sessionID: snap.sessionID, filePath: snap.filePath,
-                    updatedAt: snap.updatedAt, recentSteps: stableSteps, totalStepCount: snap.totalStepCount,
-                    todoProgress: snap.todoProgress, activeSubagentCount: snap.activeSubagentCount,
-                    isCompacting: snap.isCompacting, stuckLoopWarning: snap.stuckLoopWarning,
-                    latestReasoningHeading: snap.latestReasoningHeading
-                )
+                snap.recentSteps = stableSteps
                 if previous.filePath != snap.filePath || previous.recentSteps != snap.recentSteps
                     || previous.totalStepCount != snap.totalStepCount || previous.todoProgress != snap.todoProgress
                     || previous.activeSubagentCount != snap.activeSubagentCount || previous.isCompacting != snap.isCompacting
                     || previous.stuckLoopWarning != snap.stuckLoopWarning
-                    || previous.latestReasoningHeading != snap.latestReasoningHeading {
+                    || previous.publicNote != snap.publicNote || previous.turnID != snap.turnID
+                    || previous.turnStartedAt != snap.turnStartedAt {
                     changed = true
                 }
             } else {
@@ -201,7 +197,9 @@ final class NativeAgentStepWatcher: ObservableObject {
         }
         // 清理超过 30 分钟未更新的旧快照，控制内存常驻极小
         if snapshotsByKey.count > 24 {
-            snapshotsByKey = snapshotsByKey.filter { now - $0.value.updatedAt < 1800 }
+            let recent = snapshotsByKey.filter { now - $0.value.updatedAt < 1800 }
+                .sorted { $0.value.updatedAt > $1.value.updatedAt }.prefix(24)
+            snapshotsByKey = Dictionary(uniqueKeysWithValues: recent.map { ($0.key, $0.value) })
         }
         if changed {
             revision &+= 1
@@ -215,6 +213,7 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
     private struct FileFingerprint: Equatable {
         let size: UInt64
         let mtime: TimeInterval
+        let inode: ino_t
     }
 
     private let queue = DispatchQueue(label: "com.notchharbor.agentwatch.fsevents", qos: .utility)
@@ -223,6 +222,8 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
     private var streamRef: FSEventStreamRef?
     private var fingerprints: [String: FileFingerprint] = [:]
     private var pendingPaths: Set<String> = []
+    private var lastLookups: [String: TimeInterval] = [:]
+    private var codexCursors: [String: (offset: UInt64, snapshot: AgentWatchSessionSnapshot)] = [:]
     private var debounceWorkItem: DispatchWorkItem?
 
     private let claudeRoot: String
@@ -232,12 +233,45 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
     private static let tailReadBytes = 128 * 1024
     private static let initialScanMaxAge: TimeInterval = 900
 
-    init(onUpdate: @escaping @Sendable ([AgentWatchSessionSnapshot]) -> Void) {
+    init(
+        roots: [AgentConversationSource: URL] = [:],
+        onUpdate: @escaping @Sendable ([AgentWatchSessionSnapshot]) -> Void
+    ) {
         self.onUpdate = onUpdate
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        self.claudeRoot = "\(home)/.claude/projects"
-        self.codexRoot = "\(home)/.codex/sessions"
-        self.geminiRoot = "\(home)/.gemini/tmp"
+        // FileManager.homeDirectoryForCurrentUser can be the sandbox container.
+        // Reuse the same read-only locations as the conversation history page.
+        func root(_ source: AgentConversationSource) -> String {
+            let url = roots[source] ?? source.defaultDirectory
+                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(source.directory)
+            // FSEvents and FileManager enumerators use the physical path. On macOS
+            // URL.standardizedFileURL can shorten /private/var back to /var.
+            guard let physical = realpath(url.path, nil) else { return url.standardizedFileURL.path }
+            defer { free(physical) }
+            return String(cString: physical)
+        }
+        self.claudeRoot = root(.claude)
+        self.codexRoot = root(.codex)
+        self.geminiRoot = root(.gemini)
+    }
+
+    func observe(brand: NativeIslandAgentBrand, id: String, knownPath: String?) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            if let knownPath, self.isWatchedLogFile(knownPath), FileManager.default.fileExists(atPath: knownPath) {
+                self.enqueueChangedPaths([knownPath])
+                return
+            }
+            guard let identity = UUID(uuidString: id),
+                  let source = AgentConversationSource(rawValue: brand.rawValue) else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            if let last = self.lastLookups[id], now - last < 15 { return }
+            self.lastLookups = self.lastLookups.filter { now - $0.value < 15 }
+            self.lastLookups[id] = now
+            let path = source == .codex ? self.codexRoot : (source == .claude ? self.claudeRoot : self.geminiRoot)
+            if let url = try? AgentConversationHistory.find(in: URL(fileURLWithPath: path), source: source, id: identity) {
+                self.enqueueChangedPaths([url.path])
+            }
+        }
     }
 
     func start() {
@@ -300,7 +334,11 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
         }
 
         FSEventStreamSetDispatchQueue(stream, queue)
-        FSEventStreamStart(stream)
+        guard FSEventStreamStart(stream) else {
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
+            return
+        }
         streamRef = stream
     }
 
@@ -377,15 +415,15 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
     }
 
     private func isWatchedLogFile(_ path: String) -> Bool {
-        if path.hasPrefix(claudeRoot) {
+        if path.hasPrefix(claudeRoot + "/") {
             return path.hasSuffix(".jsonl") && !path.contains("/subagents/")
         }
-        if path.hasPrefix(codexRoot) {
+        if path.hasPrefix(codexRoot + "/") {
             let name = URL(fileURLWithPath: path).lastPathComponent
             return name.hasPrefix("rollout-") && name.hasSuffix(".jsonl")
         }
-        if path.hasPrefix(geminiRoot) {
-            return path.contains("/chats/") && path.hasSuffix(".json")
+        if path.hasPrefix(geminiRoot + "/") {
+            return path.contains("/chats/") && (path.hasSuffix(".json") || path.hasSuffix(".jsonl"))
         }
         return false
     }
@@ -394,14 +432,15 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
         var st = stat()
         guard lstat(path, &st) == 0 else { return nil }
         // 拒绝符号链接，防止路径穿越
-        guard (st.st_mode & S_IFMT) == S_IFREG else { return nil }
+        guard (st.st_mode & S_IFMT) == S_IFREG, st.st_uid == getuid() else { return nil }
 
         let size = UInt64(max(0, st.st_size))
         let mtime = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1_000_000_000.0
-        let fp = FileFingerprint(size: size, mtime: mtime)
+        let fp = FileFingerprint(size: size, mtime: mtime, inode: st.st_ino)
         if fingerprints[path] == fp {
             return nil
         }
+        let previous = fingerprints[path]
         fingerprints[path] = fp
         if fingerprints.count > 64 {
             let recentKeys = fingerprints
@@ -410,33 +449,62 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
                 .map(\.key)
             let keep = Set(recentKeys)
             fingerprints = fingerprints.filter { keep.contains($0.key) }
+            codexCursors = codexCursors.filter { keep.contains($0.key) }
         }
 
-        guard let data = readTailData(path: path, maxBytes: Self.tailReadBytes), !data.isEmpty else {
+        let isCodex = path.hasPrefix(codexRoot + "/")
+        let cursor = isCodex && previous?.inode == fp.inode && size > (previous?.size ?? 0)
+            ? codexCursors[path] : nil
+        // A single tool result can exceed the ordinary tail. Read the delta
+        // once to retain its call ID; never rescan a large transcript in full.
+        let burstLimit = 2 * 1024 * 1024
+        let skip = cursor.flatMap {
+            $0.offset <= size && size - $0.offset <= UInt64(burstLimit) ? $0.offset : nil
+        }
+        let budget = path.hasSuffix(".json") || skip != nil ? burstLimit : Self.tailReadBytes
+        guard let data = readTailData(path: path, maxBytes: budget, startingAt: skip, expectedSize: size),
+              !data.isEmpty else {
+            fingerprints.removeValue(forKey: path)
             return nil
         }
 
-        if path.hasPrefix(claudeRoot) {
+        if isCodex {
+            // A flush can split a UTF-8 or JSON record. Parse only complete
+            // records and resume at the last newline on the next file event.
+            let boundary = data.lastIndex(of: 10).map { data.index(after: $0) } ?? data.startIndex
+            let complete = data.last == 10 ? data : Data(data[..<boundary])
+            let snap = AgentWatchParser.parseCodexJSONL(data: complete, filePath: path, mtime: mtime,
+                                                        previous: skip == nil ? nil : cursor?.snapshot)
+            if let snap {
+                codexCursors[path] = (size - UInt64(data.count - complete.count), snap)
+            } else {
+                codexCursors.removeValue(forKey: path)
+            }
+            return snap
+        }
+        if path.hasPrefix(claudeRoot + "/") {
             return AgentWatchParser.parseClaudeJSONL(data: data, filePath: path, mtime: mtime)
-        } else if path.hasPrefix(codexRoot) {
-            return AgentWatchParser.parseCodexJSONL(data: data, filePath: path, mtime: mtime)
-        } else if path.hasPrefix(geminiRoot) {
+        }
+        if path.hasPrefix(geminiRoot + "/") {
             return AgentWatchParser.parseGeminiChatJSON(data: data, filePath: path, mtime: mtime)
         }
         return nil
     }
 
-    private func readTailData(path: String, maxBytes: Int) -> Data? {
+    private func readTailData(path: String, maxBytes: Int, startingAt: UInt64?, expectedSize: UInt64) -> Data? {
         let fd = open(path, O_RDONLY | O_NOFOLLOW)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
 
         var st = stat()
         guard fstat(fd, &st) == 0 else { return nil }
-        let fileSize = Int(st.st_size)
+        guard (st.st_mode & S_IFMT) == S_IFREG, st.st_uid == getuid(),
+              st.st_size >= 0, UInt64(st.st_size) >= expectedSize else { return nil }
+        let fileSize = Int(expectedSize)
         guard fileSize > 0 else { return nil }
 
-        let readSize = min(fileSize, maxBytes)
+        let readSize = min(fileSize - Int(startingAt ?? 0), maxBytes)
+        guard readSize > 0 else { return nil }
         let offset = off_t(fileSize - readSize)
         if offset > 0 {
             guard lseek(fd, offset, SEEK_SET) >= 0 else { return nil }
@@ -447,17 +515,15 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
             guard let base = ptr.baseAddress else { return -1 }
             return read(fd, base, readSize)
         }
-        guard bytesRead > 0 else { return nil }
-        if bytesRead < readSize {
-            buffer.removeSubrange(bytesRead..<readSize)
-        }
+        guard bytesRead == readSize else { return nil }
 
         // 若从文件中间截断读取，丢弃第一条不完整行（仅对 JSONL 生效）
-        if offset > 0, path.hasSuffix(".jsonl"), let firstNL = buffer.firstIndex(of: 0x0A) {
+        if startingAt == nil, offset > 0, path.hasSuffix(".jsonl") {
+            var lastByte: UInt8 = 0
+            if pread(fd, &lastByte, 1, offset - 1) == 1, lastByte == 10 { return buffer }
+            guard let firstNL = buffer.firstIndex(of: 0x0A) else { return nil }
             let nextIdx = buffer.index(after: firstNL)
-            if nextIdx < buffer.endIndex {
-                buffer = Data(buffer[nextIdx...])
-            }
+            buffer = Data(buffer[nextIdx...])
         }
         return buffer
     }
@@ -493,6 +559,7 @@ private enum AgentWatchParser {
         var todoProgress: AgentWatchTodoProgress?
         var isCompacting = false
         var totalStepCount = 0
+        var turnStart: TimeInterval?
 
         for rawLine in lines {
             guard let lineData = rawLine.data(using: .utf8),
@@ -510,6 +577,20 @@ private enum AgentWatchParser {
             if (obj["isCompactSummary"] as? Bool) == true
                 || (obj["subtype"] as? String) == "compact_boundary" {
                 isCompacting = true
+                continue
+            }
+
+            if obj["type"] as? String == "user", let msg = obj["message"] as? [String: Any],
+               (msg["content"] is String || (msg["content"] as? [[String: Any]])?.contains(where: { $0["type"] as? String == "text" }) == true),
+               obj["isMeta"] as? Bool != true {
+                turnStart = ts
+                steps.removeAll()
+                stepIndexByCallID.removeAll()
+                callsWithTimestamp.removeAll()
+                activeSubagentIDs.removeAll()
+                todoProgress = nil
+                totalStepCount = 0
+                isCompacting = false
                 continue
             }
 
@@ -538,10 +619,9 @@ private enum AgentWatchParser {
                         activeSubagentIDs.insert(callID)
                     }
 
-                    let (verb, safeTarget) = classifyTool(name: toolName, args: input)
+                    let (verb, safeTarget) = IslandAgentProgress.describe(toolName, args: input)
                     let step = AgentWatchStep(
                         id: callID,
-                        toolName: shortToolDisplay(toolName),
                         verb: verb,
                         safeTarget: safeTarget,
                         durationMs: nil,
@@ -562,7 +642,6 @@ private enum AgentWatchParser {
                             : nil
                         steps[idx] = AgentWatchStep(
                             id: old.id,
-                            toolName: old.toolName,
                             verb: old.verb,
                             safeTarget: old.safeTarget,
                             durationMs: deltaMs,
@@ -576,7 +655,7 @@ private enum AgentWatchParser {
         }
 
         let recentSteps = Array(steps.suffix(8))
-        guard !recentSteps.isEmpty || todoProgress != nil || isCompacting else { return nil }
+        guard !recentSteps.isEmpty || todoProgress != nil || isCompacting || turnStart != nil else { return nil }
 
         return AgentWatchSessionSnapshot(
             brand: .claude,
@@ -588,159 +667,175 @@ private enum AgentWatchParser {
             todoProgress: todoProgress,
             activeSubagentCount: activeSubagentIDs.count,
             isCompacting: isCompacting,
-            stuckLoopWarning: detectStuckLoop(in: recentSteps),
-            latestReasoningHeading: nil
+            stuckLoopWarning: detectStuckLoop(in: recentSteps), turnStartedAt: turnStart
         )
     }
 
     // MARK: Codex (~/.codex/sessions/**/rollout-*.jsonl)
 
-    static func parseCodexJSONL(data: Data, filePath: String, mtime: TimeInterval) -> AgentWatchSessionSnapshot? {
-        guard let text = String(data: data, encoding: .utf8) else { return nil }
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
-        guard !lines.isEmpty else { return nil }
+    static func parseCodexJSONL(
+        data: Data, filePath: String, mtime: TimeInterval, previous: AgentWatchSessionSnapshot? = nil
+    ) -> AgentWatchSessionSnapshot? {
+        let fileID = previous == nil ? extractUUIDFromFilename(filePath) : previous?.sessionID
+        var sessionID = previous?.sessionID ?? fileID ?? URL(fileURLWithPath: filePath).deletingPathExtension().lastPathComponent
+        var steps = previous?.recentSteps ?? []
+        var indices = Dictionary(steps.indices.map { (steps[$0].id, $0) }, uniquingKeysWith: { _, last in last })
+        var total = previous?.totalStepCount ?? 0
+        var plan = previous?.todoProgress
+        var compacting = previous?.isCompacting ?? false
+        var note = previous?.publicNote
+        var noteAt = previous?.noteAt
+        var turnStart = previous?.turnStartedAt
+        var turnID = previous?.turnID
+        var receivedEvent = false
 
-        var sessionID = extractUUIDFromFilename(filePath)
-            ?? URL(fileURLWithPath: filePath).deletingPathExtension().lastPathComponent
-        var steps: [AgentWatchStep] = []
-        var stepIndexByCallID: [String: Int] = [:]
-        var callsWithTimestamp: Set<String> = []
-        var activeSubagentIDs: Set<String> = []
-        var todoProgress: AgentWatchTodoProgress?
-        var isCompacting = false
-        var latestReasoningHeading: String?
-        var totalStepCount = 0
-
-        for rawLine in lines {
-            guard let lineData = rawLine.data(using: .utf8),
-                  let obj = (try? JSONSerialization.jsonObject(with: lineData)) as? [String: Any] else {
-                continue
-            }
-
-            let entryType = (obj["type"] as? String) ?? ""
-            let eventTimestamp = parseTimestamp(obj["timestamp"])
-            let ts = eventTimestamp ?? mtime
-            let payload = obj["payload"] as? [String: Any] ?? [:]
-
-            if entryType == "session_meta" {
-                if let sid = payload["id"] as? String, !sid.isEmpty {
-                    sessionID = sid
-                }
-                continue
-            }
-
-            if entryType == "event_msg" {
-                let pType = (payload["type"] as? String) ?? ""
-                if pType == "turn_truncated" || pType == "context_compacted" {
-                    isCompacting = true
-                } else if pType == "agent_reasoning", let rawText = payload["text"] as? String {
-                    if let heading = extractMarkdownHeading(rawText) {
-                        latestReasoningHeading = heading
-                    }
-                }
-                continue
-            }
-
-            guard entryType == "response_item" else { continue }
-            let pType = (payload["type"] as? String) ?? ""
-
-            if pType == "function_call" || pType == "custom_tool_call" {
-                let toolName = (payload["name"] as? String) ?? ""
-                guard !toolName.isEmpty else { continue }
-                let callID = (payload["call_id"] as? String) ?? "\(toolName)-\(totalStepCount)"
-
-                isCompacting = false
-                if stepIndexByCallID[callID] != nil { continue }
-                totalStepCount += 1
-                if eventTimestamp != nil { callsWithTimestamp.insert(callID) }
-
-                let argsDict = parseArgumentsDict(payload["arguments"] ?? payload["input"])
-
-                if toolName == "update_plan", let parsedPlan = parseCodexPlan(argsDict) {
-                    todoProgress = parsedPlan
-                }
-                if toolName.contains("spawn_agent") || toolName.contains("subagent") {
-                    activeSubagentIDs.insert(callID)
-                }
-
-                let rawPatch = (payload["input"] as? String) ?? (argsDict["patch"] as? String) ?? (argsDict["input"] as? String)
-                let (verb, safeTarget): (String, String) = {
-                    if toolName == "apply_patch", let rawPatch, let patchTarget = extractApplyPatchTarget(rawPatch) {
-                        return ("修改", patchTarget)
-                    }
-                    return classifyTool(name: toolName, args: argsDict)
-                }()
-
-                let step = AgentWatchStep(
-                    id: callID,
-                    toolName: shortToolDisplay(toolName),
-                    verb: verb,
-                    safeTarget: safeTarget,
-                    durationMs: nil,
-                    isCompleted: false,
-                    isError: false,
-                    timestamp: ts
-                )
-                stepIndexByCallID[callID] = steps.count
-                steps.append(step)
-            } else if pType == "function_call_output" || pType == "custom_tool_call_output" {
-                let callID = (payload["call_id"] as? String) ?? ""
-                activeSubagentIDs.remove(callID)
-                let outputStr = (payload["output"] as? String) ?? ""
-                let isError = outputStr.contains("Process exited with code ")
-                    && !outputStr.contains("Process exited with code 0")
-                if let idx = stepIndexByCallID[callID], idx < steps.count {
-                    let old = steps[idx]
-                    let deltaMs: Int? = eventTimestamp != nil && callsWithTimestamp.contains(callID) && ts >= old.timestamp
-                        ? Int(min((ts - old.timestamp) * 1000.0, Double(Int.max / 2)).rounded())
-                        : nil
-                    steps[idx] = AgentWatchStep(
-                        id: old.id,
-                        toolName: old.toolName,
-                        verb: old.verb,
-                        safeTarget: old.safeTarget,
-                        durationMs: deltaMs,
-                        isCompleted: true,
-                        isError: isError,
-                        timestamp: old.timestamp
-                    )
-                }
-            }
+        func reset(_ id: String?, at ts: TimeInterval) {
+            steps.removeAll(keepingCapacity: true)
+            indices.removeAll(keepingCapacity: true)
+            total = 0
+            plan = nil
+            compacting = false
+            note = nil
+            noteAt = nil
+            turnStart = ts
+            turnID = id
         }
 
-        let recentSteps = Array(steps.suffix(8))
-        guard !recentSteps.isEmpty || todoProgress != nil || isCompacting else { return nil }
+        func publish(_ text: String?, as kind: String, at ts: TimeInterval) {
+            guard let value = IslandAgentProgress.text(text) else { return }
+            note = "\(kind) · \(value)"
+            noteAt = ts
+            compacting = false
+        }
 
+        for line in data.split(separator: 10) {
+            guard let obj = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
+                  let type = obj["type"] as? String, let payload = obj["payload"] as? [String: Any] else { continue }
+            let timestamp = parseTimestamp(obj["timestamp"])
+            let ts = timestamp ?? mtime
+            let kind = payload["type"] as? String ?? ""
+            let id = payload["turn_id"] as? String
+            if let root = payload["root_turn_id"] as? String, let id, !root.isEmpty, !id.isEmpty, root != id { continue }
+            if type == "session_meta", let sid = payload["id"] as? String, !sid.isEmpty {
+                if let fileID, fileID.lowercased() != sid.lowercased() { return nil }
+                sessionID = sid
+                continue
+            }
+            if type == "turn_context", let id {
+                if let turnID, id != turnID {
+                    reset(id, at: ts)
+                    receivedEvent = true
+                }
+                turnID = id
+                continue
+            }
+            if type == "event_msg", kind == "task_started" || kind == "turn_started" {
+                if turnID == nil || id != turnID || turnStart == nil { reset(id, at: ts) }
+                receivedEvent = true
+                continue
+            }
+            if let turnID, let id, id != turnID { continue }
+
+            if type == "event_msg" {
+                switch kind {
+                case "task_complete", "turn_complete", "turn_aborted", "turn_completed":
+                    reset(nil, at: ts)
+                case "turn_truncated", "context_compacted":
+                    compacting = true
+                case "agent_message" where payload["phase"] as? String == "commentary":
+                    publish(payload["message"] as? String, as: "进度", at: ts)
+                default: continue
+                }
+                receivedEvent = true
+                continue
+            }
+            guard type == "response_item" else { continue }
+            switch kind {
+            case "message" where payload["role"] as? String == "assistant" && payload["phase"] as? String == "commentary":
+                let blocks = payload["content"] as? [[String: Any]]
+                let explanation = blocks?.first { $0["type"] as? String == "output_text" }
+                publish(explanation?["text"] as? String, as: "进度", at: ts)
+            case "reasoning":
+                // Only provider-published summaries. Raw and encrypted fields are out of scope.
+                let summary = (payload["summary"] as? [[String: Any]])?.last { $0["type"] as? String == "summary_text" }
+                guard let summary else { continue }
+                publish(summary["text"] as? String, as: "摘要", at: ts)
+            case "function_call", "custom_tool_call":
+                guard let name = payload["name"] as? String, !name.isEmpty else { continue }
+                let call = (payload["call_id"] as? String) ?? "\(name)-\(total)"
+                guard indices[call] == nil else { continue }
+                let args = parseArgumentsDict(payload["arguments"] ?? payload["input"])
+                if name.split(separator: ".").last == "update_plan", let currentPlan = parseCodexPlan(args) {
+                    plan = currentPlan
+                    note = nil
+                    noteAt = nil
+                }
+                let action = IslandAgentProgress.describe(name, args: args, input: payload["input"] as? String)
+                compacting = false
+                indices[call] = steps.count
+                total += 1
+                steps.append(AgentWatchStep(id: call, verb: action.verb,
+                                            safeTarget: action.target, durationMs: nil, isCompleted: false,
+                                            isError: false, timestamp: ts))
+            case "function_call_output", "custom_tool_call_output":
+                guard let call = payload["call_id"] as? String, let index = indices[call] else { continue }
+                let old = steps[index]
+                guard !old.isCompleted else { continue }
+                let header = String((payload["output"] as? String ?? "").prefix(256))
+                let failed = payload["is_error"] as? Bool == true
+                    || header.range(of: #"(?m)^Process exited with code (?:[1-9]\d*|-\d+)\b"#, options: .regularExpression) != nil
+                let ms = timestamp != nil && ts >= old.timestamp && ts - old.timestamp < 86400
+                    ? Int(((ts - old.timestamp) * 1000).rounded()) : nil
+                steps[index] = AgentWatchStep(id: old.id, verb: old.verb,
+                                              safeTarget: old.safeTarget, durationMs: ms, isCompleted: true,
+                                              isError: failed, timestamp: old.timestamp)
+            default: continue
+            }
+            receivedEvent = true
+        }
+        guard receivedEvent || previous != nil else { return nil }
+        let recent = Array(steps.suffix(8))
         return AgentWatchSessionSnapshot(
-            brand: .codex,
-            sessionID: sessionID,
-            filePath: filePath,
-            updatedAt: mtime,
-            recentSteps: recentSteps,
-            totalStepCount: totalStepCount,
-            todoProgress: todoProgress,
-            activeSubagentCount: activeSubagentIDs.count,
-            isCompacting: isCompacting,
-            stuckLoopWarning: detectStuckLoop(in: recentSteps),
-            latestReasoningHeading: latestReasoningHeading
+            brand: .codex, sessionID: sessionID, filePath: filePath, updatedAt: mtime,
+            recentSteps: recent, totalStepCount: total, todoProgress: plan,
+            activeSubagentCount: recent.filter { !$0.isCompleted && $0.verb == "启动子任务" }.count,
+            isCompacting: compacting, stuckLoopWarning: detectStuckLoop(in: recent),
+            publicNote: note, noteAt: noteAt, turnStartedAt: turnStart, turnID: turnID
         )
     }
 
-    // MARK: Gemini CLI (~/.gemini/tmp/**/chats/*.json)
+    // MARK: Gemini CLI (~/.gemini/tmp/**/chats/*.json or *.jsonl)
 
     static func parseGeminiChatJSON(data: Data, filePath: String, mtime: TimeInterval) -> AgentWatchSessionSnapshot? {
-        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            return nil
+        var sid: String?
+        var messages: [[String: Any]] = []
+        let records: [Data] = filePath.hasSuffix(".jsonl") ? data.split(separator: 10).map { Data($0) } : [data]
+        for record in records {
+            guard let row = (try? JSONSerialization.jsonObject(with: record)) as? [String: Any] else { continue }
+            if let id = row["sessionId"] as? String { sid = id }
+            if let saved = (row["messages"] ?? (row["$set"] as? [String: Any])?["messages"]) as? [[String: Any]] {
+                messages = saved
+            } else if let id = row["$rewindTo"] as? String {
+                if let index = messages.lastIndex(where: { ($0["id"] as? String) == id }) {
+                    messages = Array(messages.prefix(index + 1))
+                } else { messages.removeAll() }
+            } else if let type = row["type"] as? String, type == "gemini" || type == "user" {
+                if let id = row["id"] as? String, let index = messages.lastIndex(where: { $0["id"] as? String == id }) {
+                    messages[index] = row
+                } else { messages.append(row) }
+            }
         }
-        let sessionID = (root["sessionId"] as? String)
-            ?? URL(fileURLWithPath: filePath).deletingPathExtension().lastPathComponent
-        let messages = root["messages"] as? [[String: Any]] ?? []
         guard !messages.isEmpty else { return nil }
+        let sessionID = sid ?? extractUUIDFromFilename(filePath)
+            ?? URL(fileURLWithPath: filePath).deletingPathExtension().lastPathComponent
+        if let start = messages.lastIndex(where: { $0["type"] as? String == "user" }) {
+            messages = Array(messages.suffix(from: start))
+        }
 
         var steps: [AgentWatchStep] = []
         var totalStepCount = 0
 
-        for msg in messages.suffix(12) {
+        for msg in messages.suffix(12) where msg["type"] as? String != "user" {
             let msgTs = parseTimestamp(msg["timestamp"]) ?? mtime
             let toolCalls = msg["toolCalls"] as? [[String: Any]] ?? []
             for tc in toolCalls {
@@ -751,11 +846,10 @@ private enum AgentWatchParser {
                 let status = ((tc["status"] as? String) ?? "").lowercased()
                 let isCompleted = status == "success" || status == "error" || tc["result"] != nil
                 let isError = status == "error"
-                let (verb, safeTarget) = classifyTool(name: toolName, args: args)
+                let (verb, safeTarget) = IslandAgentProgress.describe(toolName, args: args)
                 steps.append(
                     AgentWatchStep(
                         id: (tc["id"] as? String) ?? "\(toolName)-\(totalStepCount)",
-                        toolName: shortToolDisplay(toolName),
                         verb: verb,
                         safeTarget: safeTarget,
                         durationMs: nil,
@@ -768,7 +862,7 @@ private enum AgentWatchParser {
         }
 
         let recentSteps = Array(steps.suffix(8))
-        guard !recentSteps.isEmpty else { return nil }
+        guard !recentSteps.isEmpty || messages.first?["type"] as? String == "user" else { return nil }
 
         return AgentWatchSessionSnapshot(
             brand: .gemini,
@@ -780,163 +874,11 @@ private enum AgentWatchParser {
             todoProgress: nil,
             activeSubagentCount: 0,
             isCompacting: false,
-            stuckLoopWarning: detectStuckLoop(in: recentSteps),
-            latestReasoningHeading: nil
+            stuckLoopWarning: detectStuckLoop(in: recentSteps)
         )
     }
 
     // MARK: - 隐私安全目标提取与循环检测
-
-    private static func classifyTool(name rawName: String, args: [String: Any]) -> (verb: String, safeTarget: String) {
-        let lower = rawName.lowercased()
-
-        // 文件编辑
-        if lower == "edit" || lower == "write" || lower == "multiedit" || lower == "notebookedit"
-            || lower.contains("apply_patch") || lower.contains("replace_file") || lower.contains("write_to_file")
-            || lower.contains("str_replace") || lower.contains("edit_file") {
-            let target = extractSafeBasename(from: args)
-            return ("编辑", target)
-        }
-
-        // 文件读取
-        if lower == "read" || lower.contains("read_file") || lower.contains("view_file") || lower.contains("open_file") {
-            let target = extractSafeBasename(from: args)
-            return ("读取", target)
-        }
-
-        // 终端命令
-        if lower == "bash" || lower == "shell" || lower.contains("exec_command") || lower.contains("run_command")
-            || lower.contains("shell_command") || lower.contains("terminal") {
-            let cmdRaw = (args["command"] as? String)
-                ?? (args["cmd"] as? String)
-                ?? (args["CommandLine"] as? String)
-                ?? ""
-            return ("执行", sanitizeShellCommandHead(cmdRaw))
-        }
-
-        // 代码检索
-        if lower == "grep" || lower == "glob" || lower == "rg"
-            || lower.contains("grep_search") || lower.contains("find_by_name") || lower.contains("search_files") {
-            let pattern = (args["pattern"] as? String)
-                ?? (args["query"] as? String)
-                ?? (args["Query"] as? String)
-                ?? (args["Pattern"] as? String)
-                ?? ""
-            return ("检索", sanitizeQueryToken(pattern))
-        }
-
-        // 目录浏览
-        if lower == "ls" || lower.contains("list_dir") {
-            let target = extractSafeBasename(from: args)
-            return ("浏览", target)
-        }
-
-        // 网页检索 / 访问
-        if lower.contains("websearch") || lower.contains("web_search") || lower == "google_web_search" {
-            let q = (args["query"] as? String) ?? ""
-            return ("搜索", sanitizeQueryToken(q))
-        }
-        if lower.contains("webfetch") || lower.contains("browse") || lower.contains("fetch") {
-            let urlStr = (args["url"] as? String) ?? ""
-            let host = URL(string: urlStr)?.host ?? ""
-            return ("抓取", host.islandClipped(22))
-        }
-
-        // 计划清单
-        if lower == "todowrite" || lower == "update_plan" {
-            return ("更新清单", "")
-        }
-
-        // 子 Agent
-        if lower == "task" || lower == "agent" || lower.contains("spawn_agent") || lower.contains("invoke_subagent") {
-            let desc = (args["description"] as? String) ?? (args["role"] as? String) ?? ""
-            return ("子任务", sanitizeQueryToken(desc))
-        }
-
-        return ("调用", shortToolDisplay(rawName))
-    }
-
-    private static func extractSafeBasename(from args: [String: Any]) -> String {
-        let keys = [
-            "file_path", "path", "TargetFile", "AbsolutePath",
-            "filePath", "filename", "notebook_path", "DirectoryPath"
-        ]
-        for key in keys {
-            if let raw = args[key] as? String {
-                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { continue }
-                let base = URL(fileURLWithPath: trimmed).lastPathComponent
-                if !base.isEmpty && base != "/" {
-                    return base.islandClipped(26)
-                }
-            }
-        }
-        return ""
-    }
-
-    private static func extractApplyPatchTarget(_ patch: String) -> String? {
-        for line in patch.split(separator: "\n") {
-            for prefix in ["*** Update File: ", "*** Add File: ", "*** Delete File: "] {
-                if line.hasPrefix(prefix) {
-                    let path = String(line.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                    let base = URL(fileURLWithPath: path).lastPathComponent
-                    if !base.isEmpty { return base.islandClipped(26) }
-                }
-            }
-        }
-        return nil
-    }
-
-    /// Only executable names and explicitly known subcommands are displayed.
-    /// Command arguments and environment values can contain credentials or private text.
-    private static func sanitizeShellCommandHead(_ raw: String) -> String {
-        let tokens = raw.split(whereSeparator: \.isWhitespace).map(String.init)
-        guard let executable = tokens.first(where: { !$0.contains("=") }) else { return "" }
-        let name = URL(fileURLWithPath: executable).lastPathComponent.lowercased()
-        let allowedCommands: Set<String> = [
-            "git", "swift", "swiftc", "xcrun", "xcodebuild", "rg", "grep", "find", "ls", "cat",
-            "sed", "awk", "python", "python3", "node", "npm", "pnpm", "yarn", "cargo", "go",
-            "make", "cmake", "curl", "mkdir", "cp", "mv", "rm", "open", "gh", "brew", "pytest"
-        ]
-        guard allowedCommands.contains(name) else { return "命令" }
-        let allowedSubcommands: [String: Set<String>] = [
-            "git": ["status", "diff", "log", "show", "branch", "fetch", "pull", "push", "add", "commit", "switch", "checkout"],
-            "swift": ["build", "test", "run", "package"],
-            "npm": ["test", "run", "install", "ci", "build"],
-            "pnpm": ["test", "run", "install", "build"],
-            "yarn": ["test", "run", "install", "build"],
-            "cargo": ["build", "test", "check", "run"],
-            "go": ["build", "test", "run", "fmt", "vet"],
-            "gh": ["pr", "issue", "repo"],
-            "brew": ["list", "info", "install", "update"]
-        ]
-        guard let index = tokens.firstIndex(of: executable), tokens.indices.contains(index + 1),
-              let commands = allowedSubcommands[name], commands.contains(tokens[index + 1]) else { return name }
-        return "\(name) \(tokens[index + 1])"
-    }
-
-    private static func sanitizeQueryToken(_ raw: String) -> String {
-        let trimmed = raw
-            .replacingOccurrences(of: "\n", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-        let lower = trimmed.lowercased()
-        if lower.contains("sk-") || lower.contains("bearer ") || lower.contains("ghp_") || lower.contains("aiza") {
-            return "***"
-        }
-        return trimmed.islandClipped(22)
-    }
-
-    private static func shortToolDisplay(_ raw: String) -> String {
-        var name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if name.hasPrefix("mcp__") {
-            let parts = name.split(separator: "_", maxSplits: 3, omittingEmptySubsequences: true)
-            if parts.count >= 3 {
-                name = parts.dropFirst(2).joined(separator: "_")
-            }
-        }
-        return name.islandClipped(18)
-    }
 
     private static func parseClaudeTodoWrite(_ args: [String: Any]) -> AgentWatchTodoProgress? {
         guard let todos = args["todos"] as? [[String: Any]], !todos.isEmpty else { return nil }
@@ -953,7 +895,7 @@ private enum AgentWatchParser {
         return AgentWatchTodoProgress(
             completed: done,
             total: todos.count,
-            currentLabel: activeLabel?.islandClipped(22)
+            currentLabel: IslandAgentProgress.text(activeLabel)?.islandClipped(22)
         )
     }
 
@@ -972,41 +914,22 @@ private enum AgentWatchParser {
         return AgentWatchTodoProgress(
             completed: done,
             total: plan.count,
-            currentLabel: activeLabel?.islandClipped(22)
+            currentLabel: IslandAgentProgress.text(activeLabel)?.islandClipped(22)
         )
     }
 
-    /// 轻量循环检测：检测最近步骤中周期为 1~3 的重复调用（连续重复 3 次单步，或周期 2/3 重复 2 轮）
+    /// Repetition alone (e.g. repeated exec or wait) says nothing about failure.
     private static func detectStuckLoop(in steps: [AgentWatchStep]) -> String? {
-        let sigs = steps.map(\.loopSignature)
-        let n = sigs.count
-        guard n >= 3 else { return nil }
-
-        // 周期 1：连续 3 次完全相同的工具+目标
-        if sigs[n - 1] == sigs[n - 2] && sigs[n - 2] == sigs[n - 3] {
-            let label = steps[n - 1].toolName
-            return "疑似循环重试 · \(label)"
-        }
-        // 周期 2：A-B-A-B-A-B（连续 6 步）
-        if n >= 6 {
-            let p2 = Array(sigs[(n - 6)..<n])
-            if p2[0] == p2[2] && p2[2] == p2[4] && p2[1] == p2[3] && p2[3] == p2[5] {
-                return "疑似循环重试 · \(steps[n - 1].toolName)"
-            }
-        }
-        // 周期 3：A-B-C-A-B-C（连续 6 步）
-        if n >= 6 {
-            let p3 = Array(sigs[(n - 6)..<n])
-            if p3[0] == p3[3] && p3[1] == p3[4] && p3[2] == p3[5] {
-                return "疑似循环重试 · \(steps[n - 1].toolName)"
-            }
-        }
-        return nil
+        let failures = steps.suffix(3)
+        guard failures.count == 3, let last = failures.last,
+              failures.allSatisfy({ $0.isError && $0.loopSignature == last.loopSignature }) else { return nil }
+        return "连续 3 次失败 · \(last.verb)"
     }
 
     private static func parseArgumentsDict(_ raw: Any?) -> [String: Any] {
         if let dict = raw as? [String: Any] { return dict }
         if let str = raw as? String,
+           str.drop(while: { $0.isWhitespace }).first == "{",
            let data = str.data(using: .utf8),
            let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
             return dict
@@ -1031,14 +954,5 @@ private enum AgentWatchParser {
         let pattern = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
         guard let range = stem.range(of: pattern, options: .regularExpression) else { return nil }
         return String(stem[range])
-    }
-
-    private static func extractMarkdownHeading(_ text: String) -> String? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix("**") else { return nil }
-        let rest = trimmed.dropFirst(2)
-        guard let end = rest.range(of: "**") else { return nil }
-        let title = String(rest[..<end.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-        return title.isEmpty ? nil : title.islandClipped(28)
     }
 }

@@ -247,7 +247,7 @@ def doubao_cli_events(directory, now):
                 continue
 
 
-def collect(directory, now, codex_root=None, doubao_logs=None, doubao_cli_logs=None):
+def collect(directory, now, codex_root=None, doubao_logs=None, doubao_cli_logs=None, *, cursor_index=None):
     result = {}
     terminal = {}
     hook_order = {}
@@ -296,7 +296,7 @@ def collect(directory, now, codex_root=None, doubao_logs=None, doubao_cli_logs=N
         except (OSError, ValueError, TypeError, RecursionError):
             continue
     if codex_root is not None:
-        for identity, kind, event_time, stamp, cwd in recent_codex_sessions(codex_root, now):
+        for identity, kind, event_time, stamp, cwd in recent_codex_sessions(codex_root, now, cursor_index=cursor_index):
             key = ('codex', identity)
             previous = result.get(key)
             if previous is not None and previous[0] >= event_time and previous[1] is not None:
@@ -318,6 +318,7 @@ def collect(directory, now, codex_root=None, doubao_logs=None, doubao_cli_logs=N
                 # Rollout writes keep the running state fresh but do not start
                 # a new turn. Using mtime here can outrank the actual completion.
                 item['progress']['observedAt'] = event_time
+                item['progress']['turnStartedAt'] = event_time
                 item['expires'] = stamp + CODEX_RUNNING_LIFETIME
                 result[key] = (event_time, item)
     if doubao_cli_logs is not None:
@@ -425,7 +426,8 @@ def publish_snapshots(directory):
     helper = Path(__file__).with_name('activity-notify')
     items = collect(directory, time.time(), Path.home()/'.codex/sessions',
                     Path.home()/'Library/Application Support/Doubao/sdk_storage/log/agent_infra',
-                    Path.home()/'Library/Application Support/doubao_cli/logs')
+                    Path.home()/'Library/Application Support/doubao_cli/logs',
+                    cursor_index=Path.home()/'.cache/notchharbor-codex-cursors.json')
     enrich_session_titles(items, Path.home()/'.codex/session_index.jsonl')
     enrich_progress(items, Path.home()/'.codex/sessions', Path.home()/'.cache/boringnotch-agent-log-index.json')
     enrich_antigravity_sessions(items, Path.home())

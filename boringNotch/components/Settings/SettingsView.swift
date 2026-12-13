@@ -2396,7 +2396,7 @@ struct Appearance: View {
                 }
 
                 Toggle(isOn: $nativeDynamicIslandPromptOnLaunch) {
-                    Label("启动时询问是否开启原生灵动岛", systemImage: "questionmark.bubble")
+                    Label("首次进入边缘浮窗时询问是否开启原生灵动岛", systemImage: "questionmark.bubble")
                 }
 
                 Toggle(isOn: $autoLaunchDynamicEnablerPatch) {

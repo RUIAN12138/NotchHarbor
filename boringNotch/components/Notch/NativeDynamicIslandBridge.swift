@@ -56,7 +56,6 @@ final class NativeDynamicIslandController: ObservableObject {
     private var startTimesByKey: [String: Date] = [:]
     private var seenStepsByKey: [String: Set<String>] = [:]
     private var peakAgentProgressByKey: [String: Double] = [:]
-    private var recentActionHistoryByKey: [String: [String]] = [:]
     private var previousAgentUrgencyByID: [String: NativeIslandUrgency] = [:]
     private var localAgentCompletionNotices: [String: (item: IslandActivity, expiresAt: Date)] = [:]
     private var dismissedCompletionIDs: Set<String> = []
@@ -1275,11 +1274,11 @@ final class NativeDynamicIslandController: ObservableObject {
             activeSeen.insert(item.id)
             let newUrgency = mapUrgency(item)
             if newUrgency.isBusy {
-                if previousAgentUrgencyByID[item.id]?.isBusy != true {
+                let previous = previousAgentUrgencyByID[item.id]
+                if previous?.isBusy != true && previous?.requiresIntervention != true {
                     startTimesByKey.removeValue(forKey: item.id)
                     seenStepsByKey.removeValue(forKey: item.id)
                     peakAgentProgressByKey.removeValue(forKey: item.id)
-                    recentActionHistoryByKey.removeValue(forKey: item.id)
                 }
                 dismissedCompletionIDs.remove(item.id)
                 localAgentCompletionNotices.removeValue(forKey: item.id)
@@ -1314,9 +1313,6 @@ final class NativeDynamicIslandController: ObservableObject {
         }
         if peakAgentProgressByKey.count > 40 {
             peakAgentProgressByKey = peakAgentProgressByKey.filter { activeSeen.contains($0.key) }
-        }
-        if recentActionHistoryByKey.count > 40 {
-            recentActionHistoryByKey = recentActionHistoryByKey.filter { activeSeen.contains($0.key) }
         }
     }
 
@@ -1459,15 +1455,21 @@ final class NativeDynamicIslandController: ObservableObject {
             )
         }
 
-        let watchSnapshot: AgentWatchSessionSnapshot? = kind == .agent
-            ? NativeAgentStepWatcher.shared.snapshot(for: brand, sessionID: item.sessionID, conversationID: item.conversationID)
+        // Only an active task can supply live steps. Approvals, questions and
+        // completion summaries own their own rows even if the file watcher lags.
+        let watchSnapshot = kind == .agent && urgency.isBusy
+            ? NativeAgentStepWatcher.shared.snapshot(for: brand, sessionID: item.sessionID,
+                                                     conversationID: item.conversationID, progress: item.progress)
             : nil
+        let liveLines = kind == .agent
+            ? IslandAgentProgress.lines(snapshot: watchSnapshot, progress: item.progress, urgency: urgency)
+            : []
         let quota = kind == .agent ? resolveQuotaLevels(for: brand) : (nil, nil)
         let orb = resolveOrbDesign(for: item, urgency: urgency)
         let statusLabel: String = {
             if kind != .agent { return urgency.compactLabel }
             if urgency.isBusy {
-                if watchSnapshot?.stuckLoopWarning != nil { return "疑似循环" }
+                if watchSnapshot?.stuckLoopWarning != nil { return "连续失败" }
                 if watchSnapshot?.isCompacting == true { return "压缩上下文" }
             }
             switch urgency {
@@ -1480,10 +1482,7 @@ final class NativeDynamicIslandController: ObservableObject {
             case .thinking: return orb == .breathing ? "思考中" : orb.chineseLabel
             }
         }()
-        let rawToolText = kind == .agent ? formattedToolSummary(for: item) : ""
-        let toolText = (rawToolText.isEmpty && kind == .agent)
-            ? (watchSnapshot?.latestToolSummary ?? "")
-            : rawToolText
+        let toolText = kind == .agent ? (watchSnapshot?.latestStep?.verb ?? formattedToolSummary(for: item)) : ""
         let contextText: String = {
             guard kind == .agent, let tokens = item.progress?.tokenUsage, tokens.total > 0 else { return "" }
             let total = tokens.total
@@ -1526,8 +1525,9 @@ final class NativeDynamicIslandController: ObservableObject {
 
         if kind == .agent {
             title = cleanAgentTitle(for: item, brand: brand).islandClipped(24)
-            subtitle = cleanAgentSubtitle(for: item, urgency: urgency, statusLabel: statusLabel, toolText: toolText, detail: detailTrimmed, watchSnapshot: watchSnapshot)
-                .islandClipped(64)
+            subtitle = liveLines.last ?? cleanAgentSubtitle(
+                for: item, urgency: urgency, statusLabel: statusLabel, toolText: toolText, detail: detailTrimmed
+            ).islandClipped(64)
             if urgency == .approval, let req = unified.codexApproval(for: item) {
                 reqID = req.id.uuidString
                 sesID = req.sessionID.uuidString
@@ -1593,9 +1593,7 @@ final class NativeDynamicIslandController: ObservableObject {
             peakAgentProgressByKey[item.id] = monotonic
             return monotonic
         }()
-        let actionLogs = kind == .agent
-            ? recordAndCollectActionLogs(for: item, currentSubtitle: subtitle, urgency: urgency, watchSnapshot: watchSnapshot)
-            : []
+        let actionLogs = kind == .agent && liveLines.isEmpty ? [subtitle.islandClipped(46)] : liveLines
         return NotchHarborIslandContentState(
             activityID: item.id,
             targetTab: tab,
@@ -1635,158 +1633,6 @@ final class NativeDynamicIslandController: ObservableObject {
                 : nil,
             animPhase: animPhase
         )
-    }
-
-    private func semanticToolActionLine(_ rawTool: String, completed: Bool) -> (toolTag: String, text: String)? {
-        let readable = shortReadableToolName(rawTool)
-        guard !readable.isEmpty else { return nil }
-        let lower = rawTool.lowercased()
-        let action: String? = {
-            if lower.contains("apply_patch") || lower.contains("replace_file") || lower.contains("write_to_file")
-                || lower.contains("multiedit") || lower.contains("str_replace_editor")
-                || lower == "edit" || lower == "write" {
-                return completed ? "已修改代码文件" : "正在修改代码文件"
-            }
-            if lower.contains("run_command") || lower.contains("exec_command") || lower.contains("command_status")
-                || lower == "bash" || lower == "shell" || lower.contains("terminal") {
-                return completed ? "已执行终端命令" : "正在执行终端命令"
-            }
-            if lower.contains("grep") || lower.contains("glob") || lower == "rg"
-                || lower.contains("find_by_name") || lower.contains("search_files") {
-                return completed ? "已完成代码检索" : "正在检索代码与文件"
-            }
-            if lower.contains("read_file") || lower.contains("view_file") || lower.contains("open_file") || lower == "read" {
-                return completed ? "已读取文件内容" : "正在读取文件内容"
-            }
-            if lower.contains("list_dir") || lower == "ls" {
-                return completed ? "已浏览目录结构" : "正在浏览目录结构"
-            }
-            if lower.contains("browser") || lower.contains("fetch") || lower.contains("web") || lower.contains("search") {
-                return completed ? "已检索网页资料" : "正在检索网页资料"
-            }
-            if lower.contains("spawn_agent") || lower.contains("invoke_subagent") {
-                return completed ? "已启动子 Agent" : "正在启动子 Agent"
-            }
-            if lower.contains("wait_agent") {
-                return completed ? "已完成子 Agent 协同" : "正在等待子 Agent"
-            }
-            return nil
-        }()
-
-        let text: String
-        if let action {
-            text = "\(action) · \(readable)"
-        } else {
-            text = completed ? "已完成 \(readable)" : "正在执行 \(readable)"
-        }
-        return (toolTag: readable, text: text)
-    }
-
-    private func recordAndCollectActionLogs(
-        for item: IslandActivity,
-        currentSubtitle: String,
-        urgency: NativeIslandUrgency,
-        watchSnapshot: AgentWatchSessionSnapshot? = nil
-    ) -> [String] {
-        // 优先使用 FSEvents 原生步骤流（含精确动词、安全目标文件名/命令头、耗时、清单进度与循环告警）
-        if let snap = watchSnapshot, !snap.recentSteps.isEmpty || snap.todoProgress != nil || snap.isCompacting {
-            var lines: [String] = []
-            for step in snap.recentSteps.suffix(3) {
-                let line = step.formattedLine.islandClipped(46)
-                if !line.isEmpty && lines.last != line {
-                    lines.append(line)
-                }
-            }
-            if let todo = snap.todoProgress {
-                let todoLine = todo.formattedLine.islandClipped(46)
-                if !lines.contains(todoLine) {
-                    lines.append(todoLine)
-                }
-            }
-            if snap.isCompacting && urgency.isBusy {
-                lines.append("正在压缩整理上下文窗口")
-            }
-            if let warning = snap.stuckLoopWarning, urgency.isBusy {
-                lines.append("⚠ \(warning)".islandClipped(46))
-            }
-            if urgency == .done, let last = lines.last, last.hasPrefix("正在") {
-                lines.append("本轮任务已完成")
-            }
-            if !lines.isEmpty {
-                let trimmed = Array(lines.suffix(3))
-                recentActionHistoryByKey[item.id] = trimmed
-                return trimmed
-            }
-        }
-
-        var history = recentActionHistoryByKey[item.id] ?? []
-        let boilerplate: Set<String> = [
-            "思考中", "正在思考", "执行中", "正在处理", "正在处理任务", "正在调用工具", "工具调用中",
-            "正在整理上下文", "状态尚未更新", "本地会话", "最近会话", "正在分析上下文，等待模型输出…"
-        ]
-
-        func upsertLine(_ raw: String, replacingToolTag toolTag: String? = nil) {
-            let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).islandClipped(46)
-            guard !cleaned.isEmpty, !boilerplate.contains(cleaned) else { return }
-
-            // 同一个工具从“正在执行”转为“已完成”时原地替换，避免占据两条历史
-            if let tag = toolTag, !tag.isEmpty {
-                let suffix = " · \(tag)"
-                history.removeAll { existing in
-                    existing.hasSuffix(suffix)
-                        || existing == "正在执行 \(tag)"
-                        || existing == "已完成 \(tag)"
-                }
-            }
-
-            // 去掉与当前更具体描述存在前后缀重叠的泛化行，保持 3 行全高信噪比
-            if let last = history.last {
-                if last == cleaned { return }
-                if last.contains(cleaned) { return }
-                if cleaned.contains(last) {
-                    history.removeLast()
-                }
-            }
-
-            history.removeAll { $0 == cleaned }
-            history.append(cleaned)
-        }
-
-        if let tools = item.progress?.recentTools {
-            for tool in tools.suffix(4) {
-                if let semantic = semanticToolActionLine(tool.tool, completed: tool.returned) {
-                    upsertLine(semantic.text, replacingToolTag: semantic.toolTag)
-                }
-            }
-        }
-
-        if let statusText = item.progress?.statusText {
-            upsertLine(statusText)
-        }
-
-        let liveAction = item.agentCurrentAction.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !liveAction.isEmpty {
-            upsertLine(liveAction)
-        }
-
-        if !currentSubtitle.isEmpty {
-            upsertLine(currentSubtitle)
-        }
-
-        if urgency == .done, let last = history.last, last.hasPrefix("正在") {
-            upsertLine("本轮任务已完成")
-        }
-
-        if history.count > 3 {
-            history = Array(history.suffix(3))
-        }
-        recentActionHistoryByKey[item.id] = history
-
-        if history.isEmpty {
-            let fallback = currentSubtitle.isEmpty ? urgency.fullLabel : currentSubtitle
-            return [fallback.islandClipped(46)]
-        }
-        return history
     }
 
     private func makeHeadphonePayload(_ hp: DeviceAlert) -> NativeIslandHeadphonePayload {
@@ -2032,39 +1878,16 @@ final class NativeDynamicIslandController: ObservableObject {
         let projectHint = item.detail
             .components(separatedBy: " · ").first?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !projectHint.isEmpty, !genericTitles.contains(projectHint.lowercased()), projectHint != "本轮回复结束" {
-            return projectHint
+        if let safeHint = IslandAgentProgress.text(projectHint),
+           !genericTitles.contains(projectHint.lowercased()), projectHint != "本轮回复结束" {
+            return safeHint
         }
         return "\(brand.shortBrandTitle) 实时会话"
     }
 
     private func formattedToolSummary(for item: IslandActivity) -> String {
-        let tools = (item.progress?.recentTools ?? []).map { shortReadableToolName($0.tool) }
-        if !tools.isEmpty {
-            var unique: [String] = []
-            for t in tools where !t.isEmpty {
-                if unique.last != t { unique.append(t) }
-            }
-            if unique.count >= 2 {
-                return unique.suffix(2).joined(separator: " → ")
-            }
-            if let only = unique.first { return only }
-        }
-        if let last = item.progress?.lastTool, !last.isEmpty {
-            return shortReadableToolName(last)
-        }
-        return ""
-    }
-
-    private func shortReadableToolName(_ raw: String) -> String {
-        var name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if name.hasPrefix("mcp__") {
-            let parts = name.split(separator: "_", maxSplits: 3, omittingEmptySubsequences: true)
-            if parts.count >= 3 {
-                name = String(parts.dropFirst(2).joined(separator: "_"))
-            }
-        }
-        return name.islandClipped(18)
+        guard let tool = item.progress?.recentTools?.last?.tool ?? item.progress?.lastTool else { return "" }
+        return IslandAgentProgress.describe(tool).verb
     }
 
     private func cleanAgentSubtitle(
@@ -2072,8 +1895,7 @@ final class NativeDynamicIslandController: ObservableObject {
         urgency: NativeIslandUrgency,
         statusLabel: String,
         toolText: String,
-        detail: String,
-        watchSnapshot: AgentWatchSessionSnapshot? = nil
+        detail: String
     ) -> String {
         let cleanDetail = detail
             .replacingOccurrences(of: "本轮回复结束", with: "")
@@ -2081,61 +1903,8 @@ final class NativeDynamicIslandController: ObservableObject {
         let generic = Set([statusLabel, toolText, "思考中", "正在处理", "正在调用工具", "执行命令", "本地会话", "最近会话", "project"])
 
         if urgency == .approval || urgency == .attention {
-            if !cleanDetail.isEmpty && !generic.contains(cleanDetail) { return cleanDetail }
-            return toolText.isEmpty ? "等待你的确认" : "请求执行 \(toolText)"
-        }
-
-        // 运行中（思考/调用工具/整理上下文）优先展示具体在做什么，消除“执行中 + 正在调用工具”这类空泛重复
-        if urgency.isBusy {
-            if let warning = watchSnapshot?.stuckLoopWarning {
-                return "⚠ \(warning)"
-            }
-            if watchSnapshot?.isCompacting == true {
-                return "正在压缩整理上下文窗口"
-            }
-            let watchSubagents = watchSnapshot?.activeSubagentCount ?? 0
-            let activeChildren = max(item.progress?.children.filter(\.active).count ?? 0, watchSubagents)
-            if let latestStep = watchSnapshot?.latestStep {
-                let line = latestStep.formattedLine
-                if activeChildren > 0 {
-                    return "\(line) · \(activeChildren) 个子任务并行"
-                }
-                return line
-            }
-            if let todo = watchSnapshot?.todoProgress {
-                return todo.formattedLine
-            }
-            if let heading = watchSnapshot?.latestReasoningHeading, !heading.isEmpty {
-                return heading
-            }
-
-            if let liveStatus = item.progress?.statusText?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !liveStatus.isEmpty,
-               !generic.contains(liveStatus) {
-                return liveStatus
-            }
-
-            let action = item.agentCurrentAction.trimmingCharacters(in: .whitespacesAndNewlines)
-            let baseProgress: String = {
-                if !cleanDetail.isEmpty && !generic.contains(cleanDetail) {
-                    return cleanDetail
-                }
-                if !action.isEmpty && !generic.contains(action) && action != "状态尚未更新" {
-                    return action
-                }
-                if item.progress?.islandPhase == .compacting {
-                    return "正在压缩整理上下文窗口"
-                }
-                if !toolText.isEmpty {
-                    return "正在运行 \(toolText)"
-                }
-                return "正在分析上下文，等待模型输出…"
-            }()
-
-            if activeChildren > 0 {
-                return "\(baseProgress) · \(activeChildren) 个子任务并行"
-            }
-            return baseProgress
+            if let detail = IslandAgentProgress.text(cleanDetail), !generic.contains(detail) { return detail }
+            return toolText.isEmpty ? "等待你的确认" : "请求操作 · \(toolText)"
         }
 
         if urgency == .done {
@@ -2869,19 +2638,9 @@ final class NativeDynamicIslandController: ObservableObject {
     // MARK: - 通用字段映射
 
     private func compactAgentActionSummary(_ item: IslandActivity) -> String {
-        let action = item.agentCurrentAction
-        if let lastTool = item.progress?.recentTools?.last?.tool ?? item.progress?.lastTool,
-           !lastTool.isEmpty {
-            let cleanTool = lastTool
-                .replacingOccurrences(of: "mcp__cua_repl__", with: "cua:")
-                .replacingOccurrences(of: "mcp__agents-bus__", with: "bus:")
-                .islandClipped(28)
-            if action != cleanTool && !action.contains(cleanTool) {
-                return "\(action) · \(cleanTool)"
-            }
-            return cleanTool
-        }
-        return action
+        let urgency = mapUrgency(item)
+        return IslandAgentProgress.lines(snapshot: nil, progress: item.progress, urgency: urgency).last
+            ?? urgency.fullLabel
     }
 
     private func stepCount(for item: IslandActivity) -> Int {
@@ -2891,8 +2650,8 @@ final class NativeDynamicIslandController: ObservableObject {
         var seen = seenStepsByKey[item.id] ?? []
         if let tools = item.progress?.recentTools {
             for t in tools {
-                let ts = Int(t.startedAt ?? item.progress?.observedAt ?? 0)
-                seen.insert("\(t.tool)@\(ts)")
+                if let start = item.progress?.turnStartedAt, let ts = t.startedAt, ts < start - 0.5 { continue }
+                seen.insert(t.id.isEmpty ? "\(t.tool)@\(t.startedAt ?? 0)" : t.id)
             }
         }
         if seenStepsByKey.count > 40 {
@@ -2906,6 +2665,10 @@ final class NativeDynamicIslandController: ObservableObject {
     private func startDate(for id: String, turnStartedAt: Double?, observedAt: Double?) -> Date {
         if let turnStartedAt, turnStartedAt.isFinite, turnStartedAt > 1_000_000_000 {
             let exact = Date(timeIntervalSince1970: floor(turnStartedAt))
+            if let old = startTimesByKey[id], exact > old {
+                seenStepsByKey.removeValue(forKey: id)
+                peakAgentProgressByKey.removeValue(forKey: id)
+            }
             startTimesByKey[id] = exact
             return exact
         }
@@ -3025,7 +2788,8 @@ final class NativeDynamicIslandController: ObservableObject {
     // MARK: - 启动时询问开启原生灵动岛
 
     func presentLaunchPromptIfNeeded() {
-        guard Defaults[.nativeDynamicIslandPromptOnLaunch],
+        guard isModePermitted, isSystemVersionSupported, isSupportedInBuild,
+              Defaults[.nativeDynamicIslandPromptOnLaunch],
               !Defaults[.nativeDynamicIslandEnabled] else { return }
 
         DynamicEnablerPatchManager.shared.refreshStatus()
@@ -3055,6 +2819,7 @@ final class NativeDynamicIslandController: ObservableObject {
         case .alertFirstButtonReturn:
             enableNativeIslandFromUI(launchPatch: true, promptIfPatchMissing: true)
         case .alertSecondButtonReturn:
+            Defaults[.autoLaunchDynamicEnablerPatch] = false
             enableNativeIslandFromUI(launchPatch: false, promptIfPatchMissing: false)
         default:
             break

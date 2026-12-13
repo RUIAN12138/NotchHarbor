@@ -327,7 +327,7 @@ private final class HarborStatusPopover: NSObject {
 
         let currentMode = Defaults[.harborPresentationMode]
         for mode in HarborPresentationMode.allCases {
-            let label = mode == .floatingDock ? "  \(mode.displayName)模式（自动开启原生灵动岛）" : "  \(mode.displayName)模式（自动关闭原生灵动岛）"
+            let label = "  \(mode.displayName)模式"
             let item = NSMenuItem(title: label, action: #selector(selectPresentationMode(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = mode.rawValue
@@ -653,12 +653,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var onboardingWindowController: NSWindowController?
     private var screenLockedObserver: Any?
     private var screenUnlockedObserver: Any?
-    private var isScreenLocked: Bool = false
+    @Published private var isScreenLocked = false
     private var windowScreenDidChangeObserver: Any?
     private var dragDetectors: [String: DragDetector] = [:] // UUID -> DragDetector
     private var clipboardRecordingCancellable: AnyCancellable?
     private var appearanceCancellable: AnyCancellable?
     private var presentationModeCancellable: AnyCancellable?
+    private var islandOfferCancellable: AnyCancellable?
 
     private var isFloatingDockMode: Bool {
         Defaults[.harborPresentationMode] == .floatingDock
@@ -1350,18 +1351,26 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             startCompanionTracking()
         }
 
+        // The initial value covers a cold start in dock mode. Wait for the
+        // transition (and any first-run guide) to finish before asking once.
+        islandOfferCancellable = Defaults.publisher(.harborPresentationMode)
+            .map(\.newValue)
+            .combineLatest(HarborFullScreenGuideController.shared.$isPresented, $isScreenLocked)
+            .map { mode, guiding, locked in mode == .floatingDock && !guiding && !locked }
+            .removeDuplicates()
+            .debounce(for: .milliseconds(600), scheduler: RunLoop.main)
+            .first(where: { $0 })
+            .sink { _ in
+                NativeDynamicIslandController.shared.presentLaunchPromptIfNeeded()
+            }
+
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(600))
             DynamicEnablerPatchManager.shared.refreshStatus()
-            if Defaults[.nativeDynamicIslandEnabled] {
-                if Defaults[.autoLaunchDynamicEnablerPatch] {
-                    DynamicEnablerPatchManager.shared.launchPatchIfNeededSilently()
-                }
-                NativeDynamicIslandController.shared.bootstrapOnLaunch()
-            } else {
-                NativeDynamicIslandController.shared.bootstrapOnLaunch()
-                NativeDynamicIslandController.shared.presentLaunchPromptIfNeeded()
+            if self.isFloatingDockMode && Defaults[.nativeDynamicIslandEnabled] && Defaults[.autoLaunchDynamicEnablerPatch] {
+                DynamicEnablerPatchManager.shared.launchPatchIfNeededSilently()
             }
+            NativeDynamicIslandController.shared.bootstrapOnLaunch()
         }
     }
 

@@ -91,6 +91,62 @@ with tempfile.TemporaryDirectory() as directory:
 print('PASS: child turn completion cannot mark the root task complete')
 
 with tempfile.TemporaryDirectory() as directory:
+    import os
+    import agent_progress as progress_module
+    from unittest.mock import patch
+    root = Path(directory) / 'sessions'
+    today = root / datetime.fromtimestamp(time.time()).strftime('%Y/%m/%d')
+    today.mkdir(parents=True)
+    identity = str(uuid.uuid4())
+    log = today / ('rollout-' + identity + '.jsonl')
+    cursor = Path(directory) / 'cache' / 'cursor.json'
+    header = json.dumps(dict(type='session_meta', payload=dict(id=identity, cwd='PRIVATE'))) + '\n'
+    start = event('task_started', time.time() - 1800, 'root', 'root').replace('+00:00', 'Z') + '\n'
+    def phases():
+        return [r[1] for r in progress_module.recent_codex_sessions(root, time.time(), cursor_index=cursor)]
+    # More than the old 8 MiB tail, with a line too large to retain in memory.
+    with log.open('w') as stream:
+        stream.write(header + start + '{"type":"response_item","payload":{"output":"')
+        for _ in range(80):
+            stream.write('x' * 131072)
+        stream.write('"}}\n' + event('task_complete', time.time() - 2, 'child', 'root') + '\n')
+    assert phases() == ['task_started']
+    assert cursor.stat().st_mode & 0o777 == 0o600
+    assert all(s not in cursor.read_text() for s in ('PRIVATE', identity, 'task_started', 'sessions'))
+    before = cursor.stat().st_mtime_ns
+    with patch.object(progress_module, '_locate_codex_transition',
+                      wraps=progress_module._locate_codex_transition) as locate:
+        assert phases() == ['task_started']
+        assert locate.call_args.args[1] == locate.call_args.args[2] == log.stat().st_size
+        assert cursor.stat().st_mtime_ns == before
+        with log.open('a') as stream:
+            stream.write('{"type":"event_msg","payload":')
+        assert phases() == ['task_started']
+        with log.open('a') as stream:
+            stream.write('{"type":"task_complete"},"timestamp":' +
+                         json.dumps(datetime.now(timezone.utc).isoformat()) + '}\n')
+        assert phases() == ['task_complete']
+        assert locate.call_args.args[1] - locate.call_args.args[2] < 256
+    log.write_text(header + start)
+    assert phases() == ['task_started']  # same inode, truncated
+    with log.open('a') as stream:
+        stream.write(event('turn_aborted', time.time() - 1, 'root', 'root') + '\n')
+    assert phases() == []
+    cursor.write_text('{broken')
+    assert phases() == []
+    new = today / 'replacement'
+    new.write_text(header + start + '{}\n' * 128)
+    new.replace(log)
+    assert phases() == ['task_started']
+    # Start record straddles a read boundary. The quote and closing brace are in separate blocks.
+    log.write_text(header + start + 'x' * (131072 - 5) + '\n')
+    with log.open('rb') as stream:
+        assert latest_codex_lifecycle(stream, log.stat().st_size)[0] == 'task_started'
+    os.utime(log, (time.time() - 4000, time.time() - 4000))
+    assert phases() == []
+print('PASS: >10 MiB turn recovery, append-only cursor, partial records, child turns, expiry and replacement')
+
+with tempfile.TemporaryDirectory() as directory:
     from agent_progress import enrich_session_titles
     index = Path(directory) / 'session_index.jsonl'
     identity = str(uuid.uuid4())
@@ -154,3 +210,16 @@ with tempfile.TemporaryDirectory() as directory:
     after = cache.stat()
     assert (before.st_ino, before.st_mtime_ns) == (after.st_ino, after.st_mtime_ns)
 print('PASS: lazy AGY fallback, excluded child logs, multi-megabyte tool output and fresh cached paths')
+
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    path = root / 'turns.jsonl'
+    now = time.time()
+    previous = {'type':'response_item', 'payload':{'type':'function_call', 'name':'exec', 'call_id':'old'}}
+    raw = {'type':'event_msg', 'payload':{'type':'agent_reasoning', 'text':'**PRIVATE**'}}
+    path.write_text(json.dumps(previous) + '\n' + event('task_started', now, 'new', 'new') + '\n' + json.dumps(raw) + '\n')
+    meta = {}
+    tool, steps, _ = activity_details(path, meta=meta)
+    assert not steps and not tool and 'turnStartedAt' in meta
+    assert 'statusText' not in meta and 'PRIVATE' not in str(meta)
+print('PASS: root turn resets older tools and ignores raw reasoning content')

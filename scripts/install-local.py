@@ -166,18 +166,33 @@ with tempfile.TemporaryDirectory(dir='/Applications', prefix='.notch-harbor-') a
         if old_identity == legacy_identity:
             migrate_container()
         plist.write_bytes(plistlib.dumps(updated))
-        # Check ordinary startup, then the login job and a repeated open.
-        for _ in range(4):
-            launch = subprocess.run(['/usr/bin/open', str(new)], capture_output=True)
-            if launch.returncode == 0:
-                break
-            time.sleep(1)
-        launch.check_returncode()
-        pid = int(subprocess.check_output([str(checker), str(new), '--quiet-launch'], text=True))
+        # RunAtLoad already opens the app. A second open (even with -g) calls
+        # applicationShouldHandleReopen and deliberately brings up Settings.
         bootstrap(plist)
-        run('/usr/bin/open', str(new))
-        reopened = int(subprocess.check_output([str(checker), str(new), '--quiet-launch'], text=True))
-        assert reopened == pid
+        quiet_check = [str(checker), str(new), '--quiet-launch']
+        login = None
+        if updated.get('RunAtLoad'):
+            login = subprocess.run(quiet_check, capture_output=True, text=True)
+        if login is not None and login.returncode == 0:
+            pid = int(login.stdout)
+        else:
+            # When login startup is disabled the app exits on --background-login.
+            # Never reopen a live app to mask a failed panel check.
+            if login is not None and running_pids(new, executable):
+                sys.stderr.write(login.stderr)
+                login.check_returncode()
+            for attempt in range(4):
+                if running_pids(new, executable):
+                    break
+                launch = subprocess.run(['/usr/bin/open', str(new)], capture_output=True)
+                if launch.returncode == 0:
+                    break
+                if attempt == 3:
+                    launch.check_returncode()
+                time.sleep(1)
+            pid = int(subprocess.check_output(quiet_check, text=True))
+        stable_pid = int(subprocess.check_output(quiet_check, text=True))
+        assert stable_pid == pid
         assert running_pids(new, executable) == [pid]
         run('codesign', '--verify', '--deep', '--strict', str(new))
         expected = hashlib.sha256((build/'Contents/MacOS'/executable).read_bytes()).hexdigest()

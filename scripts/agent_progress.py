@@ -67,21 +67,6 @@ def is_root_lifecycle(payload):
     return not (isinstance(root, str) and isinstance(turn, str) and root and turn and root != turn)
 
 
-def _extract_reasoning_heading(text):
-    if not isinstance(text, str):
-        return None
-    for raw in text.splitlines()[:12]:
-        line = raw.strip()
-        if not line:
-            continue
-        m = re.match(r'^\*\*([^*]{3,110})\*\*', line)
-        if m:
-            cleaned = ' '.join(m.group(1).split()).strip(' :：.-')
-            if cleaned:
-                return cleaned[:100]
-    return None
-
-
 def activity_details(path, lifecycle=None, tail_bytes=131072, meta=None):
     steps = {}
     tokens = None
@@ -100,7 +85,7 @@ def activity_details(path, lifecycle=None, tail_bytes=131072, meta=None):
             for line in lines:
                 if not any(marker in line for marker in (b'"function_call"', b'"custom_tool_call"',
                     b'"function_call_output"', b'"custom_tool_call_output"', b'"token_count"',
-                    b'"task_started"', b'"task_complete"', b'"turn_aborted"', b'"agent_reasoning"')):
+                    b'"task_started"', b'"task_complete"', b'"turn_aborted"')):
                     continue
                 try:
                     row = _read_json(line)
@@ -111,21 +96,16 @@ def activity_details(path, lifecycle=None, tail_bytes=131072, meta=None):
                     ) and is_root_lifecycle(payload):
                         timestamp = row.get('timestamp')
                         if isinstance(timestamp, str):
-                            date = datetime.fromisoformat(timestamp)
+                            date = datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
                             if date.tzinfo:
                                 ts = date.timestamp()
                                 if lifecycle is not None:
                                     lifecycle[:] = [(kind, ts)]
-                                if meta is not None:
-                                    if kind == 'task_started':
+                                if kind == 'task_started':
+                                    steps.clear()
+                                    latest_tool = None
+                                    if meta is not None:
                                         meta['turnStartedAt'] = ts
-                                        meta.pop('statusText', None)
-                                    else:
-                                        meta.pop('statusText', None)
-                    elif meta is not None and row.get('type') == 'event_msg' and kind == 'agent_reasoning':
-                        heading = _extract_reasoning_heading(payload.get('text'))
-                        if heading:
-                            meta['statusText'] = heading
                     name = payload.get('name')
                     identity = payload.get('call_id')
                     if kind in ('function_call', 'custom_tool_call') and isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,96}', name):
@@ -136,7 +116,7 @@ def activity_details(path, lifecycle=None, tail_bytes=131072, meta=None):
                             timestamp = row.get('timestamp')
                             if isinstance(timestamp, str):
                                 try:
-                                    date = datetime.fromisoformat(timestamp)
+                                    date = datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
                                     if date.tzinfo:
                                         step['startedAt'] = date.timestamp()
                                 except (ValueError, OverflowError):
@@ -165,32 +145,121 @@ def last_tool(path):
     return activity_details(path)[0]
 
 
-def latest_codex_lifecycle(stream, size):
-    """Walk back past large tool results to find the latest lifecycle event."""
+def _codex_transition(line):
+    if not line or b'"event_msg"' not in line or not any(
+        marker in line for marker in (b'"task_started"', b'"task_complete"', b'"turn_aborted"')
+    ):
+        return None
+    try:
+        row = _read_json(line)
+        payload = row.get('payload', {})
+        kind = payload.get('type')
+        if (row.get('type') == 'event_msg' and kind in ('task_started', 'task_complete', 'turn_aborted')
+                and is_root_lifecycle(payload)):
+            timestamp = datetime.fromisoformat(row['timestamp'].replace('Z', '+00:00'))
+            if timestamp.tzinfo:
+                return kind, timestamp.timestamp()
+    except (AttributeError, KeyError, ValueError, TypeError, OverflowError):
+        pass
+    return None
+
+
+def _locate_codex_transition(stream, size, minimum=0):
+    """Search complete records backwards, with constant memory even for image/tool blobs."""
     end = size
-    minimum = max(0, size - 8 * 1024 * 1024)
     fragment = b''
     while end > minimum:
-        # A tool can emit megabytes on one line. Grow with the unfinished line
-        # to keep the total copying and scanning linear when walking past it.
-        start = max(minimum, end - max(64 * 1024, len(fragment)))
+        start = max(minimum, end - 128 * 1024)
         stream.seek(start)
-        lines = (stream.read(end - start) + fragment).split(b'\n')
-        fragment = lines.pop(0) if start > 0 else b''
-        for line in reversed(lines):
-            if not any(marker in line for marker in (b'"task_started"', b'"task_complete"', b'"turn_aborted"')):
-                continue
-            try:
-                row = _read_json(line)
-                kind = row.get('payload', {}).get('type')
-                if row.get('type') == 'event_msg' and kind in ('task_started', 'task_complete', 'turn_aborted') and is_root_lifecycle(row.get('payload', {})):
-                    timestamp = datetime.fromisoformat(row['timestamp'])
-                    if timestamp.tzinfo:
-                        return kind, timestamp.timestamp()
-            except (AttributeError, KeyError, ValueError, TypeError, OverflowError):
-                continue
+        block = stream.read(end - start)
+        if len(block) != end - start:
+            raise OSError('rollout changed during read')
+        limit = len(block)
+        while limit >= 0:
+            newline = block.rfind(b'\n', 0, limit)
+            begin = newline + 1
+            # A JSONL tool result can be many MB. Never reassemble its entire body.
+            if fragment is not None:
+                fragment = block[begin:limit] + fragment if limit - begin + len(fragment) <= 1048576 else None
+            if newline < 0 and start > minimum:
+                break
+            transition = _codex_transition(fragment)
+            if transition:
+                return start + begin, transition
+            fragment = b''
+            limit = newline
         end = start
-    return None
+    return None, None
+
+
+def latest_codex_lifecycle(stream, size):
+    return _locate_codex_transition(stream, size)[1]
+
+
+def _read_cursor_index(path):
+    if not path:
+        return {}
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as f:
+            info = os.fstat(fd)
+            if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_size <= 32768:
+                saved = _read_json(f.read(32769))
+                if isinstance(saved, dict):
+                    return saved
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _write_cursor_index(path, entries):
+    tmp = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            json.dump(entries, f, separators=(',', ':'))
+        tmp.replace(path)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _indexed_codex_lifecycle(stream, info, identity, saved, updated):
+    """Re-read the last root event and appended bytes. The index holds no conversation text."""
+    def anchor(end):
+        stream.seek(max(0, end - 256))
+        tail = stream.read(min(end, 256))
+        if tail.endswith(b'\n'):
+            return hashlib.sha256(tail).hexdigest()
+        return None
+
+    key = hashlib.sha256(f'{identity}:{info.st_dev}:{info.st_ino}'.encode()).hexdigest()
+    size = info.st_size
+    previous = saved.get(key)
+    minimum, known = 0, None
+    if isinstance(previous, list) and len(previous) == 4:
+        end, offset, modified, digest = previous
+        if (type(end) is int and type(offset) is int and 0 <= offset < end <= size
+                and (size > end or modified == info.st_mtime_ns)
+                and isinstance(digest, str) and anchor(end) == digest):
+            stream.seek(offset)
+            known = _codex_transition(stream.readline(min(end - offset, 1048576)))
+            if known:
+                minimum = end
+    found_at, transition = _locate_codex_transition(stream, size, minimum)
+    if not transition and known:
+        found_at, transition = offset, known
+    if transition:
+        digest = anchor(size)
+        if digest:
+            updated[key] = [size, found_at, info.st_mtime_ns, digest]
+        elif known:
+            # The writer is in the middle of a record. Retry it on the next pass.
+            updated[key] = previous
+    return transition
 
 
 RECENT_SESSION_LIFETIME = 15 * 60
@@ -220,7 +289,7 @@ def indexed_codex_paths(root, now):
     return []
 
 
-def recent_codex_sessions(root, now):
+def recent_codex_sessions(root, now, *, cursor_index=None):
     """Find active Desktop/CLI threads even if their hooks never wrote a snapshot."""
     root = Path(root)
     if root.is_symlink() or not root.is_dir():
@@ -242,6 +311,8 @@ def recent_codex_sessions(root, now):
                 candidates[path] = meta.st_mtime
         except (OSError, ValueError):
             continue
+    saved = _read_cursor_index(cursor_index)
+    updated = {}
     found = {}
     for path, stamp in sorted(candidates.items(), key=lambda item: item[1], reverse=True)[:32]:
         try:
@@ -261,7 +332,8 @@ def recent_codex_sessions(root, now):
                     continue
                 if '/.cache/boringnotch-agent-suggestions/' in str(meta.get('cwd', '')):
                     continue
-                lifecycle = latest_codex_lifecycle(stream, info.st_size)
+                lifecycle = (_indexed_codex_lifecycle(stream, info, identity, saved, updated)
+                             if cursor_index else latest_codex_lifecycle(stream, info.st_size))
             if lifecycle and lifecycle[1] <= now+5:
                 kind, started = lifecycle
                 # Preserve the latest file for a thread even when that file is
@@ -269,6 +341,8 @@ def recent_codex_sessions(root, now):
                 found[identity] = (kind, started, stamp, meta.get('cwd', ''))
         except (OSError, KeyError, AttributeError, TypeError, ValueError, OverflowError):
             continue
+    if cursor_index and updated != saved:
+        _write_cursor_index(cursor_index, updated)
     return [(identity, kind, event_time, stamp, cwd)
             for identity, (kind, event_time, stamp, cwd) in found.items()
             if event_time <= stamp + 5 and (
@@ -351,8 +425,6 @@ def enrich_progress(items, root, cache):
                 item['progress']['tokenUsage'] = tokens
             if meta.get('turnStartedAt'):
                 item['progress']['turnStartedAt'] = meta['turnStartedAt']
-            if meta.get('statusText') and progress.get('phase') in ('processing', 'running_tool', 'compacting'):
-                item['progress']['statusText'] = meta['statusText']
     if not needed:
         return  # The existing index already covers every requested session.
     temporary = cache.with_name(cache.name+'.'+uuid.uuid4().hex+'.tmp')
@@ -540,10 +612,6 @@ def _extract_antigravity_brain_info(brain_dir):
                             if cleaned.lower() not in ('assistant', 'user', 'system', 'model', 'text'):
                                 status_text = cleaned[:100]
                                 break
-                if not status_text and row.get('type') in ('THINKING', 'REASONING', 'PLANNER_THOUGHT'):
-                    heading = _extract_reasoning_heading(row.get('content') or row.get('text'))
-                    if heading:
-                        status_text = heading
         except OSError:
             pass
     return title, status_text, tool_name, turn_started_at

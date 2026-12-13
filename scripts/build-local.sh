@@ -137,6 +137,12 @@ if (( native_island_ready )); then
   echo "▸ 编译 macOS 27.3 原生灵动岛扩展 (NotchHarborIslandWidget.appex)"
   mkdir -p "$widget_appex/Contents/MacOS" "$widget_appex/Contents/Resources/BrandIcons" "$resources/BrandIcons"
   cp "$repo_dir/NotchHarborIslandWidget/Info.plist" "$widget_appex/Contents/Info.plist"
+  # The widget is compiled separately from the Xcode target. Keep both
+  # versions identical so PluginKit can rank this build with its host.
+  for version_key in CFBundleShortVersionString CFBundleVersion; do
+    host_version=$(/usr/bin/plutil -extract "$version_key" raw -o - "$app/Contents/Info.plist")
+    /usr/bin/plutil -replace "$version_key" -string "$host_version" "$widget_appex/Contents/Info.plist"
+  done
 
   extract_widget_icon() {
     setopt local_options nullglob

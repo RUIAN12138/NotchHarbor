@@ -25,26 +25,35 @@ while Date() < deadline {
         }
         // The panel resizes with its content. Match its top-centred placement,
         // allowing for the small Window Server inset while the screen is locked.
-        let screens = NSScreen.screens.compactMap { screen -> CGRect? in
+        let screens = NSScreen.screens.compactMap { screen -> (frame: CGRect, visible: CGRect)? in
             guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
                 return nil
             }
-            return CGDisplayBounds(id.uint32Value)
+            let frame = CGDisplayBounds(id.uint32Value)
+            // The rail uses visibleFrame, excluding the menu bar and macOS Dock.
+            // Window Server reports positions from the top of each display.
+            let visible = screen.visibleFrame
+            return (frame, CGRect(x: frame.minX + (visible.minX - screen.frame.minX),
+                                  y: frame.minY + (screen.frame.maxY - visible.maxY),
+                                  width: visible.width, height: visible.height))
         }
         let notchReady = ownedWindows.contains { window in
             window.layer > 0 && window.rect.width > 0 && window.rect.height > 0
                 && screens.contains { screen in
-                    abs(window.rect.midX - screen.midX) < 12 && abs(window.rect.minY - screen.minY) < 12
+                    abs(window.rect.midX - screen.frame.midX) < 12 && abs(window.rect.minY - screen.frame.minY) < 12
                 }
         }
         // The app has two presentation modes: the notch panel sits top-centred,
         // while the floating dock hugs a screen edge. Accept either, otherwise
         // installing in floating-dock mode always times out.
         let dockReady = ownedWindows.contains { window in
-            window.layer > 0 && window.rect.width >= 200 && window.rect.height >= 200
+            window.layer == NSWindow.Level.floating.rawValue && window.rect.width >= 200 && window.rect.height >= 200
                 && screens.contains { screen in
-                    abs(window.rect.maxX - screen.maxX) < 48
-                        || abs(window.rect.minX - screen.minX) < 48
+                    let area = screen.visible
+                    return area.intersects(window.rect) && (
+                        abs(window.rect.maxX - area.maxX) < 48 || abs(window.rect.minX - area.minX) < 48
+                        || abs(window.rect.maxY - area.maxY) < 48 || abs(window.rect.minY - area.minY) < 48
+                    )
                 }
         }
         let panelReady = notchReady || dockReady

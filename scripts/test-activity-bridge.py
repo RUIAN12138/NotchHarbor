@@ -169,6 +169,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert rows[0]['progress']['phase'] == 'waiting_for_approval'
     hookless = next(row for row in rows if row['sessionID'] == second)
     assert abs(hookless['progress']['observedAt'] - (now - 2)) < 0.00001
+    assert hookless['progress']['turnStartedAt'] == hookless['progress']['observedAt']
     assert abs(hookless['expires'] - (now - 1 + b.CODEX_RUNNING_LIFETIME)) < 0.00001
     (snapshots/'second.json').write_text(json.dumps(dict(base,session_id=second,observed_at=now,event='SessionEnd')))
     assert {row['sessionID'] for row in b.collect(snapshots, now, root)} == {first}
@@ -203,12 +204,16 @@ with tempfile.TemporaryDirectory() as directory:
                                 output='x' * 650_000))) + '\n')
             os.utime(path, (now - 1, now - 1))
             database.execute('INSERT INTO threads VALUES (?, ?, ?)', (str(path), int(now), is_archived))
-    assert {row['sessionID'] for row in b.collect(sessions, now, root)} == {older}
+    index = home / 'cursors.json'
+    recovered = b.collect(sessions, now, root, cursor_index=index)
+    assert {row['sessionID'] for row in recovered} == {older}
+    b.enrich_progress(recovered, root, home / 'log-index.json')
+    assert abs(recovered[0]['progress']['turnStartedAt'] - (now - 2)) < 0.00001
     with (day / f'rollout-old-{older}.jsonl').open('a') as stream:
         stream.write(json.dumps(dict(type='event_msg', payload=dict(type='task_complete'),
                      timestamp=datetime.fromtimestamp(now - 0.5, timezone.utc).isoformat())) + '\n')
     os.utime(day / f'rollout-old-{older}.jsonl', (now, now))
-    assert [row['progress']['phase'] for row in b.collect(sessions, now, root)] == ['finished']
+    assert [row['progress']['phase'] for row in b.collect(sessions, now, root, cursor_index=index)] == ['finished']
     late = b.collect(sessions, now + 840, root)
     assert len(late) == 1 and late[0]['progress']['phase'] == 'finished'
     assert late[0]['expires'] < now + 840
