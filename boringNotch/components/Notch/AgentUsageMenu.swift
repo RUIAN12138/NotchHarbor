@@ -2408,7 +2408,6 @@ struct AgentUsagePopover: View {
             }
 
             QuotaCostSparkBars(points: provider.dailyActivity ?? [], now: now)
-                .frame(height: 36)
                 .frame(maxWidth: .infinity)
         }
     }
@@ -6743,52 +6742,114 @@ private struct QuotaCostSparkBars: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var revealAt = Date()
     @State private var revealDone = false
+    @State private var hoveredIndex: Int? = nil
+    @State private var chartWidth: CGFloat = 1
 
     private static let dayCount = 22
 
+    private struct BarDatum {
+        let label: String
+        let value: Double
+        let costUSD: Double?
+        let tokens: Int
+        let isEstimated: Bool
+    }
+
     var body: some View {
-        let values = barSeries()
-        let hasAny = values.contains { $0 > 0 }
-        let peak = max(0.0001, values.max() ?? 1)
+        let series = barSeries()
+        let hasAny = series.contains { $0.value > 0 }
+        let peak = max(0.0001, series.map(\.value).max() ?? 1)
         let ink = colorScheme == .dark ? Color.white : Color(red: 0.10, green: 0.13, blue: 0.20)
-        TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 30), paused: reduceMotion || !hasAny || revealDone)) { timeline in
-            let elapsed = (reduceMotion || revealDone) ? 2.0 : max(0, timeline.date.timeIntervalSince(revealAt))
-            Canvas { context, size in
-                let n = CGFloat(Self.dayCount)
-                let spacing: CGFloat = 3.0
-                let barW = max(3.5, (size.width - spacing * (n - 1)) / n)
-                for (idx, val) in values.enumerated() {
-                    let x = CGFloat(idx) * (barW + spacing)
-                    if !hasAny {
-                        let idleH: CGFloat = 2.5
-                        let rect = CGRect(x: x, y: size.height - idleH, width: barW, height: idleH)
+
+        VStack(alignment: .leading, spacing: 4) {
+            TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 30), paused: reduceMotion || !hasAny || revealDone)) { timeline in
+                let elapsed = (reduceMotion || revealDone) ? 2.0 : max(0, timeline.date.timeIntervalSince(revealAt))
+                Canvas { context, size in
+                    let n = CGFloat(Self.dayCount)
+                    let spacing: CGFloat = 3.0
+                    let barW = max(3.5, (size.width - spacing * (n - 1)) / n)
+                    for (idx, item) in series.enumerated() {
+                        let val = item.value
+                        let x = CGFloat(idx) * (barW + spacing)
+                        let isHovered = hoveredIndex == idx
+                        if !hasAny {
+                            let idleH: CGFloat = 2.5
+                            let rect = CGRect(x: x, y: size.height - idleH, width: barW, height: idleH)
+                            context.fill(
+                                Path(roundedRect: rect, cornerRadius: 2.0),
+                                with: .color(ink.opacity(colorScheme == .dark ? 0.14 : 0.12))
+                            )
+                            continue
+                        }
+                        let barDelay = Double(idx) * 0.016
+                        let localP = min(1.0, max(0.0, (elapsed - barDelay) / 0.36))
+                        let eased = 1.0 - pow(1.0 - localP, 3)
+                        // Use a gentle power curve so low/medium/high days remain visually distinct
+                        // even when a single spike day is 10x larger than typical days.
+                        let linearRatio = val > 0 ? min(1, max(0, val / peak)) : 0
+                        let visualRatio = val > 0 ? min(1, max(0.10, pow(linearRatio, 0.70))) : 0
+                        let targetH = val > 0 ? max(4.5, size.height * CGFloat(visualRatio)) : 2.5
+                        let barH = val > 0 ? max(2.5, targetH * CGFloat(eased)) : 2.5
+                        let rect = CGRect(x: x, y: size.height - barH, width: barW, height: barH)
+                        let baseOpacity: Double = if val <= 0 {
+                            colorScheme == .dark ? 0.13 : 0.10
+                        } else if visualRatio >= 0.75 {
+                            colorScheme == .dark ? 0.94 : 0.88
+                        } else if visualRatio >= 0.42 {
+                            colorScheme == .dark ? 0.64 : 0.58
+                        } else {
+                            colorScheme == .dark ? 0.36 : 0.32
+                        }
+                        let finalOpacity = isHovered ? min(1.0, baseOpacity + 0.28) : baseOpacity
                         context.fill(
-                            Path(roundedRect: rect, cornerRadius: 2.0),
-                            with: .color(ink.opacity(colorScheme == .dark ? 0.14 : 0.12))
+                            Path(roundedRect: rect, cornerRadius: 2.2),
+                            with: .color(ink.opacity(finalOpacity * (0.35 + 0.65 * eased)))
                         )
-                        continue
                     }
-                    let barDelay = Double(idx) * 0.016
-                    let localP = min(1.0, max(0.0, (elapsed - barDelay) / 0.36))
-                    let eased = 1.0 - pow(1.0 - localP, 3)
-                    let ratio = val > 0 ? min(1, max(0.08, val / peak)) : 0
-                    let targetH = val > 0 ? max(5, size.height * CGFloat(ratio)) : 2.5
-                    let barH = val > 0 ? max(2.5, targetH * CGFloat(eased)) : 2.5
-                    let rect = CGRect(x: x, y: size.height - barH, width: barW, height: barH)
-                    let opacity: Double = if val <= 0 {
-                        colorScheme == .dark ? 0.13 : 0.10
-                    } else if ratio >= 0.72 {
-                        colorScheme == .dark ? 0.94 : 0.86
-                    } else if ratio >= 0.36 {
-                        colorScheme == .dark ? 0.60 : 0.54
-                    } else {
-                        colorScheme == .dark ? 0.30 : 0.28
-                    }
-                    context.fill(
-                        Path(roundedRect: rect, cornerRadius: 2.2),
-                        with: .color(ink.opacity(opacity * (0.35 + 0.65 * eased)))
-                    )
                 }
+            }
+            .frame(height: 36)
+            .background(GeometryReader { geo in
+                Color.clear
+                    .onAppear { chartWidth = max(1, geo.size.width) }
+                    .onChange(of: geo.size.width) { _, w in chartWidth = max(1, w) }
+            })
+            .contentShape(Rectangle())
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let loc):
+                    let step = chartWidth / CGFloat(Self.dayCount)
+                    let idx = min(Self.dayCount - 1, max(0, Int(loc.x / max(1, step))))
+                    if hoveredIndex != idx { hoveredIndex = idx }
+                case .ended:
+                    hoveredIndex = nil
+                }
+            }
+
+            if let idx = hoveredIndex, series.indices.contains(idx) {
+                let item = series[idx]
+                HStack(spacing: 6) {
+                    Text(item.label)
+                        .harborFont(9, weight: .semibold, design: .rounded)
+                        .foregroundStyle(ink.opacity(0.72))
+                    if let cost = item.costUSD, cost > 0 {
+                        Text(item.isEstimated ? "约 \(Self.formatCost(cost))" : Self.formatCost(cost))
+                            .harborFont(9.5, weight: .bold, design: .rounded)
+                            .foregroundStyle(ink.opacity(0.92))
+                    } else if item.tokens == 0 {
+                        Text("无用量")
+                            .harborFont(9, weight: .medium)
+                            .foregroundStyle(ink.opacity(0.45))
+                    }
+                    if item.tokens > 0 {
+                        Text(Self.formatTokens(item.tokens))
+                            .harborFont(9, weight: .medium, design: .rounded)
+                            .foregroundStyle(ink.opacity(0.55))
+                    }
+                    Spacer(minLength: 0)
+                }
+                .monospacedDigit()
+                .transition(.opacity)
             }
         }
         .onAppear {
@@ -6805,19 +6866,63 @@ private struct QuotaCostSparkBars: View {
         .accessibilityHidden(true)
     }
 
-    private func barSeries() -> [Double] {
-        var lookup: [String: Double] = [:]
-        for pt in points {
-            let metric = (pt.costUSD ?? 0) > 0 ? (pt.costUSD ?? 0) : Double(pt.tokens)
-            lookup[pt.dayKey] = metric
-        }
+    private func barSeries() -> [BarDatum] {
+        let byKey = Dictionary(uniqueKeysWithValues: points.map { ($0.dayKey, $0) })
         let cal = Calendar.current
         let today = cal.startOfDay(for: Date(timeIntervalSince1970: now))
         let fmt = Self.dayKeyFormatter
-        return (0..<Self.dayCount).reversed().map { offset in
-            guard let d = cal.date(byAdding: .day, value: -offset, to: today) else { return 0 }
-            return lookup[fmt.string(from: d)] ?? 0
+        let labelFmt = Self.shortDayFormatter
+
+        let windowDays: [(key: String, label: String, point: AgentDailyUsagePoint?)] = (0..<Self.dayCount).reversed().map { offset in
+            guard let d = cal.date(byAdding: .day, value: -offset, to: today) else {
+                return ("", "", nil)
+            }
+            let key = fmt.string(from: d)
+            return (key, labelFmt.string(from: d), byKey[key])
         }
+
+        // Keep every bar in a single consistent unit: NEVER mix USD with raw token counts.
+        let costDays = points.filter { ($0.costUSD ?? 0) > 0 }
+        let hasCostUnit = !costDays.isEmpty
+        let avgUSDPerToken: Double? = {
+            let paired = costDays.filter { $0.tokens > 0 }
+            let totalTokens = paired.reduce(0.0) { $0 + Double($1.tokens) }
+            let totalCost = paired.reduce(0.0) { $0 + ($1.costUSD ?? 0) }
+            guard totalTokens > 0, totalCost > 0 else { return nil }
+            return totalCost / totalTokens
+        }()
+
+        return windowDays.map { entry in
+            guard let pt = entry.point else {
+                return BarDatum(label: entry.label, value: 0, costUSD: nil, tokens: 0, isEstimated: false)
+            }
+            if hasCostUnit {
+                if let c = pt.costUSD, c > 0 {
+                    return BarDatum(label: entry.label, value: c, costUSD: c, tokens: pt.tokens, isEstimated: false)
+                }
+                if pt.tokens > 0, let rate = avgUSDPerToken {
+                    let est = Double(pt.tokens) * rate
+                    return BarDatum(label: entry.label, value: est, costUSD: est, tokens: pt.tokens, isEstimated: true)
+                }
+                return BarDatum(label: entry.label, value: 0, costUSD: nil, tokens: pt.tokens, isEstimated: false)
+            } else {
+                return BarDatum(label: entry.label, value: Double(pt.tokens), costUSD: nil, tokens: pt.tokens, isEstimated: false)
+            }
+        }
+    }
+
+    private static func formatCost(_ usd: Double) -> String {
+        if usd >= 100 { return String(format: "$%.0f", usd) }
+        if usd >= 1 { return String(format: "$%.2f", usd) }
+        return String(format: "$%.3f", usd)
+    }
+
+    private static func formatTokens(_ count: Int) -> String {
+        let d = Double(count)
+        if d >= 1_000_000_000 { return String(format: "%.2fB", d / 1_000_000_000) }
+        if d >= 1_000_000 { return String(format: "%.1fM", d / 1_000_000) }
+        if d >= 1_000 { return String(format: "%.1fK", d / 1_000) }
+        return "\(count)"
     }
 
     private static let dayKeyFormatter: DateFormatter = {
@@ -6825,6 +6930,13 @@ private struct QuotaCostSparkBars: View {
         f.calendar = Calendar(identifier: .gregorian)
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    private static let shortDayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.dateFormat = "M/d"
         return f
     }()
 }
