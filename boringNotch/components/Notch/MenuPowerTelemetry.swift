@@ -82,10 +82,13 @@ actor MenuPowerTelemetry {
             return min(1, max(0, rawMaxCapacity / designCapacity))
         }()
         let level: Double? = {
-            guard let current = batteryNumber("CurrentCapacity"),
-                  let maximum = batteryNumber("AppleRawMaxCapacity") ?? batteryNumber("NominalChargeCapacity"),
-                  maximum > 0 else { return ratio("CurrentCapacity", "MaxCapacity") }
-            return min(1, max(0, current / maximum))
+            if let direct = ratio("CurrentCapacity", "MaxCapacity") {
+                return direct
+            }
+            guard let rawCurrent = batteryNumber("AppleRawCurrentCapacity"),
+                  let rawMax = batteryNumber("AppleRawMaxCapacity") ?? batteryNumber("NominalChargeCapacity"),
+                  rawCurrent >= 0, rawMax > 0 else { return nil }
+            return min(1, max(0, rawCurrent / rawMax))
         }()
         let details = MenuPowerSample.BatteryDetails(
             level: level,
