@@ -3021,4 +3021,463 @@ final class NativeDynamicIslandController: ObservableObject {
         let base = "\(agentTiming)|\(s.approvalRequestID ?? "")|\(s.approvalSessionID ?? "")|\(s.actionURL ?? "")|\(s.actionLabel ?? "")|\(s.activityID)|\(s.kind.rawValue)|\(s.brand.rawValue)|\(s.urgency.rawValue)|\(s.title)|\(s.subtitle)|\(s.currentToolName)|\(s.statusSummaryLabel)|\(s.quotaBadgeText)|\(s.activeCount)|\(s.attentionCount)|\(s.stepCount)|\(s.orbDesign.rawValue)|\(q1)|\(q2)|\(s.badgeValueText)|\(prog)|\(s.pinnedModule.rawValue)|\(groups)|\(switchers)|\(chipsSig)|\(hpSig)|\(artSig)|\(logsSig)"
         return includePhase ? "\(base)|\(s.animPhase)" : base
     }
+
+    // MARK: - 启动时询问开启原生灵动岛
+
+    func presentLaunchPromptIfNeeded() {
+        guard Defaults[.nativeDynamicIslandPromptOnLaunch],
+              !Defaults[.nativeDynamicIslandEnabled] else { return }
+
+        DynamicEnablerPatchManager.shared.refreshStatus()
+        let patchManager = DynamicEnablerPatchManager.shared
+
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "是否开启原生灵动岛？"
+        if let targetPath = patchManager.displayPath {
+            alert.informativeText = "已检测到本机 DynamicEnabler 补丁（\(targetPath)）。开启后将自动切换至边缘浮窗模式、启用 macOS 原生灵动岛扩展，并可一键启动该补丁。"
+        } else {
+            alert.informativeText = "开启后将自动切换至边缘浮窗模式并启用 macOS 原生灵动岛扩展，同时可选择并启动你电脑中的 DynamicEnabler 补丁。之后也可以随时在「设置 → 外观与形态」中调整。"
+        }
+        alert.addButton(withTitle: "开启并启动补丁")
+        alert.addButton(withTitle: "仅开启灵动岛")
+        alert.addButton(withTitle: "暂不开启")
+        alert.showsSuppressionButton = true
+        alert.suppressionButton?.title = "下次启动不再询问"
+
+        let response = alert.runModal()
+        if alert.suppressionButton?.state == .on {
+            Defaults[.nativeDynamicIslandPromptOnLaunch] = false
+        }
+
+        switch response {
+        case .alertFirstButtonReturn:
+            enableNativeIslandFromUI(launchPatch: true, promptIfPatchMissing: true)
+        case .alertSecondButtonReturn:
+            enableNativeIslandFromUI(launchPatch: false, promptIfPatchMissing: false)
+        default:
+            break
+        }
+    }
+
+    func enableNativeIslandFromUI(launchPatch: Bool, promptIfPatchMissing: Bool) {
+        if Defaults[.harborPresentationMode] != .floatingDock {
+            Defaults[.harborPresentationMode] = .floatingDock
+        }
+        Defaults[.nativeDynamicIslandEnabled] = true
+        setEnabled(true)
+        if launchPatch {
+            DynamicEnablerPatchManager.shared.launchPatch(promptIfMissing: promptIfPatchMissing)
+        }
+    }
+}
+
+// MARK: - DynamicEnabler 补丁自动检测与启动管理
+
+@MainActor
+final class DynamicEnablerPatchManager: ObservableObject {
+    static let shared = DynamicEnablerPatchManager()
+
+    enum PatchTarget {
+        case app(URL)
+        case launchAgent(URL)
+        case pythonScript(URL, workingDir: URL)
+        case shellScript(URL, workingDir: URL)
+        case executable(URL, workingDir: URL)
+
+        var url: URL {
+            switch self {
+            case .app(let u), .launchAgent(let u), .pythonScript(let u, _), .shellScript(let u, _), .executable(let u, _):
+                return u
+            }
+        }
+    }
+
+    @Published private(set) var detectedTargetURL: URL?
+    @Published private(set) var isPatchRunning: Bool = false
+    @Published private(set) var isLaunching: Bool = false
+    @Published private(set) var lastStatusMessage: String = ""
+    @Published private(set) var isAXIndicatorHidden: Bool = false
+
+    private init() {
+        refreshStatus()
+    }
+
+    var displayPath: String? {
+        guard let url = detectedTargetURL else { return nil }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let path = url.path
+        return path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path
+    }
+
+    var statusSummary: String {
+        if isLaunching { return "正在启动 DynamicEnabler 补丁…" }
+        if !lastStatusMessage.isEmpty { return lastStatusMessage }
+        if isPatchRunning {
+            return displayPath.map { "补丁运行中 · \($0)" } ?? "DynamicEnabler 补丁运行中"
+        }
+        if let p = displayPath {
+            return "已定位补丁 · \(p)"
+        }
+        return "未自动找到 DynamicEnabler，请点击「选择路径」"
+    }
+
+    func refreshStatus() {
+        let target = resolvePatchTarget()
+        detectedTargetURL = target?.url
+        isPatchRunning = checkPatchProcessRunning()
+        isAXIndicatorHidden = checkAXIndicatorHidden()
+    }
+
+    func setAXIndicatorHidden(_ hidden: Bool) {
+        isAXIndicatorHidden = hidden
+        Task.detached(priority: .userInitiated) {
+            if hidden {
+                _ = Self.runSync("/usr/bin/defaults", args: [
+                    "write", "com.apple.liveactivitiesd", "AppAuthorizationRecords",
+                    "-dict-add", "com.apple.accessibility.AXVisualSupportAgent", "-int", "0"
+                ])
+                _ = Self.runSync("/usr/bin/defaults", args: [
+                    "-currentHost", "write", "com.apple.accessibility.AXVisualSupportAgent",
+                    "NSStatusItem VisibleCC Item-0", "-bool", "false"
+                ])
+            } else {
+                _ = Self.runSync("/usr/bin/defaults", args: [
+                    "write", "com.apple.liveactivitiesd", "AppAuthorizationRecords",
+                    "-dict-add", "com.apple.accessibility.AXVisualSupportAgent", "-int", "1"
+                ])
+                _ = Self.runSync("/usr/bin/defaults", args: [
+                    "-currentHost", "delete", "com.apple.accessibility.AXVisualSupportAgent",
+                    "NSStatusItem VisibleCC Item-0"
+                ])
+            }
+            _ = Self.runSync("/usr/bin/killall", args: ["MenuBarAgent"])
+            await MainActor.run {
+                let mgr = DynamicEnablerPatchManager.shared
+                mgr.isAXIndicatorHidden = mgr.checkAXIndicatorHidden()
+                mgr.lastStatusMessage = hidden
+                    ? "已隐藏蓝色「显示器使用中」指示器（若未即时消失可重启生效）"
+                    : "已恢复系统蓝色控制指示器"
+            }
+        }
+    }
+
+    private func checkAXIndicatorHidden() -> Bool {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
+        proc.arguments = ["read", "com.apple.liveactivitiesd", "AppAuthorizationRecords"]
+        let out = Pipe()
+        proc.standardOutput = out
+        proc.standardError = Pipe()
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            guard proc.terminationStatus == 0 else { return false }
+            let text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            return text.contains("\"com.apple.accessibility.AXVisualSupportAgent\" = 0")
+                || text.contains("com.apple.accessibility.AXVisualSupportAgent = 0")
+        } catch {
+            return false
+        }
+    }
+
+    @discardableResult
+    func selectPatchLocation() -> Bool {
+        NSApp.activate(ignoringOtherApps: true)
+        let panel = NSOpenPanel()
+        panel.title = "选择 DynamicEnabler 补丁目录或启动文件"
+        panel.message = "请选择本机 DynamicEnabler 项目文件夹、.py/.sh 脚本、.app 或 LaunchAgent .plist"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        if let current = detectedTargetURL {
+            panel.directoryURL = current.deletingLastPathComponent()
+        } else {
+            panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
+        }
+
+        guard panel.runModal() == .OK, let selected = panel.url else { return false }
+        Defaults[.dynamicEnablerPatchPath] = selected.path
+        lastStatusMessage = ""
+        refreshStatus()
+        return detectedTargetURL != nil
+    }
+
+    func launchPatchIfNeededSilently() {
+        refreshStatus()
+        guard !isPatchRunning, detectedTargetURL != nil else { return }
+        launchPatch(promptIfMissing: false, force: false)
+    }
+
+    func launchPatch(promptIfMissing: Bool = true, force: Bool = false) {
+        refreshStatus()
+        if isPatchRunning && !force {
+            lastStatusMessage = "DynamicEnabler 补丁已在运行"
+            return
+        }
+
+        var target = resolvePatchTarget()
+        if target == nil && promptIfMissing {
+            if selectPatchLocation() {
+                target = resolvePatchTarget()
+            }
+        }
+        guard let target else {
+            lastStatusMessage = "未找到 DynamicEnabler 补丁路径"
+            return
+        }
+
+        detectedTargetURL = target.url
+        isLaunching = true
+        lastStatusMessage = "正在启动补丁…"
+
+        switch target {
+        case .app(let appURL):
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = false
+            NSWorkspace.shared.openApplication(at: appURL, configuration: config) { [weak self] _, error in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.isLaunching = false
+                    if let error {
+                        self.lastStatusMessage = "启动补丁失败：\(error.localizedDescription)"
+                    } else {
+                        self.lastStatusMessage = "已启动 \(appURL.lastPathComponent)"
+                        self.isPatchRunning = true
+                    }
+                }
+            }
+
+        case .launchAgent(let plistURL):
+            Task.detached(priority: .userInitiated) {
+                let uid = getuid()
+                let label = Self.readLaunchAgentLabel(from: plistURL) ?? plistURL.deletingPathExtension().lastPathComponent
+                let okBootstrap = Self.runSync("/bin/launchctl", args: ["bootstrap", "gui/\(uid)", plistURL.path])
+                let okKickstart = Self.runSync("/bin/launchctl", args: ["kickstart", "-k", "gui/\(uid)/\(label)"])
+                try? await Task.sleep(for: .milliseconds(900))
+                await MainActor.run {
+                    let mgr = DynamicEnablerPatchManager.shared
+                    mgr.isLaunching = false
+                    mgr.isPatchRunning = mgr.checkPatchProcessRunning() || okBootstrap || okKickstart
+                    mgr.lastStatusMessage = (okBootstrap || okKickstart)
+                        ? "已通过 LaunchAgent 拉起 DynamicEnabler"
+                        : "LaunchAgent 启动未返回成功，请检查配置"
+                }
+            }
+
+        case .pythonScript(let scriptURL, let workingDir):
+            let pythonBin = Self.resolvePythonExecutable(in: workingDir)
+            let shellCmd = "cd \(Self.shellQuote(workingDir.path)) && nohup \(Self.shellQuote(pythonBin)) \(Self.shellQuote(scriptURL.path)) >/tmp/notchharbor-dynamicenabler.log 2>&1 </dev/null &"
+            runElevatedShellCommand(shellCmd, label: scriptURL.lastPathComponent)
+
+        case .shellScript(let scriptURL, let workingDir):
+            let shellCmd = "cd \(Self.shellQuote(workingDir.path)) && nohup /bin/bash \(Self.shellQuote(scriptURL.path)) >/tmp/notchharbor-dynamicenabler.log 2>&1 </dev/null &"
+            runElevatedShellCommand(shellCmd, label: scriptURL.lastPathComponent)
+
+        case .executable(let binURL, let workingDir):
+            let shellCmd = "cd \(Self.shellQuote(workingDir.path)) && nohup \(Self.shellQuote(binURL.path)) >/tmp/notchharbor-dynamicenabler.log 2>&1 </dev/null &"
+            runElevatedShellCommand(shellCmd, label: binURL.lastPathComponent)
+        }
+    }
+
+    private func runElevatedShellCommand(_ shellCmd: String, label: String) {
+        let escapedForAppleScript = shellCmd
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        let script = "do shell script \"\(escapedForAppleScript)\" with administrator privileges"
+
+        Task.detached(priority: .userInitiated) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            proc.arguments = ["-e", script]
+            let errPipe = Pipe()
+            proc.standardError = errPipe
+            proc.standardOutput = Pipe()
+            var succeeded = false
+            var errText = ""
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                succeeded = (proc.terminationStatus == 0)
+                let data = errPipe.fileHandleForReading.readDataToEndOfFile()
+                errText = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            } catch {
+                errText = error.localizedDescription
+            }
+            if succeeded {
+                try? await Task.sleep(for: .milliseconds(1200))
+            }
+            await MainActor.run {
+                let mgr = DynamicEnablerPatchManager.shared
+                mgr.isLaunching = false
+                mgr.isPatchRunning = mgr.checkPatchProcessRunning()
+                if succeeded {
+                    mgr.lastStatusMessage = "已启动补丁（\(label)）"
+                } else if errText.contains("-128") || errText.localizedCaseInsensitiveContains("cancel") {
+                    mgr.lastStatusMessage = "已取消补丁授权"
+                } else {
+                    mgr.lastStatusMessage = "补丁启动失败，详见 /tmp/notchharbor-dynamicenabler.log"
+                }
+            }
+        }
+    }
+
+    // MARK: - 补丁路径发现与进程检测
+
+    private func resolvePatchTarget() -> PatchTarget? {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+
+        let customRaw = Defaults[.dynamicEnablerPatchPath].trimmingCharacters(in: .whitespacesAndNewlines)
+        if !customRaw.isEmpty {
+            let expanded = NSString(string: customRaw).expandingTildeInPath
+            let url = URL(fileURLWithPath: expanded)
+            if let target = inspectCandidateURL(url) {
+                return target
+            }
+        }
+
+        let appCandidates = [
+            URL(fileURLWithPath: "/Applications/DynamicEnabler.app"),
+            home.appendingPathComponent("Applications/DynamicEnabler.app")
+        ]
+        for appURL in appCandidates {
+            if let target = inspectCandidateURL(appURL) { return target }
+        }
+
+        let dirCandidates = [
+            home.appendingPathComponent("DynamicEnabler"),
+            home.appendingPathComponent("Downloads/DynamicEnabler"),
+            home.appendingPathComponent("Desktop/DynamicEnabler"),
+            home.appendingPathComponent("Documents/DynamicEnabler"),
+            home.appendingPathComponent("project/DynamicEnabler"),
+            home.appendingPathComponent("Projects/DynamicEnabler"),
+            home.appendingPathComponent("Developer/DynamicEnabler"),
+            home.appendingPathComponent("Code/DynamicEnabler"),
+            home.appendingPathComponent("src/DynamicEnabler"),
+            URL(fileURLWithPath: "/opt/DynamicEnabler"),
+            URL(fileURLWithPath: "/usr/local/share/DynamicEnabler")
+        ]
+        for dir in dirCandidates {
+            if let target = inspectCandidateURL(dir) { return target }
+        }
+
+        let launchAgentDirs = [
+            home.appendingPathComponent("Library/LaunchAgents"),
+            URL(fileURLWithPath: "/Library/LaunchAgents")
+        ]
+        for dir in launchAgentDirs {
+            if let entries = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+                if let match = entries.first(where: {
+                    let name = $0.lastPathComponent.lowercased()
+                    return name.hasSuffix(".plist") && (name.contains("dynamicenabler") || name.contains("dynamic-enabler"))
+                }) {
+                    return .launchAgent(match)
+                }
+            }
+        }
+
+        let binCandidates = [
+            URL(fileURLWithPath: "/opt/homebrew/bin/dynamic-enabler"),
+            URL(fileURLWithPath: "/usr/local/bin/dynamic-enabler"),
+            home.appendingPathComponent(".local/bin/dynamic-enabler")
+        ]
+        for bin in binCandidates {
+            if let target = inspectCandidateURL(bin) { return target }
+        }
+
+        return nil
+    }
+
+    private func inspectCandidateURL(_ url: URL) -> PatchTarget? {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return nil }
+
+        let ext = url.pathExtension.lowercased()
+        if ext == "app" { return .app(url) }
+        if !isDir.boolValue {
+            let parent = url.deletingLastPathComponent()
+            if ext == "plist" { return .launchAgent(url) }
+            if ext == "py" { return .pythonScript(url, workingDir: parent) }
+            if ext == "sh" || ext == "zsh" || ext == "command" { return .shellScript(url, workingDir: parent) }
+            if fm.isExecutableFile(atPath: url.path) { return .executable(url, workingDir: parent) }
+            return nil
+        }
+
+        // 目录内按优先级自动匹配入口文件
+        if let contents = try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil) {
+            if let app = contents.first(where: { $0.pathExtension.lowercased() == "app" }) {
+                return .app(app)
+            }
+            let preferredNames = [
+                "enable.py", "main.py", "dynamic_enabler.py", "DynamicEnabler.py",
+                "run.py", "patch.py", "cli.py",
+                "start.sh", "run.sh", "enable.sh", "patch.sh"
+            ]
+            for name in preferredNames {
+                let candidate = url.appendingPathComponent(name)
+                if fm.fileExists(atPath: candidate.path), let found = inspectCandidateURL(candidate) {
+                    return found
+                }
+            }
+            let pyFiles = contents.filter { $0.pathExtension.lowercased() == "py" && !$0.lastPathComponent.hasPrefix("test_") }
+            if pyFiles.count == 1, let only = pyFiles.first {
+                return .pythonScript(only, workingDir: url)
+            }
+            let shFiles = contents.filter { ["sh", "zsh", "command"].contains($0.pathExtension.lowercased()) }
+            if shFiles.count == 1, let only = shFiles.first {
+                return .shellScript(only, workingDir: url)
+            }
+        }
+        return nil
+    }
+
+    private func checkPatchProcessRunning() -> Bool {
+        if !NSRunningApplication.runningApplications(withBundleIdentifier: "com.ljmng7.DynamicEnabler").isEmpty {
+            return true
+        }
+        return Self.runSync("/usr/bin/pgrep", args: ["-fi", "DynamicEnabler"])
+    }
+
+    private nonisolated static func resolvePythonExecutable(in workingDir: URL) -> String {
+        let fm = FileManager.default
+        let venvCandidates = [
+            workingDir.appendingPathComponent(".venv/bin/python3").path,
+            workingDir.appendingPathComponent("venv/bin/python3").path,
+            "/opt/homebrew/bin/python3",
+            "/usr/local/bin/python3",
+            "/usr/bin/python3"
+        ]
+        return venvCandidates.first { fm.isExecutableFile(atPath: $0) } ?? "/usr/bin/python3"
+    }
+
+    private nonisolated static func readLaunchAgentLabel(from plistURL: URL) -> String? {
+        guard let data = try? Data(contentsOf: plistURL),
+              let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            return nil
+        }
+        return dict["Label"] as? String
+    }
+
+    private nonisolated static func runSync(_ path: String, args: [String]) -> Bool {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: path)
+        proc.arguments = args
+        proc.standardOutput = Pipe()
+        proc.standardError = Pipe()
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            return proc.terminationStatus == 0
+        } catch {
+            return false
+        }
+    }
+
+    private nonisolated static func shellQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
 }

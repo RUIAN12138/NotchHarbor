@@ -4020,26 +4020,91 @@ private struct AgentConversationMessageText: View {
     let entry: AgentConversationMessage
 
     var body: some View {
-        Group {
-            if entry.role == "user" {
-                Text(verbatim: entry.text).notchReadableText()
-                    .harborFont(13)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-            } else {
-                AgentMarkdownReply(markdown: entry.text).equatable()
-            }
-        }
-        .accessibilityIdentifier("agent-conversation-message")
+        AgentMarkdownReply(markdown: entry.text, fillWidth: entry.role != "user")
+            .equatable()
+            .accessibilityIdentifier("agent-conversation-message")
     }
 }
 
 enum AgentMarkdownFormatting {
+    private static let htmlEntityRegex = try? NSRegularExpression(
+        pattern: #"&#(?:x([0-9A-Fa-f]{1,6})|([0-9]{1,7}));|&(amp|lt|gt|quot|apos|nbsp);"#
+    )
+    private static let looseBoldRegex = try? NSRegularExpression(
+        pattern: #"\*\*([^\*\n]+?)\*\*"#
+    )
+
+    /// Decodes HTML character references (e.g. `&#x20;`, `&#x8FD9;`) emitted by
+    /// rich-text editors like Codex Desktop and fixes whitespace inside `**...**`
+    /// so CommonMark bold renders cleanly alongside CJK text.
+    static func normalizedMarkdown(_ raw: String) -> String {
+        guard !raw.isEmpty else { return raw }
+        var text = decodeHTMLEntities(raw)
+        if text.contains("**"), let regex = looseBoldRegex {
+            let ns = text as NSString
+            let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            if !matches.isEmpty {
+                var result = text
+                for match in matches.reversed() {
+                    let innerRange = match.range(at: 1)
+                    let inner = ns.substring(with: innerRange)
+                    let trimmed = inner.trimmingCharacters(in: .whitespaces)
+                    guard !trimmed.isEmpty, trimmed != inner else { continue }
+                    let leadingSpace = inner.prefix(while: { $0 == " " || $0 == "\t" })
+                    let trailingSpace = String(inner.reversed().prefix(while: { $0 == " " || $0 == "\t" }).reversed())
+                    let replacement = "\(leadingSpace)**\(trimmed)**\(trailingSpace)"
+                    if let swiftRange = Range(match.range, in: result) {
+                        result.replaceSubrange(swiftRange, with: replacement)
+                    }
+                }
+                text = result
+            }
+        }
+        return text
+    }
+
+    private static func decodeHTMLEntities(_ input: String) -> String {
+        guard input.contains("&"), let regex = htmlEntityRegex else { return input }
+        let ns = input as NSString
+        let matches = regex.matches(in: input, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return input }
+        var output = input
+        for match in matches.reversed() {
+            var decoded: String?
+            if match.range(at: 1).location != NSNotFound {
+                let hex = ns.substring(with: match.range(at: 1))
+                if let code = UInt32(hex, radix: 16), let scalar = UnicodeScalar(code) {
+                    decoded = String(scalar)
+                }
+            } else if match.range(at: 2).location != NSNotFound {
+                let dec = ns.substring(with: match.range(at: 2))
+                if let code = UInt32(dec, radix: 10), let scalar = UnicodeScalar(code) {
+                    decoded = String(scalar)
+                }
+            } else if match.range(at: 3).location != NSNotFound {
+                switch ns.substring(with: match.range(at: 3)) {
+                case "amp": decoded = "&"
+                case "lt": decoded = "<"
+                case "gt": decoded = ">"
+                case "quot": decoded = "\""
+                case "apos": decoded = "'"
+                case "nbsp": decoded = " "
+                default: break
+                }
+            }
+            if let decoded, let swiftRange = Range(match.range, in: output) {
+                output.replaceSubrange(swiftRange, with: decoded)
+            }
+        }
+        return output
+    }
+
     // A link label is useful in a summary or button, but the enclosing control
     // owns the action.
     static func inline(_ markdown: String) -> AttributedString {
+        let normalized = normalizedMarkdown(markdown)
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        let value = (try? AttributedString(markdown: markdown, options: options)) ?? AttributedString(markdown)
+        let value = (try? AttributedString(markdown: normalized, options: options)) ?? AttributedString(normalized)
         return value.transformingAttributes(\.link) { $0.value = nil }
     }
 
@@ -4050,10 +4115,12 @@ enum AgentMarkdownFormatting {
 
 private struct AgentMarkdownReply: View, Equatable {
     let markdown: String
+    var fillWidth: Bool = true
 
     var body: some View {
+        let normalized = AgentMarkdownFormatting.normalizedMarkdown(markdown)
         VStack(alignment: .leading, spacing: 5) {
-            ForEach(AgentMarkdownBlock.parse(markdown)) { block in
+            ForEach(AgentMarkdownBlock.parse(normalized)) { block in
                 if !block.tableRows.isEmpty {
                     table(block.tableRows)
                 } else if block.isDivider {
@@ -4067,7 +4134,7 @@ private struct AgentMarkdownReply: View, Equatable {
                         }
                         Text(block.text).notchReadableText()
                             .font(block.font)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: fillWidth ? .infinity : nil, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(.vertical, block.isCode ? 6 : 0)
@@ -4089,7 +4156,7 @@ private struct AgentMarkdownReply: View, Equatable {
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: fillWidth ? .infinity : nil, alignment: .leading)
         .textSelection(.enabled)
     }
 

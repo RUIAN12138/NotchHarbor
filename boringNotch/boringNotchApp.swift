@@ -1352,7 +1352,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(600))
-            NativeDynamicIslandController.shared.bootstrapOnLaunch()
+            DynamicEnablerPatchManager.shared.refreshStatus()
+            if Defaults[.nativeDynamicIslandEnabled] {
+                if Defaults[.autoLaunchDynamicEnablerPatch] {
+                    DynamicEnablerPatchManager.shared.launchPatchIfNeededSilently()
+                }
+                NativeDynamicIslandController.shared.bootstrapOnLaunch()
+            } else {
+                NativeDynamicIslandController.shared.bootstrapOnLaunch()
+                NativeDynamicIslandController.shared.presentLaunchPromptIfNeeded()
+            }
         }
     }
 

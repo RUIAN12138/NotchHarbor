@@ -2238,9 +2238,11 @@ struct Appearance: View {
     @Default(.floatingDockEdge) private var floatingDockEdge
     @Default(.floatingDockAutoHide) private var floatingDockAutoHide
     @Default(.nativeDynamicIslandEnabled) private var nativeDynamicIslandEnabled
+    @Default(.nativeDynamicIslandPromptOnLaunch) private var nativeDynamicIslandPromptOnLaunch
+    @Default(.autoLaunchDynamicEnablerPatch) private var autoLaunchDynamicEnablerPatch
     @Default(.nativeDynamicIslandAgentAlerts) private var nativeDynamicIslandAgentAlerts
     @ObservedObject private var nativeIsland = NativeDynamicIslandController.shared
-    @State private var showNativeIslandDisclosure = false
+    @ObservedObject private var patchManager = DynamicEnablerPatchManager.shared
     @State private var copiedDynamicEnablerPrompt = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Default(.appAppearance) private var appearance
@@ -2376,100 +2378,59 @@ struct Appearance: View {
             }
 
             Section("原生灵动岛（可选扩展）") {
-                HStack(spacing: 10) {
-                    Label("启用原生灵动岛扩展", systemImage: "sparkles.rectangle.stack")
-                    Spacer()
-                    if nativeDynamicIslandEnabled {
-                        Toggle("", isOn: Binding(
-                            get: { nativeDynamicIslandEnabled },
-                            set: { enabled in
-                                nativeDynamicIslandEnabled = enabled
-                                NativeDynamicIslandController.shared.setEnabled(enabled)
-                            }
-                        ))
-                        .labelsHidden()
-                    } else {
-                        Button {
-                            showNativeIslandDisclosure.toggle()
-                        } label: {
-                            Label("开启扩展", systemImage: "plus.circle.fill")
-                        }
-                        .buttonStyle(HarborSystemButtonStyle(.bordered))
-                        .controlSize(.small)
-                        .popover(isPresented: $showNativeIslandDisclosure, arrowEdge: .trailing) {
-                            VStack(alignment: .leading, spacing: 12) {
-                                HStack(spacing: 7) {
-                                    Image(systemName: "sparkles.rectangle.stack")
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .foregroundStyle(Color.accentColor)
-                                    Text("原生灵动岛扩展")
-                                        .font(.system(size: 14, weight: .bold))
-                                    Spacer()
-                                }
-
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Label("开启后效果", systemImage: "checkmark.seal.fill")
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .foregroundStyle(.green)
-                                    Text("在顶部系统级灵动岛呈现 Agent 思考与审批、临近日程、电量与面容状态，不遮挡工作区。")
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                .padding(9)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Label("前提与风险", systemImage: "exclamationmark.triangle.fill")
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .foregroundStyle(.orange)
-                                    Text("• 需 macOS 27.3+ 且配合边缘浮窗模式使用\n• 非苹果内部构建需搭配 DynamicEnabler（涉及关闭 SIP 调试限制）\n• 属于系统实验性能力，可能随系统更新失效，可随时关闭")
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                .padding(9)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-
-                                HStack(spacing: 8) {
-                                    Button {
-                                        NSPasteboard.general.clearContents()
-                                        NSPasteboard.general.setString(NativeDynamicIslandController.dynamicEnablerAgentPrompt, forType: .string)
-                                        copiedDynamicEnablerPrompt = true
-                                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                                            copiedDynamicEnablerPrompt = false
-                                        }
-                                    } label: {
-                                        Label(copiedDynamicEnablerPrompt ? "已复制引导" : "复制配置指令", systemImage: copiedDynamicEnablerPrompt ? "checkmark" : "doc.on.doc")
-                                    }
-                                    .controlSize(.small)
-
-                                    Spacer()
-
-                                    Button("暂不开启") {
-                                        showNativeIslandDisclosure = false
-                                    }
-                                    .controlSize(.small)
-
-                                    Button("了解并开启") {
-                                        showNativeIslandDisclosure = false
-                                        if presentationMode != .floatingDock {
-                                            presentationMode = .floatingDock
-                                        }
-                                        nativeDynamicIslandEnabled = true
-                                        NativeDynamicIslandController.shared.setEnabled(true)
-                                    }
-                                    .buttonStyle(HarborSystemButtonStyle(.prominent))
-                                    .controlSize(.small)
-                                }
-                            }
-                            .padding(14)
-                            .frame(width: 318)
+                Toggle(isOn: Binding(
+                    get: { nativeDynamicIslandEnabled },
+                    set: { enabled in
+                        if enabled {
+                            NativeDynamicIslandController.shared.enableNativeIslandFromUI(
+                                launchPatch: autoLaunchDynamicEnablerPatch,
+                                promptIfPatchMissing: autoLaunchDynamicEnablerPatch
+                            )
+                        } else {
+                            nativeDynamicIslandEnabled = false
+                            NativeDynamicIslandController.shared.setEnabled(false)
                         }
                     }
+                )) {
+                    Label("启用原生灵动岛扩展", systemImage: "sparkles.rectangle.stack")
                 }
+
+                Toggle(isOn: $nativeDynamicIslandPromptOnLaunch) {
+                    Label("启动时询问是否开启原生灵动岛", systemImage: "questionmark.bubble")
+                }
+
+                Toggle(isOn: $autoLaunchDynamicEnablerPatch) {
+                    Label("开启时自动启动 DynamicEnabler 补丁", systemImage: "bolt.shield")
+                }
+
+                Toggle(isOn: Binding(
+                    get: { patchManager.isAXIndicatorHidden },
+                    set: { patchManager.setAXIndicatorHidden($0) }
+                )) {
+                    Label("隐藏蓝色「显示器使用中」指示器", systemImage: "eye.slash")
+                }
+
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(patchManager.isPatchRunning ? Color.green : (patchManager.detectedTargetURL != nil ? Color.blue : Color.orange))
+                        .frame(width: 7, height: 7)
+                    Text(patchManager.statusSummary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Button("选择路径") {
+                        patchManager.selectPatchLocation()
+                    }
+                    .controlSize(.small)
+                    Button(patchManager.isLaunching ? "启动中…" : "启动补丁") {
+                        patchManager.launchPatch(promptIfMissing: true, force: true)
+                    }
+                    .controlSize(.small)
+                    .disabled(patchManager.isLaunching)
+                }
+                .onAppear { patchManager.refreshStatus() }
 
                 if nativeDynamicIslandEnabled {
                     if presentationMode == .notch {
