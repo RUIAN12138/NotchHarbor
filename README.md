@@ -15,7 +15,7 @@
 
 ## 宣传片
 
-https://github.com/user-attachments/assets/b5057165-52ab-4add-b2e7-3ffe893f935d
+https://github.com/user-attachments/assets/355fbeb6-4937-4914-a0c7-393474bbc27c
 
 ---
 
