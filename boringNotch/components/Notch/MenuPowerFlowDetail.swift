@@ -1,6 +1,12 @@
 import AppKit
 import SwiftUI
 
+private let batteryClockFormatter: DateFormatter = {
+    let formatter = DateFormatter()
+    formatter.dateFormat = "HH:mm"
+    return formatter
+}()
+
 struct MenuPowerFlowDetail<MemoryDetail: View>: View {
     let sample: MenuPowerSample?
     let measured: Bool
@@ -50,7 +56,7 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
     var body: some View {
         VStack(spacing: 8) {
             hero
-                .frame(height: 168)
+                .frame(height: 196)
                 .harborLiquidGlassCard(radius: 15, emphasized: true)
 
             HStack(spacing: 3) {
@@ -178,6 +184,8 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
                 }
             }
 
+            powerFlowStrip
+
             HStack(spacing: 6) {
                 overviewCard(.cpu)
                 overviewCard(.gpu)
@@ -204,10 +212,7 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
                 let caption = split.map { "\(watts($0.gpu)) W" } ?? "—"
                 return ("GPU", "\(Int((value * 100).rounded()))", "%", value, nil, caption, .layers)
             default:
-                let adapter = sample?.adapter ?? 0
-                let (label, valueText): (String?, String) = if let sample, sample.pluggedIn, adapter > 0.2 {
-                    ("输入", "\(watts(adapter))W")
-                } else if let level = sample?.batteryDetails?.level {
+                let (label, valueText): (String?, String) = if let level = sample?.batteryDetails?.level {
                     ("电量", "\(Int((level * 100).rounded()))%")
                 } else {
                     ("实时", "整机")
@@ -655,6 +660,71 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
         .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.7))
     }
 
+    private var powerFlowStrip: some View {
+        let flow = sample?.flow
+        let pluggedIn = sample?.pluggedIn == true
+        let adapterWatts = flow?.fromAdapter ?? 0
+        let batteryFlow = flow?.toBattery ?? 0
+
+        let adapterValueText: String = {
+            guard sample != nil else { return "—" }
+            if !pluggedIn { return "未接入" }
+            return adapterWatts > 0.15 ? "\(watts(adapterWatts)) W" : "0.0 W"
+        }()
+
+        let isCharging = batteryFlow > 0.15
+        let isDischarging = batteryFlow < -0.15 || (!pluggedIn && (sample?.system ?? 0) > 0.15)
+        let dischargeWatts = batteryFlow < -0.15 ? abs(batteryFlow) : (sample?.system ?? 0)
+
+        let batteryTitle: String = isCharging ? "电池充电" : (isDischarging ? "电池输出" : "电池直供")
+        let batteryValueText: String = {
+            guard sample != nil else { return "—" }
+            if isCharging { return "+\(watts(batteryFlow)) W" }
+            if isDischarging { return "\(watts(dischargeWatts)) W" }
+            return "0.0 W"
+        }()
+        let batteryTint: Color = isCharging ? palette.emerald : (isDischarging ? Color.orange : palette.secondary)
+
+        return HStack(spacing: 6) {
+            HStack(spacing: 5) {
+                LucideIcon(glyph: .plug, size: 10.5, strokeWidth: 1.75)
+                    .foregroundStyle(pluggedIn && adapterWatts > 0.15 ? palette.emerald : palette.tertiary)
+                Text("电源输入")
+                    .harborFont(9.5, weight: .medium)
+                    .foregroundStyle(palette.tertiary)
+                Spacer(minLength: 2)
+                Text(adapterValueText)
+                    .harborFont(10.5, weight: .semibold, design: .rounded)
+                    .foregroundStyle(pluggedIn && adapterWatts > 0.15 ? palette.primary : palette.tertiary)
+                    .monospacedDigit()
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity)
+            .background(palette.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.hairline, lineWidth: 0.65))
+
+            HStack(spacing: 5) {
+                LucideIcon(glyph: .battery, size: 10.5, strokeWidth: 1.75)
+                    .foregroundStyle(batteryTint)
+                Text(batteryTitle)
+                    .harborFont(9.5, weight: .medium)
+                    .foregroundStyle(palette.tertiary)
+                Spacer(minLength: 2)
+                Text(batteryValueText)
+                    .harborFont(10.5, weight: .semibold, design: .rounded)
+                    .foregroundStyle(isCharging || isDischarging ? batteryTint : palette.secondary)
+                    .monospacedDigit()
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity)
+            .background(palette.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.hairline, lineWidth: 0.65))
+        }
+        .lineLimit(1)
+    }
+
     @ViewBuilder
     private var batteryTimeEstimate: some View {
         if let mins = sample?.batteryDetails?.timeToEmptyMinutes {
@@ -663,7 +733,7 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
                 Text("预计可用 \(formattedDuration(mins))")
                     .harborFont(9.5, weight: .semibold, design: .rounded)
                     .foregroundStyle(palette.secondary)
-                Text("约 \(Self.clockFormatter.string(from: finish)) 用尽")
+                Text("约 \(batteryClockFormatter.string(from: finish)) 用尽")
                     .harborFont(8.5, weight: .medium, design: .rounded)
                     .foregroundStyle(palette.tertiary)
             }
@@ -686,12 +756,6 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
         return "\(m)分钟"
     }
 
-    private static let clockFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm"
-        return f
-    }()
-
     @ViewBuilder
     private func auxiliary(_ metric: HarborWaveMetric) -> some View {
         if metric == .battery {
@@ -699,7 +763,7 @@ struct MenuPowerFlowDetail<MemoryDetail: View>: View {
             HStack(spacing: 7) {
                 if let mins = battery?.timeToEmptyMinutes {
                     let finish = Date().addingTimeInterval(Double(mins) * 60)
-                    stat("预计用尽", value: Self.clockFormatter.string(from: finish))
+                    stat("预计用尽", value: batteryClockFormatter.string(from: finish))
                 }
                 stat("健康", value: battery?.health.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "—")
                 stat("循环", value: battery?.cycles.map { $0.formatted() } ?? "—")
