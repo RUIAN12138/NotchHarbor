@@ -318,12 +318,19 @@ struct AgentProviderUsage: Codable, Equatable, Identifiable {
         case "claude": "Claude"
         case "antigravity": "Antigravity"
         case "gemini": "Gemini"
+        case "grok": "Grok"
         case "openai": "OpenAI API"
         case "openrouter": "OpenRouter"
         case "doubao": "豆包"
         case "qwen-cloud": "通义千问"
         case "deepseek": "DeepSeek"
+        case "kimi": "Kimi"
         case "minimax": "MiniMax"
+        case "mistral": "Mistral"
+        case "cursor": "Cursor"
+        case "copilot": "GitHub Copilot"
+        case "windsurf": "Windsurf"
+        case "cline": "Cline"
         default: id.replacingOccurrences(of: "-", with: " ").capitalized
         }
     }

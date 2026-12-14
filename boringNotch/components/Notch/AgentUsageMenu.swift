@@ -671,11 +671,15 @@ struct AgentUsagePopover: View {
     @Namespace private var quotaTabNamespace
     @State private var page: Page = .overview
     @State private var pageStep: Int = 1
+    @ObservedObject private var quotaAccounts = AgentQuotaAccountStore.shared
+    @AppStorage(AgentQuotaPreferences.key) private var enabledQuotaAgentsRaw = AgentQuotaPreferences.defaultIDs.joined(separator: ",")
+    @State private var overviewAgentsExpanded = false
     @State private var inspectedTabID: String? = nil
     @State private var selectedWindowIndex: Int = 0
     @State private var heatmapMode: QuotaHeatmapMode = .daily
     @State private var isRefreshingUsage = false
     @State private var expandedAccountProvider: AgentProviderUsage? = nil
+    @State private var quotaDetail: QuotaDetailKind? = nil
     @State private var showResetExpiryDetail = false
     @State private var isAccountCardFlipped = false
     @State private var activeCardCeremony: AIAccountCeremony? = nil
@@ -1065,14 +1069,41 @@ struct AgentUsagePopover: View {
     }
 
     private func overviewAgentsStrip(now: Double) -> some View {
-        let items = Array(quotaPillItems.prefix(6))
-        let cols = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
+        let allItems = quotaPillItems
+        let hasOverflow = allItems.count > 6
+        let items = (hasOverflow && !overviewAgentsExpanded) ? Array(allItems.prefix(6)) : allItems
+        let colCount: Int = switch items.count {
+        case ...1: 1
+        case 2, 4: 2
+        default: 3
+        }
+        let cols = Array(repeating: GridItem(.flexible(), spacing: 6), count: colCount)
         return VStack(alignment: .leading, spacing: 7) {
-            HStack {
+            HStack(spacing: 6) {
                 Text("Agent 额度")
                     .harborFont(11, weight: .semibold)
                     .foregroundStyle(palette.secondary)
                 Spacer()
+                if hasOverflow {
+                    Button {
+                        harborAnimate(HarborMotion.quick) {
+                            overviewAgentsExpanded.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(overviewAgentsExpanded ? "收起" : "全部 (\(allItems.count))")
+                                .harborFont(9.5, weight: .medium)
+                            HarborIcon(systemName: overviewAgentsExpanded ? "chevron.up" : "chevron.down")
+                                .harborFont(7.5, weight: .bold)
+                        }
+                        .foregroundStyle(palette.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(palette.subtleFill, in: Capsule())
+                        .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.6))
+                    }
+                    .buttonStyle(HarborJellyButtonStyle())
+                }
             }
             LazyVGrid(columns: cols, spacing: 6) {
                 ForEach(items) { item in
@@ -1124,17 +1155,25 @@ struct AgentUsagePopover: View {
         if id == AgentUsageSelection.replyAPIID {
             return apiUsage.today.map { "\($0.requests)次" } ?? "—"
         }
-        guard let provider = hub.agentUsage.first(where: { AgentProviderUsage.matchesProviderID($0.id, query: id) }) else {
-            return "—"
+        if let provider = hub.agentUsage.first(where: { AgentProviderUsage.matchesProviderID($0.id, query: id) }) {
+            if let win = heroOrderedWindows(provider).first(where: { provider.isCurrent($0, at: now) }) {
+                return "\(Int(win.remaining.rounded()))%"
+            }
+            if let bill = provider.billing, let balance = bill.balance {
+                return AgentUsageSelection.amount(balance, bill.currencyCode)
+            }
+            if let tok = provider.localTokens30Days, tok > 0 {
+                return compactTokens(tok)
+            }
         }
-        if let win = heroOrderedWindows(provider).first(where: { provider.isCurrent($0, at: now) }) {
-            return "\(Int(win.remaining.rounded()))%"
+        if let reading = quotaAccounts.readings[id.lowercased()] {
+            if let balance = reading.balance {
+                return AgentUsageSelection.amount(balance, reading.currencyCode)
+            }
+            return reading.statusText
         }
-        if let bill = provider.billing, let balance = bill.balance {
-            return AgentUsageSelection.amount(balance, bill.currencyCode)
-        }
-        if let tok = provider.localTokens30Days, tok > 0 {
-            return compactTokens(tok)
+        if quotaAccounts.hasKey(for: id) {
+            return "API"
         }
         return "—"
     }
@@ -1249,41 +1288,43 @@ struct AgentUsagePopover: View {
     }
 
     private func shortQuotaTitle(for id: String, fallback: String) -> String {
-        switch id.lowercased() {
-        case "codex": "Codex"
-        case "antigravity": "AGY"
-        case "gemini": "Gemini"
-        case "claude": "Claude"
-        case "deepseek": "DS"
-        case AgentUsageSelection.replyAPIID: "API"
-        default: fallback
+        if id == AgentUsageSelection.replyAPIID { return "API" }
+        if let short = quotaAccounts.shortTitle(for: id), !short.isEmpty {
+            return short
         }
+        switch id.lowercased() {
+        case "codex": return "Codex"
+        case "antigravity": return "AGY"
+        case "gemini": return "Gemini"
+        case "claude": return "Claude"
+        case "deepseek": return "DS"
+        default: return fallback
+        }
+    }
+
+    private var enabledQuotaIDs: [String] {
+        let list = enabledQuotaAgentsRaw
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        return list.isEmpty ? AgentQuotaPreferences.defaultIDs : list
     }
 
     private var quotaPillItems: [ProviderPillItem] {
         var items: [ProviderPillItem] = []
         var seen = Set<String>()
 
-        // Canonical order: Codex -> Antigravity (AGY) -> Claude -> DeepSeek -> others (Claude 替代独立 Gemini 页)
-        let orderedCandidates = ["codex", "antigravity", "claude", "deepseek"]
-        for cid in orderedCandidates {
+        // 按设置页勾选顺序排列（默认 Codex → AGY → Claude → DS），已勾选的 Gemini 也会正常展示；
+        // 其余正在实时上报数据的 provider 追加在后面。
+        for cid in enabledQuotaIDs {
             if let live = hub.agentUsage.first(where: { AgentProviderUsage.matchesProviderID($0.id, query: cid) }) {
                 if seen.insert(live.id).inserted {
                     let title = quotaDisplayName(for: live)
                     items.append(.init(id: live.id, title: title, shortTitle: shortQuotaTitle(for: live.id, fallback: title)))
                 }
-            } else if cid == "codex" {
-                seen.insert("codex")
-                items.append(.init(id: "codex", title: "Codex", shortTitle: "Codex"))
-            } else if cid == "antigravity" {
-                seen.insert("antigravity")
-                items.append(.init(id: "antigravity", title: "Antigravity", shortTitle: "AGY"))
-            } else if cid == "claude" {
-                seen.insert("claude")
-                items.append(.init(id: "claude", title: "Claude", shortTitle: "Claude"))
-            } else if cid == "deepseek" {
-                seen.insert("deepseek")
-                items.append(.init(id: "deepseek", title: "DeepSeek", shortTitle: "DS"))
+            } else if seen.insert(cid).inserted {
+                let title = quotaAccounts.displayName(for: cid)
+                items.append(.init(id: cid, title: title, shortTitle: shortQuotaTitle(for: cid, fallback: title)))
             }
         }
         for usage in hub.agentUsage where usage.id != "gemini" && seen.insert(usage.id).inserted {
@@ -1294,6 +1335,18 @@ struct AgentUsagePopover: View {
             items.append(.init(id: AgentUsageSelection.replyAPIID, title: AgentUsageSelection.replyAPIName, shortTitle: "API"))
         }
         return items
+    }
+
+    /// 额度页里参与聚合（成本 / Token 下钻）的全部用量。
+    private var quotaAnalyticsProviders: [AgentProviderUsage] {
+        var result: [AgentProviderUsage] = []
+        var seen = Set<String>()
+        for item in quotaPillItems where item.id != AgentUsageSelection.replyAPIID {
+            guard let live = hub.agentUsage.first(where: { AgentProviderUsage.matchesProviderID($0.id, query: item.id) }),
+                  seen.insert(live.id).inserted else { continue }
+            result.append(live)
+        }
+        return result
     }
 
     private var activeQuotaTabID: String {
@@ -1313,23 +1366,69 @@ struct AgentUsagePopover: View {
     private var quotaPage: some View {
         let now = Date().timeIntervalSince1970
         return VStack(alignment: .leading, spacing: 8) {
-            quotaPillBar
-            ZStack(alignment: .topLeading) {
-                quotaDashboardBody(now: now)
-                    .id(activeQuotaTabID)
-                    .transition(.opacity)
+            if let quotaDetail {
+                ScrollView(.vertical, showsIndicators: false) {
+                    detailPage(quotaDetail, now: now)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .id(quotaDetail)
+                .transition(.opacity)
+            } else {
+                quotaPillBar
+                ZStack(alignment: .topLeading) {
+                    quotaDashboardBody(now: now)
+                        .id(activeQuotaTabID)
+                        .transition(.opacity)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: activeQuotaTabID)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: activeQuotaTabID)
         }
         .accessibilityIdentifier("menu-quota-detail")
     }
 
-    /// Full-width, zero-scroll segmented Agent switcher with matched-geometry liquid-glass slider.
+    @ViewBuilder
+    private func detailPage(_ kind: QuotaDetailKind, now: Double) -> some View {
+        let providers = quotaAnalyticsProviders
+        let focusedID = activeQuotaTabID
+        switch kind {
+        case .cost:
+            QuotaCostAnalyticsView(
+                providers: providers,
+                focusedProviderID: focusedID,
+                palette: palette,
+                scheme: resolvedScheme
+            ) {
+                harborAnimate(HarborMotion.quick) { quotaDetail = nil }
+            }
+        case .tokens:
+            QuotaTokenAnalyticsView(
+                providers: providers,
+                focusedProviderID: focusedID,
+                palette: palette,
+                scheme: resolvedScheme
+            ) {
+                harborAnimate(HarborMotion.quick) { quotaDetail = nil }
+            }
+        }
+    }
+
+    /// 三档自适应 Agent 切换条：
+    /// - 1 个：隐藏切换条
+    /// - 2–4 个：等宽胶囊（图标 + 短名）
+    /// - 5–6 个：手风琴折叠（选中项展开短名，未选中收为图标，免滚动）
+    /// - 7+ 个：纯图标横滑轨（选中项展开短名）+ 右侧快速跳转菜单
+    @ViewBuilder
     private var quotaPillBar: some View {
-        let selectedID = activeQuotaTabID
-        return HStack(spacing: 2) {
-            ForEach(quotaPillItems) { item in
+        let items = quotaPillItems
+        if items.count > 1 {
+            let selectedID = activeQuotaTabID
+            let isAccordion = items.count == 5 || items.count == 6
+            let isRail = items.count >= 7
+
+            @ViewBuilder
+            func pill(_ item: ProviderPillItem, showsTitle: Bool, expandsFullWidth: Bool) -> some View {
                 let isSelected = AgentProviderUsage.matchesProviderID(item.id, query: selectedID)
                 Button {
                     guard !isSelected else { return }
@@ -1339,14 +1438,18 @@ struct AgentUsagePopover: View {
                 } label: {
                     HStack(spacing: 3) {
                         QuotaBrandCircleBadge(id: item.id, size: 13.5)
-                        Text(item.shortTitle)
-                            .harborFont(9.5, weight: isSelected ? .semibold : .medium)
-                            .foregroundStyle(isSelected ? palette.primary : palette.secondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
+                        if showsTitle {
+                            Text(item.shortTitle)
+                                .harborFont(9.5, weight: isSelected ? .semibold : .medium)
+                                .foregroundStyle(isSelected ? palette.primary : palette.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                                .transition(.opacity)
+                        }
                     }
-                    .padding(.horizontal, 4)
-                    .frame(maxWidth: .infinity, minHeight: 28)
+                    .padding(.horizontal, showsTitle ? 6 : 0)
+                    .frame(maxWidth: expandsFullWidth ? .infinity : nil, minHeight: 28)
+                    .frame(width: showsTitle ? nil : 28)
                     .background {
                         if isSelected {
                             Capsule()
@@ -1362,13 +1465,69 @@ struct AgentUsagePopover: View {
                 .accessibilityLabel(item.title)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
+
+            HStack(spacing: 2) {
+                if isRail {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 2) {
+                            ForEach(items) { item in
+                                let isSelected = AgentProviderUsage.matchesProviderID(item.id, query: selectedID)
+                                pill(item, showsTitle: isSelected, expandsFullWidth: false)
+                            }
+                        }
+                        .animation(reduceMotion ? nil : HarborMotion.quick, value: selectedID)
+                    }
+                    Menu {
+                        ForEach(items) { item in
+                            Button {
+                                withAnimation(reduceMotion ? nil : HarborMotion.quick) {
+                                    inspectedTabID = item.id
+                                }
+                            } label: {
+                                let isSelected = AgentProviderUsage.matchesProviderID(item.id, query: selectedID)
+                                Label(item.title, systemImage: isSelected ? "checkmark" : "circle")
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 2) {
+                            Text("\(items.count)")
+                                .harborFont(9, weight: .semibold, design: .rounded)
+                                .monospacedDigit()
+                            HarborIcon(systemName: "chevron.down")
+                                .harborFont(7, weight: .bold)
+                        }
+                        .foregroundStyle(palette.secondary)
+                        .padding(.horizontal, 6)
+                        .frame(height: 24)
+                        .background(palette.activeFill.opacity(0.65), in: Capsule())
+                        .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.6))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("切换全部 \(items.count) 个 Agent")
+                } else if isAccordion {
+                    HStack(spacing: 2) {
+                        ForEach(items) { item in
+                            let isSelected = AgentProviderUsage.matchesProviderID(item.id, query: selectedID)
+                            pill(item, showsTitle: isSelected, expandsFullWidth: isSelected)
+                        }
+                    }
+                    .animation(reduceMotion ? nil : HarborMotion.quick, value: selectedID)
+                } else {
+                    HStack(spacing: 2) {
+                        ForEach(items) { item in
+                            pill(item, showsTitle: true, expandsFullWidth: true)
+                        }
+                    }
+                }
+            }
+            .padding(3)
+            .background(
+                Capsule()
+                    .fill(palette.subtleFill)
+                    .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.8))
+            )
         }
-        .padding(3)
-        .background(
-            Capsule()
-                .fill(palette.subtleFill)
-                .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.8))
-        )
     }
 
     @ViewBuilder
@@ -1381,10 +1540,7 @@ struct AgentUsagePopover: View {
         } else if let live = hub.agentUsage.first(where: { AgentProviderUsage.matchesProviderID($0.id, query: targetID) }) {
             providerDashboard(live, now: now)
         } else if !targetID.isEmpty {
-            providerDashboard(
-                AgentProviderUsage(id: targetID, updatedAt: 0, windows: [], billing: nil, localTokens30Days: nil),
-                now: now
-            )
+            providerDashboard(quotaAccounts.synthesizedProvider(for: targetID), now: now)
         } else {
             switch selection {
             case .provider(let provider):
@@ -1392,10 +1548,7 @@ struct AgentUsagePopover: View {
             case .replyAPI(let today):
                 replyAPIDashboard(today)
             case .unavailable:
-                providerDashboard(
-                    AgentProviderUsage(id: "codex", updatedAt: 0, windows: [], billing: nil, localTokens30Days: nil),
-                    now: now
-                )
+                providerDashboard(quotaAccounts.synthesizedProvider(for: "codex"), now: now)
             }
         }
     }
@@ -2395,6 +2548,7 @@ struct AgentUsagePopover: View {
                 Text("成本估算")
                     .harborFont(11.5, weight: .semibold)
                     .foregroundStyle(palette.primary)
+                detailChevron(kind: .cost, help: "打开成本估算详细页：多周期堆叠柱、按 Agent 分账与月度折算")
                 Spacer(minLength: 4)
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
                     Text("30天")
@@ -2425,12 +2579,36 @@ struct AgentUsagePopover: View {
         }
     }
 
+    @ViewBuilder
+    private func detailChevron(kind: QuotaDetailKind, help: String) -> some View {
+        Button {
+            harborAnimate(HarborMotion.quick) { quotaDetail = kind }
+        } label: {
+            HStack(spacing: 2) {
+                Text("详情")
+                    .harborFont(9, weight: .medium)
+                HarborIcon(systemName: "chevron.right")
+                    .harborFont(7, weight: .bold)
+            }
+            .foregroundStyle(palette.tertiary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2.5)
+            .background(palette.subtleFill, in: Capsule())
+            .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.6))
+        }
+        .buttonStyle(HarborJellyButtonStyle())
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
     private func tokenActivitySection(for provider: AgentProviderUsage) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 Text("Token 活动")
                     .harborFont(11.5, weight: .semibold)
                     .foregroundStyle(palette.primary)
+
+                detailChevron(kind: .tokens, help: "打开 Token 活动详细页：12 个月热力图、连续活跃天数与 Agent 排行")
 
                 Spacer(minLength: 6)
 
@@ -2723,11 +2901,17 @@ struct AgentUsagePopover: View {
     private func manualTierSelectorStrip(for provider: AgentProviderUsage) -> some View {
         let options: [String] = {
             switch provider.id.lowercased() {
-            case "codex", "openai", "gpt": return ["Free", "Plus", "Team", "Pro"]
+            case "codex", "gpt": return ["Free", "Plus", "Team", "Pro"]
             case "claude": return ["Free", "Pro", "Max 5x", "Max 20x"]
             case "antigravity", "gemini": return ["Free", "AI Pro", "AI Ultra"]
-            case "deepseek": return ["Free", "API", "Enterprise"]
-            default: return ["Free", "Plus", "Pro", "Max"]
+            case "deepseek", "openai", "openrouter", "minimax", "doubao", "mistral": return ["Free", "API", "Enterprise"]
+            case "kimi", "qwen-cloud": return ["Free", "API", "Pro"]
+            case "grok": return ["Free", "SuperGrok", "API"]
+            case "cursor": return ["Free", "Pro", "Pro+", "Ultra"]
+            case "copilot": return ["Free", "Pro", "Pro+", "Business"]
+            case "windsurf": return ["Free", "Pro", "Teams", "Enterprise"]
+            case "cline": return ["BYOK", "API", "Team"]
+            default: return ["Free", "API", "Pro", "Max"]
             }
         }()
         let selected = manualProviderPlans[provider.id]
@@ -2938,8 +3122,30 @@ private enum QuotaBrandInk {
             return Color(red: 0.84, green: 0.43, blue: 0.28)
         case "deepseek":
             return Color(red: 0.12, green: 0.34, blue: 0.90)
+        case "cursor":
+            return Color(red: 0.18, green: 0.22, blue: 0.30)
+        case "copilot":
+            return Color(red: 0.16, green: 0.45, blue: 0.88)
+        case "windsurf":
+            return Color(red: 0.06, green: 0.62, blue: 0.54)
+        case "cline":
+            return Color(red: 0.38, green: 0.32, blue: 0.88)
+        case "qwen-cloud":
+            return Color(red: 0.38, green: 0.28, blue: 0.92)
+        case "kimi":
+            return Color(red: 0.10, green: 0.46, blue: 0.92)
+        case "openrouter":
+            return Color(red: 0.40, green: 0.36, blue: 0.94)
+        case "grok":
+            return Color(red: 0.12, green: 0.13, blue: 0.16)
+        case "minimax":
+            return Color(red: 0.86, green: 0.28, blue: 0.42)
+        case "doubao":
+            return Color(red: 0.18, green: 0.50, blue: 0.96)
+        case "mistral":
+            return Color(red: 0.92, green: 0.44, blue: 0.14)
         default:
-            return Color(red: 0.12, green: 0.14, blue: 0.18)
+            return Color(red: 0.22, green: 0.44, blue: 0.78)
         }
     }
 }
@@ -2996,6 +3202,12 @@ private struct QuotaBrandGlyph: View {
                 .scaledToFit()
                 .foregroundStyle(tint)
                 .frame(width: size, height: size)
+        } else if let initial = (AgentQuotaCatalog.descriptor(for: id)?.short.first ?? id.first) {
+            // 新加入目录的 Agent 还没有品牌位图，用等宽首字母徽标代替统一的 CPU 图标，
+            // 这样额度页的图标轨一眼还能认出是谁。
+            Text(String(initial).uppercased())
+                .font(.system(size: size * 0.86, weight: .bold, design: .rounded))
+                .foregroundStyle(tint)
         } else {
             LucideIcon(glyph: .cpu, size: size, strokeWidth: 1.75)
                 .foregroundStyle(tint)
@@ -4355,12 +4567,24 @@ final class AIAccountMembershipRegistry: ObservableObject {
 
     private func generateSerial(for key: String, index: Int) -> String {
         let code: String = switch key {
-        case "codex", "openai", "gpt": "CDX"
+        case "codex", "gpt": "CDX"
+        case "openai": "OAI"
         case "claude": "CLD"
         case "antigravity": "AGY"
         case "gemini": "GMN"
         case "deepseek": "DSK"
-        default: String(key.prefix(3)).uppercased()
+        case "cursor": "CUR"
+        case "copilot": "CPL"
+        case "windsurf": "WSF"
+        case "cline": "CLN"
+        case "qwen-cloud": "QWN"
+        case "kimi": "KMI"
+        case "openrouter": "OPR"
+        case "grok": "GRK"
+        case "minimax": "MMX"
+        case "doubao": "DBU"
+        case "mistral": "MST"
+        default: String(key.replacingOccurrences(of: "custom-", with: "").prefix(3)).uppercased()
         }
         let comps = Calendar.current.dateComponents([.year, .month], from: Date())
         let yy = (comps.year ?? 2026) % 100
@@ -6758,6 +6982,7 @@ private struct QuotaCostSparkBars: View {
     @State private var revealAt = Date()
     @State private var revealDone = false
     @State private var hoveredIndex: Int? = nil
+    @State private var hoverExitTask: Task<Void, Never>? = nil
     @State private var chartWidth: CGFloat = 1
 
     private static let dayCount = 22
@@ -6833,11 +7058,13 @@ private struct QuotaCostSparkBars: View {
             .onContinuousHover { phase in
                 switch phase {
                 case .active(let loc):
+                    hoverExitTask?.cancel()
+                    hoverExitTask = nil
                     let step = chartWidth / CGFloat(Self.dayCount)
                     let idx = min(Self.dayCount - 1, max(0, Int(loc.x / max(1, step))))
                     if hoveredIndex != idx {
                         if hoveredIndex == nil {
-                            withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.86)) {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86)) {
                                 hoveredIndex = idx
                             }
                         } else {
@@ -6847,8 +7074,12 @@ private struct QuotaCostSparkBars: View {
                         }
                     }
                 case .ended:
-                    if hoveredIndex != nil {
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.90)) {
+                    guard hoveredIndex != nil else { return }
+                    hoverExitTask?.cancel()
+                    hoverExitTask = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(240))
+                        guard !Task.isCancelled else { return }
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.52, dampingFraction: 0.92)) {
                             hoveredIndex = nil
                         }
                     }
@@ -6892,6 +7123,10 @@ private struct QuotaCostSparkBars: View {
         .onAppear {
             revealAt = Date()
             revealDone = false
+        }
+        .onDisappear {
+            hoverExitTask?.cancel()
+            hoverExitTask = nil
         }
         .task(id: points.count) {
             revealAt = Date()
@@ -7788,5 +8023,686 @@ private struct MenuMemoryTrend: View {
 
     private func format(_ bytes: Double) -> String {
         (bytes / 1_073_741_824).formatted(.number.precision(.fractionLength(0...1)))
+    }
+}
+
+// MARK: - 额度页 Agent 目录（设置页可增删，额度页按数量自适应排版）
+
+struct AgentQuotaDescriptor: Identifiable, Hashable {
+    enum Category: String, CaseIterable, Identifiable {
+        case subscription, cli, ide, api
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .subscription: "订阅套餐"
+            case .cli: "终端 CLI"
+            case .ide: "AI IDE"
+            case .api: "API 平台"
+            }
+        }
+    }
+
+    let id: String
+    let name: String
+    let short: String
+    let category: Category
+}
+
+enum AgentQuotaCatalog {
+    static let all: [AgentQuotaDescriptor] = [
+        .init(id: "codex", name: "Codex", short: "Codex", category: .subscription),
+        .init(id: "claude", name: "Claude Code", short: "Claude", category: .subscription),
+        .init(id: "antigravity", name: "Antigravity", short: "AGY", category: .subscription),
+        .init(id: "gemini", name: "Gemini", short: "Gemini", category: .subscription),
+        .init(id: "grok", name: "Grok", short: "Grok", category: .subscription),
+        .init(id: "deepseek", name: "DeepSeek", short: "DS", category: .api),
+        .init(id: "openai", name: "OpenAI API", short: "OpenAI", category: .api),
+        .init(id: "openrouter", name: "OpenRouter", short: "OR", category: .api),
+        .init(id: "qwen-cloud", name: "通义千问", short: "Qwen", category: .api),
+        .init(id: "kimi", name: "Kimi", short: "Kimi", category: .api),
+        .init(id: "minimax", name: "MiniMax", short: "MiniMax", category: .api),
+        .init(id: "doubao", name: "豆包", short: "豆包", category: .api),
+        .init(id: "mistral", name: "Mistral", short: "MST", category: .api),
+        .init(id: "cursor", name: "Cursor", short: "CUR", category: .ide),
+        .init(id: "copilot", name: "GitHub Copilot", short: "CPL", category: .ide),
+        .init(id: "windsurf", name: "Windsurf", short: "WSF", category: .ide),
+        .init(id: "cline", name: "Cline", short: "Cline", category: .cli)
+    ]
+
+    static func descriptor(for id: String) -> AgentQuotaDescriptor? {
+        all.first { $0.id == id.lowercased() }
+    }
+
+    static func categoryTitle(for id: String) -> String {
+        descriptor(for: id)?.category.title ?? "API 平台"
+    }
+
+    static func displayName(for id: String) -> String {
+        descriptor(for: id)?.name ?? id.replacingOccurrences(of: "-", with: " ").capitalized
+    }
+}
+
+enum AgentQuotaPreferences {
+    static let key = "harborAgentQuotaEnabledAgents"
+    static let defaultIDs = ["codex", "antigravity", "claude", "deepseek"]
+
+    static var raw: String {
+        UserDefaults.standard.string(forKey: key) ?? defaultIDs.joined(separator: ",")
+    }
+
+    static var ids: [String] {
+        let list = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        return list.isEmpty ? defaultIDs : list
+    }
+
+    static func setIDs(_ ids: [String]) {
+        var seen = Set<String>()
+        let unique = ids.filter { seen.insert($0).inserted }
+        UserDefaults.standard.set(unique.joined(separator: ","), forKey: key)
+    }
+
+    static func isEnabled(_ id: String) -> Bool { ids.contains(id) }
+
+    static func toggle(_ id: String, enabled: Bool) {
+        var list = ids
+        if enabled {
+            if !list.contains(id) { list.append(id) }
+        } else {
+            list.removeAll { $0 == id }
+        }
+        setIDs(list)
+    }
+}
+
+// MARK: - 额度页下钻：成本估算 / Token 活动详细页
+
+enum QuotaDetailKind: String, Identifiable {
+    case cost, tokens
+    var id: String { rawValue }
+    var title: String { self == .cost ? "成本估算" : "Token 活动" }
+}
+
+private enum QuotaDetailFormat {
+    static func money(_ value: Double) -> String {
+        if value >= 1000 { return String(format: "$%.1fk", value / 1000) }
+        if value >= 100 { return String(format: "$%.0f", value) }
+        return String(format: "$%.2f", value)
+    }
+
+    static func tokens(_ value: Double) -> String {
+        let v = max(0, value)
+        if v >= 1_000_000_000 { return String(format: "%.2fB", v / 1_000_000_000) }
+        if v >= 1_000_000 { return String(format: "%.1fM", v / 1_000_000) }
+        if v >= 1_000 { return String(format: "%.1fk", v / 1_000) }
+        return String(format: "%.0f", v)
+    }
+
+    static let dayKey: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = Calendar(identifier: .gregorian)
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+}
+
+/// 全量 Agent 的每日成本：堆叠柱 + 分账明细。
+struct QuotaCostAnalyticsView: View {
+    let providers: [AgentProviderUsage]
+    var focusedProviderID: String? = nil
+    let palette: HarborPalette
+    let scheme: ColorScheme
+    var onClose: () -> Void
+
+    @State private var days = 30
+    @State private var onlyFocused = false
+    @State private var hoveredBucketID: String? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var scopedProviders: [AgentProviderUsage] {
+        if onlyFocused, let focused = focusedProviderID, !focused.isEmpty {
+            let filtered = providers.filter { AgentProviderUsage.matchesProviderID($0.id, query: focused) }
+            if !filtered.isEmpty { return filtered }
+        }
+        return providers
+    }
+
+    private struct DayBucket: Identifiable {
+        let id: String
+        let date: Date
+        let perProvider: [String: Double]
+        var total: Double { perProvider.values.reduce(0, +) }
+    }
+
+    private var buckets: [DayBucket] {
+        var cal = Calendar(identifier: .gregorian)
+        cal.firstWeekday = 2
+        let today = cal.startOfDay(for: Date())
+        var map: [String: [String: Double]] = [:]
+        var dateOf: [String: Date] = [:]
+        for provider in scopedProviders {
+            for point in provider.dailyActivity ?? [] {
+                guard let cost = point.costUSD, cost > 0 else { continue }
+                map[point.dayKey, default: [:]][provider.id, default: 0] += cost
+                if dateOf[point.dayKey] == nil, let parsed = QuotaDetailFormat.dayKey.date(from: point.dayKey) {
+                    dateOf[point.dayKey] = parsed
+                }
+            }
+        }
+        return (0..<days).reversed().compactMap { offset -> DayBucket? in
+            guard let date = cal.date(byAdding: .day, value: -offset, to: today) else { return nil }
+            let key = QuotaDetailFormat.dayKey.string(from: date)
+            if let entry = map[key], let d = dateOf[key] {
+                return DayBucket(id: key, date: d, perProvider: entry)
+            }
+            return DayBucket(id: key, date: date, perProvider: [:])
+        }
+    }
+
+    private var providerIDs: [String] {
+        var seen: [String] = []
+        for provider in providers where !seen.contains(provider.id) { seen.append(provider.id) }
+        return seen
+    }
+
+    private var grandTotal: Double { buckets.reduce(0) { $0 + $1.total } }
+
+    private var perProviderTotals: [(id: String, total: Double)] {
+        providerIDs.map { id in
+            (id, buckets.reduce(0) { $0 + ($1.perProvider[id] ?? 0) })
+        }
+        .filter { $0.total > 0 }
+        .sorted { $0.total > $1.total }
+    }
+
+    private var dailyAverage: Double {
+        let active = buckets.filter { $0.total > 0 }.count
+        guard active > 0 else { return 0 }
+        return grandTotal / Double(active)
+    }
+
+    private func tint(for id: String, rank: Int) -> Color {
+        let inks: [Color] = [
+            palette.primary.opacity(0.92),
+            palette.primary.opacity(0.62),
+            palette.primary.opacity(0.42),
+            palette.primary.opacity(0.28),
+            palette.primary.opacity(0.18)
+        ]
+        return inks[min(rank, inks.count - 1)]
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            detailHeader
+
+            HStack(spacing: 4) {
+                ForEach([7, 30, 90], id: \.self) { value in
+                    let selected = days == value
+                    Button {
+                        harborAnimate(HarborMotion.micro) { days = value }
+                    } label: {
+                        Text("\(value) 天")
+                            .harborFont(10, weight: selected ? .semibold : .medium)
+                            .foregroundStyle(selected ? palette.primary : palette.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 24)
+                            .background(
+                                Capsule().fill(selected ? palette.activeFill : palette.subtleFill)
+                            )
+                            .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: selected ? 0.8 : 0))
+                    }
+                    .buttonStyle(HarborJellyButtonStyle())
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(QuotaDetailFormat.money(grandTotal))
+                        .harborFont(24, weight: .bold, design: .rounded)
+                        .foregroundStyle(palette.primary)
+                        .monospacedDigit()
+                    Text("近 \(days) 天累计")
+                        .harborFont(10, weight: .medium)
+                        .foregroundStyle(palette.tertiary)
+                    Spacer(minLength: 4)
+                    Text("日均 \(QuotaDetailFormat.money(dailyAverage))")
+                        .harborFont(10.5, weight: .semibold, design: .rounded)
+                        .foregroundStyle(palette.secondary)
+                        .monospacedDigit()
+                }
+                Text("按月折算约 \(QuotaDetailFormat.money(dailyAverage * 30))")
+                    .harborFont(9.5)
+                    .foregroundStyle(palette.tertiary)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .harborLiquidGlassCard(radius: 14, emphasized: true)
+
+            stackedBars
+
+            if perProviderTotals.isEmpty {
+                Text("还没有成本数据。等 Agent 产生用量或配置 API 余额后，这里会按 Agent 自动分账。")
+                    .harborFont(10.5)
+                    .foregroundStyle(palette.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("按 Agent 分账")
+                        .harborFont(11, weight: .semibold)
+                        .foregroundStyle(palette.primary)
+                    ForEach(Array(perProviderTotals.enumerated()), id: \.offset) { rank, item in
+                        let share = grandTotal > 0 ? item.total / grandTotal : 0
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 5) {
+                                Circle().fill(tint(for: item.id, rank: rank)).frame(width: 5.5, height: 5.5)
+                                Text(AgentQuotaCatalog.displayName(for: item.id))
+                                    .harborFont(10.5, weight: .medium)
+                                    .foregroundStyle(palette.primary)
+                                Spacer(minLength: 4)
+                                Text("\(Int((share * 100).rounded()))%")
+                                    .harborFont(9.5, weight: .medium, design: .rounded)
+                                    .foregroundStyle(palette.tertiary)
+                                    .monospacedDigit()
+                                Text(QuotaDetailFormat.money(item.total))
+                                    .harborFont(10.5, weight: .semibold, design: .rounded)
+                                    .foregroundStyle(palette.primary)
+                                    .monospacedDigit()
+                            }
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(palette.subtleFill)
+                                    Capsule().fill(tint(for: item.id, rank: rank))
+                                        .frame(width: max(3, geo.size.width * share))
+                                }
+                            }
+                            .frame(height: 4)
+                        }
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .harborLiquidGlassCard(radius: 14)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 2)
+    }
+
+    private var detailHeader: some View {
+        HStack(spacing: 7) {
+            Button(action: onClose) {
+                HStack(spacing: 3) {
+                    HarborIcon(systemName: "chevron.left").harborFont(9, weight: .bold)
+                    Text("额度")
+                        .harborFont(10, weight: .medium)
+                }
+                .foregroundStyle(palette.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3.5)
+                .background(palette.subtleFill, in: Capsule())
+                .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.7))
+            }
+            .buttonStyle(HarborJellyButtonStyle())
+            Spacer(minLength: 4)
+            Text("成本估算")
+                .harborFont(13, weight: .bold)
+                .foregroundStyle(palette.primary)
+            Spacer(minLength: 4)
+            Color.clear.frame(width: 44, height: 1)
+        }
+    }
+
+    private var stackedBars: some View {
+        let maxValue = max(0.0001, buckets.map(\.total).max() ?? 0)
+        let order = perProviderTotals.map(\.id)
+        let activeBucket = hoveredBucketID.flatMap { id in buckets.first { $0.id == id } }
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                if let activeBucket {
+                    Text(String(activeBucket.id.suffix(5)))
+                        .harborFont(9.5, weight: .semibold, design: .rounded)
+                        .foregroundStyle(palette.secondary)
+                        .monospacedDigit()
+                    Text(QuotaDetailFormat.money(activeBucket.total))
+                        .harborFont(10.5, weight: .bold, design: .rounded)
+                        .foregroundStyle(palette.primary)
+                        .monospacedDigit()
+                } else {
+                    Text("每日堆叠成本（悬停查看单日）")
+                        .harborFont(9, weight: .medium)
+                        .foregroundStyle(palette.tertiary)
+                }
+                Spacer()
+                if let focused = focusedProviderID, !focused.isEmpty, providers.count > 1 {
+                    Button {
+                        harborAnimate(HarborMotion.micro) { onlyFocused.toggle() }
+                    } label: {
+                        Text(onlyFocused ? AgentQuotaAccountStore.shared.displayName(for: focused) : "全部 Agent")
+                            .harborFont(8.5, weight: .semibold)
+                            .foregroundStyle(palette.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(palette.subtleFill, in: Capsule())
+                    }
+                    .buttonStyle(HarborJellyButtonStyle())
+                }
+            }
+            HStack(alignment: .bottom, spacing: 1.6) {
+                ForEach(buckets) { bucket in
+                    let isHovered = hoveredBucketID == bucket.id
+                    GeometryReader { geo in
+                        VStack(spacing: 0) {
+                            Spacer(minLength: 0)
+                            VStack(spacing: 0.6) {
+                                ForEach(Array(order.enumerated()), id: \.offset) { rank, id in
+                                    let value = bucket.perProvider[id] ?? 0
+                                    if value > 0 {
+                                        RoundedRectangle(cornerRadius: 1.2, style: .continuous)
+                                            .fill(tint(for: id, rank: rank))
+                                            .opacity(hoveredBucketID == nil || isHovered ? 1 : 0.42)
+                                            .frame(height: max(1, geo.size.height * value / maxValue * 0.92))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .frame(height: 78)
+                    .contentShape(Rectangle())
+                    .onHover { inside in
+                        hoveredBucketID = inside ? bucket.id : (hoveredBucketID == bucket.id ? nil : hoveredBucketID)
+                    }
+                }
+            }
+            HStack {
+                Text(buckets.first.map { QuotaDetailFormat.dayKey.string(from: $0.date).suffix(5) }.map(String.init) ?? "")
+                    .harborFont(8.5)
+                    .foregroundStyle(palette.tertiary)
+                Spacer()
+                Text("今天")
+                    .harborFont(8.5)
+                    .foregroundStyle(palette.tertiary)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .harborLiquidGlassCard(radius: 14)
+    }
+}
+
+/// 全量 Agent 的 Token 活动：12 个月热力图 + 连续活跃 + 排行。
+struct QuotaTokenAnalyticsView: View {
+    let providers: [AgentProviderUsage]
+    var focusedProviderID: String? = nil
+    let palette: HarborPalette
+    let scheme: ColorScheme
+    var onClose: () -> Void
+
+    @State private var onlyFocused = false
+
+    private static let weeks = 53
+    private static let rows = 7
+
+    private var scopedProviders: [AgentProviderUsage] {
+        if onlyFocused, let focused = focusedProviderID, !focused.isEmpty {
+            let filtered = providers.filter { AgentProviderUsage.matchesProviderID($0.id, query: focused) }
+            if !filtered.isEmpty { return filtered }
+        }
+        return providers
+    }
+
+    private var tokenMap: [String: Double] {
+        var map: [String: Double] = [:]
+        for provider in scopedProviders {
+            for point in provider.dailyActivity ?? [] where point.tokens > 0 {
+                map[point.dayKey, default: 0] += Double(point.tokens)
+            }
+        }
+        return map
+    }
+
+    private var isDark: Bool { scheme == .dark }
+
+    private var totals: (all: Double, activeDays: Int, streak: Int, peak: (String, Double)?) {
+        let map = tokenMap
+        let all = map.values.reduce(0, +)
+        var cal = Calendar(identifier: .gregorian)
+        cal.firstWeekday = 2
+        let today = cal.startOfDay(for: Date())
+        var streak = 0
+        for offset in 0..<400 {
+            guard let date = cal.date(byAdding: .day, value: -offset, to: today) else { break }
+            let key = QuotaDetailFormat.dayKey.string(from: date)
+            if (map[key] ?? 0) > 0 { streak += 1 }
+            else if offset > 0 { break }
+        }
+        let peak = map.max { $0.value < $1.value }.map { ($0.key, $0.value) }
+        return (all, map.count, streak, peak)
+    }
+
+    private var providerRanking: [(id: String, tokens: Double)] {
+        providers.compactMap { provider in
+            let total = (provider.dailyActivity ?? []).reduce(0.0) { $0 + Double($1.tokens) }
+            let fallback = provider.tokensAllTime.map(Double.init) ?? 0
+            let value = total > 0 ? total : fallback
+            return value > 0 ? (provider.id, value) : nil
+        }
+        .sorted { $0.tokens > $1.tokens }
+    }
+
+    var body: some View {
+        let stats = totals
+        let ranking = providerRanking
+        let rankingTotal = ranking.reduce(0) { $0 + $1.tokens }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 7) {
+                Button(action: onClose) {
+                    HStack(spacing: 3) {
+                        HarborIcon(systemName: "chevron.left").harborFont(9, weight: .bold)
+                        Text("额度")
+                            .harborFont(10, weight: .medium)
+                    }
+                    .foregroundStyle(palette.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(palette.subtleFill, in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.7))
+                }
+                .buttonStyle(HarborJellyButtonStyle())
+                Spacer(minLength: 4)
+                Text("Token 活动")
+                    .harborFont(13, weight: .bold)
+                    .foregroundStyle(palette.primary)
+                Spacer(minLength: 4)
+                if let focused = focusedProviderID, !focused.isEmpty, providers.count > 1 {
+                    Button {
+                        harborAnimate(HarborMotion.micro) { onlyFocused.toggle() }
+                    } label: {
+                        Text(onlyFocused ? AgentQuotaAccountStore.shared.displayName(for: focused) : "全部")
+                            .harborFont(9, weight: .semibold)
+                            .foregroundStyle(palette.secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(palette.subtleFill, in: Capsule())
+                            .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.6))
+                    }
+                    .buttonStyle(HarborJellyButtonStyle())
+                } else {
+                    Color.clear.frame(width: 44, height: 1)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(QuotaDetailFormat.tokens(stats.all))
+                        .harborFont(24, weight: .bold, design: .rounded)
+                        .foregroundStyle(palette.primary)
+                        .monospacedDigit()
+                    Text("累计 Tokens")
+                        .harborFont(10, weight: .medium)
+                        .foregroundStyle(palette.tertiary)
+                    Spacer(minLength: 4)
+                    if stats.activeDays > 0 {
+                        Text("\(stats.activeDays) 天有记录")
+                            .harborFont(9.5, weight: .medium)
+                            .foregroundStyle(palette.tertiary)
+                    }
+                }
+                HStack(spacing: 10) {
+                    statPill(title: "连续活跃", value: stats.streak > 0 ? "\(stats.streak) 天" : "—")
+                    statPill(title: "单日峰值", value: stats.peak.map { QuotaDetailFormat.tokens($0.1) } ?? "—")
+                    if let peak = stats.peak {
+                        statPill(title: "峰值日期", value: String(peak.0.suffix(5)))
+                    }
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .harborLiquidGlassCard(radius: 14, emphasized: true)
+
+            heatmap
+
+            if !ranking.isEmpty {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("按 Agent 排行")
+                        .harborFont(11, weight: .semibold)
+                        .foregroundStyle(palette.primary)
+                    ForEach(Array(ranking.enumerated()), id: \.offset) { rank, item in
+                        let share = rankingTotal > 0 ? item.tokens / rankingTotal : 0
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 5) {
+                                Text("\(rank + 1)")
+                                    .harborFont(9, weight: .semibold, design: .rounded)
+                                    .foregroundStyle(palette.tertiary)
+                                    .frame(width: 9)
+                                Text(AgentQuotaCatalog.displayName(for: item.id))
+                                    .harborFont(10.5, weight: .medium)
+                                    .foregroundStyle(palette.primary)
+                                Spacer(minLength: 4)
+                                Text(QuotaDetailFormat.tokens(item.tokens))
+                                    .harborFont(10.5, weight: .semibold, design: .rounded)
+                                    .foregroundStyle(palette.primary)
+                                    .monospacedDigit()
+                            }
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(palette.subtleFill)
+                                    Capsule().fill(palette.primary.opacity(rank == 0 ? 0.9 : 0.5))
+                                        .frame(width: max(3, geo.size.width * share))
+                                }
+                            }
+                            .frame(height: 4)
+                        }
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .harborLiquidGlassCard(radius: 14)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 2)
+    }
+
+    private func statPill(title: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title)
+                .harborFont(8.5)
+                .foregroundStyle(palette.tertiary)
+            Text(value)
+                .harborFont(11, weight: .semibold, design: .rounded)
+                .foregroundStyle(palette.primary)
+                .monospacedDigit()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4)
+        .background(palette.subtleFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+    }
+
+    private var heatmap: some View {
+        let grid = buildGrid()
+        let ink = isDark ? Color.white : Color(red: 0.08, green: 0.14, blue: 0.22)
+        return VStack(alignment: .leading, spacing: 4) {
+            Text("近 12 个月")
+                .harborFont(10.5, weight: .medium)
+                .foregroundStyle(palette.secondary)
+            Canvas { context, size in
+                let cols = CGFloat(Self.weeks)
+                let rCount = CGFloat(Self.rows)
+                let gap: CGFloat = 1.8
+                let side = min((size.width - gap * (cols - 1)) / cols, (size.height - gap * (rCount - 1)) / rCount)
+                let xStep = (size.width - side) / max(1, cols - 1)
+                let yStep = (size.height - side) / max(1, rCount - 1)
+                for col in 0..<Self.weeks {
+                    for row in 0..<Self.rows {
+                        let level = grid[col][row]
+                        let alpha: Double = switch level {
+                        case -1: 0.022
+                        case 0: isDark ? 0.066 : 0.062
+                        case 1: isDark ? 0.20 : 0.22
+                        case 2: isDark ? 0.38 : 0.42
+                        case 3: isDark ? 0.64 : 0.66
+                        default: isDark ? 0.94 : 0.90
+                        }
+                        let rect = CGRect(x: CGFloat(col) * xStep, y: CGFloat(row) * yStep, width: side, height: side)
+                        context.fill(Path(roundedRect: rect, cornerRadius: 1.6), with: .color(ink.opacity(alpha)))
+                    }
+                }
+            }
+            .frame(height: 62)
+            HStack {
+                ForEach(["1 年前", "9 月", "6 月", "3 月", "本月"], id: \.self) { label in
+                    Text(label)
+                        .harborFont(8)
+                        .foregroundStyle(palette.tertiary)
+                    if label != "本月" { Spacer() }
+                }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .harborLiquidGlassCard(radius: 14)
+        .accessibilityHidden(true)
+    }
+
+    private func buildGrid() -> [[Int]] {
+        var cal = Calendar(identifier: .gregorian)
+        cal.firstWeekday = 2
+        let today = cal.startOfDay(for: Date())
+        let weekdayIndex = (cal.component(.weekday, from: today) + 5) % 7
+        let currentWeekStart = cal.date(byAdding: .day, value: -weekdayIndex, to: today) ?? today
+        let gridStart = cal.date(byAdding: .day, value: -(Self.weeks - 1) * 7, to: currentWeekStart) ?? today
+        let map = tokenMap
+
+        var raw = Array(repeating: Array(repeating: 0.0, count: Self.rows), count: Self.weeks)
+        for col in 0..<Self.weeks {
+            for row in 0..<Self.rows {
+                guard let date = cal.date(byAdding: .day, value: col * 7 + row, to: gridStart) else { continue }
+                if date > today {
+                    raw[col][row] = -1
+                } else {
+                    raw[col][row] = map[QuotaDetailFormat.dayKey.string(from: date)] ?? 0
+                }
+            }
+        }
+        let positives = raw.flatMap { $0 }.filter { $0 > 0 }.sorted()
+        func quantile(_ q: Double) -> Double {
+            guard !positives.isEmpty else { return 1 }
+            let idx = min(positives.count - 1, max(0, Int(Double(positives.count - 1) * q)))
+            return positives[idx]
+        }
+        let p25 = quantile(0.25), p50 = quantile(0.5), p80 = quantile(0.8)
+        return raw.map { column in
+            column.map { value in
+                if value < 0 { return -1 }
+                if value == 0 { return 0 }
+                if value <= p25 { return 1 }
+                if value <= p50 { return 2 }
+                if value <= p80 { return 3 }
+                return 4
+            }
+        }
     }
 }

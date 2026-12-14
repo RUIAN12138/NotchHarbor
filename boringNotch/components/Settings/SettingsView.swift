@@ -33,7 +33,7 @@ private enum HarborSettingsPage: String, CaseIterable {
         switch self {
         case .appearance: "实时调整刘海、边缘浮窗与液态玻璃材质"
         case .general: "菜单栏、显示器、手势与天气设置"
-        case .agent: "审批、任务提醒、DeepSeek 余额与快捷回复"
+        case .agent: "审批、任务提醒、Agent 额度与快捷回复"
         case .modules: "媒体播放、文件架、日历与设备提醒"
         case .advanced: "快捷键、强调色与系统窗口行为"
         case .about: "版本信息、自动更新与权限引导"
@@ -3204,27 +3204,7 @@ private struct AgentSuggestionSettings: View {
                     .controlSize(.small)
                 }
             }
-            Section("DeepSeek API 余额") {
-                SecureField("DeepSeek API 密钥", text: $deepSeekKey,
-                            prompt: Text(deepSeekBalance.hasKey ? "已保存，输入新密钥可替换" : "输入 API 密钥"))
-                HStack {
-                    Button("保存并查询") {
-                        if deepSeekBalance.saveKey(deepSeekKey) {
-                            deepSeekKey = ""
-                            deepSeekSaveStatus = nil
-                        } else { deepSeekSaveStatus = "无法保存密钥，请检查钥匙串" }
-                    }.disabled(deepSeekKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    if deepSeekBalance.hasKey {
-                        Button("删除密钥", role: .destructive) {
-                            if !deepSeekBalance.removeKey() { deepSeekSaveStatus = "无法删除钥匙串密钥" }
-                        }
-                        Button("立即刷新") { deepSeekBalance.restart() }
-                    }
-                    Spacer()
-                    Text(deepSeekSaveStatus ?? deepSeekBalance.status)
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
+            AgentQuotaSettingsSection()
             Section("更多回复方式") {
                 DisclosureGroup("快捷回复、语音与 AirPods 头动") {
                     Picker("快捷回复来源", selection: $quickReplySource) {
@@ -3487,5 +3467,138 @@ struct HarborIOSToggleStyle: ToggleStyle {
 
     private func flip(_ configuration: Configuration) {
         configuration.isOn.toggle()
+    }
+}
+
+// MARK: - 设置页：Agent 额度与账号目录
+
+private struct AgentQuotaAccountsEditor: View {
+    @AppStorage(AgentQuotaPreferences.key) private var enabledRaw = AgentQuotaPreferences.defaultIDs.joined(separator: ",")
+    @State private var showsAvailable = false
+
+    private var enabledIDs: [String] {
+        let list = enabledRaw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        return list.isEmpty ? AgentQuotaPreferences.defaultIDs : list
+    }
+
+    private var enabledDescriptors: [AgentQuotaDescriptor] {
+        enabledIDs.compactMap { AgentQuotaCatalog.descriptor(for: $0) }
+    }
+
+    private var availableDescriptors: [AgentQuotaDescriptor] {
+        AgentQuotaCatalog.all.filter { !enabledIDs.contains($0.id) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("已启用 \(enabledIDs.count) 个 Agent")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if !availableDescriptors.isEmpty {
+                    Button(availableDescriptors.isEmpty ? "已添加全部" : "添加 Agent") {
+                        withAnimation(.easeOut(duration: 0.18)) { showsAvailable.toggle() }
+                    }
+                    .controlSize(.small)
+                    .accessibilityIdentifier("settings-agent-quota-add")
+                }
+            }
+
+            if showsAvailable {
+                ForEach(AgentQuotaCatalog.all.filter { !enabledIDs.contains($0.id) }) { descriptor in
+                    HStack(spacing: 8) {
+                        Image(systemName: symbol(for: descriptor.category))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 16)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(descriptor.name)
+                            Text(descriptor.category.title)
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Button("添加") { add(descriptor.id) }
+                            .controlSize(.small)
+                            .buttonStyle(HarborSystemButtonStyle(.bordered))
+                    }
+                }
+            }
+
+            ForEach(enabledDescriptors) { descriptor in
+                HStack(spacing: 8) {
+                    Image(systemName: symbol(for: descriptor.category))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 16)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(descriptor.name)
+                        Text(descriptor.category.title)
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                    Spacer()
+                    Button {
+                        move(descriptor.id, direction: -1)
+                    } label: {
+                        Image(systemName: "chevron.up")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(enabledIDs.first == descriptor.id)
+                    .help("在额度页往前排")
+                    Button {
+                        move(descriptor.id, direction: 1)
+                    } label: {
+                        Image(systemName: "chevron.down")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(enabledIDs.last == descriptor.id)
+                    .help("在额度页往后排")
+                    Button {
+                        remove(descriptor.id)
+                    } label: {
+                        Image(systemName: "minus.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                    .help("从额度页移除")
+                }
+            }
+
+            if enabledIDs.count > 4 {
+                Text("额度页超过 4 个 Agent 时自动收成图标轨，点击图标切换详情，不会撑破弹窗宽度。")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+    }
+
+    private func symbol(for category: AgentQuotaDescriptor.Category) -> String {
+        switch category {
+        case .subscription: "checkmark.seal"
+        case .cli: "terminal"
+        case .ide: "chevron.left.forwardslash.chevron.right"
+        case .api: "key"
+        }
+    }
+
+    private func add(_ id: String) {
+        var list = enabledIDs
+        guard !list.contains(id) else { return }
+        list.append(id)
+        enabledRaw = list.joined(separator: ",")
+    }
+
+    private func remove(_ id: String) {
+        let list = enabledIDs.filter { $0 != id }
+        enabledRaw = list.isEmpty ? AgentQuotaPreferences.defaultIDs.joined(separator: ",") : list.joined(separator: ",")
+    }
+
+    private func move(_ id: String, direction: Int) {
+        var list = enabledIDs
+        guard let index = list.firstIndex(of: id) else { return }
+        let target = index + direction
+        guard list.indices.contains(target) else { return }
+        list.swapAt(index, target)
+        enabledRaw = list.joined(separator: ",")
     }
 }
