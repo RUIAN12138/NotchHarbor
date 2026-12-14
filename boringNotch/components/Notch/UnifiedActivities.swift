@@ -3278,6 +3278,7 @@ private struct AgentReplyGenerationSparkle: View {
 
 private struct AgentNotchProcessingSpinner: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
     let color: Color
     var design: ThinkingOrbDesign = .working
     var size: CGFloat = 14
@@ -3288,7 +3289,8 @@ private struct AgentNotchProcessingSpinner: View {
             size: .small,
             diameter: size,
             tint: color,
-            darkBackground: true,
+            // 浅色玻璃面板上反相，否则近处粒子仍是纯白、几乎融进背景
+            darkBackground: scheme == .dark,
             isPaused: reduceMotion
         )
     }
