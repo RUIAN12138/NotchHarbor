@@ -103,7 +103,7 @@ struct SettingsView: View {
                 .toggleStyle(HarborIOSToggleStyle())
                 .scrollContentBackground(.hidden)
                 .formStyle(.grouped)
-                .environment(\.defaultMinListRowHeight, 36)
+                .environment(\.defaultMinListRowHeight, 34)
                 .contentMargins(.top, 6, for: .scrollContent)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -1879,7 +1879,7 @@ private struct HarborAppearancePreviewStage: View {
                 .shadow(color: .black.opacity(borderless ? 0 : 0.24), radius: 12, y: 4)
                 .padding(.horizontal, 20)
             }
-            .frame(height: 168)
+            .frame(height: 152)
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -1931,7 +1931,7 @@ private struct HarborAppearancePreviewStage: View {
                     .padding(14)
                     .environment(\.colorScheme, effectiveDockScheme)
             }
-            .frame(height: 168)
+            .frame(height: 152)
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -3450,7 +3450,7 @@ struct HarborIOSToggleStyle: ToggleStyle {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var trackOn: Color { colorScheme == .dark ? .white : .black }
+    private var trackOn: Color { colorScheme == .dark ? Color(white: 0.9) : .black }
     private var knobOn: Color { colorScheme == .dark ? .black : .white }
     private var trackOff: Color { Color.primary.opacity(0.16) }
 
@@ -3481,7 +3481,7 @@ struct HarborIOSToggleStyle: ToggleStyle {
                         radius: 1.2, y: 0.6)
                 .padding(2)
         }
-        .frame(width: 44, height: 26)
+        .frame(width: 43, height: 24)
         .animation(reduceMotion ? nil : HarborMotion.bouncy, value: configuration.isOn)
     }
 
