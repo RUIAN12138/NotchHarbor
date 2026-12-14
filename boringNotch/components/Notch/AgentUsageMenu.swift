@@ -2045,12 +2045,13 @@ struct AgentUsagePopover: View {
         let isLocked = tier == .locked
         let isPinned = !preferred.isEmpty && AgentProviderUsage.matchesProviderID(provider.id, query: preferred)
         let isBalanceOnly = provider.billing?.balance != nil && provider.windows.isEmpty
+        let balanceText: String? = {
+            guard let bill = provider.billing, let balance = bill.balance else { return nil }
+            return AgentUsageSelection.amount(balance, bill.currencyCode)
+        }()
         let monthlyTokens = currentMonthTokens(for: provider, now: now)
-        let monthlyLabel = (isBalanceOnly && monthlyTokens == nil) ? "可用余额" : "本月用量"
+        let monthlyLabel = "本月用量"
         let monthlyValue: String = {
-            if isBalanceOnly, monthlyTokens == nil, let bill = provider.billing, let balance = bill.balance {
-                return AgentUsageSelection.amount(balance, bill.currencyCode)
-            }
             guard let monthlyTokens else { return "—" }
             return compactTokens(monthlyTokens) + " Tokens"
         }()
@@ -2130,7 +2131,7 @@ struct AgentUsagePopover: View {
                     Text(isBalanceOnly ? "API 可用余额" : "账户方案")
                         .harborFont(9.5, weight: .medium)
                         .foregroundStyle(palette.tertiary)
-                    Text(isBalanceOnly ? monthlyValue : tierLabel)
+                    Text(isBalanceOnly ? (balanceText ?? "—") : tierLabel)
                         .harborFont(30, weight: .bold, design: .rounded)
                         .foregroundStyle(isLocked ? palette.secondary : palette.primary)
                         .monospacedDigit()
@@ -2206,6 +2207,18 @@ struct AgentUsagePopover: View {
                         }
                         .buttonStyle(.plain)
                         .help("点击切换查看重置次数到期日期")
+                    } else if isBalanceOnly, monthlyTokens != nil {
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(monthlyLabel)
+                                .harborFont(9.5, weight: .medium)
+                                .foregroundStyle(palette.tertiary)
+                            Text(monthlyValue)
+                                .harborFont(14, weight: .bold, design: .rounded)
+                                .foregroundStyle(palette.primary)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
                     }
                 }
                 .offset(x: parallax.width * 0.30, y: parallax.height * 0.25)
@@ -4857,7 +4870,27 @@ private struct HoloFloatAccountCard<Content: View>: View {
             )
             .scaleEffect(1.0 + 0.008 * hoverAmount)
             .offset(y: -1.2 * hoverAmount)
-            .contentShape(shape)
+            .allowsHitTesting(false)
+
+        // 将命中区域与悬浮跟踪放在静止外层容器上，避免 3D 倾角/位移动画干扰鼠标点击识别
+        return card
+            // 零模糊开销的柔焦接触阴影（消除每帧动态高斯核重建导致的悬浮掉帧）
+            .background {
+                EllipticalGradient(
+                    stops: [
+                        .init(color: Color.black.opacity(isDark ? (0.34 + 0.14 * hoverAmount) : (0.11 + 0.06 * hoverAmount)), location: 0.0),
+                        .init(color: Color.black.opacity(isDark ? (0.14 + 0.06 * hoverAmount) : (0.04 + 0.02 * hoverAmount)), location: 0.58),
+                        .init(color: .clear, location: 1.0),
+                    ],
+                    center: .center,
+                    startRadiusFraction: 0.05,
+                    endRadiusFraction: 0.58
+                )
+                .padding(-12)
+                .scaleEffect(x: 0.98 + 0.02 * hoverAmount, y: 0.94 + 0.02 * hoverAmount)
+                .offset(x: -tiltY * 0.9, y: 5.5 + tiltX * 0.6 + hoverAmount * 1.5)
+                .allowsHitTesting(false)
+            }
             .background {
                 GeometryReader { proxy in
                     Color.clear
@@ -4865,6 +4898,7 @@ private struct HoloFloatAccountCard<Content: View>: View {
                         .onChange(of: proxy.size) { _, size in cardSize = size }
                 }
             }
+            .contentShape(shape)
             .onContinuousHover { phase in
                 switch phase {
                 case .active(let point):
@@ -4897,25 +4931,6 @@ private struct HoloFloatAccountCard<Content: View>: View {
                         unit = CGPoint(x: 0.5, y: 0.5)
                     }
                 }
-            }
-
-        return card
-            // 零模糊开销的柔焦接触阴影（消除每帧动态高斯核重建导致的悬浮掉帧）
-            .background {
-                EllipticalGradient(
-                    stops: [
-                        .init(color: Color.black.opacity(isDark ? (0.34 + 0.14 * hoverAmount) : (0.11 + 0.06 * hoverAmount)), location: 0.0),
-                        .init(color: Color.black.opacity(isDark ? (0.14 + 0.06 * hoverAmount) : (0.04 + 0.02 * hoverAmount)), location: 0.58),
-                        .init(color: .clear, location: 1.0),
-                    ],
-                    center: .center,
-                    startRadiusFraction: 0.05,
-                    endRadiusFraction: 0.58
-                )
-                .padding(-12)
-                .scaleEffect(x: 0.98 + 0.02 * hoverAmount, y: 0.94 + 0.02 * hoverAmount)
-                .offset(x: -tiltY * 0.9, y: 5.5 + tiltX * 0.6 + hoverAmount * 1.5)
-                .allowsHitTesting(false)
             }
             .accessibilityElement(children: .contain)
     }
@@ -5975,10 +5990,6 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         .allowsHitTesting(false)
                     }
                 }
-                .contentShape(shape)
-                .onTapGesture {
-                    onFlip?()
-                }
             }
             // 将 4 层光效合并进单次 overlay，只做一次外部 clipShape，大幅降低每帧离屏裁剪开销
             .overlay {
@@ -6001,6 +6012,10 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                 .allowsHitTesting(false)
             }
             .clipShape(shape)
+            .contentShape(shape)
+            .onTapGesture {
+                onFlip?()
+            }
             // Tiered rotating metallic / prismatic rim border
             .overlay {
                 shape
@@ -6820,9 +6835,23 @@ private struct QuotaCostSparkBars: View {
                 case .active(let loc):
                     let step = chartWidth / CGFloat(Self.dayCount)
                     let idx = min(Self.dayCount - 1, max(0, Int(loc.x / max(1, step))))
-                    if hoveredIndex != idx { hoveredIndex = idx }
+                    if hoveredIndex != idx {
+                        if hoveredIndex == nil {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.86)) {
+                                hoveredIndex = idx
+                            }
+                        } else {
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
+                                hoveredIndex = idx
+                            }
+                        }
+                    }
                 case .ended:
-                    hoveredIndex = nil
+                    if hoveredIndex != nil {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.90)) {
+                            hoveredIndex = nil
+                        }
+                    }
                 }
             }
 
@@ -6836,6 +6865,7 @@ private struct QuotaCostSparkBars: View {
                         Text(item.isEstimated ? "约 \(Self.formatCost(cost))" : Self.formatCost(cost))
                             .harborFont(9.5, weight: .bold, design: .rounded)
                             .foregroundStyle(ink.opacity(0.92))
+                            .contentTransition(.numericText())
                     } else if item.tokens == 0 {
                         Text("无用量")
                             .harborFont(9, weight: .medium)
@@ -6845,13 +6875,20 @@ private struct QuotaCostSparkBars: View {
                         Text(Self.formatTokens(item.tokens))
                             .harborFont(9, weight: .medium, design: .rounded)
                             .foregroundStyle(ink.opacity(0.55))
+                            .contentTransition(.numericText())
                     }
                     Spacer(minLength: 0)
                 }
                 .monospacedDigit()
-                .transition(.opacity)
+                .transition(
+                    .asymmetric(
+                        insertion: .opacity.combined(with: .move(edge: .top)).combined(with: .scale(scale: 0.98, anchor: .top)),
+                        removal: .opacity.combined(with: .move(edge: .top))
+                    )
+                )
             }
         }
+        .clipped()
         .onAppear {
             revealAt = Date()
             revealDone = false
