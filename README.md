@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/RUIAN12138/NotchHarbor/releases/download/v2.19.0/Notch-Harbor-2.19.0-arm64.dmg"><strong>下载 Mac 版 · Apple 芯片</strong></a>
+  <a href="https://github.com/RUIAN12138/NotchHarbor/releases/download/v2.20.0/Notch-Harbor-2.20.0-arm64.dmg"><strong>下载 Mac 版 · Apple 芯片</strong></a>
   　·　<a href="https://github.com/RUIAN12138/NotchHarbor/releases/latest">最新发布</a>
   　·　<a href="#从源码构建">从源码构建</a>
 </p>
@@ -31,9 +31,9 @@ https://github.com/user-attachments/assets/355fbeb6-4937-4914-a0c7-393474bbc27c
 
 ## 安装
 
-[v2.19.0 的安装包](https://github.com/RUIAN12138/NotchHarbor/releases/tag/v2.19.0) 适用于搭载 Apple 芯片、运行 macOS 14 或更高版本的 Mac。打开 DMG，将 **Notch Harbor** 拖入「应用程序」，或双击其中的 `Install Notch Harbor.pkg`。当前发布包未经 Apple 公证。
+[v2.20.0 的安装包](https://github.com/RUIAN12138/NotchHarbor/releases/tag/v2.20.0) 适用于搭载 Apple 芯片、运行 macOS 14 或更高版本的 Mac。打开 DMG，将 **Notch Harbor** 拖入「应用程序」，或双击其中的 `Install Notch Harbor.pkg`。当前发布包未经 Apple 公证。
 
-启动后点击菜单栏图标，在「总览」切换刘海和边缘浮窗。在「设置 → 关于」可以检查更新。
+启动后点击菜单栏图标，在「总览」切换刘海和边缘浮窗。已经安装旧版的用户可以在「设置 → 关于 → 检查更新」升级。开启自动检查后，应用默认每 6 小时检查一次。
 
 ## 两种打开方式
 
@@ -49,9 +49,9 @@ https://github.com/user-attachments/assets/355fbeb6-4937-4914-a0c7-393474bbc27c
 
 ### 系统原生灵动岛
 
-使用边缘浮窗时，可以把屏幕顶部留给系统。兼容环境下，Notch Harbor 通过 ActivityKit 向系统提交 Agent 进度、审批提醒、天气预警和日程提醒。系统负责实时活动的排布。点开相应活动，可以回到任务或页面。
+使用边缘浮窗时，可以把屏幕顶部留给系统。兼容环境下，Notch Harbor 通过 ActivityKit 向系统提交 Agent 进度、审批提醒、天气预警和日程提醒。接入的 Agent 提供公开步骤时，岛上会显示正在读取的文件、运行的测试等具体操作。系统负责实时活动的排布。点开相应活动，可以回到任务或页面。
 
-在「设置 → 外观与形态」中可启用原生灵动岛扩展。该功能需要 **macOS 27.3 或更高版本**、兼容的系统环境和已签名的扩展。部分刘海屏 Mac 还依赖独立项目 [DynamicEnabler](https://github.com/ljmng7/DynamicEnabler)，它会改动运行中的系统进程，使用前请评估风险。普通刘海、侧边栏和菜单栏可以独立使用。
+首次切换到边缘浮窗时可以选择是否启用原生灵动岛扩展，稍后也能在「设置 → 外观与形态」中调整。该功能需要 **macOS 27.3 或更高版本**、兼容的系统环境和已签名的扩展。部分刘海屏 Mac 还依赖独立项目 [DynamicEnabler](https://github.com/ljmng7/DynamicEnabler)，它会改动运行中的系统进程，使用前请评估风险。普通刘海、侧边栏和菜单栏可以独立使用。
 
 ## 接住 Agent 的下一步
 
@@ -76,7 +76,7 @@ https://github.com/user-attachments/assets/355fbeb6-4937-4914-a0c7-393474bbc27c
 | Antigravity、豆包 CLI | 通过适配器或 MCP 上报状态。会话读取和回复取决于接入方式。 |
 | 其他 MCP 客户端 | 通过标准输入输出上报工作、待确认、完成或清除状态。 |
 
-MCP 状态上报不会自动获得聊天记录或审批权。支持的请求类型、安装与停用方法见 [Agent 接入说明](https://github.com/RUIAN12138/NotchHarbor/blob/v2.19.0/docs/ACTIVITY_SOURCES.md)。
+MCP 状态上报不会自动获得聊天记录或审批权。支持的请求类型、安装与停用方法见 [Agent 接入说明](https://github.com/RUIAN12138/NotchHarbor/blob/v2.20.0/docs/ACTIVITY_SOURCES.md)。
 
 </details>
 
@@ -97,7 +97,7 @@ MCP 状态上报不会自动获得聊天记录或审批权。支持的请求类�
 | 总览 | 额度 |
 | :--- | :--- |
 | ![总览里的工作台形态、Agent 额度和硬件读数](docs/media/first-light/overview.webp) | ![翻开不同服务的 AI 会员卡，查看套餐与用量](docs/media/first-light/quota.webp) |
-| 切换刘海和边缘浮窗，同时查看常用 Agent 的剩余额度、电源状态与硬件负载。 | 翻开 **AI 会员卡** 查看方案、用量和重置时间。切换 Codex、Antigravity、Gemini、Claude 和 DeepSeek，比较 Token 活动、费用估算或 API 余额。 |
+| 切换刘海和边缘浮窗，同时查看常用 Agent 的剩余额度、电源状态与硬件负载。 | 翻开 **AI 会员卡** 查看方案、用量和重置时间。切换 Codex、Antigravity、Gemini、Claude 和 DeepSeek，查看 Token 活动和费用估算。API 余额与本月用量分开显示。 |
 | **功率** | **面容** |
 | ![沿 60 秒功率曲线查看读数和部件功耗](docs/media/first-light/power.webp) | ![用模拟人像演示面容录入、匹配与锁屏解锁设置](docs/media/first-light/glance.webp) |
 | 查看充电器输入、电池充放电与整机功率。沿 60 秒曲线回看峰值，切换 CPU、GPU、温度和内存，找出占用较高的应用。 | 在本机录入面容，预览匹配结果。锁屏人脸解锁单独启用，需要摄像头、登录凭据和相应授权。 |
@@ -113,10 +113,10 @@ MCP 状态上报不会自动获得聊天记录或审批权。支持的请求类�
 
 ## 从源码构建
 
-以下命令使用与发行包对应的 [v2.19.0 源码](https://github.com/RUIAN12138/NotchHarbor/tree/v2.19.0)。准备好 Xcode、Node.js 18 或更高版本和 npm，首次构建需要下载依赖。
+以下命令使用与发行包对应的 [v2.20.0 源码](https://github.com/RUIAN12138/NotchHarbor/tree/v2.20.0)。准备好 Xcode、Node.js 18 或更高版本和 npm，首次构建需要下载依赖。
 
 ```sh
-git clone --branch v2.19.0 --depth 1 https://github.com/RUIAN12138/NotchHarbor.git
+git clone --branch v2.20.0 --depth 1 https://github.com/RUIAN12138/NotchHarbor.git
 cd NotchHarbor
 ./scripts/build-local.sh
 open ".build/xcode/Build/Products/Release/Notch Harbor.app"
@@ -133,7 +133,9 @@ open ".build/xcode/Build/Products/Release/Notch Harbor.app"
 python3 scripts/install-activity-bridge.py
 ```
 
-在支持 stdio MCP 的客户端里，将命令设为 `/usr/bin/python3`，参数填入 `scripts/notch-harbor-mcp.py` 的绝对路径。用 `notch_harbor_status` 检查连接，`set_agent_activity` 上报状态，豆包 CLI 也可使用 `set_doubao_activity`。详见 [活动来源、钩子和回传条件](https://github.com/RUIAN12138/NotchHarbor/blob/v2.19.0/docs/ACTIVITY_SOURCES.md)。
+如果已经单独安装过状态桥，应用内升级会保留原来的脚本。要使用 2.20.0 的长会话修复，请在原先注册状态桥的目录更新 [activity-bridge.py](https://github.com/RUIAN12138/NotchHarbor/blob/v2.20.0/scripts/activity-bridge.py) 和 [agent_progress.py](https://github.com/RUIAN12138/NotchHarbor/blob/v2.20.0/scripts/agent_progress.py)。
+
+在支持 stdio MCP 的客户端里，将命令设为 `/usr/bin/python3`，参数填入 `scripts/notch-harbor-mcp.py` 的绝对路径。用 `notch_harbor_status` 检查连接，`set_agent_activity` 上报状态，豆包 CLI 也可使用 `set_doubao_activity`。详见 [活动来源、钩子和回传条件](https://github.com/RUIAN12138/NotchHarbor/blob/v2.20.0/docs/ACTIVITY_SOURCES.md)。
 
 </details>
 
@@ -158,4 +160,4 @@ python3 scripts/test-calendar-playback.py
 
 Notch Harbor 派生自 [The Bored Team 的 boring.notch](https://github.com/TheBoredTeam/boring.notch)，按 [GPL-3.0](LICENSE) 发布。
 
-感谢 [Folia](https://github.com/chthollyphile/folia-major)、[Lucide](https://github.com/lucide-icons/lucide)、MediaRemoteAdapter、Calendr、DynamicNotchKit、NotchDrop、Maccy、Shima、apple-ble、PowerFlow、AgentNotch、CodexBar 等项目。各组件的作者、使用方式和许可见 [第三方许可清单](https://github.com/RUIAN12138/NotchHarbor/blob/v2.19.0/THIRD_PARTY_LICENSES) 与 [第三方源码和声明](https://github.com/RUIAN12138/NotchHarbor/tree/v2.19.0/THIRD_PARTY)。
+感谢 [Folia](https://github.com/chthollyphile/folia-major)、[Lucide](https://github.com/lucide-icons/lucide)、MediaRemoteAdapter、Calendr、DynamicNotchKit、NotchDrop、Maccy、Shima、apple-ble、PowerFlow、AgentNotch、CodexBar 等项目。各组件的作者、使用方式和许可见 [第三方许可清单](https://github.com/RUIAN12138/NotchHarbor/blob/v2.20.0/THIRD_PARTY_LICENSES) 与 [第三方源码和声明](https://github.com/RUIAN12138/NotchHarbor/tree/v2.20.0/THIRD_PARTY)。
