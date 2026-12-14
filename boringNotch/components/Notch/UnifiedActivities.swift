@@ -321,7 +321,8 @@ struct AgentProviderUsage: Codable, Equatable, Identifiable {
         case "grok": "Grok"
         case "openai": "OpenAI API"
         case "openrouter": "OpenRouter"
-        case "doubao": "豆包"
+        case "seed", "doubao", "doubao-desktop": "Seed"
+        case "glm", "zhipu": "GLM"
         case "qwen-cloud": "通义千问"
         case "deepseek": "DeepSeek"
         case "kimi": "Kimi"
@@ -390,8 +391,15 @@ struct AgentProviderUsage: Codable, Equatable, Identifiable {
     }
 
     static func matchesProviderID(_ providerID: String, query: String) -> Bool {
-        if providerID == query { return true }
-        if providerID == "doubao" && query == "doubao-desktop" { return true }
+        let a = providerID.lowercased()
+        let b = query.lowercased()
+        if a == b { return true }
+        let openaiGroup: Set<String> = ["codex", "openai", "gpt"]
+        if openaiGroup.contains(a) && openaiGroup.contains(b) { return true }
+        let seedGroup: Set<String> = ["seed", "doubao", "doubao-desktop"]
+        if seedGroup.contains(a) && seedGroup.contains(b) { return true }
+        let glmGroup: Set<String> = ["glm", "zhipu"]
+        if glmGroup.contains(a) && glmGroup.contains(b) { return true }
         return false
     }
 
