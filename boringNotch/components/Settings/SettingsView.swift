@@ -100,6 +100,7 @@ struct SettingsView: View {
                         .id(page)
                         .transition(pagePushTransition)
                 }
+                .toggleStyle(HarborIOSToggleStyle())
                 .scrollContentBackground(.hidden)
                 .formStyle(.grouped)
                 .environment(\.defaultMinListRowHeight, 36)
@@ -171,7 +172,7 @@ struct SettingsView: View {
                     Text("Notch Harbor")
                         .harborFont(14.5, weight: .bold)
                         .lineLimit(1)
-                    Text(presentationMode == .floatingDock ? "边缘浮窗 · 原生岛" : "刘海形态 · 液态玻璃")
+                    Text(presentationMode == .floatingDock ? "边缘浮窗 · 原生灵动岛" : "刘海形态 · 液态玻璃")
                         .harborFont(9.5, weight: .medium)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -1189,12 +1190,13 @@ struct Shelf: View {
                                     Image(nsImage: nsImg)
                                         .resizable()
                                         .aspectRatio(contentMode: .fit)
+                                        .saturation(0)
                                 } else {
                                     HarborIcon(systemName: "square.and.arrow.up")
                                 }
                             }
                             .frame(width: 16, height: 16)
-                            .foregroundColor(.accentColor)
+                            .foregroundColor(.primary.opacity(0.8))
                             Text(LocalizedStringKey(provider.id))
                         }
                         .tag(provider.id)
@@ -1209,12 +1211,13 @@ struct Shelf: View {
                                 Image(nsImage: nsImg)
                                     .resizable()
                                     .aspectRatio(contentMode: .fit)
+                                    .saturation(0)
                             } else {
                                 HarborIcon(systemName: "square.and.arrow.up")
                             }
                         }
                         .frame(width: 16, height: 16)
-                        .foregroundColor(.accentColor)
+                        .foregroundColor(.primary.opacity(0.8))
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Currently selected: \(Text(LocalizedStringKey(selectedProvider.id)))")
                                 .font(.caption)
@@ -2245,6 +2248,9 @@ struct Appearance: View {
     @ObservedObject private var patchManager = DynamicEnablerPatchManager.shared
     @State private var copiedDynamicEnablerPrompt = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var schemeForThemeTrack
+    private var themeTrackInk: Color { schemeForThemeTrack == .dark ? .white : .black }
+    private var themeTrackReverseInk: Color { schemeForThemeTrack == .dark ? .black : .white }
     @Default(.appAppearance) private var appearance
     @AppStorage("harborSettingsGlassTarget") private var glassTargetRaw: String = HarborGlassTarget.notch.rawValue
     private var glassTarget: HarborGlassTarget {
@@ -2293,7 +2299,7 @@ struct Appearance: View {
     private var themeOptions: some View {
         HarborSelectionTrack(items: HarborAppearance.allCases, selection: appearance, height: 34, spacing: 3) {
             Capsule()
-                .fill(Color(nsColor: .controlBackgroundColor))
+                .fill(themeTrackInk.opacity(schemeForThemeTrack == .dark ? 0.92 : 0.94))
                 .shadow(color: .black.opacity(0.15), radius: 3, y: 1)
         } item: { mode in
                 Button {
@@ -2311,6 +2317,7 @@ struct Appearance: View {
                         Text(appearanceTitle(mode))
                     }
                     .harborFont(13, weight: .semibold)
+                    .foregroundStyle(appearance == mode ? themeTrackReverseInk : themeTrackInk)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, minHeight: 34)
                     .contentShape(Rectangle())

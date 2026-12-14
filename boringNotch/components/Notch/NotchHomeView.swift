@@ -1743,7 +1743,7 @@ struct NotchHomeView: View {
                 Link(destination: URL(string: "https://open-meteo.com/")!) {
                     VStack(alignment: .leading, spacing: 4) {
                         HarborIcon(systemName: weather.symbol).harborFont(18, weight: .medium)
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(Color.primary.opacity(0.82))
                         Text(weather.detail).notchReadableText().font(.caption.weight(.semibold))
                             .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                         Text(weather.title).notchReadableText().font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -1801,7 +1801,7 @@ private struct WeatherWarningsButton: View {
         Button { open.toggle() } label: {
             HarborLabel("\(warnings.count) 条预警", systemImage: "exclamationmark.triangle")
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(.orange)
+                .foregroundStyle(.orange.opacity(0.72))
                 .lineLimit(1)
         }
         .buttonStyle(NotchControlStyle())

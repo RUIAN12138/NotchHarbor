@@ -476,7 +476,7 @@ final class NativeDynamicIslandController: ObservableObject {
         guard Defaults[.nativeDynamicIslandEnabled] else { return }
         guard !isSystemSuspended else { return }
         guard isSupportedInBuild else {
-            statusDescription = "当前构建未包含 ActivityKit 原生岛模块"
+            statusDescription = "当前构建未包含 ActivityKit 原生灵动岛模块"
             return
         }
         guard isSystemVersionSupported else {

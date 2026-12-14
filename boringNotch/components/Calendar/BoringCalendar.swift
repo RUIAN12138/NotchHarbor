@@ -106,7 +106,7 @@ struct WheelPicker: View {
             }
             .padding(.vertical, rowHeight < 45 ? 1.5 : 4)
             .padding(.horizontal, 4)
-            .background(isSelected ? Color.effectiveAccentBackground : Color.clear, in: pill)
+            .background(isSelected ? Color.white.opacity(0.92) : Color.clear, in: pill)
             .overlay {
                 if isSelected {
                     pill.strokeBorder(
@@ -127,18 +127,18 @@ struct WheelPicker: View {
     private func dayText(date: String, isToday: Bool, isSelected: Bool) -> some View {
         Text(date)
             .harborFont(10, weight: isSelected || isToday ? .semibold : .medium)
-            .foregroundStyle(isSelected ? Color.white : (isToday ? Color.primary.opacity(0.85) : Color.secondary))
+            .foregroundStyle(isSelected ? Color.black.opacity(0.86) : (isToday ? Color.primary.opacity(0.85) : Color.secondary))
     }
 
     private func dateCircle(date: Date, isToday: Bool, isSelected: Bool) -> some View {
         ZStack {
             Circle()
-                .fill(isToday ? Color.effectiveAccent : .clear)
+                .fill(isToday && !isSelected ? Color.white.opacity(0.24) : .clear)
                 .frame(width: 20, height: 20)
             Text("\(date.date)")
                 .harborFont(12.5, weight: isSelected || isToday ? .semibold : .medium)
                 .monospacedDigit()
-                .foregroundStyle(isSelected || isToday ? Color.white : Color.secondary)
+                .foregroundStyle(isSelected ? Color.black.opacity(0.86) : (isToday ? Color.white : Color.secondary))
         }
     }
 
