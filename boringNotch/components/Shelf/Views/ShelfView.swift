@@ -80,7 +80,8 @@ struct ShelfView: View {
             let regions = ShelfDropLayout(size: layout.size)
             HStack(spacing: 5) {
                 FileShareView()
-                    .frame(width: regions.shareSize, height: regions.shareSize)
+                    .padding(ShelfDropLayout.tileInset)
+                    .frame(width: regions.shareSize, height: regions.shelf.height)
                 panel
                     .padding(ShelfDropLayout.tileInset)
                     .frame(width: regions.shelf.width, height: regions.shelf.height)
