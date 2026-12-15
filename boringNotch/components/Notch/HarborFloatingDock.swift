@@ -464,7 +464,7 @@ private final class HarborDragDropletProxyPanel: NSPanel {
         setDropletTransform(CATransform3DMakeScale(scale, scale, 1), duration: force ? 0 : 0.22, spring: !force)
     }
 
-    func animateMergeIntoNotch(targetCenter: NSPoint, completion: @escaping @MainActor () -> Void) {
+    func animateMergeIntoNotch(targetCenter: NSPoint, completion: @escaping @MainActor @Sendable () -> Void) {
         let token = UUID()
         animationToken = token
         settleWorkItem?.cancel()
@@ -485,8 +485,8 @@ private final class HarborDragDropletProxyPanel: NSPanel {
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.34, 0.0, 0.22, 1.0)
             animator().setFrameOrigin(targetOrigin)
             animator().alphaValue = 0
-        }, completionHandler: {
-            Task { @MainActor [weak self] in
+        }, completionHandler: { [weak self] in
+            Task { @MainActor in
                 guard let self, self.animationToken == token else { return }
                 self.dismissImmediately()
                 completion()
@@ -494,7 +494,7 @@ private final class HarborDragDropletProxyPanel: NSPanel {
         })
     }
 
-    func animateSnapToPoint(_ targetCenter: NSPoint, completion: @escaping @MainActor () -> Void) {
+    func animateSnapToPoint(_ targetCenter: NSPoint, completion: @escaping @MainActor @Sendable () -> Void) {
         let token = UUID()
         animationToken = token
         settleWorkItem?.cancel()
@@ -514,8 +514,8 @@ private final class HarborDragDropletProxyPanel: NSPanel {
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
             animator().setFrameOrigin(targetOrigin)
             animator().alphaValue = 0
-        }, completionHandler: {
-            Task { @MainActor [weak self] in
+        }, completionHandler: { [weak self] in
+            Task { @MainActor in
                 guard let self, self.animationToken == token else { return }
                 self.dismissImmediately()
                 completion()
@@ -663,7 +663,7 @@ final class HarborFloatingDockController: NSObject {
         }
     }
 
-    func stop(animated: Bool = true, completion: (() -> Void)? = nil) {
+    func stop(animated: Bool = true, completion: (@MainActor @Sendable () -> Void)? = nil) {
         guard isStarted || panel != nil else {
             completion?()
             return
@@ -708,7 +708,7 @@ final class HarborFloatingDockController: NSObject {
                 activePanel.animator().alphaValue = 0
                 activePanel.animator().setFrameOrigin(targetOrigin)
             }, completionHandler: { [weak self] in
-                Task { @MainActor [weak self] in
+                Task { @MainActor in
                     guard let self, self.stopWorkID == workID else { return }
                     self.stopWorkID = nil
                     self.finishTeardown()
@@ -771,6 +771,7 @@ final class HarborFloatingDockController: NSObject {
                 floatingVM.selectedAgentID = nil
             }
             if page != .clipboard { floatingVM.isClipboardExpanded = false }
+            if page != .shelf { floatingVM.isShelfExpanded = false }
             expandImmediately()
         }
         awaitingPointerEntryAfterOpen = !expandedScreenRect().insetBy(dx: -18, dy: -18).contains(NSEvent.mouseLocation)
@@ -847,6 +848,7 @@ final class HarborFloatingDockController: NSObject {
                     state.hoveredPage = page
                     if page != .agent { floatingVM.selectedAgentID = nil }
                     if page != .clipboard { floatingVM.isClipboardExpanded = false }
+                    if page != .shelf { floatingVM.isShelfExpanded = false }
                     page.activate(coordinator: BoringViewCoordinator.shared, activities: UnifiedActivities.shared)
                 }
                 updatePointerRouting()
@@ -856,6 +858,7 @@ final class HarborFloatingDockController: NSObject {
             state.hoveredPage = page
             if page != .agent { floatingVM.selectedAgentID = nil }
             if page != .clipboard { floatingVM.isClipboardExpanded = false }
+            if page != .shelf { floatingVM.isShelfExpanded = false }
             page.activate(coordinator: BoringViewCoordinator.shared, activities: UnifiedActivities.shared)
             expandImmediately()
         }
@@ -867,6 +870,7 @@ final class HarborFloatingDockController: NSObject {
         state.activePage = page
         if page != .agent { floatingVM.selectedAgentID = nil }
         if page != .clipboard { floatingVM.isClipboardExpanded = false }
+        if page != .shelf { floatingVM.isShelfExpanded = false }
         page.activate(coordinator: BoringViewCoordinator.shared, activities: UnifiedActivities.shared)
         expandImmediately()
     }
@@ -970,8 +974,10 @@ final class HarborFloatingDockController: NSObject {
         let unifiedH: CGFloat = 170
         let preferredH: CGFloat
         switch state.activePage {
-        case .music, .shelf, .calendar:
+        case .music, .calendar:
             preferredH = unifiedH
+        case .shelf:
+            preferredH = floatingVM.isShelfExpanded ? 334 : unifiedH
         case .clipboard:
             preferredH = floatingVM.isClipboardExpanded ? 334 : unifiedH
         case .agent:
@@ -2162,6 +2168,13 @@ final class HarborFloatingDockController: NSObject {
                 self.applyAppearance(to: panel)
             }
             .store(in: &defaultsCancellables)
+        Defaults.publisher(.dockGlassUserCustomized)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self, let panel = self.panel else { return }
+                self.applyAppearance(to: panel)
+            }
+            .store(in: &defaultsCancellables)
         Defaults.publisher(.floatingDockEdge)
             .map(\.newValue)
             .removeDuplicates()
@@ -2202,12 +2215,10 @@ final class HarborFloatingDockController: NSObject {
     }
 
     private func applyAppearance(to p: NSPanel) {
-        switch Defaults[.dockGlassPreset] {
-        case .pureBlack, .siriFade:
+        let preset = Defaults[.dockGlassPreset]
+        if preset == .pureBlack || (Defaults[.dockGlassUserCustomized] && preset == .siriFade) {
             p.appearance = NSAppearance(named: .darkAqua)
             return
-        case .clearFlow, .obsidian, .borderless:
-            break
         }
         switch Defaults[.appAppearance] {
         case .dark: p.appearance = NSAppearance(named: .darkAqua)
@@ -2328,7 +2339,7 @@ private struct AppleMusicWaveformBars: View {
     private static let fallbackWeights: [CGFloat] = [0.46, 0.72, 0.92, 0.86, 0.68, 0.44]
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying || reduceMotion)) { timeline in
+        TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 60), paused: !isPlaying || reduceMotion)) { timeline in
             let bands = signal.lightResponse()
             let hasLiveAudio = signal.audible
             let t = timeline.date.timeIntervalSinceReferenceDate
@@ -2368,18 +2379,17 @@ private struct FloatingDockCompletionPrismGlow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let prismColors: [Color] = [
-        Color(red: 0.36, green: 0.84, blue: 1.0),
-        Color(red: 0.62, green: 0.56, blue: 1.0),
-        Color(red: 1.0, green: 0.46, blue: 0.78),
-        Color(red: 1.0, green: 0.74, blue: 0.38),
-        Color(red: 0.34, green: 0.92, blue: 0.78),
-        Color(red: 0.36, green: 0.84, blue: 1.0),
+        Color(red: 0.48, green: 0.84, blue: 1.0),
+        Color(red: 0.68, green: 0.62, blue: 1.0),
+        Color(red: 0.98, green: 0.58, blue: 0.82),
+        Color(red: 0.46, green: 0.90, blue: 0.84),
+        Color(red: 0.48, green: 0.84, blue: 1.0),
     ]
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !active || reduceMotion)) { timeline in
-            let angle = reduceMotion ? 0.0 : (timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3.2) / 3.2) * 360.0
+        TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 60), paused: !active || reduceMotion)) { timeline in
+            let angle = reduceMotion ? 0.0 : (timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3.6) / 3.6) * 360.0
             let prism = AngularGradient(
                 colors: Self.prismColors,
                 center: .center,
@@ -2387,18 +2397,15 @@ private struct FloatingDockCompletionPrismGlow: View {
             )
             ZStack {
                 shape
-                    .stroke(prism, lineWidth: 4.5)
-                    .opacity(active ? 0.26 : 0)
-
-                shape
                     .stroke(prism, lineWidth: 2.2)
-                    .opacity(active ? 0.45 : 0)
+                    .blur(radius: 2.0)
+                    .opacity(active ? 0.32 : 0)
 
                 shape
-                    .strokeBorder(prism, lineWidth: 1.35)
-                    .opacity(active ? 0.96 : 0)
+                    .strokeBorder(prism, lineWidth: 1.0)
+                    .opacity(active ? 0.82 : 0)
             }
-            .animation(.easeInOut(duration: 0.35), value: active)
+            .animation(.easeInOut(duration: 0.36), value: active)
         }
         .allowsHitTesting(false)
     }
@@ -2408,6 +2415,7 @@ private struct FloatingDockGlassSurface: View {
     @Default(.dockGlassPreset) private var dockPreset
     @Default(.dockGlassTransparency) private var dockTransparency
     @Default(.dockGlassBorderless) private var dockBorderless
+    @Default(.dockGlassUserCustomized) private var dockUserCustomized
     var cornerRadius: CGFloat
     var scheme: ColorScheme
 
@@ -2417,6 +2425,7 @@ private struct FloatingDockGlassSurface: View {
         let clearness = min(1.0, max(0.0, dockTransparency))
         let density = 1.0 - clearness
         let borderless = dockBorderless || dockPreset == .borderless
+        let autoThemeGlass = !dockUserCustomized && dockPreset != .pureBlack && dockPreset != .siriFade
 
         ZStack {
             if dockPreset == .pureBlack {
@@ -2424,7 +2433,15 @@ private struct FloatingDockGlassSurface: View {
             } else {
                 if #available(macOS 26.0, *) {
                     Group {
-                        if clearness >= 0.94 {
+                        if autoThemeGlass {
+                            if isDark {
+                                Color.clear
+                                    .glassEffect(.clear.tint(Color.black.opacity(0.18)), in: shape)
+                            } else {
+                                Color.clear
+                                    .glassEffect(.clear, in: shape)
+                            }
+                        } else if clearness >= 0.94 {
                             Color.clear
                                 .glassEffect(.clear, in: shape)
                         } else {
@@ -2440,7 +2457,25 @@ private struct FloatingDockGlassSurface: View {
                 }
 
                 // 无边框模式仅隐藏玻璃边框，绝不改变玻璃本身的明暗色调
-                if dockPreset == .siriFade {
+                if autoThemeGlass {
+                    shape.fill(
+                        LinearGradient(
+                            stops: isDark
+                                ? [
+                                    .init(color: Color.black.opacity(0.42), location: 0.0),
+                                    .init(color: Color(red: 0.05, green: 0.06, blue: 0.09).opacity(0.24), location: 0.52),
+                                    .init(color: Color.clear, location: 1.0),
+                                ]
+                                : [
+                                    .init(color: Color.white.opacity(0.10), location: 0.0),
+                                    .init(color: Color.white.opacity(0.03), location: 0.55),
+                                    .init(color: Color.clear, location: 1.0),
+                                ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                } else if dockPreset == .siriFade {
                     shape.fill(
                         LinearGradient(
                             stops: [
@@ -2756,7 +2791,7 @@ private struct HarborAnimatedIcon: View {
             .foregroundStyle(tint)
     }
 
-    private func transformed<C: View>(_ content: C, _ value: KineticValues) -> some View {
+    nonisolated private func transformed<C: View>(_ content: C, _ value: KineticValues) -> some View {
         content
             .scaleEffect(value.scale)
             .rotationEffect(.degrees(value.rotation))
@@ -2782,6 +2817,7 @@ private struct HarborFloatingDockView: View {
     @Default(.dockGlassPreset) private var dockGlassPreset
     @Default(.dockGlassBorderless) private var dockGlassBorderless
     @Default(.dockGlassCornerRadius) private var dockGlassCornerRadius
+    @Default(.dockGlassUserCustomized) private var dockGlassUserCustomized
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var albumArtNamespace
@@ -2790,7 +2826,8 @@ private struct HarborFloatingDockView: View {
     @State private var railClickPulses: [NotchPage: Int] = [:]
     @State private var utilClickPulses: [String: Int] = [:]
     @State private var agentCompletionGlow = false
-    @State private var seenCompletionCount = 0
+    @State private var seenCompletionIDs: Set<String> = []
+    @State private var completionGlowDismissTask: Task<Void, Never>? = nil
 
     let onTogglePin: () -> Void
     let onSwitchToNotch: () -> Void
@@ -2802,12 +2839,10 @@ private struct HarborFloatingDockView: View {
     private var isDockBorderless: Bool { dockGlassBorderless || dockGlassPreset == .borderless }
     /// 深色玻璃/经典纯黑预设下强制使用深色前景（白字白图标），彻底杜绝浅色系统下黑底黑字卡黑问题
     private var resolvedScheme: ColorScheme {
-        switch dockGlassPreset {
-        case .pureBlack, .siriFade:
+        if dockGlassPreset == .pureBlack || (dockGlassUserCustomized && dockGlassPreset == .siriFade) {
             return .dark
-        case .clearFlow, .obsidian, .borderless:
-            return appAppearance.colorScheme ?? colorScheme
         }
+        return appAppearance.colorScheme ?? colorScheme
     }
     private var pages: [NotchPage] { NotchPage.available(shelfEnabled: shelfEnabled) }
     private var isVerticalRail: Bool { state.edge == .left || state.edge == .right }
@@ -2879,33 +2914,50 @@ private struct HarborFloatingDockView: View {
         .task(id: "\(notchWeatherCity)|\(state.weatherRefreshRevision)") {
             await refreshDockWeather(city: notchWeatherCity)
         }
-        // 监听 Agent 任务完成事件，在侧边栏（展开栏与贴边微光条）同步泛起流光彩光
-        .task(id: agentCompletionTriggerKey) {
-            guard !reduceMotion else {
-                agentCompletionGlow = false
-                return
-            }
-            let isHighPriorityAgent = activities.primary?.kind == "agent" && (activities.primary?.priority ?? 0) >= 85
-            let summaryCount = activities.completionSummaryCount
-            let hasNewSummary = summaryCount > seenCompletionCount
-            seenCompletionCount = summaryCount
-            guard isHighPriorityAgent || hasNewSummary else { return }
+        // 监听 Agent 任务完成事件，仅对新增完成 ID 触发一次柔和流光，杜绝任务取消导致常亮/持续闪烁
+        .onAppear {
+            seenCompletionIDs = Set(activities.completionSummaryIDs)
+            agentCompletionGlow = false
+        }
+        .onChange(of: agentCompletionTriggerKey) { _, _ in
+            let currentIDs = Set(activities.completionSummaryIDs)
+            let newIDs = currentIDs.subtracting(seenCompletionIDs)
+            seenCompletionIDs = currentIDs
+            guard !reduceMotion, !newIDs.isEmpty else { return }
+            completionGlowDismissTask?.cancel()
             withAnimation(.easeOut(duration: 0.28)) {
                 agentCompletionGlow = true
             }
-            try? await Task.sleep(for: .seconds(3.2))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.75)) {
-                agentCompletionGlow = false
+            completionGlowDismissTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2.6))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.65)) {
+                    agentCompletionGlow = false
+                }
             }
         }
-        .onChange(of: state.phase) { _, _ in syncDockAudioTap() }
+        .onChange(of: state.phase) { _, newPhase in
+            syncDockAudioTap()
+            if newPhase == .expanded && agentCompletionGlow {
+                completionGlowDismissTask?.cancel()
+                withAnimation(.easeOut(duration: 0.3)) {
+                    agentCompletionGlow = false
+                }
+            }
+        }
         .onChange(of: state.hoveredPage) { _, _ in syncDockAudioTap() }
         .onChange(of: musicManager.isPlaying) { _, _ in syncDockAudioTap() }
         .onChange(of: vm.isClipboardExpanded) { _, _ in
             HarborFloatingDockController.shared.refreshPointerRoutingForExpandedSize()
         }
-        .onDisappear { dockMusicSignal.setActive(false) }
+        .onChange(of: vm.isShelfExpanded) { _, _ in
+            HarborFloatingDockController.shared.refreshPointerRoutingForExpandedSize()
+        }
+        .onDisappear {
+            dockMusicSignal.setActive(false)
+            completionGlowDismissTask?.cancel()
+            agentCompletionGlow = false
+        }
     }
 
     private var agentCompletionTriggerKey: String {
@@ -2991,42 +3043,85 @@ private struct HarborFloatingDockView: View {
     private var tuckedEdgeHandle: some View {
         let liveAgents = activities.activities.filter { $0.kind == "agent" && $0.progress?.islandPhase?.isTerminal == false }
         let hasApproval = activities.proactiveAlerts.contains(where: { $0.hasPendingAgentApproval })
-        let w: CGFloat = isVerticalRail ? 9 : 76
-        let h: CGFloat = isVerticalRail ? 76 : 9
-        let dotColor: Color = {
-            if hasApproval { return .orange }
-            if !liveAgents.isEmpty { return Color.primary.opacity(0.85) }
-            return Color.primary.opacity(resolvedScheme == .dark ? 0.55 : 0.45)
+        let isDark = resolvedScheme == .dark
+        let w: CGFloat = isVerticalRail ? 6.5 : 68
+        let h: CGFloat = isVerticalRail ? 68 : 6.5
+        let pillShape = Capsule(style: .continuous)
+        let statusColor: Color? = {
+            if hasApproval { return Color(red: 1.0, green: 0.64, blue: 0.22) }
+            if !liveAgents.isEmpty { return Color(red: 0.30, green: 0.88, blue: 0.68) }
+            if musicManager.isMusicWingVisible && musicManager.isPlaying { return Color(red: 0.56, green: 0.78, blue: 1.0) }
+            return nil
         }()
 
         return ZStack {
-            Capsule(style: .continuous)
-                .fill(resolvedScheme == .dark ? Color.white.opacity(0.22) : Color.black.opacity(0.18))
-                .background(
-                    FloatingDockGlassSurface(cornerRadius: 6, scheme: resolvedScheme)
-                        .clipShape(Capsule(style: .continuous))
+            // 1. Apple Liquid Glass 极简磨砂胶囊本体
+            if #available(macOS 26.0, *) {
+                Color.clear
+                    .glassEffect(
+                        .clear.tint(isDark ? Color.black.opacity(0.28) : Color.white.opacity(0.42)),
+                        in: pillShape
+                    )
+            } else {
+                pillShape
+                    .fill(isDark ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.regularMaterial))
+            }
+
+            // 2. 柔光液态高光梯度
+            pillShape.fill(
+                LinearGradient(
+                    colors: isDark
+                        ? [Color.white.opacity(0.28), Color.white.opacity(0.10), Color.white.opacity(0.18)]
+                        : [Color.white.opacity(0.75), Color.white.opacity(0.32), Color.white.opacity(0.55)],
+                    startPoint: isVerticalRail ? .top : .leading,
+                    endPoint: isVerticalRail ? .bottom : .trailing
                 )
-            if hasApproval || !liveAgents.isEmpty || musicManager.isPlaying {
+            )
+
+            // 3. 精致光学描边
+            pillShape.strokeBorder(
+                LinearGradient(
+                    colors: isDark
+                        ? [Color.white.opacity(0.52), Color.white.opacity(0.16), Color.white.opacity(0.34)]
+                        : [Color.white.opacity(0.95), Color.black.opacity(0.10), Color.white.opacity(0.70)],
+                    startPoint: isVerticalRail ? .top : .leading,
+                    endPoint: isVerticalRail ? .bottom : .trailing
+                ),
+                lineWidth: 0.75
+            )
+
+            // 4. 极细内芯指示条 / 活跃微光点
+            if let statusColor {
                 if isVerticalRail {
                     VStack(spacing: 4) {
                         ForEach(0..<min(3, max(1, liveAgents.count)), id: \.self) { _ in
-                            Circle().fill(dotColor).frame(width: 4, height: 4)
+                            Capsule(style: .continuous)
+                                .fill(statusColor)
+                                .frame(width: 2.5, height: liveAgents.count > 1 ? 5 : 14)
+                                .shadow(color: statusColor.opacity(0.75), radius: 2.5)
                         }
                     }
                 } else {
                     HStack(spacing: 4) {
                         ForEach(0..<min(3, max(1, liveAgents.count)), id: \.self) { _ in
-                            Circle().fill(dotColor).frame(width: 4, height: 4)
+                            Capsule(style: .continuous)
+                                .fill(statusColor)
+                                .frame(width: liveAgents.count > 1 ? 5 : 14, height: 2.5)
+                                .shadow(color: statusColor.opacity(0.75), radius: 2.5)
                         }
                     }
                 }
+            } else {
+                Capsule(style: .continuous)
+                    .fill(isDark ? Color.white.opacity(0.46) : Color.black.opacity(0.26))
+                    .frame(width: isVerticalRail ? 2 : 24, height: isVerticalRail ? 24 : 2)
             }
         }
         .frame(width: w, height: h)
         .overlay {
-            FloatingDockCompletionPrismGlow(cornerRadius: 6, active: agentCompletionGlow)
+            FloatingDockCompletionPrismGlow(cornerRadius: 4, active: agentCompletionGlow)
         }
-        .shadow(color: Color.black.opacity(isDockBorderless ? 0 : 0.22), radius: 5, x: 0, y: 1)
+        .shadow(color: Color.black.opacity(isDockBorderless ? 0 : (isDark ? 0.34 : 0.16)), radius: 6, x: 0, y: 1.5)
     }
 
     // MARK: - 拖拽中液态水滴形态（从刘海拖出 / 离开屏幕边缘时呈现，靠近屏边才舒展为侧边栏）
@@ -3325,7 +3420,7 @@ private struct HarborFloatingDockView: View {
                         .frame(width: 5, height: 5)
                         .offset(x: -2, y: 2)
                         .transition(.scale(scale: 0.3).combined(with: .opacity))
-                } else if page == .music && musicManager.isPlaying {
+                } else if page == .music && musicManager.isMusicWingVisible {
                     Circle()
                         .fill(Color.primary.opacity(0.75))
                         .frame(width: 5, height: 5)
@@ -3335,7 +3430,7 @@ private struct HarborFloatingDockView: View {
             }
             .animation(reduceMotion ? nil : HarborMotion.bouncy, value: state.clipboardJustCopied)
             .animation(reduceMotion ? nil : HarborMotion.snappy, value: shelfStore.hasFileItems)
-            .animation(reduceMotion ? nil : HarborMotion.snappy, value: musicManager.isPlaying)
+            .animation(reduceMotion ? nil : HarborMotion.snappy, value: musicManager.isMusicWingVisible)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

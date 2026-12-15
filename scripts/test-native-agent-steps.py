@@ -113,10 +113,47 @@ checks = r'''
             (try JSONSerialization.data(withJSONObject:["type":"gemini","toolCalls":[["name":"read_file","args":["file_path":"/tmp/notes.md"]]]] as JSON))
         let gemini = AgentWatchParser.parseGeminiChatJSON(data:gem,filePath:"session.jsonl",mtime:now)
         precondition(lines(gemini) == ["正在读取文件 notes.md"])
+        let gemRow = try JSONSerialization.data(withJSONObject: ["id":"m1","type":"gemini","toolCalls":[
+            ["id":"t1","name":"read_file","status":"pending","args":["file_path":"safe.txt"]]
+        ]] as JSON) + Data([13,10])
+        let gemPatch = try JSONSerialization.data(withJSONObject: ["$patch":["updates":[
+            ["id":"m1","toolCalls":[["id":"t1","result":"COMPLETE"]]]
+        ]]] as JSON)
+        let patched = AgentWatchParser.parseGeminiChatJSON(data:gemRow+gemPatch,filePath:"x.jsonl",mtime:now)
+        precondition(patched?.latestStep?.isCompleted == true && patched?.totalStepCount == 1)
+        let rewind = try JSONSerialization.data(withJSONObject:["$rewindTo":"m1"])
+        precondition(AgentWatchParser.parseGeminiChatJSON(data:gemRow+rewind,filePath:"x.jsonl",mtime:now) == nil)
+        let combined = Data("discard\n".utf8) + gemRow + gemPatch
+        precondition(AgentWatchParser.parseGeminiChatJSON(data:combined.dropFirst(8),filePath:"x.jsonl",mtime:now)?.latestStep == patched?.latestStep)
+        print("PASS: real Gemini tool result patch, non-zero data slices and rewind")
         let claude = try JSONSerialization.data(withJSONObject:["type":"assistant","sessionId":id,"message":["content":[["type":"tool_use","id":"1","name":"Read","input":["file_path":"/tmp/data.csv"]]]]] as JSON)
         let claudeSnap = AgentWatchParser.parseClaudeJSONL(data:claude,filePath:"session.jsonl",mtime:now)
         precondition(lines(claudeSnap) == ["正在读取文件 data.csv"])
-        print("PASS: Gemini JSONL and Claude tool actions")
+        let agyPath = "/test/\(id)/.system_generated/logs/transcript.jsonl"
+        let agyUser = try JSONSerialization.data(withJSONObject:["type":"USER_INPUT","created_at":"2026-12-15T05:00:00Z","content":"check"]) + Data([10])
+        let agyPlan = try JSONSerialization.data(withJSONObject:[
+            "type":"PLANNER_RESPONSE",
+            "created_at":"2026-12-15T05:00:02Z",
+            "thinking":"先定位会员卡透视裁剪原因，再修改渲染结构。secret sk-1234567890",
+            "tool_calls":[
+                ["name":"update_focus","args":["focus":"\"正在定位会员卡渲染问题\""]],
+                ["name":"update_steps","args":["steps":"[{\"status\":\"done\",\"title\":\"排查根因\"},{\"status\":\"in_progress\",\"title\":\"修复代码\"}]"]],
+                ["name":"read_file","args":["Path":"\"/Users/apple/project/NotchHarbor/AgentUsageMenu.swift\""]]
+            ]
+        ] as JSON) + Data([10])
+        let agySnap = AgentWatchParser.parseAntigravityTranscriptJSONL(data: agyUser + agyPlan, filePath: agyPath, mtime: now)
+        precondition(agySnap?.brand == .antigravity && agySnap?.sessionID == id)
+        precondition(agySnap?.todoProgress?.completed == 1 && agySnap?.todoProgress?.total == 2)
+        precondition(lines(agySnap) == ["推理 · 先定位会员卡透视裁剪原因，再修改渲染结构", "正在读取文件 AgentUsageMenu.swift"], "\(lines(agySnap))")
+        let agySecretOnly = try JSONSerialization.data(withJSONObject:[
+            "type":"PLANNER_RESPONSE",
+            "created_at":"2026-12-15T05:00:05Z",
+            "thinking":"token = sk-secret1234567890",
+            "tool_calls":[["name":"update_focus","args":["focus":"\"修复热力图对齐\""]]]
+        ] as JSON) + Data([10])
+        let agyRedacted = AgentWatchParser.parseAntigravityTranscriptJSONL(data: agyUser + agySecretOnly, filePath: agyPath, mtime: now)
+        precondition(lines(agyRedacted) == ["进度 · 修复热力图对齐"], "\(lines(agyRedacted))")
+        print("PASS: Gemini JSONL, Claude tool actions, and Antigravity reasoning/steps with redaction")
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("island-fixture-"+UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let roots: [AgentConversationSource:URL] = [.codex:folder.appendingPathComponent("codex"), .claude:folder.appendingPathComponent("claude"), .gemini:folder.appendingPathComponent("gemini")]

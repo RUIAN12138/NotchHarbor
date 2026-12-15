@@ -148,6 +148,7 @@ struct NotchGlassBackground: View, Animatable {
     @Default(.notchEdgeHighlight) private var edgeHighlightStrength
     @Default(.notchBottomCaustics) private var bottomCausticsStrength
     @Default(.notchGlassBorderless) private var glassBorderless
+    @Default(.notchGlassUserCustomized) private var glassUserCustomized
     var shape: NotchShape
     var isExpanded: Bool
     var reduceTransparency: Bool
@@ -296,7 +297,8 @@ struct NotchGlassBackground: View, Animatable {
                         topDarkness: topDarkness,
                         blackCoverage: blackCoverage,
                         bottomCaustics: bottomCausticsStrength,
-                        tint: tint
+                        tint: tint,
+                        userCustomized: glassUserCustomized
                     )
                     .opacity(Double(clampedReveal))
                 }
@@ -580,6 +582,7 @@ struct NotchGlassBackground: View, Animatable {
     private var baseSurface: some View {
         let glassShape = RoundedRectangle(cornerRadius: max(12, shape.panelCornerRadius), style: .continuous)
         let isBorderless = glassBorderless || glassPreset == .borderless
+        let autoThemeGlass = !glassUserCustomized && glassPreset != .pureBlack && glassPreset != .siriFade
         if !effectiveGlassEnabled {
             shape.fill(.black)
         } else if reduceTransparency {
@@ -587,20 +590,31 @@ struct NotchGlassBackground: View, Animatable {
         } else if #available(macOS 26.0, *) {
             // 使用原生 SwiftUI .glassEffect(.clear, in: RoundedRectangle) 获取真正的光学折射液态玻璃，
             // 配合窗口层完整活跃外观覆写，在非激活或置顶失焦时也不会退化为灰底。
-            // 无框融屏模式下同时通过 HarborGlassRimController 关闭底层 glassBackground 的高光轮廓。
+            // 默认日间保持晶莹通透，夜间自动叠加暗色；用户手动调节后按自定义参数响应。
             Group {
-                if transmission >= 0.94 || isBorderless {
+                if autoThemeGlass {
+                    if usesDarkGlassAppearance && !isBorderless {
+                        Color.clear
+                            .glassEffect(.clear.tint(Color.black.opacity(0.18)), in: glassShape)
+                    } else {
+                        Color.clear
+                            .glassEffect(.clear, in: glassShape)
+                    }
+                } else if transmission >= 0.94 || isBorderless {
                     Color.clear
                         .glassEffect(.clear, in: glassShape)
                 } else {
                     let effectiveTint = min(0.32, max(0.04, 0.05 + 0.27 * pow(1.0 - transmission, 1.20)))
+                    let tintColor = usesDarkGlassAppearance
+                        ? Color.black.opacity(effectiveTint)
+                        : Color.white.opacity(effectiveTint * 0.55)
                     Color.clear
-                        .glassEffect(.clear.tint(Color.black.opacity(effectiveTint)), in: glassShape)
+                        .glassEffect(.clear.tint(tintColor), in: glassShape)
                 }
             }
             .background(HarborGlassRimController(borderless: isBorderless))
         } else {
-            shape.fill(.ultraThinMaterial)
+            shape.fill(usesDarkGlassAppearance ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.regularMaterial))
         }
     }
 }
@@ -686,10 +700,11 @@ private struct NotchGlassBacking: View {
     var blackCoverage: Double = 0.16
     var bottomCaustics: Double = 0.15
     var tint: Color? = nil
+    var userCustomized: Bool = false
 
     var body: some View {
         if reduceTransparency {
-            Color(red: 0.07, green: 0.08, blue: 0.10)
+            darkAppearance ? Color(red: 0.07, green: 0.08, blue: 0.10) : Color(red: 0.94, green: 0.95, blue: 0.97)
         } else {
             let emphasis = Double(conversation)
             let dark = min(1.0, max(0.0, topDarkness))
@@ -701,7 +716,31 @@ private struct NotchGlassBacking: View {
             let midTint = Color(red: 0.05, green: 0.06, blue: 0.09)
 
             ZStack {
-                if isSiriFade {
+                if !userCustomized {
+                    if darkAppearance {
+                        // 默认夜间模式：自动加上一层柔和暗色烟熏，避免过亮刺眼
+                        LinearGradient(
+                            stops: [
+                                .init(color: Color.black.opacity(min(0.55, 0.38 + 0.08 * emphasis)), location: 0.0),
+                                .init(color: midTint.opacity(min(0.38, 0.24 + 0.06 * emphasis)), location: 0.52),
+                                .init(color: Color.clear, location: 1.0),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    } else {
+                        // 默认日间模式：保持晶莹通透，仅叠加极轻光学清亮层
+                        LinearGradient(
+                            stops: [
+                                .init(color: Color.white.opacity(0.08), location: 0.0),
+                                .init(color: Color.white.opacity(0.02), location: 0.52),
+                                .init(color: Color.clear, location: 1.0),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    }
+                } else if isSiriFade {
                     // Siri AI 风格「上黑下透」：顶部衔接物理刘海顺滑压黑，下半部渐变转为纯透液态玻璃
                     let shoulderStop = max(0.14, min(0.45, cov * 0.60))
                     let fadeEnd = max(shoulderStop + 0.22, min(0.84, cov + 0.28))
@@ -718,7 +757,7 @@ private struct NotchGlassBacking: View {
                         endPoint: .bottom
                     )
                 } else {
-                    // 通透液态玻璃仅叠加极轻暗度，不遮盖底层硬件光学折射
+                    // 用户自定义透明度/暗度：夜间叠黑，日间叠极轻白纱避免发黑发灰
                     let baseTop = min(0.66, max(0.0, 0.04 + 0.60 * pow(density, 1.05) + 0.08 * emphasis))
                     let baseMid = min(0.56, max(0.0, 0.02 + 0.50 * pow(density, 1.12) + 0.06 * emphasis))
                     let extraTopDark = dark * 0.14 * (1.0 - clearness * 0.55)
@@ -726,11 +765,17 @@ private struct NotchGlassBacking: View {
                     let midLocation = max(0.32, min(0.68, 0.42 + cov * 0.24))
 
                     LinearGradient(
-                        stops: [
-                            .init(color: Color.black.opacity(topA), location: 0.0),
-                            .init(color: midTint.opacity(baseMid), location: midLocation),
-                            .init(color: Color.clear, location: 1.0),
-                        ],
+                        stops: darkAppearance
+                            ? [
+                                .init(color: Color.black.opacity(topA), location: 0.0),
+                                .init(color: midTint.opacity(baseMid), location: midLocation),
+                                .init(color: Color.clear, location: 1.0),
+                            ]
+                            : [
+                                .init(color: Color.white.opacity(topA * 0.40), location: 0.0),
+                                .init(color: Color.white.opacity(baseMid * 0.28), location: midLocation),
+                                .init(color: Color.clear, location: 1.0),
+                            ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
@@ -760,12 +805,12 @@ struct CompactAlertEdgeLight: View {
 
     var body: some View {
         ZStack {
-            TimelineView(.animation(minimumInterval: reduceMotion ? 0.25 : HarborMotion.frameInterval(fps: 30),
+            TimelineView(.animation(minimumInterval: reduceMotion ? 0.25 : HarborMotion.frameInterval(fps: 60),
                                     paused: countdown.isPaused || hovered)) { _ in
                 let now = ContinuousClock.now
                 let remaining = countdown.fractionRemaining(at: now)
                 let fade = min(1, countdown.remaining(at: now) / .milliseconds(220))
-                Canvas { context, size in
+                Canvas(opaque: false, rendersAsynchronously: true) { context, size in
                     guard remaining > 0, size.width > 6, size.height > 6 else { return }
                     let bounds = CGRect(origin: .zero, size: size).insetBy(dx: 2, dy: 2)
                     let band = shape.path(in: bounds).trimmedPath(from: 0, to: remaining)

@@ -268,19 +268,20 @@ struct BoringHeader: View {
             let totalGap = CGFloat(max(0, destinations.count - 1)) * gap
             let slot = min(24, max(15, (proxy.size.width - totalGap) / CGFloat(max(1, destinations.count))))
             let hoveredIndex = hoveredDestination.flatMap { destinations.firstIndex(of: $0) }
-            // The travelling capsule is inset off the slot edge, not off the
-            // glyph: 2 pt of air on each side is what makes it read as a
-            // separate piece of glass rather than a highlight behind the icon.
-            let knobInset = min(2.5, max(1.5, slot * 0.11))
+            // Keep the capsule circular or slightly horizontal even on narrow
+            // 5-icon wings so it never stretches into a tall vertical pill.
+            let knobInset: CGFloat = slot <= 19 ? 0.5 : min(2.0, slot * 0.09)
+            let knobWidth = max(14, slot - knobInset * 2)
+            let knobHeight = min(18.5, controlCapsuleHeight - 1, knobWidth)
 
             ZStack(alignment: .leading) {
                 if let index = destinations.firstIndex(of: currentPage) {
                     HarborGlassKnob(
-                        width: max(0, slot - knobInset * 2),
-                        height: min(18.5, controlCapsuleHeight - 1),
+                        width: knobWidth,
+                        height: knobHeight,
                         stretch: wheelKnobStretch
                     )
-                    .offset(x: CGFloat(index) * (slot + gap) + knobInset)
+                    .offset(x: CGFloat(index) * (slot + gap) + (slot - knobWidth) * 0.5)
                     .offset(y: vm.closedNotchSize.height > 0 ? 3 : 0)
                     // One spring for the whole travel, on the offset only: the
                     // capsule keeps its geometry and its rim is drawn once, so
@@ -326,8 +327,9 @@ struct BoringHeader: View {
         // 50% of the slot, capped: the glyph is never closer than 2 pt to the
         // capsule wall, which is what "spacing" actually means at this size.
         let iconSize = min(13, max(10, width * 0.50))
-        let knobInset = min(2.5, max(1.5, width * 0.11))
-        let capsuleH = min(18.5, controlCapsuleHeight - 1)
+        let knobInset: CGFloat = width <= 19 ? 0.5 : min(2.0, width * 0.09)
+        let capsuleW = max(14, width - knobInset * 2)
+        let capsuleH = min(18.5, controlCapsuleHeight - 1, capsuleW)
         let palette = HarborPalette(scheme: colorScheme)
 
         return Button {
@@ -340,7 +342,7 @@ struct BoringHeader: View {
         } label: {
             ZStack {
                 NotchControlSurface(shape: Capsule(), isHovered: hovered)
-                    .frame(width: max(0, width - knobInset * 2), height: capsuleH)
+                    .frame(width: capsuleW, height: capsuleH)
                     .opacity(hovered && !selected ? 1 : 0)
                     .animation(reduceMotion ? nil : HarborMotion.hover, value: hovered)
                     .accessibilityHidden(true)

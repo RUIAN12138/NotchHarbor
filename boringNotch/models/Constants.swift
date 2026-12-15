@@ -254,18 +254,21 @@ extension Defaults.Keys {
     static let siriGlassEnabled = Key<Bool>("siriGlassEnabled", default: true)
     static let siriGlassIntensity = Key<Double>("siriGlassIntensity", default: 0.45)
     static let siriGlassTransparency = Key<Double>("siriGlassTransparency", default: 0.78)
+    static let notchGlassUserCustomized = Key<Bool>("harborNotchGlassUserCustomized", default: false)
 
     // MARK: Floating Dock Independent Liquid Glass
     static let dockGlassPreset = Key<NotchGlassPreset>("harborDockGlassPreset", default: .clearFlow)
     static let dockGlassTransparency = Key<Double>("harborDockGlassTransparency", default: 0.78)
     static let dockGlassBorderless = Key<Bool>("harborDockGlassBorderless", default: false)
     static let dockGlassCornerRadius = Key<Double>("harborDockGlassCornerRadius", default: 22)
+    static let dockGlassUserCustomized = Key<Bool>("harborDockGlassUserCustomized", default: false)
 
     // MARK: Desktop Lyrics Independent Liquid Glass & Album Disc
     static let lyricsGlassPreset = Key<NotchGlassPreset>("harborLyricsGlassPreset", default: .clearFlow)
     static let lyricsGlassTransparency = Key<Double>("harborLyricsGlassTransparency", default: 0.78)
     static let lyricsGlassBorderless = Key<Bool>("harborLyricsGlassBorderless", default: false)
     static let lyricsGlassCornerRadius = Key<Double>("harborLyricsGlassCornerRadius", default: 22)
+    static let lyricsGlassUserCustomized = Key<Bool>("harborLyricsGlassUserCustomized", default: false)
     static let desktopLyricsShowAlbumDisc = Key<Bool>("harborDesktopLyricsShowAlbumDisc", default: true)
     static let desktopRefractionEnabled = Key<Bool>("desktopRefractionEnabled", default: false)
     static let showEmojis = Key<Bool>("showEmojis", default: false)
@@ -297,7 +300,7 @@ extension Defaults.Keys {
     static let coloredSpectrogram = Key<Bool>("coloredSpectrogram", default: true)
     static let enableSneakPeek = Key<Bool>("enableSneakPeek", default: false)
     static let sneakPeekStyles = Key<SneakPeekStyle>("sneakPeekStyles", default: .standard)
-    static let waitInterval = Key<Double>("waitInterval", default: 3)
+    static let waitInterval = Key<Double>("waitInterval", default: 15)
     static let showShuffleAndRepeat = Key<Bool>("showShuffleAndRepeat", default: false)
     static let enableLyrics = Key<Bool>("enableLyrics", default: false)
     static let musicControlSlots = Key<[MusicControlButton]>(

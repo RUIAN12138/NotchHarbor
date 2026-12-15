@@ -110,6 +110,26 @@ import Foundation
   precondition(gemini.messages.count == 6 && gemini.messages.last?.text == "final reply")
   let firstGemini = try AgentConversationHistory.page(file: log, source: .gemini, before: gemini.before)
   precondition(firstGemini.messages.count == 3 && firstGemini.messages.first?.role == "user")
+  let commands: [[String:Any]] = [
+      ["sessionId": identity.uuidString], row("one","user","first"), row("two","gemini","second"),
+      row("three","user","third"), row("four","gemini","fourth"),
+      ["$patch":["id":"one","content":"edited","updates":[["id":"three","content":"changed"]],
+                  "orderIds":["three","two","two"],"removeIds":["four"]]],
+  ]
+  try writeRows(commands, log)
+  let reordered = try AgentConversationHistory.page(file: log, source: .gemini, before: nil)
+  precondition(reordered.messages.map(\.text) == ["edited","changed","second"])
+  try writeRows(commands + [["$rewindTo":"three"], row("five","gemini","重试成功")], log)
+  let rewound = try AgentConversationHistory.page(file: log, source: .gemini, before: nil)
+  precondition(rewound.messages.map(\.text) == ["edited","重试成功"])
+  try writeRows(commands + [["$rewindTo":"not-in-tail"]], log)
+  let gone = try AgentConversationHistory.page(file: log, source: .gemini, before: nil)
+  precondition(gone.messages.isEmpty)
+  let partial = Data("XX前半条\n\n第一条\r\n第二条".utf8).dropFirst(2)
+  let lines = AgentJSONRecords(partial,skipFragment:true).map { String(decoding:$0,as:UTF8.self) }
+  precondition(lines == ["第一条\r","第二条"])
+  precondition(Array(AgentJSONRecords(Data("fragment".utf8),skipFragment:true)).isEmpty)
+  print("PASS: Gemini suffix reorder, removals, rewind, missing pivot, CRLF and end of file")
   let json = try JSONSerialization.data(withJSONObject: ["messages": [row("legacy", "user", "legacy text")]])
   let prior = "{\"sessionId\":\"\(identity.uuidString)\"," + String(decoding: json.dropFirst(), as: UTF8.self)
   try Data(prior.utf8).write(to: legacy)

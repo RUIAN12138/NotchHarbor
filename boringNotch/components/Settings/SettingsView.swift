@@ -65,24 +65,33 @@ struct SettingsView: View {
     @Namespace private var sidebarSelection
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var updaterController: SPUStandardUpdaterController? = nil
     var onLanguageChanged: (String) -> Void = { _ in }
 
     private var effectiveScheme: ColorScheme { appAppearance.colorScheme ?? colorScheme }
-    private var panelPaper: Color { Color(white: effectiveScheme == .dark ? 0.085 : 0.985) }
-    private var sidebarPaper: Color { Color(white: effectiveScheme == .dark ? 0.12 : 0.942) }
-    private var monochromeInk: Color { effectiveScheme == .dark ? .white : .black }
-    private var reverseInk: Color { effectiveScheme == .dark ? .black : .white }
+    private var isDark: Bool { effectiveScheme == .dark }
+    private var panelPaper: Color { Color(white: isDark ? 0.085 : 0.985) }
+    private var sidebarPaper: Color { Color(white: isDark ? 0.12 : 0.942) }
+    private var monochromeInk: Color { isDark ? .white : .black }
+    private var reverseInk: Color { isDark ? .black : .white }
 
     var body: some View {
         HStack(spacing: 0) {
             sidebar
                 .frame(width: 184)
-                .background(sidebarPaper)
+                .background {
+                    HarborSettingsGlassBackdrop(
+                        isSidebar: true,
+                        isDark: isDark,
+                        fallbackColor: sidebarPaper
+                    )
+                    .ignoresSafeArea()
+                }
                 .overlay(alignment: .trailing) {
                     Rectangle()
-                        .fill(monochromeInk.opacity(effectiveScheme == .dark ? 0.09 : 0.08))
+                        .fill(monochromeInk.opacity(isDark ? 0.11 : 0.08))
                         .frame(width: 0.75)
                 }
 
@@ -110,7 +119,14 @@ struct SettingsView: View {
             .animation(reduceMotion ? nil : HarborMotion.snappy, value: page)
             .padding(.top, 22)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(panelPaper)
+            .background {
+                HarborSettingsGlassBackdrop(
+                    isSidebar: false,
+                    isDark: isDark,
+                    fallbackColor: panelPaper
+                )
+                .ignoresSafeArea()
+            }
         }
         .environment(\.colorScheme, effectiveScheme)
         .preferredColorScheme(appAppearance.colorScheme)
@@ -131,11 +147,25 @@ struct SettingsView: View {
             }
         }
         .frame(minWidth: 780, idealWidth: 920, maxWidth: .infinity, minHeight: 540, idealHeight: 700, maxHeight: .infinity)
-        .background(panelPaper)
+        .background {
+            if reduceTransparency {
+                panelPaper.ignoresSafeArea()
+            }
+        }
         .buttonStyle(HarborSystemButtonStyle(.automatic))
         .environment(\.locale, Locale(identifier: settingsLanguage))
         .tint(monochromeInk)
         .onChange(of: settingsLanguage, initial: true) { _, language in onLanguageChanged(language) }
+        .onAppear {
+            if AgentQuotaPreferences.pendingOpenAddSheet && page != .agent {
+                page = .agent
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .openAgentQuotaAddSheet)) { _ in
+            if page != .agent {
+                page = .agent
+            }
+        }
     }
 
     private var pagePushTransition: AnyTransition {
@@ -324,6 +354,71 @@ struct SettingsView: View {
         case .modules: ModulesSettingsView()
         case .advanced: AdvancedAndShortcutsView()
         case .about: About(updaterController: updaterController)
+        }
+    }
+}
+
+/// 设置页克制液态玻璃底板：
+/// 左侧导航栏采用柔和通透的 .regular 液态玻璃以透出环境氛围，右侧表单区保持更高可读性雾面密度，
+/// 兼顾 macOS 26 液态玻璃质感与设置项的冷静清晰。
+private struct HarborSettingsGlassBackdrop: View {
+    let isSidebar: Bool
+    let isDark: Bool
+    let fallbackColor: Color
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        if reduceTransparency {
+            fallbackColor
+        } else {
+            ZStack {
+                if #available(macOS 26.0, *) {
+                    if isDark {
+                        Color.clear
+                            .glassEffect(
+                                .regular.tint(
+                                    Color(white: isSidebar ? 0.08 : 0.055).opacity(isSidebar ? 0.30 : 0.46)
+                                ),
+                                in: Rectangle()
+                            )
+                    } else if isSidebar {
+                        Color.clear
+                            .glassEffect(.clear, in: Rectangle())
+                    } else {
+                        Color.clear
+                            .glassEffect(
+                                .regular.tint(Color.white.opacity(0.24)),
+                                in: Rectangle()
+                            )
+                    }
+                } else {
+                    HarborVisualEffectBackdrop(material: isSidebar ? .sidebar : .underWindowBackground)
+                }
+
+                // 夜间保留暗色烟熏，日间侧栏保持通透、主表单区保持清晰轻雾感
+                Rectangle()
+                    .fill(
+                        isDark
+                            ? Color(white: isSidebar ? 0.095 : 0.08).opacity(isSidebar ? 0.46 : 0.76)
+                            : Color(white: isSidebar ? 0.96 : 0.985).opacity(isSidebar ? 0.20 : 0.56)
+                    )
+
+                // 顶部极轻光学斜切高光，点到为止地呼应液态玻璃边缘质感
+                LinearGradient(
+                    stops: [
+                        .init(
+                            color: Color.white.opacity(
+                                isDark ? (isSidebar ? 0.09 : 0.06) : (isSidebar ? 0.34 : 0.24)
+                            ),
+                            location: 0.0
+                        ),
+                        .init(color: .clear, location: isSidebar ? 0.08 : 0.05),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+            .allowsHitTesting(false)
         }
     }
 }
@@ -865,7 +960,7 @@ struct Media: View {
             
             Section {
                 HStack {
-                    Stepper(value: $waitInterval, in: 0...10, step: 1) {
+                    Stepper(value: $waitInterval, in: 0...60, step: 5) {
                         HStack {
                             Text("Media inactivity timeout")
                             Spacer()
@@ -1426,9 +1521,17 @@ private struct HarborNotchPreview: View {
 
     private var isIslandPreview: Bool { !expanded && previewStageMode == .island }
     private var usesGlass: Bool { glassEnabled && !reduceTransparency }
-    private var inkScheme: ColorScheme {
-        usesGlass || !glassEnabled ? .dark : colorScheme
+    private var isDarkInk: Bool {
+        glassPreset == .pureBlack
+            || (notchGlassUserCustomized && glassPreset == .siriFade)
+            || !usesGlass
+            || resolvedPreviewScheme == .dark
     }
+    private var inkScheme: ColorScheme { isDarkInk ? .dark : .light }
+    private var resolvedPreviewScheme: ColorScheme { appAppearance.colorScheme ?? colorScheme }
+    @Default(.appAppearance) private var appAppearance
+    @Default(.notchGlassPreset) private var glassPreset
+    @Default(.notchGlassUserCustomized) private var notchGlassUserCustomized
     private var isCompletelyHiddenCollapsed: Bool { !expanded && !isIslandPreview && collapsedStyle == .hidden }
     private var shellHeight: CGFloat {
         if expanded { return model.expandedNotchSize.height }
@@ -1585,7 +1688,7 @@ private struct HarborNotchPreview: View {
                 musicSignal: musicLightActive && musicSignal.audible ? musicSignal : nil,
                 desktopRefractionEnabled: desktopRefractionEnabled,
                 keepsAgentConversationContrast: page == .agent && model.agentDetailExpanded,
-                usesDarkGlassAppearance: true, transparency: transparency,
+                usesDarkGlassAppearance: isDarkInk, transparency: transparency,
                 previewCaptureSize: CGSize(width: model.expandedPanelWidth, height: max(1, shellHeight))
             )
             .opacity(isCompletelyHiddenCollapsed ? 0 : 1)
@@ -1755,10 +1858,12 @@ private struct HarborAppearancePreviewStage: View {
     @Default(.dockGlassTransparency) private var dockGlassTransparency
     @Default(.dockGlassBorderless) private var dockGlassBorderless
     @Default(.dockGlassCornerRadius) private var dockGlassCornerRadius
+    @Default(.dockGlassUserCustomized) private var dockGlassUserCustomized
     @Default(.lyricsGlassPreset) private var lyricsGlassPreset
     @Default(.lyricsGlassTransparency) private var lyricsGlassTransparency
     @Default(.lyricsGlassBorderless) private var lyricsGlassBorderless
     @Default(.lyricsGlassCornerRadius) private var lyricsGlassCornerRadius
+    @Default(.lyricsGlassUserCustomized) private var lyricsGlassUserCustomized
     @Default(.desktopLyricsShowAlbumDisc) private var desktopLyricsShowAlbumDisc
     @ObservedObject private var music = MusicManager.shared
     @Environment(\.colorScheme) private var colorScheme
@@ -1771,8 +1876,9 @@ private struct HarborAppearancePreviewStage: View {
     private var resolvedScheme: ColorScheme { appAppearance.colorScheme ?? colorScheme }
     private var effectiveDockScheme: ColorScheme {
         switch dockGlassPreset {
-        case .pureBlack, .obsidian, .siriFade: return .dark
-        case .clearFlow, .borderless: return resolvedScheme
+        case .pureBlack: return .dark
+        case .siriFade where dockGlassUserCustomized: return .dark
+        case .siriFade, .clearFlow, .obsidian, .borderless: return resolvedScheme
         }
     }
 
@@ -2263,6 +2369,7 @@ struct Appearance: View {
         )
     }
     @Default(.notchGlassPreset) private var glassPreset
+    @Default(.notchGlassUserCustomized) private var notchGlassUserCustomized
     @Default(.notchTopDarkness) private var topDarkness
     @Default(.notchBlackCoverage) private var blackCoverage
     @Default(.notchEdgeHighlight) private var edgeHighlight
@@ -2276,10 +2383,12 @@ struct Appearance: View {
     @Default(.dockGlassTransparency) private var dockGlassTransparency
     @Default(.dockGlassBorderless) private var dockGlassBorderless
     @Default(.dockGlassCornerRadius) private var dockGlassCornerRadius
+    @Default(.dockGlassUserCustomized) private var dockGlassUserCustomized
     @Default(.lyricsGlassPreset) private var lyricsGlassPreset
     @Default(.lyricsGlassTransparency) private var lyricsGlassTransparency
     @Default(.lyricsGlassBorderless) private var lyricsGlassBorderless
     @Default(.lyricsGlassCornerRadius) private var lyricsGlassCornerRadius
+    @Default(.lyricsGlassUserCustomized) private var lyricsGlassUserCustomized
     @Default(.desktopLyricsShowAlbumDisc) private var desktopLyricsShowAlbumDisc
     @Default(.sliderColor) var sliderColor
     @Default(.siriGlassEnabled) var siriGlassEnabled
@@ -2549,7 +2658,13 @@ struct Appearance: View {
 
                     DisclosureGroup(isExpanded: $showAdvancedOptics) {
                         if glassTarget == .notch {
-                            Slider(value: $topDarkness, in: 0.0...1.0, step: 0.02) {
+                            Slider(value: Binding(
+                                get: { topDarkness },
+                                set: { newValue in
+                                    topDarkness = newValue
+                                    notchGlassUserCustomized = true
+                                }
+                            ), in: 0.0...1.0, step: 0.02) {
                                 HStack {
                                     Label("顶部压黑", systemImage: "rectangle.tophalf.filled")
                                     Spacer()
@@ -2557,7 +2672,13 @@ struct Appearance: View {
                                         .monospacedDigit().foregroundStyle(.secondary)
                                 }
                             }
-                            Slider(value: $blackCoverage, in: 0.0...0.85, step: 0.02) {
+                            Slider(value: Binding(
+                                get: { blackCoverage },
+                                set: { newValue in
+                                    blackCoverage = newValue
+                                    notchGlassUserCustomized = true
+                                }
+                            ), in: 0.0...0.85, step: 0.02) {
                                 HStack {
                                     Label("过渡范围", systemImage: "arrow.down.to.line")
                                     Spacer()
@@ -2641,7 +2762,7 @@ struct Appearance: View {
                 HStack {
                     Spacer()
                     Button {
-                        applyGlassPreset(glassTarget == .notch ? .siriFade : .clearFlow, to: glassTarget)
+                        applyGlassPreset(.clearFlow, to: glassTarget)
                     } label: {
                         Label("恢复默认", systemImage: "arrow.counterclockwise")
                     }
@@ -2690,9 +2811,18 @@ struct Appearance: View {
                 set: { newValue in
                     transparency = newValue
                     dockGlassTransparency = newValue
+                    notchGlassUserCustomized = true
+                    dockGlassUserCustomized = true
                 }
             )
-        case .desktopLyrics: return $lyricsGlassTransparency
+        case .desktopLyrics:
+            return Binding(
+                get: { lyricsGlassTransparency },
+                set: { newValue in
+                    lyricsGlassTransparency = newValue
+                    lyricsGlassUserCustomized = true
+                }
+            )
         }
     }
 
@@ -2718,6 +2848,8 @@ struct Appearance: View {
             dockGlassPreset = preset
             switch preset {
             case .siriFade:
+                notchGlassUserCustomized = true
+                dockGlassUserCustomized = true
                 siriGlassEnabled = true
                 transparency = 0.86
                 dockGlassTransparency = 0.86
@@ -2729,18 +2861,22 @@ struct Appearance: View {
                 dockGlassBorderless = false
                 siriGlassIntensity = 0.35
             case .clearFlow, .obsidian, .borderless:
-                // 统一的液态玻璃：日间模式呈通透液态，夜间模式呈深邃黑曜，且保留用户的无边框偏好
+                // 统一的液态玻璃：默认恢复为未自定义状态，日间自动保持通透、夜间自动加一层暗色，保留无边框偏好
                 glassPreset = .clearFlow
                 dockGlassPreset = .clearFlow
+                notchGlassUserCustomized = false
+                dockGlassUserCustomized = false
                 siriGlassEnabled = true
-                transparency = 0.72
-                dockGlassTransparency = 0.72
-                topDarkness = 0.32
-                blackCoverage = 0.18
-                edgeHighlight = 0.78
-                bottomCaustics = 0.14
-                siriGlassIntensity = 0.40
+                transparency = 0.78
+                dockGlassTransparency = 0.78
+                topDarkness = 0.24
+                blackCoverage = 0.16
+                edgeHighlight = 0.85
+                bottomCaustics = 0.15
+                siriGlassIntensity = 0.45
             case .pureBlack:
+                notchGlassUserCustomized = true
+                dockGlassUserCustomized = true
                 siriGlassEnabled = false
                 transparency = 0.0
                 dockGlassTransparency = 0.0
@@ -2756,18 +2892,23 @@ struct Appearance: View {
             lyricsGlassPreset = preset
             switch preset {
             case .siriFade:
+                lyricsGlassUserCustomized = true
                 lyricsGlassTransparency = 0.84
                 lyricsGlassBorderless = false
             case .clearFlow:
+                lyricsGlassUserCustomized = false
                 lyricsGlassTransparency = 0.78
                 lyricsGlassBorderless = false
             case .borderless:
+                lyricsGlassUserCustomized = false
                 lyricsGlassTransparency = 0.86
                 lyricsGlassBorderless = true
             case .obsidian:
+                lyricsGlassUserCustomized = true
                 lyricsGlassTransparency = 0.50
                 lyricsGlassBorderless = false
             case .pureBlack:
+                lyricsGlassUserCustomized = true
                 lyricsGlassTransparency = 0.0
                 lyricsGlassBorderless = true
             }
@@ -3467,138 +3608,5 @@ struct HarborIOSToggleStyle: ToggleStyle {
 
     private func flip(_ configuration: Configuration) {
         configuration.isOn.toggle()
-    }
-}
-
-// MARK: - 设置页：Agent 额度与账号目录
-
-private struct AgentQuotaAccountsEditor: View {
-    @AppStorage(AgentQuotaPreferences.key) private var enabledRaw = AgentQuotaPreferences.defaultIDs.joined(separator: ",")
-    @State private var showsAvailable = false
-
-    private var enabledIDs: [String] {
-        let list = enabledRaw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        return list.isEmpty ? AgentQuotaPreferences.defaultIDs : list
-    }
-
-    private var enabledDescriptors: [AgentQuotaDescriptor] {
-        enabledIDs.compactMap { AgentQuotaCatalog.descriptor(for: $0) }
-    }
-
-    private var availableDescriptors: [AgentQuotaDescriptor] {
-        AgentQuotaCatalog.all.filter { !enabledIDs.contains($0.id) }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Text("已启用 \(enabledIDs.count) 个 Agent")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if !availableDescriptors.isEmpty {
-                    Button(availableDescriptors.isEmpty ? "已添加全部" : "添加 Agent") {
-                        withAnimation(.easeOut(duration: 0.18)) { showsAvailable.toggle() }
-                    }
-                    .controlSize(.small)
-                    .accessibilityIdentifier("settings-agent-quota-add")
-                }
-            }
-
-            if showsAvailable {
-                ForEach(AgentQuotaCatalog.all.filter { !enabledIDs.contains($0.id) }) { descriptor in
-                    HStack(spacing: 8) {
-                        Image(systemName: symbol(for: descriptor.category))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 16)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(descriptor.name)
-                            Text(descriptor.category.title)
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                        }
-                        Spacer()
-                        Button("添加") { add(descriptor.id) }
-                            .controlSize(.small)
-                            .buttonStyle(HarborSystemButtonStyle(.bordered))
-                    }
-                }
-            }
-
-            ForEach(enabledDescriptors) { descriptor in
-                HStack(spacing: 8) {
-                    Image(systemName: symbol(for: descriptor.category))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 16)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(descriptor.name)
-                        Text(descriptor.category.title)
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
-                    Spacer()
-                    Button {
-                        move(descriptor.id, direction: -1)
-                    } label: {
-                        Image(systemName: "chevron.up")
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(enabledIDs.first == descriptor.id)
-                    .help("在额度页往前排")
-                    Button {
-                        move(descriptor.id, direction: 1)
-                    } label: {
-                        Image(systemName: "chevron.down")
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(enabledIDs.last == descriptor.id)
-                    .help("在额度页往后排")
-                    Button {
-                        remove(descriptor.id)
-                    } label: {
-                        Image(systemName: "minus.circle")
-                    }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
-                    .help("从额度页移除")
-                }
-            }
-
-            if enabledIDs.count > 4 {
-                Text("额度页超过 4 个 Agent 时自动收成图标轨，点击图标切换详情，不会撑破弹窗宽度。")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-            }
-        }
-    }
-
-    private func symbol(for category: AgentQuotaDescriptor.Category) -> String {
-        switch category {
-        case .subscription: "checkmark.seal"
-        case .cli: "terminal"
-        case .ide: "chevron.left.forwardslash.chevron.right"
-        case .api: "key"
-        }
-    }
-
-    private func add(_ id: String) {
-        var list = enabledIDs
-        guard !list.contains(id) else { return }
-        list.append(id)
-        enabledRaw = list.joined(separator: ",")
-    }
-
-    private func remove(_ id: String) {
-        let list = enabledIDs.filter { $0 != id }
-        enabledRaw = list.isEmpty ? AgentQuotaPreferences.defaultIDs.joined(separator: ",") : list.joined(separator: ",")
-    }
-
-    private func move(_ id: String, direction: Int) {
-        var list = enabledIDs
-        guard let index = list.firstIndex(of: id) else { return }
-        let target = index + direction
-        guard list.indices.contains(target) else { return }
-        list.swapAt(index, target)
-        enabledRaw = list.joined(separator: ",")
     }
 }

@@ -289,6 +289,9 @@ struct ContentView: View {
 
     @Default(.showNotHumanFace) var showNotHumanFace
     @Default(.enableShadow) private var enableShadow
+    @Default(.appAppearance) private var appAppearance
+    @Default(.notchGlassPreset) private var notchGlassPreset
+    @Default(.notchGlassUserCustomized) private var notchGlassUserCustomized
     @Default(.siriGlassEnabled) private var siriGlassEnabled
     @Default(.siriGlassTransparency) private var siriGlassTransparency
     @Default(.siriGlassIntensity) private var siriGlassIntensity
@@ -501,9 +504,19 @@ struct ContentView: View {
         return Color(nsColor: musicManager.avgColor)
     }
 
-    /// 始终锁定深色光学液态玻璃配色，避免系统浅色模式将 .glassEffect(.clear) 冲刷成白色毛玻璃。
+    private var resolvedAppScheme: ColorScheme {
+        appAppearance.colorScheme ?? systemColorScheme
+    }
+
+    /// 仅在纯黑预设、关闭液态玻璃或用户手动定制了上黑下透时锁定深色外观；默认状态下跟随全局日/夜间模式。
+    private var forcesDarkNotchGlass: Bool {
+        !siriGlassEnabled
+            || notchGlassPreset == .pureBlack
+            || (notchGlassUserCustomized && notchGlassPreset == .siriFade)
+    }
+
     private var glassHeaderScheme: ColorScheme {
-        usesSharedGlassShell || !siriGlassEnabled ? .dark : systemColorScheme
+        forcesDarkNotchGlass ? .dark : resolvedAppScheme
     }
 
     private var glassContentScheme: ColorScheme {
@@ -517,7 +530,7 @@ struct ContentView: View {
     }
 
     private var glassMaterialScheme: ColorScheme {
-        usesSharedGlassShell || !siriGlassEnabled ? .dark : systemColorScheme
+        forcesDarkNotchGlass ? .dark : resolvedAppScheme
     }
 
     private var musicLightActive: Bool {
@@ -544,7 +557,7 @@ struct ContentView: View {
         if let activity = activities.wingActivity, activity.agentAttentionKey != nil { return activity }
         if let clipboardCopyReceipt { return clipboardCopyReceipt }
         if let activity = activities.wingActivity { return activity }
-        guard musicManager.isPlaying, musicManager.hasPanelMedia else { return nil }
+        guard musicManager.isMusicWingVisible else { return nil }
         return IslandActivity(id: "music-wings", kind: "music", title: musicManager.songTitle,
                               detail: musicManager.artistName, symbol: "music.note", priority: 0, expires: 0)
     }
@@ -571,7 +584,7 @@ struct ContentView: View {
         let musicAlreadyShown = visibleWingActivity?.kind == "music"
             || activities.primary?.kind == "music"
             || result.contains(where: { $0.kind == "music" })
-        if result.count < 2, !musicAlreadyShown, musicManager.isPlaying, musicManager.hasPanelMedia {
+        if result.count < 2, !musicAlreadyShown, musicManager.isMusicWingVisible {
             result.append(IslandActivity(id: "music-wings", kind: "music", title: musicManager.songTitle,
                                          detail: musicManager.artistName, symbol: "music.note",
                                          priority: 0, expires: 0))
@@ -583,7 +596,6 @@ struct ContentView: View {
 
     /// Kept as its own builder: the inline version pushed the type checker past
     /// its budget inside the shell's modifier chain.
-    @ViewBuilder
     private func splitIsland(_ activity: IslandActivity, side: CGFloat) -> some View {
         let height = vm.runningAgentHeight
         let diameter = SystemIslandHoverGeometry.SplitIsland.diameter(for: height)
@@ -832,7 +844,7 @@ struct ContentView: View {
                             musicSignal: musicLightActive && musicLightSignal.audible ? musicLightSignal : nil,
                             desktopRefractionEnabled: desktopRefractionEnabled && !vm.openedForShelfDrag,
                             keepsAgentConversationContrast: isAgentConversationPage,
-                            usesDarkGlassAppearance: true, transparency: siriGlassTransparency,
+                            usesDarkGlassAppearance: glassMaterialScheme == .dark, transparency: siriGlassTransparency,
                             textContrastChanged: { brightBackdrop = $0 }
                         )
                             .environment(\.colorScheme, glassMaterialScheme)
@@ -1293,6 +1305,7 @@ struct ContentView: View {
                 vm.agentListExtraHeight = 0
             }
             if route != .clipboard { vm.isClipboardExpanded = false }
+            if route != .shelf { vm.isShelfExpanded = false }
             if route != .calendar { vm.isHoveringCalendar = false }
             if vm.notchState == .open && !vm.compactAlertPresented {
                 withAnimation(reduceMotion ? nil : animationSpring) {
@@ -1302,6 +1315,12 @@ struct ContentView: View {
                     coordinator.lastNotchPage = route.rawValue
                 }
                 holdAfterNavigation()
+            }
+        }
+        .onChange(of: vm.isShelfExpanded) { _, _ in
+            guard vm.notchState == .open && !vm.compactAlertPresented else { return }
+            withAnimation(reduceMotion ? nil : animationSpring) {
+                vm.notchSize = vm.expandedNotchSize
             }
         }
         .onChange(of: alertDetail == nil) { _, isNil in
@@ -2749,7 +2768,7 @@ private struct ShelfDropGlassCue: View {
     private let shape = Capsule(style: .continuous)
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { context in
+        TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 60), paused: reduceMotion)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
             let bob = reduceMotion ? 0.0 : sin(t * 4.8) * 1.8
             let pulse = reduceMotion ? 1.0 : 0.985 + 0.025 * sin(t * 3.6)

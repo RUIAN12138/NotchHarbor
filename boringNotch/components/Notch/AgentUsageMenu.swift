@@ -1,6 +1,7 @@
 import AppKit
 import Charts
 import Collaboration
+import Combine
 import Darwin
 import Defaults
 import Observation
@@ -686,13 +687,16 @@ struct AgentUsagePopover: View {
     @AppStorage(AgentQuotaPreferences.key) private var enabledQuotaAgentsRaw = AgentQuotaPreferences.defaultIDs.joined(separator: ",")
     @State private var overviewAgentsExpanded = false
     @State private var inspectedTabID: String? = nil
+    @State private var draggingPillID: String? = nil
+    @State private var dragStartIndex: Int? = nil
+    @State private var dragPillTranslationX: CGFloat = 0
+    @State private var pillBarWidth: CGFloat = 310
     @State private var selectedWindowIndex: Int = 0
     @State private var heatmapMode: QuotaHeatmapMode = .daily
     @State private var isRefreshingUsage = false
     @State private var expandedAccountProvider: AgentProviderUsage? = nil
     @State private var quotaDetail: QuotaDetailKind? = nil
     @State private var showResetExpiryDetail = false
-    @State private var isAccountCardFlipped = false
     @State private var activeCardCeremony: AIAccountCeremony? = nil
     @State private var ceremonyTiltY: Double = 0
     @State private var ceremonyTiltX: Double = 0
@@ -1088,88 +1092,83 @@ struct AgentUsagePopover: View {
 
     private func overviewAgentsStrip(now: Double) -> some View {
         let allItems = quotaPillItems
-        let hasOverflow = allItems.count > 6
-        let items = (hasOverflow && !overviewAgentsExpanded) ? Array(allItems.prefix(6)) : allItems
+        let items = allItems
+        let needsScroll = items.count > 6
         let colCount: Int = switch items.count {
         case ...1: 1
         case 2, 4: 2
         default: 3
         }
         let cols = Array(repeating: GridItem(.flexible(), spacing: 6), count: colCount)
+
         return VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
-                Text("Agent 额度")
-                    .harborFont(11, weight: .semibold)
-                    .foregroundStyle(palette.secondary)
-                Spacer()
-                if hasOverflow {
-                    Button {
-                        harborAnimate(HarborMotion.quick) {
-                            overviewAgentsExpanded.toggle()
+            Text("Agent 额度")
+                .harborFont(11, weight: .semibold)
+                .foregroundStyle(palette.secondary)
+
+            if needsScroll {
+                ScrollView(.vertical, showsIndicators: false) {
+                    LazyVGrid(columns: cols, spacing: 6) {
+                        ForEach(items) { item in
+                            overviewAgentTile(item: item, selectedBrandID: selectedBrandID, now: now)
                         }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text(overviewAgentsExpanded ? "收起" : "全部 (\(allItems.count))")
-                                .harborFont(9.5, weight: .medium)
-                            HarborIcon(systemName: overviewAgentsExpanded ? "chevron.up" : "chevron.down")
-                                .harborFont(7.5, weight: .bold)
-                        }
-                        .foregroundStyle(palette.secondary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2.5)
-                        .background(palette.subtleFill, in: Capsule())
-                        .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.6))
                     }
-                    .buttonStyle(HarborJellyButtonStyle())
+                    .padding(.vertical, 1)
                 }
-            }
-            LazyVGrid(columns: cols, spacing: 6) {
-                ForEach(items) { item in
-                    let isCurrent = AgentProviderUsage.matchesProviderID(item.id, query: selectedBrandID)
-                    let reading = overviewCompactReading(for: item.id, now: now)
-                    Button {
-                        inspectedTabID = item.id
-                        switchTo(.quota)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 3.5) {
-                            HStack(spacing: 4.5) {
-                                QuotaBrandCircleBadge(id: item.id, size: 14)
-                                Text(item.shortTitle)
-                                    .harborFont(9.5, weight: isCurrent ? .semibold : .medium)
-                                    .foregroundStyle(isCurrent ? palette.primary : palette.secondary)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                            }
-                            Text(reading)
-                                .harborFont(13, weight: .bold, design: .rounded)
-                                .foregroundStyle(reading == "—" ? palette.tertiary : palette.primary)
-                                .monospacedDigit()
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6.5)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(isCurrent ? palette.activeFill : palette.subtleFill)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .strokeBorder(isCurrent ? palette.primary.opacity(0.22) : palette.hairline, lineWidth: 0.7)
-                                )
-                        )
-                        .contentShape(Rectangle())
+                .frame(height: 100)
+                .scrollBounceBehavior(.basedOnSize)
+            } else {
+                LazyVGrid(columns: cols, spacing: 6) {
+                    ForEach(items) { item in
+                        overviewAgentTile(item: item, selectedBrandID: selectedBrandID, now: now)
                     }
-                    .buttonStyle(HarborJellyButtonStyle())
-                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
                 }
+                .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.84), value: items.count)
             }
-            .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.84), value: overviewAgentsExpanded)
-            .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.84), value: items.count)
         }
         .padding(11)
         .frame(maxWidth: .infinity, alignment: .leading)
         .harborLiquidGlassCard(radius: 15)
+    }
+
+    @ViewBuilder
+    private func overviewAgentTile(item: ProviderPillItem, selectedBrandID: String, now: Double) -> some View {
+        let isCurrent = AgentProviderUsage.matchesProviderID(item.id, query: selectedBrandID)
+        let reading = overviewCompactReading(for: item.id, now: now)
+        Button {
+            inspectedTabID = item.id
+            switchTo(.quota)
+        } label: {
+            VStack(alignment: .leading, spacing: 3.5) {
+                HStack(spacing: 4.5) {
+                    QuotaBrandCircleBadge(id: item.id, size: 14)
+                    Text(item.shortTitle)
+                        .harborFont(9.5, weight: isCurrent ? .semibold : .medium)
+                        .foregroundStyle(isCurrent ? palette.primary : palette.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                Text(reading)
+                    .harborFont(13, weight: .bold, design: .rounded)
+                    .foregroundStyle(reading == "—" ? palette.tertiary : palette.primary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6.5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(isCurrent ? palette.activeFill : palette.subtleFill)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(isCurrent ? palette.primary.opacity(0.22) : palette.hairline, lineWidth: 0.7)
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(HarborJellyButtonStyle())
     }
 
     private func overviewCompactReading(for id: String, now: Double) -> String {
@@ -1324,19 +1323,14 @@ struct AgentUsagePopover: View {
     }
 
     private var enabledQuotaIDs: [String] {
-        let list = enabledQuotaAgentsRaw
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        return list.isEmpty ? AgentQuotaPreferences.defaultIDs : list
+        AgentQuotaPreferences.enabledIDs(from: enabledQuotaAgentsRaw)
     }
 
     private var quotaPillItems: [ProviderPillItem] {
         var items: [ProviderPillItem] = []
         var seen = Set<String>()
 
-        // 按设置页勾选顺序排列（默认 Codex → AGY → Claude → DS），已勾选的 Gemini 也会正常展示；
-        // 其余正在实时上报数据的 provider 追加在后面。
+        // 严格按用户启用的 Agent 列表与顺序展示（允许删减至最少 3 个，不再把已移除的内置 provider 强行回填）。
         for cid in enabledQuotaIDs {
             if let live = hub.agentUsage.first(where: { AgentProviderUsage.matchesProviderID($0.id, query: cid) }) {
                 if seen.insert(live.id).inserted {
@@ -1348,10 +1342,6 @@ struct AgentUsagePopover: View {
                 items.append(.init(id: cid, title: title, shortTitle: shortQuotaTitle(for: cid, fallback: title)))
             }
         }
-        for usage in hub.agentUsage where usage.id != "gemini" && seen.insert(usage.id).inserted {
-            let title = quotaDisplayName(for: usage)
-            items.append(.init(id: usage.id, title: title, shortTitle: shortQuotaTitle(for: usage.id, fallback: title)))
-        }
         if apiEnabled || apiUsage.today != nil {
             items.append(.init(id: AgentUsageSelection.replyAPIID, title: AgentUsageSelection.replyAPIName, shortTitle: "API"))
         }
@@ -1360,14 +1350,7 @@ struct AgentUsagePopover: View {
 
     /// 额度页里参与聚合（成本 / Token 下钻）的全部用量。
     private var quotaAnalyticsProviders: [AgentProviderUsage] {
-        var result: [AgentProviderUsage] = []
-        var seen = Set<String>()
-        for item in quotaPillItems where item.id != AgentUsageSelection.replyAPIID {
-            guard let live = hub.agentUsage.first(where: { AgentProviderUsage.matchesProviderID($0.id, query: item.id) }),
-                  seen.insert(live.id).inserted else { continue }
-            result.append(live)
-        }
-        return result
+        QuotaAnalyticsStore.enabled(enabledQuotaIDs, from: hub.agentUsage)
     }
 
     private var activeQuotaTabID: String {
@@ -1463,10 +1446,66 @@ struct AgentUsagePopover: View {
     /// - 1 个：隐藏切换条
     /// - 2–4 个：等宽胶囊（图标 + 短名）
     /// - 5+ 个：macOS Dock 悬浮放大栏（鼠标划过平滑放大弹出并显示全称；7+ 时右侧附带液态玻璃快速跳转菜单）
+    private func openAddAgentSettings() {
+        AgentQuotaPreferences.pendingOpenAddSheet = true
+        openSettings()
+        NotificationCenter.default.post(name: .openAgentQuotaAddSheet, object: nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+            NotificationCenter.default.post(name: .openAgentQuotaAddSheet, object: nil)
+        }
+    }
+
+    private func reorderQuotaAgent(fromID: String, toID: String) {
+        guard fromID != toID,
+              fromID != AgentUsageSelection.replyAPIID,
+              toID != AgentUsageSelection.replyAPIID else { return }
+        var ordered = quotaPillItems
+            .map { AgentQuotaCatalog.canonicalID(for: $0.id) }
+            .filter { $0 != AgentUsageSelection.replyAPIID }
+        var seen = Set<String>()
+        ordered = ordered.filter { !$0.isEmpty && seen.insert($0).inserted }
+        let fromCanon = AgentQuotaCatalog.canonicalID(for: fromID)
+        let toCanon = AgentQuotaCatalog.canonicalID(for: toID)
+        guard let fromIdx = ordered.firstIndex(of: fromCanon),
+              let toIdx = ordered.firstIndex(of: toCanon),
+              fromIdx != toIdx else { return }
+        let moved = ordered.remove(at: fromIdx)
+        ordered.insert(moved, at: toIdx)
+        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) {
+            enabledQuotaAgentsRaw = ordered.joined(separator: ",")
+            AgentQuotaPreferences.setIDs(ordered)
+        }
+        if Defaults[.enableHaptics] {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        }
+    }
+
+    private func removeQuotaAgent(id: String) {
+        let targetCanon = AgentQuotaCatalog.canonicalID(for: id)
+        guard targetCanon != AgentUsageSelection.replyAPIID else { return }
+        var ordered = AgentQuotaPreferences.enabledIDs(from: enabledQuotaAgentsRaw)
+        guard ordered.count > AgentQuotaPreferences.minimumCount else { return }
+        ordered.removeAll { AgentQuotaCatalog.canonicalID(for: $0) == targetCanon }
+        guard ordered.count >= AgentQuotaPreferences.minimumCount else { return }
+        withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.82)) {
+            enabledQuotaAgentsRaw = ordered.joined(separator: ",")
+            AgentQuotaPreferences.setIDs(ordered)
+            if AgentProviderUsage.matchesProviderID(activeQuotaTabID, query: targetCanon) {
+                inspectedTabID = ordered.first
+            }
+            if !preferred.isEmpty && AgentProviderUsage.matchesProviderID(preferred, query: targetCanon) {
+                preferred = ""
+            }
+        }
+        if Defaults[.enableHaptics] {
+            NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+        }
+    }
+
     @ViewBuilder
     private var quotaPillBar: some View {
         let items = quotaPillItems
-        if items.count > 1 {
+        if !items.isEmpty {
             let selectedID = activeQuotaTabID
             if items.count >= 5 {
                 QuotaDockPillBar(
@@ -1474,17 +1513,26 @@ struct AgentUsagePopover: View {
                     selectedID: selectedID,
                     palette: palette,
                     isDark: resolvedScheme == .dark,
-                    reduceMotion: reduceMotion
-                ) { targetID in
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82)) {
-                        inspectedTabID = targetID
+                    reduceMotion: reduceMotion,
+                    onSelect: { targetID in
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82)) {
+                            inspectedTabID = targetID
+                        }
+                    },
+                    onReorder: { fromID, toID in
+                        reorderQuotaAgent(fromID: fromID, toID: toID)
+                    },
+                    onAddAgent: openAddAgentSettings,
+                    onRemoveAgent: { targetID in
+                        removeQuotaAgent(id: targetID)
                     }
-                }
+                )
             } else {
                 HStack(spacing: 2) {
                     ForEach(items) { item in
-                        quotaAgentPill(item, showsTitle: true, expandsFullWidth: true)
+                        quotaAgentPill(item, items: items, showsTitle: true, expandsFullWidth: true)
                     }
+                    quotaAddAgentButton
                 }
                 .padding(3)
                 .background(
@@ -1492,50 +1540,126 @@ struct AgentUsagePopover: View {
                         .fill(palette.subtleFill)
                         .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.8))
                 )
-                .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.84), value: items.count)
+                .background {
+                    GeometryReader { geo in
+                        Color.clear
+                            .onAppear { pillBarWidth = max(1, geo.size.width) }
+                            .onChange(of: geo.size.width) { _, w in pillBarWidth = max(1, w) }
+                    }
+                }
+                .coordinateSpace(name: "quota-pill-bar")
+                .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.84), value: items.map(\.id))
             }
         }
     }
 
-    @ViewBuilder
-    private func quotaAgentPill(_ item: ProviderPillItem, showsTitle: Bool, expandsFullWidth: Bool) -> some View {
-        let selectedID = activeQuotaTabID
-            let isSelected = AgentProviderUsage.matchesProviderID(item.id, query: selectedID)
-            Button {
-                guard !isSelected else { return }
-                withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82)) {
-                    inspectedTabID = item.id
-                }
-            } label: {
-                HStack(spacing: 3.5) {
-                    QuotaBrandCircleBadge(id: item.id, size: 13.5)
-                    if showsTitle {
-                        Text(item.shortTitle)
-                            .harborFont(9.5, weight: isSelected ? .semibold : .medium)
-                            .foregroundStyle(isSelected ? palette.primary : palette.secondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                            .transition(.opacity.combined(with: .scale(scale: 0.86, anchor: .leading)))
-                    }
-                }
-                .padding(.horizontal, showsTitle ? (expandsFullWidth ? 6 : 10) : 0)
-                .frame(maxWidth: expandsFullWidth ? .infinity : nil, minHeight: 28)
-                .frame(width: showsTitle ? nil : 28)
-                .background {
-                    if isSelected {
-                        Capsule()
-                            .fill(palette.activeFill)
-                            .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.8))
-                            .matchedGeometryEffect(id: "quota-agent-pill", in: quotaTabNamespace)
-                    }
-                }
-                .contentShape(Capsule())
-            }
-            .buttonStyle(HarborJellyButtonStyle())
-            .help(item.title)
-            .accessibilityLabel(item.title)
-            .accessibilityAddTraits(isSelected ? .isSelected : [])
+    private var quotaAddAgentButton: some View {
+        Button(action: openAddAgentSettings) {
+            Image(systemName: "plus")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(palette.secondary)
+                .frame(width: 24, height: 24)
+                .background(palette.activeFill.opacity(0.62), in: Circle())
+                .overlay(Circle().strokeBorder(palette.hairline, lineWidth: 0.7))
+                .contentShape(Circle())
         }
+        .buttonStyle(HarborJellyButtonStyle())
+        .fixedSize()
+        .help("添加更多 Agent")
+        .accessibilityLabel("添加更多 Agent")
+    }
+
+    @ViewBuilder
+    private func quotaAgentPill(_ item: ProviderPillItem, items: [ProviderPillItem], showsTitle: Bool, expandsFullWidth: Bool) -> some View {
+        let selectedID = activeQuotaTabID
+        let isSelected = AgentProviderUsage.matchesProviderID(item.id, query: selectedID)
+        let isDragging = draggingPillID == item.id
+        let canReorder = item.id != AgentUsageSelection.replyAPIID
+        let reorderGesture = LongPressGesture(minimumDuration: 0.28)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("quota-pill-bar")))
+            .onChanged { value in
+                guard canReorder else { return }
+                switch value {
+                case .second(true, let drag):
+                    if draggingPillID == nil {
+                        draggingPillID = item.id
+                        dragStartIndex = items.firstIndex(where: { $0.id == item.id })
+                        if Defaults[.enableHaptics] {
+                            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+                        }
+                    }
+                    guard draggingPillID == item.id,
+                          let startIdx = dragStartIndex,
+                          let curIdx = items.firstIndex(where: { $0.id == item.id }) else { return }
+                    let slotWidth = max(44, (pillBarWidth - 32) / CGFloat(max(1, items.count)))
+                    let rawDX = drag?.translation.width ?? 0
+                    dragPillTranslationX = rawDX - CGFloat(curIdx - startIdx) * slotWidth
+                    let step = Int((rawDX / slotWidth).rounded())
+                    let targetIdx = min(items.count - 1, max(0, startIdx + step))
+                    if targetIdx != curIdx, items[targetIdx].id != AgentUsageSelection.replyAPIID {
+                        reorderQuotaAgent(fromID: item.id, toID: items[targetIdx].id)
+                    }
+                default:
+                    break
+                }
+            }
+            .onEnded { _ in
+                withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) {
+                    draggingPillID = nil
+                    dragStartIndex = nil
+                    dragPillTranslationX = 0
+                }
+            }
+
+        Button {
+            guard draggingPillID == nil, !isSelected else { return }
+            withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82)) {
+                inspectedTabID = item.id
+            }
+        } label: {
+            HStack(spacing: 3.5) {
+                QuotaBrandCircleBadge(id: item.id, size: 13.5)
+                if showsTitle {
+                    Text(item.shortTitle)
+                        .harborFont(9.5, weight: isSelected || isDragging ? .semibold : .medium)
+                        .foregroundStyle(isSelected || isDragging ? palette.primary : palette.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .transition(.opacity.combined(with: .scale(scale: 0.86, anchor: .leading)))
+                }
+            }
+            .padding(.horizontal, showsTitle ? (expandsFullWidth ? 5 : 10) : 0)
+            .frame(maxWidth: expandsFullWidth ? .infinity : nil, minHeight: 28)
+            .frame(width: showsTitle ? nil : 28)
+            .background {
+                if isSelected || isDragging {
+                    Capsule()
+                        .fill(isDragging ? palette.activeFill.opacity(0.95) : palette.activeFill)
+                        .overlay(Capsule().strokeBorder(isDragging ? palette.primary.opacity(0.32) : palette.hairline, lineWidth: isDragging ? 1.0 : 0.8))
+                        .matchedGeometryEffect(id: isSelected && !isDragging ? "quota-agent-pill" : "quota-drag-\(item.id)", in: quotaTabNamespace)
+                }
+            }
+            .scaleEffect(isDragging ? 1.06 : 1.0)
+            .shadow(color: isDragging ? Color.black.opacity(resolvedScheme == .dark ? 0.42 : 0.16) : .clear, radius: isDragging ? 8 : 0, y: isDragging ? 3 : 0)
+            .offset(x: isDragging ? dragPillTranslationX : 0)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(HarborJellyButtonStyle())
+        .simultaneousGesture(reorderGesture)
+        .contextMenu {
+            if canReorder && items.filter({ $0.id != AgentUsageSelection.replyAPIID }).count > AgentQuotaPreferences.minimumCount {
+                Button(role: .destructive) {
+                    removeQuotaAgent(id: item.id)
+                } label: {
+                    Label("移除 \(item.title)", systemImage: "trash")
+                }
+            }
+        }
+        .zIndex(isDragging ? 30 : (isSelected ? 5 : 1))
+        .help(canReorder ? "\(item.title)（长按拖动可调整顺序）" : item.title)
+        .accessibilityLabel(item.title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
 
 
     @ViewBuilder
@@ -1617,15 +1741,33 @@ struct AgentUsagePopover: View {
             // 3. Compact Horizontal Account Strip
             accountCard(for: provider, windows: windows, now: now)
 
-            // 4. Cost Estimation + 22-Day Vertical Spark-Bars
+            // 4. Cost Estimation + 22-Day Vertical Spark-Bars (click card to expand Agent HUD window)
             costEstimationSection(for: provider, now: now)
                 .padding(10)
                 .harborLiquidGlassCard(radius: 15)
+                .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .onTapGesture {
+                    QuotaAnalyticsHUDWindowController.shared.present(
+                        focusedProviderID: provider.id,
+                        initialFocus: .cost,
+                        scheme: resolvedScheme
+                    )
+                }
+                .help("点击展开大屏详细统计页")
 
-            // 5. Token Activity Heatmap (7x28 with Daily / Weekly / Cumulative pills)
+            // 5. Token Activity Heatmap (click card to expand Agent HUD window)
             tokenActivitySection(for: provider)
                 .padding(10)
                 .harborLiquidGlassCard(radius: 15)
+                .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .onTapGesture {
+                    QuotaAnalyticsHUDWindowController.shared.present(
+                        focusedProviderID: provider.id,
+                        initialFocus: .tokens,
+                        scheme: resolvedScheme
+                    )
+                }
+                .help("点击展开大屏详细统计页")
         }
     }
 
@@ -1637,251 +1779,362 @@ struct AgentUsagePopover: View {
         activeIndex: Int,
         now: Double
     ) -> some View {
+        let isAPIProvider = provider.id == "deepseek"
+            || provider.billing != nil
+            || (provider.windows.isEmpty && accountTierTitle(for: provider) == "API 计费")
+
         VStack(alignment: .leading, spacing: 6) {
-            if let featured {
-                let current = provider.isCurrent(featured, at: now)
-                let rem = current ? min(100, max(0, featured.remaining)) : 0
-                let used = current ? min(100, max(0, featured.usedPercent)) : 0
+            VStack(alignment: .leading, spacing: 6) {
+                if let featured {
+                    let current = provider.isCurrent(featured, at: now)
+                    let rem = current ? min(100, max(0, featured.remaining)) : 0
+                    let used = current ? min(100, max(0, featured.usedPercent)) : 0
 
-                // Window label + secondary window switcher + reset countdown
-                HStack(spacing: 6) {
-                    Text(windowTitle(featured, provider: provider))
-                        .harborFont(12, weight: .semibold)
-                        .foregroundStyle(palette.primary)
-                        .lineLimit(1)
+                    // Window label + secondary window switcher + reset countdown
+                    HStack(spacing: 6) {
+                        Text(windowTitle(featured, provider: provider))
+                            .harborFont(12, weight: .semibold)
+                            .foregroundStyle(palette.primary)
+                            .lineLimit(1)
 
-                    if windows.count > 1 {
-                        Menu {
-                            ForEach(Array(windows.enumerated()), id: \.offset) { idx, win in
-                                Button {
-                                    harborAnimate(HarborMotion.quick) { selectedWindowIndex = idx }
-                                } label: {
-                                    let winRem = provider.isCurrent(win, at: now) ? "\(Int(win.remaining.rounded()))%" : "—"
-                                    Text("\(windowTitle(win, provider: provider))（剩余 \(winRem)）")
+                        if windows.count > 1 {
+                            Menu {
+                                ForEach(Array(windows.enumerated()), id: \.offset) { idx, win in
+                                    Button {
+                                        harborAnimate(HarborMotion.quick) { selectedWindowIndex = idx }
+                                    } label: {
+                                        let winRem = provider.isCurrent(win, at: now) ? "\(Int(win.remaining.rounded()))%" : "—"
+                                        Text("\(windowTitle(win, provider: provider))（剩余 \(winRem)）")
+                                    }
                                 }
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Text(secondaryWindowBadge(windows: windows, excluding: activeIndex, provider: provider, now: now))
+                                        .harborFont(9.5, weight: .semibold, design: .rounded)
+                                        .monospacedDigit()
+                                    LucideIcon(glyph: .chevronsUpDown, size: 9, strokeWidth: 1.75)
+                                }
+                                .foregroundStyle(palette.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(palette.subtleFill, in: Capsule())
                             }
-                        } label: {
-                            HStack(spacing: 3) {
-                                Text(secondaryWindowBadge(windows: windows, excluding: activeIndex, provider: provider, now: now))
-                                    .harborFont(9.5, weight: .semibold, design: .rounded)
-                                    .monospacedDigit()
-                                LucideIcon(glyph: .chevronsUpDown, size: 9, strokeWidth: 1.75)
-                            }
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
+                        }
+
+                        Spacer(minLength: 4)
+
+                        QuotaResetCountdown(window: featured, palette: palette)
+                    }
+
+                    // Giant remaining % + used %
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(current ? "\(Int(rem.rounded()))%" : "—")
+                            .harborFont(28, weight: .bold, design: .rounded)
+                            .foregroundStyle(palette.primary)
+                            .monospacedDigit()
+                        Text("剩余")
+                            .harborFont(11, weight: .medium)
                             .foregroundStyle(palette.secondary)
-                            .padding(.horizontal, 6)
+                        Spacer(minLength: 4)
+                        Text(current ? "已用 \(Int(used.rounded()))%" : "等待刷新")
+                            .harborFont(10.5, weight: .medium)
+                            .foregroundStyle(palette.secondary)
+                            .monospacedDigit()
+                    }
+
+                    emeraldQuotaBar(remaining: rem, height: 6.5)
+
+                    if provider.isGeminiDualPool {
+                        let levels = provider.geminiDualArcLevels(at: now)
+                        if levels.hasClaudeGPTPool {
+                            let cRem = levels.innerMinorClaudeGPT ?? levels.outerMinorClaudeGPT ?? 0
+                            HStack(spacing: 6) {
+                                Circle().fill(palette.amber).frame(width: 5.5, height: 5.5)
+                                Text("Claude / GPT 池")
+                                    .harborFont(10, weight: .medium)
+                                    .foregroundStyle(palette.secondary)
+                                Spacer()
+                                Text("剩余 \(Int(cRem.rounded()))%")
+                                    .harborFont(10.5, weight: .semibold, design: .rounded)
+                                    .foregroundStyle(palette.primary)
+                                    .monospacedDigit()
+                            }
+                            .padding(.top, 1)
+                        }
+                    }
+                } else if let bill = provider.billing, let balance = bill.balance {
+                    let isLowBalance = balance < 5
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(spacing: 6) {
+                            Text("API 账户余额")
+                                .harborFont(12, weight: .semibold)
+                                .foregroundStyle(palette.primary)
+                            Spacer(minLength: 4)
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(isLowBalance ? palette.amber : palette.emerald)
+                                    .frame(width: 5, height: 5)
+                                Text(provider.id == "deepseek" ? deepSeek.status : "实时账单")
+                                    .harborFont(9.5, weight: .medium)
+                                    .foregroundStyle(palette.secondary)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 6.5)
                             .padding(.vertical, 2)
                             .background(palette.subtleFill, in: Capsule())
+                            .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.6))
                         }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
-                    }
 
-                    Spacer(minLength: 4)
+                        Spacer(minLength: 6)
 
-                    QuotaResetCountdown(window: featured, palette: palette)
-                }
-
-                // Giant remaining % + used %
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text(current ? "\(Int(rem.rounded()))%" : "—")
-                        .harborFont(28, weight: .bold, design: .rounded)
-                        .foregroundStyle(palette.primary)
-                        .monospacedDigit()
-                    Text("剩余")
-                        .harborFont(11, weight: .medium)
-                        .foregroundStyle(palette.secondary)
-                    Spacer(minLength: 4)
-                    Text(current ? "已用 \(Int(used.rounded()))%" : "等待刷新")
-                        .harborFont(10.5, weight: .medium)
-                        .foregroundStyle(palette.secondary)
-                        .monospacedDigit()
-                }
-
-                emeraldQuotaBar(remaining: rem, height: 6.5)
-
-                if provider.isGeminiDualPool {
-                    let levels = provider.geminiDualArcLevels(at: now)
-                    if levels.hasClaudeGPTPool {
-                        let cRem = levels.innerMinorClaudeGPT ?? levels.outerMinorClaudeGPT ?? 0
-                        HStack(spacing: 6) {
-                            Circle().fill(palette.amber).frame(width: 5.5, height: 5.5)
-                            Text("Claude / GPT 池")
-                                .harborFont(10, weight: .medium)
-                                .foregroundStyle(palette.secondary)
-                            Spacer()
-                            Text("剩余 \(Int(cRem.rounded()))%")
-                                .harborFont(10.5, weight: .semibold, design: .rounded)
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(AgentUsageSelection.amount(balance, bill.currencyCode))
+                                .harborFont(30, weight: .bold, design: .rounded)
                                 .foregroundStyle(palette.primary)
                                 .monospacedDigit()
+                            Text("可用余额")
+                                .harborFont(11, weight: .medium)
+                                .foregroundStyle(palette.secondary)
+                            Spacer(minLength: 4)
+                            if let used = bill.used {
+                                Text("已用 \(AgentUsageSelection.amount(used, bill.currencyCode))")
+                                    .harborFont(10.5, weight: .medium)
+                                    .foregroundStyle(palette.secondary)
+                                    .monospacedDigit()
+                            } else {
+                                Text(isLowBalance ? "余额偏低" : "按量计费")
+                                    .harborFont(10, weight: .medium)
+                                    .foregroundStyle(isLowBalance ? palette.amber : palette.tertiary)
+                            }
                         }
-                        .padding(.top, 1)
+
+                        Spacer(minLength: 6)
+
+                        Rectangle()
+                            .fill(palette.hairline.opacity(0.65))
+                            .frame(height: 0.5)
                     }
-                }
-            } else if let bill = provider.billing, let balance = bill.balance {
-                HStack {
-                    Text("API 账户余额")
-                        .harborFont(12, weight: .semibold)
-                        .foregroundStyle(palette.primary)
-                    Spacer()
-                    Text(provider.id == "deepseek" ? deepSeek.status : "实时账单")
-                        .harborFont(10, weight: .medium)
-                        .foregroundStyle(palette.tertiary)
-                        .lineLimit(1)
-                }
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(AgentUsageSelection.amount(balance, bill.currencyCode))
-                        .harborFont(28, weight: .bold, design: .rounded)
-                        .foregroundStyle(palette.primary)
-                        .monospacedDigit()
-                    Text("可用")
-                        .harborFont(11.5, weight: .medium)
-                        .foregroundStyle(palette.secondary)
-                    Spacer()
-                }
-                emeraldQuotaBar(remaining: balance > 0 ? 100 : 0, height: 7)
-            } else if provider.isAwaitingSync && provider.id != "deepseek" {
-                VStack(alignment: .leading, spacing: 7) {
-                    HStack(spacing: 7) {
-                        HarborAnimatedSignalBadge(glyph: .barChart3, tint: palette.secondary, size: 22, isSearching: true)
-                        Text("正在读取实时额度…")
-                            .harborFont(11.5, weight: .semibold)
-                            .foregroundStyle(palette.secondary)
-                        Spacer(minLength: 4)
-                        HarborShimmerBlock(cornerRadius: 4)
-                            .frame(width: 46, height: 11)
-                    }
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        HarborShimmerBlock(cornerRadius: 7)
-                            .frame(width: 72, height: 26)
-                        Spacer(minLength: 4)
-                        HarborShimmerBlock(cornerRadius: 4)
-                            .frame(width: 50, height: 12)
-                    }
-                    HarborShimmerBlock(cornerRadius: 3.5)
-                        .frame(height: 6.5)
-                }
-                .transition(.opacity)
-            } else {
-                VStack(alignment: .leading, spacing: 7) {
-                    HStack(spacing: 7) {
-                        HarborAnimatedSignalBadge(
-                            glyph: provider.id == "deepseek" ? .keyRound : .circleDashed,
-                            tint: provider.id == "deepseek" && deepSeek.isLoading ? palette.blue : palette.secondary,
-                            size: 24,
-                            isSearching: provider.id == "deepseek" && deepSeek.isLoading
-                        )
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(provider.id == "deepseek"
-                                 ? (deepSeek.isLoading ? "正在查询余额…" : (deepSeek.hasKey ? "API 余额待查询" : "未配置 API 密钥"))
-                                 : "暂未读取到实时额度")
+                    .frame(maxWidth: .infinity, minHeight: 74, alignment: .topLeading)
+                } else if provider.isAwaitingSync && provider.id != "deepseek" {
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack(spacing: 7) {
+                            HarborAnimatedSignalBadge(glyph: .barChart3, tint: palette.secondary, size: 22, isSearching: true)
+                            Text("正在读取实时额度…")
                                 .harborFont(11.5, weight: .semibold)
-                                .foregroundStyle(palette.primary)
-                                .contentTransition(.opacity)
-                            Text(provider.id == "deepseek"
-                                 ? (deepSeek.hasKey ? deepSeek.status : "添加密钥后自动同步")
-                                 : "可授权读取或稍后重试")
-                                .harborFont(9, weight: .medium)
-                                .foregroundStyle(palette.tertiary)
-                                .lineLimit(1)
-                                .contentTransition(.opacity)
+                                .foregroundStyle(palette.secondary)
+                            Spacer(minLength: 4)
+                            HarborShimmerBlock(cornerRadius: 4)
+                                .frame(width: 46, height: 11)
                         }
-                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: deepSeek.isLoading)
-                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: deepSeek.status)
-                        Spacer(minLength: 4)
-                        if provider.id == "deepseek" {
-                            HStack(spacing: 5) {
-                                if deepSeek.hasKey {
-                                    Button {
-                                        if Defaults[.enableHaptics] {
-                                            NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
-                                        }
-                                        deepSeek.restart()
-                                    } label: {
-                                        HStack(spacing: 4) {
-                                            if deepSeek.isLoading {
-                                                ProgressView()
-                                                    .controlSize(.mini)
-                                                    .scaleEffect(0.75)
-                                            }
-                                            Text(deepSeek.isLoading ? "查询中" : "查询余额")
-                                                .harborFont(9.5, weight: .semibold)
-                                        }
-                                        .foregroundStyle(palette.primary)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3.5)
-                                        .background(palette.activeFill, in: Capsule())
-                                        .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.7))
-                                    }
-                                    .buttonStyle(HarborJellyButtonStyle())
-                                    .disabled(deepSeek.isLoading)
-                                    Button("设置", action: openSettings)
-                                        .buttonStyle(HarborJellyButtonStyle())
-                                        .harborFont(9.5, weight: .medium)
-                                        .foregroundStyle(palette.secondary)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3.5)
-                                        .background(palette.subtleFill, in: Capsule())
-                                        .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.7))
-                                } else {
-                                    Button(action: openSettings) {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: "key.fill")
-                                                .font(.system(size: 9, weight: .semibold))
-                                            Text("配置密钥")
-                                                .harborFont(9.5, weight: .semibold)
-                                        }
-                                        .foregroundStyle(palette.primary)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3.5)
-                                        .background(palette.activeFill, in: Capsule())
-                                        .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.7))
-                                    }
-                                    .buttonStyle(HarborJellyButtonStyle())
-                                }
-                            }
-                        } else if provider.id == "antigravity" || provider.id == "gemini" {
-                            Button {
-                                if provider.id == "antigravity" {
-                                    AgentGoogleAuthHelper.authorizeAntigravity()
-                                } else {
-                                    AgentGoogleAuthHelper.authorizeGemini()
-                                }
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "person.badge.key.fill")
-                                        .font(.system(size: 9.5, weight: .semibold))
-                                    Text("登录授权")
-                                        .harborFont(9.5, weight: .semibold)
-                                }
-                                .foregroundStyle(palette.primary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3.5)
-                                .background(palette.activeFill, in: Capsule())
-                                .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.7))
-                            }
-                            .buttonStyle(HarborJellyButtonStyle())
-                        } else {
-                            Button {
-                                hub.reloadAgentUsage()
-                            } label: {
-                                HStack(spacing: 3.5) {
-                                    LucideIcon(glyph: .refreshCw, size: 9.5, strokeWidth: 1.75)
-                                    Text("重试")
-                                        .harborFont(9.5, weight: .semibold)
-                                }
-                                .foregroundStyle(palette.primary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3.5)
-                                .background(palette.activeFill, in: Capsule())
-                                .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.7))
-                            }
-                            .buttonStyle(HarborJellyButtonStyle())
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            HarborShimmerBlock(cornerRadius: 7)
+                                .frame(width: 72, height: 26)
+                            Spacer(minLength: 4)
+                            HarborShimmerBlock(cornerRadius: 4)
+                                .frame(width: 50, height: 12)
                         }
+                        HarborShimmerBlock(cornerRadius: 3.5)
+                            .frame(height: 6.5)
                     }
-                    emeraldQuotaBar(remaining: 0, height: 6.5)
+                    .transition(.opacity)
+                } else if isAPIProvider {
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(spacing: 6) {
+                            Text("API 账户余额")
+                                .harborFont(12, weight: .semibold)
+                                .foregroundStyle(palette.primary)
+                            Spacer(minLength: 4)
+                            if provider.id == "deepseek" {
+                                HStack(spacing: 5) {
+                                    if deepSeek.hasKey {
+                                        Button {
+                                            if Defaults[.enableHaptics] {
+                                                NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+                                            }
+                                            deepSeek.restart()
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                if deepSeek.isLoading {
+                                                    ProgressView()
+                                                        .controlSize(.mini)
+                                                        .scaleEffect(0.75)
+                                                }
+                                                Text(deepSeek.isLoading ? "查询中" : "查询余额")
+                                                    .harborFont(9.5, weight: .semibold)
+                                            }
+                                            .foregroundStyle(palette.primary)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(palette.activeFill, in: Capsule())
+                                            .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.7))
+                                        }
+                                        .buttonStyle(HarborJellyButtonStyle())
+                                        .disabled(deepSeek.isLoading)
+                                        Button("设置", action: openSettings)
+                                            .buttonStyle(HarborJellyButtonStyle())
+                                            .harborFont(9.5, weight: .medium)
+                                            .foregroundStyle(palette.secondary)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(palette.subtleFill, in: Capsule())
+                                            .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.7))
+                                    } else {
+                                        Button(action: openSettings) {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "key.fill")
+                                                    .font(.system(size: 9, weight: .semibold))
+                                                Text("配置密钥")
+                                                    .harborFont(9.5, weight: .semibold)
+                                            }
+                                            .foregroundStyle(palette.primary)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(palette.activeFill, in: Capsule())
+                                            .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.7))
+                                        }
+                                        .buttonStyle(HarborJellyButtonStyle())
+                                    }
+                                }
+                            } else {
+                                Button {
+                                    guard !isRefreshingUsage else { return }
+                                    if Defaults[.enableHaptics] {
+                                        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+                                    }
+                                    harborAnimate(HarborMotion.smooth) { isRefreshingUsage = true }
+                                    hub.reloadAgentUsage()
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                                        harborAnimate(HarborMotion.micro) { isRefreshingUsage = false }
+                                    }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        LucideIcon(glyph: .refreshCw, size: 9.5, strokeWidth: 1.75)
+                                            .rotationEffect(.degrees(isRefreshingUsage ? 360 : 0))
+                                            .animation(
+                                                isRefreshingUsage && !reduceMotion
+                                                    ? .linear(duration: 0.75).repeatForever(autoreverses: false)
+                                                    : .default,
+                                                value: isRefreshingUsage
+                                            )
+                                        Text(isRefreshingUsage ? "查询中" : "刷新余额")
+                                            .harborFont(9.5, weight: .semibold)
+                                    }
+                                    .foregroundStyle(palette.primary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(palette.activeFill, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.7))
+                                }
+                                .buttonStyle(HarborJellyButtonStyle())
+                                .disabled(isRefreshingUsage)
+                            }
+                        }
+
+                        Spacer(minLength: 6)
+
+                        let isQueryingBalance = (provider.id == "deepseek" && deepSeek.isLoading) || isRefreshingUsage
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            if isQueryingBalance {
+                                HStack(spacing: 6) {
+                                    QuotaQueryPulseDots(tint: QuotaBrandInk.color(for: provider.id))
+                                    Text("查询中…")
+                                        .harborFont(18, weight: .semibold, design: .rounded)
+                                        .foregroundStyle(palette.secondary)
+                                }
+                                .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                            } else {
+                                Text("—")
+                                    .harborFont(30, weight: .bold, design: .rounded)
+                                    .foregroundStyle(palette.secondary)
+                                    .monospacedDigit()
+                                Text(provider.id == "deepseek"
+                                     ? (deepSeek.hasKey ? "待查询余额" : "未配置 API 密钥")
+                                     : "待查询余额")
+                                    .harborFont(11, weight: .medium)
+                                    .foregroundStyle(palette.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            Text("按量计费")
+                                .harborFont(10, weight: .medium)
+                                .foregroundStyle(palette.tertiary)
+                        }
+                        .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.84), value: isQueryingBalance)
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: deepSeek.status)
+
+                        Spacer(minLength: 6)
+
+                        Rectangle()
+                            .fill(palette.hairline.opacity(0.65))
+                            .frame(height: 0.5)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 74, alignment: .topLeading)
+                } else {
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack(spacing: 7) {
+                            HarborAnimatedSignalBadge(
+                                glyph: .circleDashed,
+                                tint: palette.secondary,
+                                size: 24,
+                                isSearching: false
+                            )
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("暂未读取到实时额度")
+                                    .harborFont(11.5, weight: .semibold)
+                                    .foregroundStyle(palette.primary)
+                                Text("可授权读取或稍后重试")
+                                    .harborFont(9, weight: .medium)
+                                    .foregroundStyle(palette.tertiary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            if provider.id == "antigravity" || provider.id == "gemini" {
+                                Button {
+                                    if provider.id == "antigravity" {
+                                        AgentGoogleAuthHelper.authorizeAntigravity()
+                                    } else {
+                                        AgentGoogleAuthHelper.authorizeGemini()
+                                    }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "person.badge.key.fill")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                        Text("登录授权")
+                                            .harborFont(9.5, weight: .semibold)
+                                    }
+                                    .foregroundStyle(palette.primary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3.5)
+                                    .background(palette.activeFill, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.7))
+                                }
+                                .buttonStyle(HarborJellyButtonStyle())
+                            } else {
+                                Button {
+                                    hub.reloadAgentUsage()
+                                } label: {
+                                    HStack(spacing: 3.5) {
+                                        LucideIcon(glyph: .refreshCw, size: 9.5, strokeWidth: 1.75)
+                                        Text("重试")
+                                            .harborFont(9.5, weight: .semibold)
+                                    }
+                                    .foregroundStyle(palette.primary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3.5)
+                                    .background(palette.activeFill, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.7))
+                                }
+                                .buttonStyle(HarborJellyButtonStyle())
+                            }
+                        }
+                        emeraldQuotaBar(remaining: 0, height: 6.5)
+                    }
+                    .transition(.opacity)
                 }
-                .transition(.opacity)
             }
+            .frame(maxWidth: .infinity, minHeight: 74, alignment: .topLeading)
 
             // 3-Column Token Readout
             let hasTokenData = (provider.tokensAllTime ?? 0) > 0
@@ -1953,7 +2206,6 @@ struct AgentUsagePopover: View {
                 displayName: quotaDisplayName(for: provider),
                 tierLabel: tierLabel
             )
-            isAccountCardFlipped = false
             showResetExpiryDetail = false
             withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.84)) {
                 expandedAccountProvider = provider
@@ -2047,23 +2299,20 @@ struct AgentUsagePopover: View {
     private func triggerCardCeremony(_ ceremony: AIAccountCeremony) {
         ceremonyGeneration += 1
         let gen = ceremonyGeneration
-        withAnimation(reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.84)) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) {
             activeCardCeremony = ceremony
         }
         if !reduceMotion {
-            // Restrained weighted tilt-glint instead of chaotic 360 spin
-            ceremonyTiltY = -12
-            ceremonyTiltX = 6
-            ceremonyLiftScale = 0.96
-            withAnimation(.spring(response: 0.56, dampingFraction: 0.78)) {
-                ceremonyTiltY = 9
-                ceremonyTiltX = -3
-                ceremonyLiftScale = 1.025
+            // Smooth continuous glint tilt from current rest pose (no pre-animation snap/jitter)
+            withAnimation(.spring(response: 0.48, dampingFraction: 0.82)) {
+                ceremonyTiltY = 7.5
+                ceremonyTiltX = -2.5
+                ceremonyLiftScale = 1.022
             }
             Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(460))
+                try? await Task.sleep(for: .milliseconds(420))
                 guard ceremonyGeneration == gen else { return }
-                withAnimation(.spring(response: 0.72, dampingFraction: 0.84)) {
+                withAnimation(.spring(response: 0.68, dampingFraction: 0.86)) {
                     ceremonyTiltY = 0
                     ceremonyTiltX = 0
                     ceremonyLiftScale = 1.0
@@ -2071,9 +2320,9 @@ struct AgentUsagePopover: View {
             }
         }
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(2500))
+            try? await Task.sleep(for: .milliseconds(2400))
             guard ceremonyGeneration == gen else { return }
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.45)) {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.40)) {
                 activeCardCeremony = nil
             }
         }
@@ -2089,26 +2338,27 @@ struct AgentUsagePopover: View {
             let tierLabel = cardTier == .locked ? (isConnectedWithoutTier ? "选择方案" : "待解锁") : (rawTier ?? "—")
             let showsManualSelector = provider.planName == nil && provider.id != "deepseek"
             ZStack {
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(
-                        RadialGradient(
-                            colors: resolvedScheme == .dark
-                                ? [Color.black.opacity(0.84), Color.black.opacity(0.68)]
-                                : [Color.black.opacity(0.42), Color.black.opacity(0.28)],
-                            center: .center,
-                            startRadius: 30,
-                            endRadius: 340
-                        )
-                    )
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                            expandedAccountProvider = nil
-                            isAccountCardFlipped = false
-                            activeCardCeremony = nil
-                        }
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                        expandedAccountProvider = nil
+                        activeCardCeremony = nil
                     }
-                    .zIndex(0)
+                } label: {
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(
+                            RadialGradient(
+                                colors: resolvedScheme == .dark
+                                    ? [Color.black.opacity(0.84), Color.black.opacity(0.68)]
+                                    : [Color.black.opacity(0.42), Color.black.opacity(0.28)],
+                                center: .center,
+                                startRadius: 30,
+                                endRadius: 340
+                            )
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .zIndex(0)
 
                 if let ceremony = activeCardCeremony, !reduceMotion {
                     HoloCardCelebrationBurst(tier: ceremony.tier, isUpgrade: ceremony.isUpgrade, token: ceremonyGeneration)
@@ -2116,7 +2366,7 @@ struct AgentUsagePopover: View {
                         .zIndex(1)
                 }
 
-                VStack(spacing: 12) {
+                VStack(spacing: 14) {
                     if let ceremony = activeCardCeremony {
                         HoloCardCeremonyBanner(ceremony: ceremony, isDark: resolvedScheme == .dark)
                             .transition(
@@ -2128,7 +2378,12 @@ struct AgentUsagePopover: View {
                     }
 
                     expandedAccountCardView(for: provider, tier: cardTier, tierLabel: tierLabel, now: now)
-                        .frame(width: 292, height: showsManualSelector ? 216 : 202)
+                        .frame(width: 292, height: 202)
+
+                    if showsManualSelector {
+                        manualTierSelectorStrip(for: provider)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
                 }
                 .zIndex(2)
                 .transition(
@@ -2170,39 +2425,8 @@ struct AgentUsagePopover: View {
         tierLabel: String,
         now: Double
     ) -> some View {
-        let flipAngle = isAccountCardFlipped ? 180.0 : 0.0
         let record = membershipRegistry.record(for: provider, tier: tier, tierLabel: tierLabel)
         let sheenToken = activeCardCeremony != nil ? ceremonyGeneration : 0
-
-        return ZStack {
-            // Front Face (visible when angle < 90°)
-            expandedAccountFrontFace(for: provider, tier: tier, tierLabel: tierLabel, now: now, sheenToken: sheenToken)
-                .modifier(HarborCardFlip3DModifier(angle: flipAngle, isBack: false))
-                .allowsHitTesting(!isAccountCardFlipped)
-
-            // Back Face (visible when angle >= 90°)
-            expandedAccountBackFace(for: provider, tier: tier, tierLabel: tierLabel, record: record, sheenToken: sheenToken)
-                .modifier(HarborCardFlip3DModifier(angle: flipAngle, isBack: true))
-                .allowsHitTesting(isAccountCardFlipped)
-        }
-        .scaleEffect(ceremonyLiftScale)
-        .onDisappear {
-            showResetExpiryDetail = false
-            isAccountCardFlipped = false
-            activeCardCeremony = nil
-            ceremonyTiltX = 0
-            ceremonyTiltY = 0
-            ceremonyLiftScale = 1.0
-        }
-    }
-
-    private func expandedAccountFrontFace(
-        for provider: AgentProviderUsage,
-        tier: AIAccountCardTier,
-        tierLabel: String,
-        now: Double,
-        sheenToken: Int
-    ) -> some View {
         let isLocked = tier == .locked
         let isPinned = !preferred.isEmpty && AgentProviderUsage.matchesProviderID(provider.id, query: preferred)
         let isBalanceOnly = provider.billing?.balance != nil && provider.windows.isEmpty
@@ -2219,198 +2443,7 @@ struct AgentUsagePopover: View {
             return isLocked ? "待同步" : "暂无记录"
         }()
         let resetsText = provider.resetCount.map { "\($0) 次" }
-        let showsManualSelector = provider.planName == nil && provider.id != "deepseek"
 
-        return ZStack(alignment: .topLeading) {
-            HoloExpandedAccountCard(
-                brandID: provider.id,
-                tier: tier,
-                isBackFace: false,
-                isActiveFace: !isAccountCardFlipped,
-                dailyActivity: isLocked ? [] : (provider.dailyActivity ?? []),
-                sheenToken: sheenToken,
-                ceremonyTiltX: ceremonyTiltX,
-                ceremonyTiltY: ceremonyTiltY,
-                isCeremonyActive: activeCardCeremony != nil,
-                onFlip: {
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.58, dampingFraction: 0.80)) {
-                        isAccountCardFlipped.toggle()
-                    }
-                }
-            ) { parallax in
-                VStack(alignment: .leading, spacing: showsManualSelector ? 9 : 14) {
-                // 1. Header: Brand Badge + Name + Edition Pill + Chip / Lock Emblem
-                HStack(alignment: .center, spacing: 9) {
-                    QuotaBrandSquareBadge(id: provider.id, size: 28)
-                        .opacity(isLocked ? 0.82 : 1.0)
-                        .offset(x: parallax.width * 0.40, y: parallax.height * 0.40)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 5) {
-                            Text(quotaDisplayName(for: provider))
-                                .harborFont(15, weight: .bold)
-                                .foregroundStyle(palette.primary)
-                                .lineLimit(1)
-                            Text(tier.editionTag)
-                                .harborFont(7.5, weight: .bold, design: .rounded)
-                                .tracking(0.6)
-                                .foregroundStyle(tier.badgeInkColor)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(tier.badgeAccentGradient, in: Capsule())
-                        }
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(isLocked ? palette.tertiary : (provider.isAwaitingSync ? palette.amber : palette.emerald))
-                                .frame(width: 5, height: 5)
-                            Text(isLocked ? "待读取会员方案" : (isPinned ? "已固定菜单栏" : (provider.isAwaitingSync ? "同步中" : "实时同步")))
-                                .harborFont(9, weight: .medium)
-                                .foregroundStyle(palette.secondary)
-                        }
-                    }
-
-                    Spacer(minLength: 4)
-
-                    if isLocked {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(Color.primary.opacity(resolvedScheme == .dark ? 0.08 : 0.06))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.7)
-                                )
-                            Image(systemName: "lock.fill")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(palette.secondary)
-                        }
-                        .frame(width: 30, height: 22)
-                        .offset(x: parallax.width * 0.35, y: parallax.height * 0.35)
-                    } else {
-                        HoloCardMetallicChip(isDark: resolvedScheme == .dark, tier: tier)
-                            .offset(x: parallax.width * 0.35, y: parallax.height * 0.35)
-                    }
-                }
-
-                // 2. Hero Readout
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(isBalanceOnly ? "API 可用余额" : "账户方案")
-                        .harborFont(9.5, weight: .medium)
-                        .foregroundStyle(palette.tertiary)
-                    Text(isBalanceOnly ? (balanceText ?? "—") : tierLabel)
-                        .harborFont(showsManualSelector ? 25 : 30, weight: .bold, design: .rounded)
-                        .foregroundStyle(isLocked ? palette.secondary : palette.primary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                }
-                .offset(x: parallax.width * 0.55, y: parallax.height * 0.45)
-
-                if showsManualSelector {
-                    Color.clear.frame(height: 26)
-                }
-
-                Spacer(minLength: showsManualSelector ? 2 : 10)
-
-                // 3. Bottom Readout
-                HStack(alignment: .bottom, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(isBalanceOnly ? "计费方式" : monthlyLabel)
-                            .harborFont(9.5, weight: .medium)
-                            .foregroundStyle(palette.tertiary)
-                        Text(isBalanceOnly ? "API 按量计费" : monthlyValue)
-                            .harborFont(isBalanceOnly ? 14 : (monthlyTokens == nil ? 13.5 : 18), weight: monthlyTokens == nil && !isBalanceOnly ? .semibold : .bold, design: .rounded)
-                            .foregroundStyle(monthlyTokens == nil && !isBalanceOnly ? palette.secondary : palette.primary)
-                            .monospacedDigit()
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                    }
-                    Spacer(minLength: 6)
-                    if isLocked {
-                        Button {
-                            AgentGoogleAuthHelper.clearQuotaCachesAndRefresh()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 9, weight: .semibold))
-                                Text("刷新")
-                                    .harborFont(9.5, weight: .semibold)
-                            }
-                            .foregroundStyle(palette.primary)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4.5)
-                            .background(Color.primary.opacity(resolvedScheme == .dark ? 0.12 : 0.08), in: Capsule())
-                            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.65))
-                        }
-                        .buttonStyle(.plain)
-                        .help("重新读取会员方案")
-                    } else if let resetsText {
-                        Button {
-                            withAnimation(reduceMotion ? nil : HarborMotion.quick) {
-                                showResetExpiryDetail.toggle()
-                            }
-                        } label: {
-                            VStack(alignment: .trailing, spacing: 2) {
-                                HStack(spacing: 3) {
-                                    Text(showResetExpiryDetail ? "到期日期" : "剩余重置")
-                                        .harborFont(9.5, weight: .medium)
-                                        .foregroundStyle(palette.tertiary)
-                                    Image(systemName: showResetExpiryDetail ? "calendar" : "chevron.up.chevron.down")
-                                        .font(.system(size: 7.5, weight: .semibold))
-                                        .foregroundStyle(palette.tertiary)
-                                }
-                                if showResetExpiryDetail {
-                                    Text(resetExpiryDateText(for: provider, now: now))
-                                        .harborFont(12.5, weight: .bold, design: .rounded)
-                                        .foregroundStyle(palette.primary)
-                                        .monospacedDigit()
-                                        .lineLimit(1)
-                                } else {
-                                    Text(resetsText)
-                                        .harborFont(16, weight: .bold, design: .rounded)
-                                        .foregroundStyle(palette.primary)
-                                        .monospacedDigit()
-                                        .lineLimit(1)
-                                }
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("点击切换查看重置次数到期日期")
-                    } else if isBalanceOnly, monthlyTokens != nil {
-                        VStack(alignment: .trailing, spacing: 2) {
-                            Text(monthlyLabel)
-                                .harborFont(9.5, weight: .medium)
-                                .foregroundStyle(palette.tertiary)
-                            Text(monthlyValue)
-                                .harborFont(14, weight: .bold, design: .rounded)
-                                .foregroundStyle(palette.primary)
-                                .monospacedDigit()
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                        }
-                    }
-                }
-                .offset(x: parallax.width * 0.30, y: parallax.height * 0.25)
-            }
-            .frame(height: showsManualSelector ? 184 : 170, alignment: .topLeading)
-            }
-
-            if showsManualSelector && !isAccountCardFlipped {
-                manualTierSelectorStrip(for: provider)
-                    .padding(.leading, 16)
-                    .padding(.top, 108)
-            }
-        }
-    }
-
-    private func expandedAccountBackFace(
-        for provider: AgentProviderUsage,
-        tier: AIAccountCardTier,
-        tierLabel: String,
-        record: AIAccountMembershipRegistry.RegisteredAccountRecord,
-        sheenToken: Int
-    ) -> some View {
-        let isLocked = tier == .locked
         let holderName: String = {
             if let remote = provider.accountName?.trimmingCharacters(in: .whitespacesAndNewlines), !remote.isEmpty {
                 return remote
@@ -2427,108 +2460,264 @@ struct AgentUsagePopover: View {
             return isLocked ? "待解锁" : tierLabel
         }()
 
-        return HoloExpandedAccountCard(
+        return HoloFlippableAccountCard(
             brandID: provider.id,
             tier: tier,
-            isBackFace: true,
-            isActiveFace: isAccountCardFlipped,
-            dailyActivity: [],
+            dailyActivity: isLocked ? [] : (provider.dailyActivity ?? []),
             sheenToken: sheenToken,
             ceremonyTiltX: ceremonyTiltX,
             ceremonyTiltY: ceremonyTiltY,
             isCeremonyActive: activeCardCeremony != nil,
-            onFlip: {
-                withAnimation(reduceMotion ? nil : .spring(response: 0.58, dampingFraction: 0.80)) {
-                    isAccountCardFlipped.toggle()
-                }
-            }
-        ) { parallax in
-            VStack(alignment: .leading, spacing: 0) {
-                // 1. Minimal Architectural Top Bar
-                HStack(alignment: .center, spacing: 6) {
-                    QuotaBrandGlyph(
-                        id: provider.id,
-                        size: 13,
-                        tint: palette.secondary
-                    )
-                    Text(quotaDisplayName(for: provider))
-                        .harborFont(11, weight: .semibold)
-                        .foregroundStyle(palette.secondary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text(tier.editionTag)
-                        .harborFont(7.5, weight: .bold, design: .rounded)
-                        .tracking(0.8)
-                        .foregroundStyle(tier.badgeInkColor)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(tier.badgeAccentGradient, in: Capsule())
-                }
-                .offset(x: parallax.width * 0.24, y: parallax.height * 0.20)
+            frontContent: { parallax in
+                VStack(alignment: .leading, spacing: 14) {
+                    // 1. Header: Brand Badge + Name + Edition Pill + Chip / Lock Emblem
+                    HStack(alignment: .center, spacing: 9) {
+                        QuotaBrandSquareBadge(id: provider.id, size: 28)
+                            .opacity(isLocked ? 0.82 : 1.0)
+                            .offset(x: parallax.width * 0.40, y: parallax.height * 0.40)
 
-                Spacer(minLength: 16)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                Text(quotaDisplayName(for: provider))
+                                    .harborFont(15, weight: .bold)
+                                    .foregroundStyle(palette.primary)
+                                    .lineLimit(1)
+                                Text(tier.editionTag)
+                                    .harborFont(7.5, weight: .bold, design: .rounded)
+                                    .tracking(0.6)
+                                    .foregroundStyle(tier.badgeInkColor)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background(tier.badgeAccentGradient, in: Capsule())
+                            }
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(isLocked ? palette.tertiary : (provider.isAwaitingSync ? palette.amber : palette.emerald))
+                                    .frame(width: 5, height: 5)
+                                Text(isLocked ? "待读取会员方案" : (isPinned ? "已固定菜单栏" : (provider.isAwaitingSync ? "同步中" : "实时同步")))
+                                    .harborFont(9, weight: .medium)
+                                    .foregroundStyle(palette.secondary)
+                            }
+                        }
 
-                // 2. Clean Centerpiece: Real User Avatar + Account Identity
-                HStack(alignment: .center, spacing: 12) {
-                    HarborAccountAvatarView(
-                        avatarURL: provider.accountAvatarURL,
-                        displayName: holderName,
-                        tier: tier,
-                        size: 42
-                    )
+                        Spacer(minLength: 4)
 
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(holderName)
-                            .harborFont(16, weight: .bold, design: .rounded)
-                            .foregroundStyle(palette.primary)
+                        if isLocked {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(Color.primary.opacity(resolvedScheme == .dark ? 0.08 : 0.06))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.7)
+                                    )
+                                Image(systemName: "lock.fill")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(palette.secondary)
+                            }
+                            .frame(width: 30, height: 22)
+                            .offset(x: parallax.width * 0.35, y: parallax.height * 0.35)
+                        } else {
+                            HoloCardMetallicChip(isDark: resolvedScheme == .dark, tier: tier)
+                                .offset(x: parallax.width * 0.35, y: parallax.height * 0.35)
+                        }
+                    }
+
+                    // 2. Hero Readout
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(isBalanceOnly ? "API 可用余额" : "账户方案")
+                            .harborFont(9.5, weight: .medium)
+                            .foregroundStyle(palette.tertiary)
+                        Text(isBalanceOnly ? (balanceText ?? "—") : tierLabel)
+                            .harborFont(30, weight: .bold, design: .rounded)
+                            .foregroundStyle(isLocked ? palette.secondary : palette.primary)
+                            .monospacedDigit()
                             .lineLimit(1)
-                        Text(identitySubtitle)
-                            .harborFont(10.5, weight: .medium)
+                            .minimumScaleFactor(0.75)
+                    }
+                    .offset(x: parallax.width * 0.55, y: parallax.height * 0.45)
+
+                    Spacer(minLength: 10)
+
+                    // 3. Bottom Readout
+                    HStack(alignment: .bottom, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(isBalanceOnly ? "计费方式" : monthlyLabel)
+                                .harborFont(9.5, weight: .medium)
+                                .foregroundStyle(palette.tertiary)
+                            Text(isBalanceOnly ? "API 按量计费" : monthlyValue)
+                                .harborFont(isBalanceOnly ? 14 : (monthlyTokens == nil ? 13.5 : 18), weight: monthlyTokens == nil && !isBalanceOnly ? .semibold : .bold, design: .rounded)
+                                .foregroundStyle(monthlyTokens == nil && !isBalanceOnly ? palette.secondary : palette.primary)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        Spacer(minLength: 6)
+                        if isLocked {
+                            Button {
+                                AgentGoogleAuthHelper.clearQuotaCachesAndRefresh()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.system(size: 9, weight: .semibold))
+                                    Text("刷新")
+                                        .harborFont(9.5, weight: .semibold)
+                                }
+                                .foregroundStyle(palette.primary)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4.5)
+                                .background(Color.primary.opacity(resolvedScheme == .dark ? 0.12 : 0.08), in: Capsule())
+                                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.65))
+                            }
+                            .buttonStyle(.plain)
+                            .help("重新读取会员方案")
+                        } else if let resetsText {
+                            Button {
+                                withAnimation(reduceMotion ? nil : HarborMotion.quick) {
+                                    showResetExpiryDetail.toggle()
+                                }
+                            } label: {
+                                VStack(alignment: .trailing, spacing: 2) {
+                                    HStack(spacing: 3) {
+                                        Text(showResetExpiryDetail ? "到期日期" : "剩余重置")
+                                            .harborFont(9.5, weight: .medium)
+                                            .foregroundStyle(palette.tertiary)
+                                        Image(systemName: showResetExpiryDetail ? "calendar" : "chevron.up.chevron.down")
+                                            .font(.system(size: 7.5, weight: .semibold))
+                                            .foregroundStyle(palette.tertiary)
+                                    }
+                                    if showResetExpiryDetail {
+                                        Text(resetExpiryDateText(for: provider, now: now))
+                                            .harborFont(12.5, weight: .bold, design: .rounded)
+                                            .foregroundStyle(palette.primary)
+                                            .monospacedDigit()
+                                            .lineLimit(1)
+                                    } else {
+                                        Text(resetsText)
+                                            .harborFont(16, weight: .bold, design: .rounded)
+                                            .foregroundStyle(palette.primary)
+                                            .monospacedDigit()
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("点击切换查看重置次数到期日期")
+                        } else if isBalanceOnly, monthlyTokens != nil {
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text(monthlyLabel)
+                                    .harborFont(9.5, weight: .medium)
+                                    .foregroundStyle(palette.tertiary)
+                                Text(monthlyValue)
+                                    .harborFont(14, weight: .bold, design: .rounded)
+                                    .foregroundStyle(palette.primary)
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                            }
+                        }
+                    }
+                    .offset(x: parallax.width * 0.30, y: parallax.height * 0.25)
+                }
+                .frame(height: 170, alignment: .topLeading)
+            },
+            backContent: { parallax in
+                VStack(alignment: .leading, spacing: 0) {
+                    // 1. Minimal Architectural Top Bar
+                    HStack(alignment: .center, spacing: 6) {
+                        QuotaBrandGlyph(
+                            id: provider.id,
+                            size: 13,
+                            tint: palette.secondary
+                        )
+                        Text(quotaDisplayName(for: provider))
+                            .harborFont(11, weight: .semibold)
                             .foregroundStyle(palette.secondary)
                             .lineLimit(1)
-                            .truncationMode(.middle)
+                        Spacer(minLength: 4)
+                        Text(tier.editionTag)
+                            .harborFont(7.5, weight: .bold, design: .rounded)
+                            .tracking(0.8)
+                            .foregroundStyle(tier.badgeInkColor)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(tier.badgeAccentGradient, in: Capsule())
                     }
-                    Spacer(minLength: 0)
-                }
-                .offset(x: parallax.width * 0.40, y: parallax.height * 0.32)
+                    .offset(x: parallax.width * 0.24, y: parallax.height * 0.20)
 
-                Spacer(minLength: 16)
+                    Spacer(minLength: 16)
 
-                // 3. Minimal Laser-Etched Serial + Discreet Replay Icon
-                HStack(alignment: .center, spacing: 8) {
-                    Text(isLocked ? "NH · · · ·" : record.serial)
-                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                        .tracking(1.2)
-                        .foregroundStyle(palette.tertiary)
-                        .lineLimit(1)
+                    // 2. Clean Centerpiece: Real User Avatar + Account Identity
+                    HStack(alignment: .center, spacing: 12) {
+                        HarborAccountAvatarView(
+                            avatarURL: provider.accountAvatarURL,
+                            displayName: holderName,
+                            tier: tier,
+                            size: 42
+                        )
 
-                    Spacer(minLength: 4)
-
-                    if !isLocked {
-                        Button {
-                            triggerCardCeremony(
-                                .firstRegistration(
-                                    brandName: quotaDisplayName(for: provider),
-                                    tierLabel: tierLabel,
-                                    tier: tier
-                                )
-                            )
-                        } label: {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(tier.accentTextColor(isDark: resolvedScheme == .dark))
-                                .frame(width: 24, height: 24)
-                                .background(Color.primary.opacity(resolvedScheme == .dark ? 0.08 : 0.06), in: Circle())
-                                .overlay(Circle().strokeBorder(tier.accentGlow.opacity(0.28), lineWidth: 0.65))
-                                .contentShape(Circle())
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(holderName)
+                                .harborFont(16, weight: .bold, design: .rounded)
+                                .foregroundStyle(palette.primary)
+                                .lineLimit(1)
+                            Text(identitySubtitle)
+                                .harborFont(10.5, weight: .medium)
+                                .foregroundStyle(palette.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
                         }
-                        .buttonStyle(.plain)
-                        .help("重播礼遇光效")
+                        Spacer(minLength: 0)
                     }
+                    .offset(x: parallax.width * 0.40, y: parallax.height * 0.32)
+
+                    Spacer(minLength: 16)
+
+                    // 3. Minimal Laser-Etched Serial + Discreet Replay Icon
+                    HStack(alignment: .center, spacing: 8) {
+                        Text(isLocked ? "NH · · · ·" : record.serial)
+                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                            .tracking(1.2)
+                            .foregroundStyle(palette.tertiary)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 4)
+
+                        if !isLocked {
+                            Button {
+                                triggerCardCeremony(
+                                    .firstRegistration(
+                                        brandName: quotaDisplayName(for: provider),
+                                        tierLabel: tierLabel,
+                                        tier: tier
+                                    )
+                                )
+                            } label: {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(tier.accentTextColor(isDark: resolvedScheme == .dark))
+                                    .frame(width: 24, height: 24)
+                                    .background(Color.primary.opacity(resolvedScheme == .dark ? 0.08 : 0.06), in: Circle())
+                                    .overlay(Circle().strokeBorder(tier.accentGlow.opacity(0.28), lineWidth: 0.65))
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("重播礼遇光效")
+                        }
+                    }
+                    .offset(x: parallax.width * 0.20, y: parallax.height * 0.16)
                 }
-                .offset(x: parallax.width * 0.20, y: parallax.height * 0.16)
+                .frame(height: 170, alignment: .topLeading)
             }
-            .frame(height: (provider.planName == nil && provider.id != "deepseek") ? 184 : 170, alignment: .topLeading)
+        )
+        .id(provider.id)
+        .scaleEffect(ceremonyLiftScale)
+        .onDisappear {
+            showResetExpiryDetail = false
+            activeCardCeremony = nil
+            ceremonyTiltX = 0
+            ceremonyTiltY = 0
+            ceremonyLiftScale = 1.0
         }
     }
 
@@ -2538,13 +2727,22 @@ struct AgentUsagePopover: View {
         return fmt
     }()
 
+    private static let resetExpiryFullYearFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy/MM/dd"
+        return fmt
+    }()
+
     private func resetExpiryDateText(for provider: AgentProviderUsage, now: Double) -> String {
-        let ordered = heroOrderedWindows(provider)
-        if let resetEpoch = ordered.compactMap(\.resetsAt).filter({ $0 > now }).max() ?? ordered.compactMap(\.resetsAt).max() {
-            let date = Date(timeIntervalSince1970: resetEpoch)
-            return Self.resetExpiryFormatter.string(from: date)
+        guard let resetEpoch = provider.resetExpiresAt, resetEpoch > 86400 else {
+            return "订阅周期末更新"
         }
-        return "周期结束自动更新"
+        let expiryDate = Date(timeIntervalSince1970: resetEpoch)
+        let cal = Calendar.current
+        if cal.component(.year, from: expiryDate) != cal.component(.year, from: Date(timeIntervalSince1970: now)) {
+            return Self.resetExpiryFullYearFormatter.string(from: expiryDate)
+        }
+        return Self.resetExpiryFormatter.string(from: expiryDate)
     }
 
     private func costEstimationSection(for provider: AgentProviderUsage, now: Double) -> some View {
@@ -2573,7 +2771,6 @@ struct AgentUsagePopover: View {
                 Text("成本估算")
                     .harborFont(11.5, weight: .semibold)
                     .foregroundStyle(palette.primary)
-                detailChevron(kind: .cost, help: "打开成本估算详细页：多周期堆叠柱、按 Agent 分账与月度折算")
                 Spacer(minLength: 4)
                 if hasCostData || hasAnyCostPoints {
                     HStack(alignment: .firstTextBaseline, spacing: 3) {
@@ -2600,10 +2797,11 @@ struct AgentUsagePopover: View {
                     }
                 }
             }
+            .frame(minHeight: 18)
 
             if hasCostData || hasAnyCostPoints {
                 QuotaCostSparkBars(points: activity, now: now)
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, minHeight: 54, alignment: .top)
             } else {
                 HStack(spacing: 6) {
                     LucideIcon(glyph: .barChart3, size: 11.5, strokeWidth: 1.6)
@@ -2614,8 +2812,7 @@ struct AgentUsagePopover: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                 }
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
             }
         }
     }
@@ -2651,8 +2848,6 @@ struct AgentUsagePopover: View {
                     .harborFont(11.5, weight: .semibold)
                     .foregroundStyle(palette.primary)
 
-                detailChevron(kind: .tokens, help: "打开 Token 活动详细页：12 个月热力图、连续活跃天数与 Agent 排行")
-
                 Spacer(minLength: 6)
 
                 if hasAnyTokens {
@@ -2677,21 +2872,22 @@ struct AgentUsagePopover: View {
                     }
                 }
             }
+            .frame(minHeight: 20)
 
             if hasAnyTokens {
                 QuotaTokenHeatmap(points: activity, mode: heatmapMode)
+                    .frame(maxWidth: .infinity, minHeight: 79, alignment: .top)
             } else {
                 HStack(spacing: 6) {
                     LucideIcon(glyph: .layers, size: 11.5, strokeWidth: 1.6)
                         .foregroundStyle(palette.tertiary)
-                    Text("暂无本地 Token 活动 · 点击「详情」查看全部 Agent 汇总")
+                    Text("暂无本地 Token 活动 · 点击卡片查看全部 Agent 汇总")
                         .harborFont(10, weight: .medium)
                         .foregroundStyle(palette.tertiary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                 }
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: 79, alignment: .leading)
             }
         }
     }
@@ -2823,12 +3019,13 @@ struct AgentUsagePopover: View {
 
             // Quick Appearance Cycle (跟随系统 / 浅色 / 深色)
             Button {
+                let nextMode: HarborAppearance = switch appAppearance {
+                case .system: .dark
+                case .dark: .light
+                case .light: .system
+                }
                 harborAnimate(HarborMotion.bouncy) {
-                    switch appAppearance {
-                    case .system: appAppearance = .dark
-                    case .dark: appAppearance = .light
-                    case .light: appAppearance = .system
-                    }
+                    SettingsWindowController.shared.switchAppearance(to: nextMode, animated: !reduceMotion)
                 }
             } label: {
                 ZStack {
@@ -2960,7 +3157,10 @@ struct AgentUsagePopover: View {
             next.removeValue(forKey: canonical)
         }
         manualProviderPlans = next
-        UserDefaults.standard.set(next, forKey: "notchHarbor.manualProviderPlans")
+        let snapshot = next
+        DispatchQueue.main.async {
+            UserDefaults.standard.set(snapshot, forKey: "notchHarbor.manualProviderPlans")
+        }
     }
 
     @ViewBuilder
@@ -2968,27 +3168,39 @@ struct AgentUsagePopover: View {
         let canonical = AgentQuotaCatalog.canonicalID(for: provider.id)
         let options: [String] = {
             switch canonical {
-            case "codex": return ["Free", "Plus", "Team", "Pro", "API"]
-            case "claude": return ["Free", "Pro", "Max 5x", "Max 20x", "API"]
+            case "codex": return ["Free", "Plus", "Pro", "Team", "Enterprise", "API"]
+            case "claude": return ["Free", "Pro", "Max 5x", "Max 20x", "Team", "Enterprise", "API"]
             case "antigravity", "gemini": return ["Free", "AI Pro", "AI Ultra", "API"]
-            case "deepseek", "openrouter", "minimax", "mistral": return ["Free", "API", "Enterprise"]
-            case "kimi", "qwen-cloud", "glm", "seed": return ["Free", "Pro", "API"]
-            case "grok": return ["Free", "SuperGrok", "API"]
-            case "cursor": return ["Free", "Pro", "Pro+", "Ultra"]
-            case "copilot": return ["Free", "Pro", "Pro+", "Business"]
+            case "cursor": return ["Hobby", "Pro", "Pro+", "Ultra", "Teams"]
+            case "copilot": return ["Free", "Pro", "Pro+", "Business", "Enterprise"]
             case "windsurf": return ["Free", "Pro", "Teams", "Enterprise"]
-            case "cline": return ["BYOK", "API", "Team"]
-            default: return ["Free", "API", "Pro", "Max"]
+            case "grok": return ["Free", "SuperGrok", "Heavy", "API"]
+            case "perplexity": return ["Free", "Pro", "Max", "Enterprise"]
+            case "poe": return ["Free", "Standard", "Pro", "Max"]
+            case "trae": return ["Free", "Pro"]
+            case "kiro": return ["Free", "Pro", "Pro+", "Power"]
+            case "augment": return ["Community", "Developer", "Pro", "Max"]
+            case "zed": return ["Free", "Pro", "Enterprise"]
+            case "deepseek", "openrouter", "openai-api", "anthropic-api", "siliconflow", "volcengine", "groq", "xai", "together", "minimax", "mistral":
+                return ["Free", "API", "Team", "Enterprise"]
+            case "kimi", "qwen-cloud", "glm", "seed":
+                return ["Free", "Pro", "API", "Enterprise"]
+            case "cline", "opencode", "aider", "roo", "amp":
+                return ["Free", "BYOK", "Pro", "Team"]
+            default: return ["Free", "Pro", "Max", "API"]
             }
         }()
         let selected = manualProviderPlans[provider.id] ?? manualProviderPlans[canonical]
-
-        HStack(spacing: 4) {
+        let pillRow = HStack(spacing: 3.5) {
             ForEach(options, id: \.self) { option in
                 let isSelected = selected == option
+                let optionTier = AIAccountCardTier.classify(provider: provider, tierTitle: option)
                 Button {
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82)) {
-                        setManualPlan(option, for: provider.id)
+                    guard !isSelected else { return }
+                    let prevTier = AIAccountCardTier.classify(provider: provider, tierTitle: selected)
+                    setManualPlan(option, for: provider.id)
+                    if Defaults[.enableHaptics] {
+                        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
                     }
                     if let ceremony = membershipRegistry.evaluate(
                         provider: provider,
@@ -2996,21 +3208,28 @@ struct AgentUsagePopover: View {
                         tierLabel: option
                     ) {
                         triggerCardCeremony(ceremony)
+                    } else if optionTier != .locked && optionTier != .standard {
+                        let brand = quotaDisplayName(for: provider)
+                        if let selected, !selected.isEmpty, optionTier.rank > prevTier.rank {
+                            triggerCardCeremony(.upgraded(brandName: brand, fromTier: selected, toTier: option, tier: optionTier))
+                        } else {
+                            triggerCardCeremony(.firstRegistration(brandName: brand, tierLabel: option, tier: optionTier))
+                        }
                     }
                 } label: {
                     Text(option)
                         .harborFont(9.5, weight: isSelected ? .bold : .medium)
-                        .foregroundStyle(isSelected ? palette.primary : palette.secondary)
+                        .foregroundStyle(isSelected ? optionTier.accentTextColor(isDark: resolvedScheme == .dark) : palette.secondary)
                         .lineLimit(1)
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 7.5)
                         .padding(.vertical, 3.5)
                         .background(
                             Capsule()
-                                .fill(isSelected ? Color.primary.opacity(resolvedScheme == .dark ? 0.18 : 0.12) : Color.clear)
+                                .fill(isSelected ? optionTier.accentGlow.opacity(resolvedScheme == .dark ? 0.22 : 0.14) : Color.clear)
                                 .overlay(
                                     Capsule().strokeBorder(
-                                        isSelected ? palette.primary.opacity(0.32) : Color.clear,
-                                        lineWidth: 0.7
+                                        isSelected ? optionTier.accentGlow.opacity(0.45) : Color.clear,
+                                        lineWidth: 0.75
                                     )
                                 )
                         )
@@ -3021,9 +3240,7 @@ struct AgentUsagePopover: View {
 
             if selected != nil {
                 Button {
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.84)) {
-                        setManualPlan(nil, for: provider.id)
-                    }
+                    setManualPlan(nil, for: provider.id)
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 8.5, weight: .bold))
@@ -3035,12 +3252,28 @@ struct AgentUsagePopover: View {
                 .help("清除手动方案")
             }
         }
-        .padding(.horizontal, 4)
-        .padding(.vertical, 3)
+
+        Group {
+            if options.count > 5 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    pillRow
+                }
+                .frame(maxWidth: 296)
+            } else {
+                pillRow
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
         .background(
             Capsule()
-                .fill(Color.primary.opacity(resolvedScheme == .dark ? 0.08 : 0.06))
-                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.65))
+                .fill(
+                    resolvedScheme == .dark
+                        ? Color(red: 0.11, green: 0.12, blue: 0.15).opacity(0.92)
+                        : Color.white.opacity(0.94)
+                )
+                .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.8))
+                .shadow(color: .black.opacity(resolvedScheme == .dark ? 0.35 : 0.14), radius: 10, y: 4)
         )
         .contentShape(Capsule())
     }
@@ -3193,14 +3426,40 @@ private struct QuotaDockPillBar: View {
     let isDark: Bool
     let reduceMotion: Bool
     let onSelect: (String) -> Void
+    var onReorder: ((String, String) -> Void)? = nil
+    var onAddAgent: (() -> Void)? = nil
+    var onRemoveAgent: ((String) -> Void)? = nil
 
     @State private var hoverX: CGFloat? = nil
     @State private var itemFrames: [String: CGRect] = [:]
     @State private var dockWidth: CGFloat = 310
     @State private var showOverflowMenu = false
+    @Namespace private var dockArrowNS
+    @State private var draggingID: String? = nil
+    @State private var dragStartIndex: Int? = nil
+    @State private var dragTranslationX: CGFloat = 0
+    @State private var dragTiltDegrees: Double = 0
+    @State private var lastDragX: CGFloat = 0
+    @State private var bounceID: String? = nil
+    @State private var bounceGeneration: Int = 0
+    @State private var bounceLift: CGFloat = 0
+    @State private var bounceScaleX: CGFloat = 1.0
+    @State private var bounceScaleY: CGFloat = 1.0
+
+    /// iOS 风格边缘橡皮筋阻尼：接近边界时柔顺缓冲，同时严格不超出栏内边界
+    private func rubberBandClamp(_ value: CGFloat, min minVal: CGFloat, max maxVal: CGFloat) -> CGFloat {
+        if value < minVal {
+            let over = minVal - value
+            return minVal - min(3.5, over * 0.12)
+        } else if value > maxVal {
+            let over = value - maxVal
+            return maxVal + min(3.5, over * 0.12)
+        }
+        return value
+    }
 
     private var hoveredItem: QuotaDockPillItem? {
-        guard let hoverX, !showOverflowMenu else { return nil }
+        guard let hoverX, !showOverflowMenu, draggingID == nil else { return nil }
         var best: (item: QuotaDockPillItem, dist: CGFloat)?
         for item in items {
             guard let frame = itemFrames[item.id] else { continue }
@@ -3212,15 +3471,79 @@ private struct QuotaDockPillBar: View {
         return best?.item
     }
 
-    private func magnification(for item: QuotaDockPillItem) -> (scale: CGFloat, lift: CGFloat, influence: CGFloat) {
+    private func triggerRealisticBounce(for targetID: String) {
+        guard !reduceMotion else { return }
+        bounceGeneration += 1
+        let gen = bounceGeneration
+        bounceID = targetID
+
+        // 第 1 次高弹起（拉伸离地）
+        withAnimation(.easeOut(duration: 0.14)) {
+            bounceLift = -10.5
+            bounceScaleX = 0.93
+            bounceScaleY = 1.09
+        }
+        // 第 1 次落地挤压
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+            guard bounceGeneration == gen, bounceID == targetID else { return }
+            withAnimation(.easeIn(duration: 0.12)) {
+                bounceLift = 0
+                bounceScaleX = 1.11
+                bounceScaleY = 0.89
+            }
+        }
+        // 第 2 次阻尼回弹
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) {
+            guard bounceGeneration == gen, bounceID == targetID else { return }
+            withAnimation(.easeOut(duration: 0.11)) {
+                bounceLift = -5.8
+                bounceScaleX = 0.96
+                bounceScaleY = 1.05
+            }
+        }
+        // 第 2 次落地轻压
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.37) {
+            guard bounceGeneration == gen, bounceID == targetID else { return }
+            withAnimation(.easeIn(duration: 0.095)) {
+                bounceLift = 0
+                bounceScaleX = 1.05
+                bounceScaleY = 0.95
+            }
+        }
+        // 第 3 次细微余震弹起
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.465) {
+            guard bounceGeneration == gen, bounceID == targetID else { return }
+            withAnimation(.easeOut(duration: 0.08)) {
+                bounceLift = -2.3
+                bounceScaleX = 0.985
+                bounceScaleY = 1.02
+            }
+        }
+        // 最终自然归位
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.545) {
+            guard bounceGeneration == gen, bounceID == targetID else { return }
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.72)) {
+                bounceLift = 0
+                bounceScaleX = 1.0
+                bounceScaleY = 1.0
+            }
+        }
+    }
+
+    private func magnification(for item: QuotaDockPillItem) -> (scaleX: CGFloat, scaleY: CGFloat, lift: CGFloat, influence: CGFloat) {
+        let isBouncing = (bounceID == item.id) && !reduceMotion
+        let extraBounce = isBouncing ? bounceLift : 0
+        let bx = isBouncing ? bounceScaleX : 1.0
+        let by = isBouncing ? bounceScaleY : 1.0
         guard let hoverX, !showOverflowMenu, !reduceMotion, let frame = itemFrames[item.id] else {
-            return (1.0, 0, 0)
+            return (bx, by, extraBounce, 0)
         }
         let dist = abs(hoverX - frame.midX)
         let sigma: CGFloat = 32
         let influence = exp(-(dist * dist) / (2 * sigma * sigma))
         let clamped = influence < 0.02 ? 0 : influence
-        return (1.0 + 0.44 * clamped, -2.5 * clamped, clamped)
+        let baseScale = 1.0 + 0.48 * clamped
+        return (baseScale * bx, baseScale * by, -4.2 * clamped + extraBounce, clamped)
     }
 
     var body: some View {
@@ -3241,17 +3564,18 @@ private struct QuotaDockPillBar: View {
                 }
             }
             .onContinuousHover(coordinateSpace: .named("quota-dock-space")) { phase in
+                guard draggingID == nil else { return }
                 switch phase {
                 case .active(let loc):
                     if hoverX == nil {
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.78)) {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.58)) {
                             hoverX = loc.x
                         }
                     } else {
                         hoverX = loc.x
                     }
                 case .ended:
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.82)) {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.72)) {
                         hoverX = nil
                     }
                 }
@@ -3285,6 +3609,24 @@ private struct QuotaDockPillBar: View {
                 .layoutPriority(1)
                 .zIndex(20)
                 .help("切换全部 \(items.count) 个 Agent")
+            }
+
+            if let onAddAgent {
+                Button(action: onAddAgent) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(palette.secondary)
+                        .frame(width: 24, height: 24)
+                        .background(palette.activeFill.opacity(0.62), in: Circle())
+                        .overlay(Circle().strokeBorder(palette.hairline, lineWidth: 0.65))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(HarborJellyButtonStyle())
+                .fixedSize()
+                .layoutPriority(1)
+                .zIndex(20)
+                .help("添加更多 Agent")
+                .accessibilityLabel("添加更多 Agent")
             }
         }
         .padding(3)
@@ -3387,7 +3729,7 @@ private struct QuotaDockPillBar: View {
                 showOverflowMenu = false
             }
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.80), value: hoveredItem?.id)
+        .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.74), value: hoveredItem?.id)
         .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.84), value: showOverflowMenu)
     }
 
@@ -3399,41 +3741,132 @@ private struct QuotaDockPillBar: View {
         HStack(spacing: distributeEvenly ? 0 : 2) {
             ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                 let isSelected = AgentProviderUsage.matchesProviderID(item.id, query: selectedID)
-                let mag = magnification(for: item)
+                let isDragging = draggingID == item.id
+                let mag = draggingID == nil ? magnification(for: item) : (scaleX: CGFloat(1.0), scaleY: CGFloat(1.0), lift: CGFloat(0), influence: CGFloat(0))
                 let isClosestHovered = hoveredItem?.id == item.id
+                let canReorder = onReorder != nil && item.id != AgentUsageSelection.replyAPIID
+                let reorderGesture = LongPressGesture(minimumDuration: 0.22)
+                    .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("quota-dock-space")))
+                    .onChanged { value in
+                        guard canReorder else { return }
+                        switch value {
+                        case .second(true, let drag):
+                            if draggingID == nil {
+                                withAnimation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.72)) {
+                                    draggingID = item.id
+                                }
+                                dragStartIndex = items.firstIndex(where: { $0.id == item.id })
+                                lastDragX = drag?.translation.width ?? 0
+                                showOverflowMenu = false
+                                hoverX = nil
+                                if Defaults[.enableHaptics] {
+                                    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+                                }
+                            }
+                            guard draggingID == item.id,
+                                  let startIdx = dragStartIndex,
+                                  let curIdx = items.firstIndex(where: { $0.id == item.id }) else { return }
+                            let trailingAllowance: CGFloat = (items.count >= 7 ? 66 : 34)
+                            let availableWidth = max(slotWidth, dockWidth - trailingAllowance)
+                            let stride = max(slotWidth, availableWidth / CGFloat(max(1, items.count)))
+                            let rawDX = drag?.translation.width ?? 0
+                            let velocityDX = rawDX - lastDragX
+                            lastDragX = rawDX
+
+                            // 柔顺橡皮筋限位 + 速度驱动微倾角，让拖动有真实物理惯性且永不超出图标栏区域
+                            let minSlotMidX: CGFloat = items.first.flatMap { itemFrames[$0.id]?.midX } ?? (slotWidth * 0.5)
+                            let maxSlotMidX: CGFloat = items.last.flatMap { itemFrames[$0.id]?.midX } ?? max(minSlotMidX, availableWidth - slotWidth * 0.5)
+                            let currentBaseMidX: CGFloat = itemFrames[item.id]?.midX ?? (minSlotMidX + CGFloat(curIdx) * stride)
+                            let unclampedOffset = rawDX - CGFloat(curIdx - startIdx) * stride
+                            let minOffset = minSlotMidX - currentBaseMidX
+                            let maxOffset = maxSlotMidX - currentBaseMidX
+                            let targetOffset = rubberBandClamp(unclampedOffset, min: minOffset, max: maxOffset)
+                            let targetTilt = Double(max(-6.5, min(6.5, velocityDX * 0.65)))
+                            withAnimation(reduceMotion ? nil : .interactiveSpring(response: 0.16, dampingFraction: 0.78)) {
+                                dragTranslationX = targetOffset
+                                dragTiltDegrees = targetTilt
+                            }
+
+                            let startMidX = minSlotMidX + CGFloat(startIdx) * stride
+                            let clampedTotalDX = min(maxSlotMidX - startMidX, max(minSlotMidX - startMidX, rawDX))
+                            let step = Int((clampedTotalDX / stride).rounded())
+                            let targetIdx = min(items.count - 1, max(0, startIdx + step))
+                            if targetIdx != curIdx, items[targetIdx].id != AgentUsageSelection.replyAPIID {
+                                withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.76)) {
+                                    onReorder?(item.id, items[targetIdx].id)
+                                }
+                                if Defaults[.enableHaptics] {
+                                    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+                                }
+                            }
+                        default:
+                            break
+                        }
+                    }
+                    .onEnded { _ in
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.74)) {
+                            draggingID = nil
+                            dragStartIndex = nil
+                            dragTranslationX = 0
+                            dragTiltDegrees = 0
+                            lastDragX = 0
+                        }
+                    }
 
                 Button {
+                    guard draggingID == nil else { return }
                     showOverflowMenu = false
+                    triggerRealisticBounce(for: item.id)
                     onSelect(item.id)
                 } label: {
                     ZStack {
-                        if isSelected {
+                        if isDragging {
                             Circle()
-                                .fill(palette.activeFill)
-                                .overlay(Circle().strokeBorder(palette.primary.opacity(0.28), lineWidth: 0.85))
-                                .frame(width: ringSize, height: ringSize)
+                                .fill(palette.activeFill.opacity(0.65))
+                                .blur(radius: 4)
+                                .frame(width: ringSize + 2, height: ringSize + 2)
                         }
                         QuotaBrandCircleBadge(id: item.id, size: badgeSize)
-                            .scaleEffect(mag.scale)
-                            .offset(y: mag.lift)
-                            .shadow(
-                                color: Color.black.opacity(isDark ? 0.42 * mag.influence : 0.18 * mag.influence),
-                                radius: 4 * mag.influence,
-                                x: 0,
-                                y: 2 * mag.influence
+                            .scaleEffect(
+                                x: isDragging ? 1.22 : mag.scaleX,
+                                y: isDragging ? 1.22 : mag.scaleY,
+                                anchor: .bottom
                             )
-                        if isSelected {
-                            Circle()
-                                .fill(palette.primary.opacity(0.88))
-                                .frame(width: 3, height: 3)
-                                .offset(y: 12)
+                            .rotationEffect(.degrees(isDragging ? dragTiltDegrees : 0))
+                            .offset(y: isDragging ? -3.5 : mag.lift)
+                            .shadow(
+                                color: Color.black.opacity(isDragging ? (isDark ? 0.56 : 0.26) : (isDark ? 0.45 * mag.influence : 0.20 * mag.influence)),
+                                radius: isDragging ? 8 : 5 * mag.influence,
+                                x: 0,
+                                y: isDragging ? 4.5 : 2.5 * mag.influence
+                            )
+                        if isSelected && !isDragging {
+                            Image(systemName: "arrowtriangle.up.fill")
+                                .font(.system(size: 5.5, weight: .bold))
+                                .foregroundStyle(palette.primary.opacity(0.92))
+                                .shadow(color: Color.white.opacity(isDark ? 0.45 : 0.0), radius: 2.5)
+                                .offset(y: 12.5)
+                                .matchedGeometryEffect(id: "quota-dock-selected-arrow", in: dockArrowNS)
                         }
                     }
                     .frame(width: slotWidth, height: 28)
+                    .opacity(draggingID != nil && !isDragging ? 0.72 : 1.0)
+                    .scaleEffect(draggingID != nil && !isDragging ? 0.94 : 1.0)
+                    .offset(x: isDragging ? dragTranslationX : 0)
                     .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .zIndex(isClosestHovered ? 12 : (mag.influence > 0.2 ? 6 : 1))
+                .simultaneousGesture(reorderGesture)
+                .contextMenu {
+                    if let onRemoveAgent, canReorder, items.filter({ $0.id != AgentUsageSelection.replyAPIID }).count > AgentQuotaPreferences.minimumCount {
+                        Button(role: .destructive) {
+                            onRemoveAgent(item.id)
+                        } label: {
+                            Label("移除 \(item.title)", systemImage: "trash")
+                        }
+                    }
+                }
+                .zIndex(isDragging ? 30 : (isClosestHovered ? 12 : (mag.influence > 0.2 ? 6 : 1)))
                 .background {
                     GeometryReader { geo in
                         Color.clear.preference(
@@ -3450,6 +3883,7 @@ private struct QuotaDockPillBar: View {
                 }
             }
         }
+        .animation(reduceMotion ? nil : .interactiveSpring(response: 0.26, dampingFraction: 0.78), value: items.map(\.id))
     }
 }
 
@@ -3467,7 +3901,7 @@ private enum QuotaBrandInk {
     static func color(for id: String) -> Color {
         switch id.lowercased() {
         case "codex", "openai", "gpt":
-            return Color(red: 0.07, green: 0.08, blue: 0.10)
+            return Color(red: 0.06, green: 0.72, blue: 0.54)
         case "antigravity":
             return Color(red: 0.46, green: 0.30, blue: 0.96)
         case "gemini":
@@ -3477,7 +3911,7 @@ private enum QuotaBrandInk {
         case "deepseek":
             return Color(red: 0.12, green: 0.34, blue: 0.90)
         case "cursor":
-            return Color(red: 0.18, green: 0.22, blue: 0.30)
+            return Color(red: 0.36, green: 0.62, blue: 1.0)
         case "copilot":
             return Color(red: 0.16, green: 0.45, blue: 0.88)
         case "windsurf":
@@ -3491,7 +3925,7 @@ private enum QuotaBrandInk {
         case "openrouter":
             return Color(red: 0.40, green: 0.36, blue: 0.94)
         case "grok":
-            return Color(red: 0.12, green: 0.13, blue: 0.16)
+            return Color(red: 0.76, green: 0.80, blue: 0.88)
         case "minimax":
             return Color(red: 0.86, green: 0.28, blue: 0.42)
         case "glm", "zhipu":
@@ -3500,6 +3934,40 @@ private enum QuotaBrandInk {
             return Color(red: 0.18, green: 0.50, blue: 0.96)
         case "mistral":
             return Color(red: 0.92, green: 0.44, blue: 0.14)
+        case "perplexity":
+            return Color(red: 0.12, green: 0.56, blue: 0.62)
+        case "poe":
+            return Color(red: 0.36, green: 0.30, blue: 0.86)
+        case "openai-api":
+            return Color(red: 0.08, green: 0.56, blue: 0.44)
+        case "anthropic-api":
+            return Color(red: 0.82, green: 0.42, blue: 0.26)
+        case "siliconflow":
+            return Color(red: 0.44, green: 0.30, blue: 0.94)
+        case "volcengine":
+            return Color(red: 0.16, green: 0.44, blue: 0.96)
+        case "groq":
+            return Color(red: 0.92, green: 0.34, blue: 0.18)
+        case "xai":
+            return Color(red: 0.14, green: 0.15, blue: 0.18)
+        case "together":
+            return Color(red: 0.10, green: 0.44, blue: 0.88)
+        case "trae":
+            return Color(red: 0.14, green: 0.74, blue: 0.46)
+        case "kiro":
+            return Color(red: 0.52, green: 0.28, blue: 0.92)
+        case "augment":
+            return Color(red: 0.16, green: 0.62, blue: 0.88)
+        case "zed":
+            return Color(red: 0.16, green: 0.46, blue: 0.90)
+        case "opencode":
+            return Color(red: 0.18, green: 0.20, blue: 0.24)
+        case "aider":
+            return Color(red: 0.14, green: 0.64, blue: 0.38)
+        case "roo":
+            return Color(red: 0.48, green: 0.30, blue: 0.88)
+        case "amp":
+            return Color(red: 0.88, green: 0.34, blue: 0.24)
         default:
             return Color(red: 0.22, green: 0.44, blue: 0.78)
         }
@@ -3715,22 +4183,22 @@ enum AIAccountCardTier: String, CaseIterable {
             }
             return .locked
         }
-        if lower == "free" || lower.contains("free") || lower.contains("standard") {
+        if lower == "free" || lower.contains("free") || lower.contains("standard") || lower.contains("hobby") || lower.contains("community") {
             return .standard
         }
-        if lower.contains("api") {
+        if lower.contains("api") || lower.contains("byok") {
             return .api
         }
-        if lower.contains("enterprise") || lower.contains("ultra") || lower.contains("20x") {
+        if lower.contains("enterprise") || lower.contains("ultra") || lower.contains("20x") || lower.contains("heavy") || lower.contains("power") {
             return .flagship
         }
-        if lower.contains("5x") || lower == "max" || lower.contains("max") {
+        if lower.contains("5x") || lower == "max" || lower.contains("max") || lower.contains("pro+") || lower.contains("supergrok") {
             return .max
         }
         if lower.contains("team") || lower.contains("business") {
             return .team
         }
-        if lower.contains("pro") || lower.contains("advanced") || lower.contains("premium") {
+        if lower.contains("pro") || lower.contains("developer") || lower.contains("advanced") || lower.contains("premium") {
             // OpenAI / Codex 的 Pro ($200) 是最高旗舰档位，直接对应黑金尊享
             if ["codex", "openai", "gpt"].contains(pid) && !lower.contains("ai pro") {
                 return .flagship
@@ -5088,30 +5556,25 @@ private struct HarborAccountAvatarView: View {
     }
 }
 
-private struct HarborCardFlip3DModifier: AnimatableModifier {
-    var angle: Double
-    let isBack: Bool
+/// 查询余额或套餐时的液态脉冲光点动画
+private struct QuotaQueryPulseDots: View {
+    let tint: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var animatableData: Double {
-        get { angle }
-        set { angle = newValue }
-    }
-
-    func body(content: Content) -> some View {
-        let normalized = angle.truncatingRemainder(dividingBy: 360)
-        let absDeg = abs(normalized)
-        let visible = isBack ? (absDeg >= 90 && absDeg < 270) : (absDeg < 90 || absDeg >= 270)
-        let displayDeg = isBack ? (angle - 180) : angle
-        let midLift = 1.0 + 0.04 * sin(min(180, absDeg) * .pi / 180.0)
-
-        return content
-            .scaleEffect(midLift)
-            .rotation3DEffect(
-                .degrees(displayDeg),
-                axis: (x: 0, y: 1, z: 0),
-                perspective: 0.44
-            )
-            .opacity(visible ? 1 : 0)
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.22)) { timeline in
+            let tick = Int(timeline.date.timeIntervalSinceReferenceDate / 0.22) % 3
+            HStack(spacing: 4) {
+                ForEach(0..<3, id: \.self) { i in
+                    let active = reduceMotion ? true : (tick == i)
+                    Circle()
+                        .fill(tint.opacity(active ? 0.95 : 0.30))
+                        .frame(width: 5.5, height: 5.5)
+                        .scaleEffect(active ? 1.25 : 0.85)
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: tick)
+                }
+            }
+        }
     }
 }
 
@@ -5493,12 +5956,8 @@ private struct HoloFloatAccountCard<Content: View>: View {
                         lineWidth: tier == .flagship ? 1.05 : 0.85
                     )
             }
-            // 单次合成 3D 倾角变换（避免对动态卡片外层使用 drawingGroup 导致每帧整卡 Metal 重栅格化）
-            .rotation3DEffect(
-                .degrees(hypot(tiltX, tiltY)),
-                axis: (x: abs(tiltX) + abs(tiltY) > 0.001 ? tiltX : 1, y: tiltY, z: 0),
-                perspective: 0.72
-            )
+            // 单矩阵正交安全 3D 透视倾角（乘以 hoverAmount 使移入/移动/移出全程无跳变，零双透视裁剪）
+            .modifier(HarborCard3DTiltEffect(tiltX: tiltX * hoverAmount, tiltY: tiltY * hoverAmount, perspectiveDistance: 720))
             .scaleEffect(1.0 + 0.008 * hoverAmount)
             .offset(y: -1.2 * hoverAmount)
             .allowsHitTesting(false)
@@ -5902,13 +6361,10 @@ private struct HoloCardSubtleHeatmap: View, Equatable {
 
     private static let weeks = 22
     private static let rows = 7
-    private static var cachedLevels: [String: [[Int]]] = [:]
+    @State private var levelsCache = QuotaDayCache<[AgentDailyUsagePoint], [[Int]]>()
 
     static func == (lhs: HoloCardSubtleHeatmap, rhs: HoloCardSubtleHeatmap) -> Bool {
-        lhs.isDark == rhs.isDark
-            && lhs.points.count == rhs.points.count
-            && lhs.points.last?.dayKey == rhs.points.last?.dayKey
-            && lhs.points.last?.tokens == rhs.points.last?.tokens
+        lhs.isDark == rhs.isDark && lhs.points == rhs.points
     }
 
     private static let dayKeyFormatter: DateFormatter = {
@@ -5919,17 +6375,8 @@ private struct HoloCardSubtleHeatmap: View, Equatable {
         return f
     }()
 
-    private var cacheKey: String {
-        "\(points.count)|\(points.first?.dayKey ?? "")|\(points.last?.dayKey ?? "")|\(points.last?.tokens ?? 0)"
-    }
-
     var body: some View {
-        let levels = Self.cachedLevels[cacheKey] ?? {
-            let built = buildLevels()
-            if Self.cachedLevels.count > 16 { Self.cachedLevels.removeAll(keepingCapacity: true) }
-            Self.cachedLevels[cacheKey] = built
-            return built
-        }()
+        let levels = levelsCache.resolve(points, build: buildLevels)
         let ink = isDark ? Color.white : Color(red: 0.08, green: 0.14, blue: 0.24)
         // 将纵向渐隐直接烘焙进格子透明度 + drawingGroup 离屏缓存，彻底消除 60/120fps 每帧 DateFormatter 与 .mask 开销
         let rowFade: [Double] = [0.16, 0.48, 0.74, 0.88, 0.92, 0.68, 0.34]
@@ -5970,19 +6417,17 @@ private struct HoloCardSubtleHeatmap: View, Equatable {
         .allowsHitTesting(false)
     }
 
-    private func buildLevels() -> [[Int]] {
-        var cal = Calendar(identifier: .gregorian)
-        cal.firstWeekday = 2
-        let today = cal.startOfDay(for: Date())
+    private func buildLevels(calendar cal: Calendar, today: Date) -> [[Int]] {
         let weekdayIndex = (cal.component(.weekday, from: today) + 5) % 7
         let currentWeekStart = cal.date(byAdding: .day, value: -weekdayIndex, to: today) ?? today
         let gridStart = cal.date(byAdding: .day, value: -(Self.weeks - 1) * 7, to: currentWeekStart) ?? today
 
         var tokenMap: [String: Double] = [:]
         for pt in points {
-            tokenMap[pt.dayKey] = Double(pt.tokens)
+            tokenMap[pt.dayKey, default: 0] += Double(pt.tokens)
         }
         let fmt = Self.dayKeyFormatter
+        fmt.timeZone = cal.timeZone
         var rawValues = Array(repeating: Array(repeating: 0.0, count: Self.rows), count: Self.weeks)
         var isFuture = Array(repeating: Array(repeating: false, count: Self.rows), count: Self.weeks)
         for col in 0..<Self.weeks {
@@ -6032,14 +6477,16 @@ private struct ConditionalColorInvert: ViewModifier {
     }
 }
 
-/// 真实二阶阻尼弹簧刚体物理引擎：统一以单时钟驱动卡片倾角惯性、指针动量冲击、浮起高度与光晕坐标，彻底消除多定时器冲突导致的抽动。
+/// 真实二阶阻尼弹簧刚体物理引擎：统一以单 120Hz 时钟驱动卡片倾角、正反 3D 翻转弹簧、浮起高度与光晕坐标，
+/// 彻底消除 SwiftUI 翻转动画与 CADisplayLink 切换时的顿挫、跳变与多定时器冲突。
 private final class HoloCardPhysicsEngine {
-    // 目标态（由未变换外框的鼠标事件直接写入，不触发任何 SwiftUI withAnimation 事务）
+    // 目标态（由未变换外框的事件直接写入，不触发任何 SwiftUI withAnimation 事务或父视图重算）
     var targetHovered: Double = 0
     var targetLightX: Double = 0.5
     var targetLightY: Double = 0.5
     var targetTiltX: Double = 0
     var targetTiltY: Double = 0
+    var targetFlipAngle: Double = 0
 
     // 刚体实时物理态（位置 + 速度）
     private(set) var hover: Double = 0
@@ -6054,19 +6501,15 @@ private final class HoloCardPhysicsEngine {
     private var vTiltX: Double = 0
     private(set) var tiltY: Double = 0
     private var vTiltY: Double = 0
+    private(set) var flipAngle: Double = 0
+    private var vFlipAngle: Double = 0
     private(set) var rimPhase: Double = 0
 
     private var lastTimestamp: TimeInterval = 0
-    private var lastPointerX: Double = 0.5
-    private var lastPointerY: Double = 0.5
-    private var hasPointerSample: Bool = false
 
     func setPointer(x: Double, y: Double) {
         let clampedX = min(1.0, max(0.0, x))
         let clampedY = min(1.0, max(0.0, y))
-        lastPointerX = clampedX
-        lastPointerY = clampedY
-        hasPointerSample = true
         targetHovered = 1.0
         targetLightX = clampedX
         targetLightY = clampedY
@@ -6075,12 +6518,45 @@ private final class HoloCardPhysicsEngine {
     }
 
     func endPointer() {
-        hasPointerSample = false
         targetHovered = 0.0
         targetLightX = 0.5
         targetLightY = 0.5
         targetTiltX = 0.0
         targetTiltY = 0.0
+    }
+
+    func toggleFlip(reduceMotion: Bool) {
+        let nextTarget = targetFlipAngle < 90.0 ? 180.0 : 0.0
+        targetFlipAngle = nextTarget
+        if reduceMotion {
+            flipAngle = nextTarget
+            vFlipAngle = 0
+        } else {
+            let dir = nextTarget > flipAngle ? 1.0 : -1.0
+            vFlipAngle += dir * 135.0
+        }
+    }
+
+    func resetAll() {
+        targetHovered = 0.0
+        targetLightX = 0.5
+        targetLightY = 0.5
+        targetTiltX = 0.0
+        targetTiltY = 0.0
+        targetFlipAngle = 0.0
+        hover = 0.0
+        vHover = 0.0
+        lightX = 0.5
+        vLightX = 0.0
+        lightY = 0.5
+        vLightY = 0.0
+        tiltX = 0.0
+        vTiltX = 0.0
+        tiltY = 0.0
+        vTiltY = 0.0
+        flipAngle = 0.0
+        vFlipAngle = 0.0
+        lastTimestamp = 0
     }
 
     func step(at timestamp: TimeInterval, reduceMotion: Bool) {
@@ -6090,6 +6566,8 @@ private final class HoloCardPhysicsEngine {
             lightY = targetLightY
             tiltX = 0
             tiltY = 0
+            flipAngle = targetFlipAngle
+            vFlipAngle = 0
             lastTimestamp = timestamp
             return
         }
@@ -6098,16 +6576,22 @@ private final class HoloCardPhysicsEngine {
             return
         }
         let rawDt = timestamp - lastTimestamp
+        guard rawDt > 0.0001 else { return }
         lastTimestamp = timestamp
-        let dt = min(max(rawDt, 0.001), 0.04)
-        let subSteps = dt > 0.018 ? 2 : 1
+        let dt = min(rawDt, 0.04)
+        let subSteps = dt > 0.012 ? 2 : 1
         let h = dt / Double(subSteps)
         for _ in 0..<subSteps {
-            integrate(&tiltX, &vTiltX, target: targetTiltX, stiffness: 120.0, damping: 19.5, dt: h)
-            integrate(&tiltY, &vTiltY, target: targetTiltY, stiffness: 120.0, damping: 19.5, dt: h)
-            integrate(&hover, &vHover, target: targetHovered, stiffness: 72.0, damping: 16.5, dt: h)
-            integrate(&lightX, &vLightX, target: targetLightX, stiffness: 220.0, damping: 27.0, dt: h)
-            integrate(&lightY, &vLightY, target: targetLightY, stiffness: 220.0, damping: 27.0, dt: h)
+            integrate(&tiltX, &vTiltX, target: targetTiltX, stiffness: 165.0, damping: 22.5, dt: h)
+            integrate(&tiltY, &vTiltY, target: targetTiltY, stiffness: 165.0, damping: 22.5, dt: h)
+            integrate(&hover, &vHover, target: targetHovered, stiffness: 90.0, damping: 18.5, dt: h)
+            integrate(&lightX, &vLightX, target: targetLightX, stiffness: 240.0, damping: 28.0, dt: h)
+            integrate(&lightY, &vLightY, target: targetLightY, stiffness: 240.0, damping: 28.0, dt: h)
+            integrate(&flipAngle, &vFlipAngle, target: targetFlipAngle, stiffness: 185.0, damping: 24.5, dt: h)
+        }
+        if abs(flipAngle - targetFlipAngle) < 0.005 && abs(vFlipAngle) < 0.05 {
+            flipAngle = targetFlipAngle
+            vFlipAngle = 0
         }
         hover = min(1.0, max(0.0, hover))
         lightX = min(1.0, max(0.0, lightX))
@@ -6123,259 +6607,154 @@ private final class HoloCardPhysicsEngine {
     }
 }
 
-/// 独立于 AppKit 非激活面板节流的 60fps 帧时钟：主线程零 Task 分配直驱，确保鼠标移开卡片后闲置悬浮呼吸动画依然保持满帧丝滑。
+/// 单矩阵正交安全 3D 透视变换：统一承载悬浮倾角与 0°↔180° 翻转旋转，单透视平面 m34 = -1/d，
+/// Y 轴严格避开 ±90° 奇异角（W 恒大于 0.78），数学上绝不发生双透视裁剪消失或顿挫跳变。
+private struct HarborCard3DTiltEffect: GeometryEffect {
+    var tiltX: Double
+    var tiltY: Double
+    var perspectiveDistance: CGFloat = 680
+
+    var animatableData: AnimatablePair<Double, Double> {
+        get { AnimatablePair(tiltX, tiltY) }
+        set {
+            tiltX = newValue.first
+            tiltY = newValue.second
+        }
+    }
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        let clampedX = max(-20.0, min(20.0, tiltX))
+        let clampedY = max(-89.65, min(89.65, tiltY))
+        guard abs(clampedX) > 0.0005 || abs(clampedY) > 0.0005 else {
+            return ProjectionTransform(.identity)
+        }
+        let cx = size.width * 0.5
+        let cy = size.height * 0.5
+        let rx = CGFloat(clampedX * .pi / 180.0)
+        let ry = CGFloat(clampedY * .pi / 180.0)
+        var rot = CATransform3DIdentity
+        if perspectiveDistance > 1 {
+            rot.m34 = -1.0 / perspectiveDistance
+        }
+        rot = CATransform3DRotate(rot, rx, 1, 0, 0)
+        rot = CATransform3DRotate(rot, ry, 0, 1, 0)
+        let toOrigin = CATransform3DMakeTranslation(-cx, -cy, 0)
+        let back = CATransform3DMakeTranslation(cx, cy, 0)
+        let combined = CATransform3DConcat(CATransform3DConcat(toOrigin, rot), back)
+        return ProjectionTransform(combined)
+    }
+}
+
+/// 独立的卡面光影状态容器：与 120Hz CALayer GPU 刚体 3D 运动解耦。
+/// 翻转期间冻结光影重绘（纯 120Hz GPU 翻转零卡顿），悬停期间 60Hz 丝滑跟手（完整保留背面人物彩色点光源唤醒与金属反光），
+/// 闲置漂浮期间由 CALayer GPU 以 120Hz 驱动 3D 8 字轨迹，光影仅按 24Hz 轻呼吸。
 @MainActor
 @Observable
-private final class HoloCardDisplayClock {
-    var now: TimeInterval = CACurrentMediaTime()
-    @ObservationIgnored private var timer: Timer?
+private final class HoloCardFaceShaderState {
+    var time: Double = 0
+    var unit: CGPoint = CGPoint(x: 0.5, y: 0.5)
+    var hoverAmount: Double = 0
+    var tiltX: Double = 0
+    var tiltY: Double = 0
+    var parallax: CGSize = .zero
+    var heat: Double = 0.42
+    var rimPhase: Double = 0
+    var idleBreath: Double = 0.5
+}
 
-    func setRunning(_ running: Bool) {
-        if running {
-            guard timer == nil else { return }
-            now = CACurrentMediaTime()
-            let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.now = CACurrentMediaTime()
+/// 卡片底层接触阴影与霓虹背光（托管在独立无命中容器内，由 120Hz CALayer GPU 直接驱动位移/呼吸/翻转压扁）
+private struct HoloCardBackdropLayerView: View {
+    let tier: AIAccountCardTier
+    let isDark: Bool
+    let isCeremonyActive: Bool
+    let shader: HoloCardFaceShaderState
+
+    var body: some View {
+        let hoverAmount = shader.hoverAmount
+        let unit = shader.unit
+        let heat = shader.heat
+        let idleBreath = shader.idleBreath
+        let spotlightCenter = UnitPoint(x: 0.30 + unit.x * 0.40, y: 0.30 + unit.y * 0.40)
+
+        ZStack {
+            // 1. 最底层：零高斯模糊、零离屏遮罩的柔和分层霓虹背光
+            ZStack {
+                EllipticalGradient(
+                    stops: [
+                        .init(color: tier.accentGlow.opacity(isDark ? 0.34 : 0.24), location: 0.0),
+                        .init(color: tier.accentGlow.opacity(isDark ? 0.14 : 0.09), location: 0.50),
+                        .init(color: .clear, location: 1.0),
+                    ],
+                    center: .center,
+                    startRadiusFraction: 0.05,
+                    endRadiusFraction: 0.45
+                )
+                if hoverAmount > 0.005 || isCeremonyActive {
+                    RadialGradient(
+                        stops: [
+                            .init(color: tier.accentGlow.opacity(isDark ? 0.58 : 0.42), location: 0.0),
+                            .init(color: tier.accentGlow.opacity(isDark ? 0.20 : 0.13), location: 0.44),
+                            .init(color: .clear, location: 1.0),
+                        ],
+                        center: spotlightCenter,
+                        startRadius: 8,
+                        endRadius: 112
+                    )
+                    .opacity(isCeremonyActive ? 0.85 : (0.18 + 0.78 * hoverAmount))
                 }
             }
-            t.tolerance = 0
-            RunLoop.main.add(t, forMode: .common)
-            timer = t
-        } else {
-            timer?.invalidate()
-            timer = nil
-        }
-    }
+            .frame(width: 468, height: 378)
+            .opacity((tier == .flagship ? 0.68 : 0.56) * heat * (0.72 + 0.28 * idleBreath) * (isCeremonyActive ? 1.22 : 1.0))
 
-    deinit {
-        timer?.invalidate()
+            // 2. 紧贴卡片后方：零高斯模糊开销的柔和接触阴影
+            EllipticalGradient(
+                stops: [
+                    .init(color: Color.black.opacity((isDark ? 0.50 : 0.20) + 0.08 * hoverAmount), location: 0.0),
+                    .init(color: Color.black.opacity((isDark ? 0.24 : 0.08) + 0.04 * hoverAmount), location: 0.50),
+                    .init(color: .clear, location: 1.0),
+                ],
+                center: .center,
+                startRadiusFraction: 0.04,
+                endRadiusFraction: 0.46
+            )
+            .frame(width: 396, height: 306)
+            .offset(y: 14)
+        }
+        .frame(width: 468, height: 378)
+        .allowsHitTesting(false)
     }
 }
 
-/// 将闲置悬浮呼吸 3D 变换完全下放至 CoreAnimation WindowServer GPU（120Hz 零 CPU 零 SwiftUI 重绘）。
-private struct HoloCardGPUFloatContainer<Content: View>: NSViewRepresentable {
-    let isFloating: Bool
-    let content: Content
-
-    final class ContainerView: NSView {
-        let hostingView: NSHostingView<Content>
-        private var isAnimating = false
-        private var lastAnimatedSize: CGSize = .zero
-
-        init(rootView: Content) {
-            self.hostingView = NSHostingView(rootView: rootView)
-            super.init(frame: .zero)
-            wantsLayer = true
-            layer?.masksToBounds = false
-            hostingView.wantsLayer = true
-            hostingView.layer?.masksToBounds = false
-            hostingView.sizingOptions = []
-            hostingView.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(hostingView)
-            NSLayoutConstraint.activate([
-                hostingView.leadingAnchor.constraint(equalTo: leadingAnchor),
-                hostingView.trailingAnchor.constraint(equalTo: trailingAnchor),
-                hostingView.topAnchor.constraint(equalTo: topAnchor),
-                hostingView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            ])
-        }
-
-        @available(*, unavailable)
-        required init?(coder: NSCoder) { fatalError() }
-
-        override func layout() {
-            super.layout()
-            if isAnimating && bounds.size != lastAnimatedSize && bounds.width > 1 && bounds.height > 1 {
-                installFloatAnimation()
-            }
-        }
-
-        func setFloating(_ floating: Bool) {
-            guard floating != isAnimating else { return }
-            isAnimating = floating
-            if floating {
-                installFloatAnimation()
-            } else {
-                hostingView.layer?.removeAnimation(forKey: "harbor.holoCard.gpuIdleFloat")
-            }
-        }
-
-        private func installFloatAnimation() {
-            guard let targetLayer = hostingView.layer else { return }
-            let w = bounds.width > 1 ? bounds.width : 292
-            let h = bounds.height > 1 ? bounds.height : 206
-            lastAnimatedSize = CGSize(width: w, height: h)
-            let cx = w * 0.5
-            let cy = h * 0.5
-            let toOrigin = CATransform3DMakeTranslation(-cx, -cy, 0)
-            let samples = 24
-            var values: [NSValue] = []
-            values.reserveCapacity(samples + 1)
-            for i in 0...samples {
-                let phase = Double(i) / Double(samples) * Double.pi * 2.0
-                let rx = CGFloat(sin(phase) * 1.65 * .pi / 180.0)
-                let ry = CGFloat(cos(phase) * 2.10 * .pi / 180.0)
-                let ty = CGFloat(sin(phase) * 2.60)
-                var r = CATransform3DIdentity
-                r.m34 = -1.0 / 650.0
-                r = CATransform3DRotate(r, rx, 1, 0, 0)
-                r = CATransform3DRotate(r, ry, 0, 1, 0)
-                let back = CATransform3DMakeTranslation(cx, cy + ty, 0)
-                let m = CATransform3DConcat(CATransform3DConcat(toOrigin, r), back)
-                values.append(NSValue(caTransform3D: m))
-            }
-            let anim = CAKeyframeAnimation(keyPath: "transform")
-            anim.values = values
-            anim.duration = 6.8
-            anim.repeatCount = .infinity
-            anim.calculationMode = .cubicPaced
-            anim.isRemovedOnCompletion = false
-            targetLayer.add(anim, forKey: "harbor.holoCard.gpuIdleFloat")
-        }
-    }
-
-    func makeNSView(context: Context) -> ContainerView {
-        let view = ContainerView(rootView: content)
-        view.setFloating(isFloating)
-        return view
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ContainerView, context: Context) -> CGSize? {
-        // 严格锁定卡面物理尺寸 292×202（内容高 170 + 上下各 16pt 内边距）：
-        // VStack 会把剩余高度（~580pt）传给 proposal.height，不能直接采纳 proposal.height，
-        // 否则会把卡片热区撑满整页、并把下方方案选择条顶到窗口最底端。
-        let targetWidth = proposal.width ?? 292
-        return CGSize(width: targetWidth, height: 202)
-    }
-
-    func updateNSView(_ nsView: ContainerView, context: Context) {
-        nsView.hostingView.rootView = content
-        nsView.setFloating(isFloating)
-    }
-}
-
-private struct HoloExpandedAccountCard<Content: View>: View {
+/// 完整原版高精度卡面视图（100% 保留微雕底纹视差、热力图视差、背面二创人物彩色点光源唤醒与金属反光、全量星芒与流光描边）
+private struct HoloCardFullFidelityFaceView<FaceContent: View>: View {
     let brandID: String
     let tier: AIAccountCardTier
     let isBackFace: Bool
-    let isActiveFace: Bool
     let dailyActivity: [AgentDailyUsagePoint]
     let sheenToken: Int
-    let ceremonyTiltX: Double
-    let ceremonyTiltY: Double
     let isCeremonyActive: Bool
-    let onFlip: (() -> Void)?
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var physics = HoloCardPhysicsEngine()
-    @State private var displayClock = HoloCardDisplayClock()
-    @State private var isPointerInside = false
-    @State private var cardSize = CGSize(width: 292, height: 206)
-    private let content: (CGSize) -> Content
-
-    init(
-        brandID: String,
-        tier: AIAccountCardTier = .plus,
-        isBackFace: Bool = false,
-        isActiveFace: Bool = true,
-        dailyActivity: [AgentDailyUsagePoint] = [],
-        sheenToken: Int = 0,
-        ceremonyTiltX: Double = 0,
-        ceremonyTiltY: Double = 0,
-        isCeremonyActive: Bool = false,
-        onFlip: (() -> Void)? = nil,
-        @ViewBuilder content: @escaping (CGSize) -> Content
-    ) {
-        self.brandID = brandID
-        self.tier = tier
-        self.isBackFace = isBackFace
-        self.isActiveFace = isActiveFace
-        self.dailyActivity = dailyActivity
-        self.sheenToken = sheenToken
-        self.ceremonyTiltX = ceremonyTiltX
-        self.ceremonyTiltY = ceremonyTiltY
-        self.isCeremonyActive = isCeremonyActive
-        self.onFlip = onFlip
-        self.content = content
-    }
-
-    private var isDark: Bool { colorScheme == .dark }
+    let isDark: Bool
+    let shader: HoloCardFaceShaderState
+    let onFlip: () -> Void
+    let content: (CGSize) -> FaceContent
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        let now = displayClock.now
-        let _ = physics.step(at: now, reduceMotion: reduceMotion)
-        let hoverAmount = physics.hover
-        let unit = CGPoint(x: physics.lightX, y: physics.lightY)
-        let isSettledAtRest = !isPointerInside && !isCeremonyActive
-            && hoverAmount < 0.002 && abs(physics.tiltX) < 0.02 && abs(physics.tiltY) < 0.02
-        let isGPUIdleFloating = isActiveFace && !reduceMotion && isSettledAtRest
-        let shouldRunClock = isActiveFace && !reduceMotion && !isSettledAtRest
-        let idleWeight = 1.0 - hoverAmount
-        let tiltX = physics.tiltX + ceremonyTiltX
-        let tiltY = physics.tiltY + ceremonyTiltY
-        let parallax = CGSize(
-            width: CGFloat(physics.tiltY) * 0.48 + CGFloat(ceremonyTiltY) * 0.35 * idleWeight,
-            height: CGFloat(-physics.tiltX) * 0.44 + CGFloat(-ceremonyTiltX) * 0.35 * idleWeight
-        )
-        let heat = isCeremonyActive ? 1.0 : (0.42 + 0.58 * hoverAmount)
+        let cardSize = CGSize(width: 292, height: 202)
+        let time = shader.time
+        let unit = shader.unit
+        let hoverAmount = shader.hoverAmount
+        let tiltX = shader.tiltX
+        let tiltY = shader.tiltY
+        let parallax = shader.parallax
+        let heat = shader.heat
+        let rimPhase = shader.rimPhase
 
-        HoloCardGPUFloatContainer(
-            isFloating: isGPUIdleFloating,
-            content: renderCard(shape: shape, time: now, unit: unit, hoverAmount: hoverAmount, tiltX: tiltX, tiltY: tiltY, idleLiftY: 0, parallax: parallax, heat: heat, rimPhase: physics.rimPhase)
-        )
-        .onAppear {
-            displayClock.setRunning(shouldRunClock)
-        }
-        .onChange(of: shouldRunClock) { _, run in
-            displayClock.setRunning(run)
-        }
-        .onDisappear {
-            displayClock.setRunning(false)
-        }
-        .background {
-            GeometryReader { proxy in
-                Color.clear
-                    .onAppear { cardSize = proxy.size }
-                    .onChange(of: proxy.size) { _, size in cardSize = size }
-            }
-        }
-        .contentShape(shape)
-        .onContinuousHover { phase in
-            switch phase {
-            case .active(let point):
-                isPointerInside = true
-                physics.setPointer(
-                    x: Double(point.x / max(1, cardSize.width)),
-                    y: Double(point.y / max(1, cardSize.height))
-                )
-                displayClock.setRunning(isActiveFace && !reduceMotion)
-            case .ended:
-                isPointerInside = false
-                physics.endPointer()
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func renderCard(
-        shape: RoundedRectangle,
-        time: Double,
-        unit: CGPoint,
-        hoverAmount: Double,
-        tiltX: Double,
-        tiltY: Double,
-        idleLiftY: Double,
-        parallax: CGSize,
-        heat: Double,
-        rimPhase: Double
-    ) -> some View {
-        let cardFace = content(parallax)
+        content(parallax)
             .padding(16)
             .background {
                 ZStack {
-                    // Tiered luxury material base gradient（移除 60fps 3D 旋转层内的实时 Liquid Glass 折射模糊以消除掉帧）
+                    // 1. 档位奢华材质基底
                     shape.fill(
                         LinearGradient(
                             stops: tier.surfaceStops(isDark: isDark, isBackFace: isBackFace),
@@ -6383,7 +6762,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                             endPoint: isBackFace ? .bottomLeading : .bottom
                         )
                     )
-                    // Restrained brushed metallic sheen
+                    // 2. 克制拉丝金属光泽
                     LinearGradient(
                         stops: [
                             .init(color: Color.white.opacity(isDark ? 0.08 : 0.20), location: 0.0),
@@ -6393,7 +6772,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
-                    // 各等级专属高级微雕底纹（Equatable + 静态 Metal 离屏纹理，整张卡悬浮期间零重绘）
+                    // 3. 各等级专属精密微雕底纹（Equatable + 静态离屏 Metal 纹理 + 悬停微视差）
                     if tier != .locked {
                         Group {
                             if isBackFace {
@@ -6423,7 +6802,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         .offset(x: (unit.x - 0.5) * 4.0 * CGFloat(hoverAmount), y: (unit.y - 0.5) * 2.5 * CGFloat(hoverAmount))
                         .allowsHitTesting(false)
                     }
-                    // 整卡 1px CNC 金属内倒角高光与底边微阴影（无斜向光柱，强化实体金属板质感）
+                    // 4. 整卡 1px CNC 金属内倒角高光与底边微阴影
                     shape
                         .inset(by: 0.8)
                         .strokeBorder(
@@ -6439,8 +6818,8 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                             lineWidth: 0.9
                         )
                         .allowsHitTesting(false)
+                    // 5. 正面半隐 Token 活动热力图背景
                     if !isBackFace && !dailyActivity.isEmpty {
-                        // 半隐 Token 活动热力图背景（Equatable + 静态缓存 + 离屏 Metal 纹理，零每帧 DateFormatter 开销）
                         HoloCardSubtleHeatmap(points: dailyActivity, isDark: isDark)
                             .equatable()
                             .frame(height: 82)
@@ -6448,7 +6827,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                             .offset(x: parallax.width * -0.35, y: 12 + parallax.height * -0.35)
                             .allowsHitTesting(false)
                     }
-                    // 背面展示对应 Agent 的二创人物水印：缓存资源元信息（零每帧磁盘查询），点光源精确投影到人物坐标系
+                    // 6. 背面二创人物水印（完整保留原画点光源彩色唤醒 + 金属刻蚀凹影 + 镜面高光 + 人物视差）
                     if isBackFace, let mascotMeta = CardMascotMetaStore.meta(for: brandID) {
                         let mascotAsset = mascotMeta.assetName
                         let colorAssetName = mascotMeta.colorAssetName
@@ -6458,9 +6837,8 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         let mascotH: CGFloat = 204
                         let mascotOffsetX = 72.0 + parallax.width * -0.68
                         let mascotOffsetY = 12.0 + parallax.height * -0.68
-                        // 将鼠标光源坐标从卡片空间 1:1 精确换算到人物画幅内部（不做 0...1 截断，避免鼠标在左侧时高光死贴人物边缘）
-                        let lightPxX = unit.x * max(1, cardSize.width)
-                        let lightPxY = unit.y * max(1, cardSize.height)
+                        let lightPxX = unit.x * cardSize.width
+                        let lightPxY = unit.y * cardSize.height
                         let mascotMinX = cardSize.width * 0.5 + mascotOffsetX - mascotW * 0.5
                         let mascotMinY = cardSize.height * 0.5 + mascotOffsetY - mascotH * 0.5
                         let spotX = (lightPxX - mascotMinX) / mascotW
@@ -6494,7 +6872,6 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         Group {
                             if mascotIsTemplate {
                                 ZStack {
-                                    // 原画色彩底层：未受光时保持克制暗透，鼠标光团照到的区域柔和唤醒原画色彩
                                     if hasColorUnderlay {
                                         Image(colorAssetName)
                                             .resizable()
@@ -6519,7 +6896,6 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                                                 )
                                         }
                                     }
-                                    // 随光源方向背向偏移的金属刻蚀凹影，增强线稿压印立体感
                                     Image(mascotAsset)
                                         .renderingMode(.template)
                                         .resizable()
@@ -6527,7 +6903,6 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                                         .frame(width: mascotW, height: mascotH, alignment: .top)
                                         .foregroundStyle(Color.black.opacity(isDark ? 0.30 : 0.14))
                                         .offset(x: shadowDx, y: shadowDy)
-                                    // 常态金属拉丝反光带 + 悬停态精确跟手点光源镜面高光
                                     ZStack {
                                         LinearGradient(
                                             stops: [
@@ -6621,12 +6996,7 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                         .allowsHitTesting(false)
                     }
                 }
-                .contentShape(shape)
-                .onTapGesture {
-                    onFlip?()
-                }
             }
-            // 将 4 层光效合并进单次 overlay，只做一次外部 clipShape，大幅降低每帧离屏裁剪开销
             .overlay {
                 ZStack {
                     HoloExpandedFoil(unit: unit, hoverAmount: hoverAmount, strength: heat, isDark: isDark, tier: tier, time: time)
@@ -6647,7 +7017,6 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                 .allowsHitTesting(false)
             }
             .clipShape(shape)
-            // Tiered rotating metallic / prismatic rim border
             .overlay {
                 shape
                     .strokeBorder(
@@ -6661,72 +7030,533 @@ private struct HoloExpandedAccountCard<Content: View>: View {
                     )
                     .allowsHitTesting(false)
             }
-            // 单次合成 3D 变换（底层重型微雕与热力图已静态离屏缓存，外层直出 CoreAnimation 零每帧重栅格化）
-            .rotation3DEffect(
-                .degrees(hypot(tiltX, tiltY)),
-                axis: (x: abs(tiltX) + abs(tiltY) > 0.001 ? tiltX : 1, y: tiltY, z: 0),
-                perspective: 0.56
-            )
-            .scaleEffect(1.0 + 0.024 * hoverAmount)
-            .offset(y: -3.5 * hoverAmount + idleLiftY)
-
-        return cardFace
-            // 零高斯模糊开销的柔和接触阴影（endRadiusFraction 严格 < 0.50，彻底消除底部硬截断边）
-            .background {
-                EllipticalGradient(
-                    stops: [
-                        .init(color: Color.black.opacity((isDark ? 0.50 : 0.20) + 0.08 * hoverAmount), location: 0.0),
-                        .init(color: Color.black.opacity((isDark ? 0.24 : 0.08) + 0.04 * hoverAmount), location: 0.50),
-                        .init(color: .clear, location: 1.0),
-                    ],
-                    center: .center,
-                    startRadiusFraction: 0.04,
-                    endRadiusFraction: 0.46
-                )
-                .padding(-52)
-                .scaleEffect(x: 0.96 + 0.02 * hoverAmount, y: 0.94 + 0.02 * hoverAmount)
-                .offset(x: -tiltY * 1.4, y: 14 + tiltX * 0.90)
-                .allowsHitTesting(false)
-            }
-            // 零高斯模糊、零离屏遮罩的柔和分层霓虹背光（严格在容器内自然衰减至 0，兼顾零截断与满帧性能）
-            .background {
-                let spotlightCenter = UnitPoint(x: 0.30 + unit.x * 0.40, y: 0.30 + unit.y * 0.40)
-                ZStack {
-                    EllipticalGradient(
-                        stops: [
-                            .init(color: tier.accentGlow.opacity(isDark ? 0.34 : 0.24), location: 0.0),
-                            .init(color: tier.accentGlow.opacity(isDark ? 0.14 : 0.09), location: 0.50),
-                            .init(color: .clear, location: 1.0),
-                        ],
-                        center: .center,
-                        startRadiusFraction: 0.05,
-                        endRadiusFraction: 0.45
-                    )
-                    if hoverAmount > 0.005 || isCeremonyActive {
-                        RadialGradient(
-                            stops: [
-                                .init(color: tier.accentGlow.opacity(isDark ? 0.58 : 0.42), location: 0.0),
-                                .init(color: tier.accentGlow.opacity(isDark ? 0.20 : 0.13), location: 0.44),
-                                .init(color: .clear, location: 1.0),
-                            ],
-                            center: spotlightCenter,
-                            startRadius: 8,
-                            endRadius: 112
-                        )
-                        .opacity(isCeremonyActive ? 0.85 : (0.18 + 0.78 * hoverAmount))
-                    }
-                }
-                .padding(-88)
-                .opacity((tier == .flagship ? 0.64 : 0.52) * heat * (0.84 + 0.16 * (0.5 + 0.5 * sin(time * 1.15))) * (isCeremonyActive ? 1.22 : 1.0))
-                .scaleEffect(isCeremonyActive ? 1.07 : (1.01 + 0.03 * hoverAmount))
-                .offset(
-                    x: (unit.x - 0.5) * 12.0 * hoverAmount,
-                    y: (unit.y - 0.5) * 9.0 * hoverAmount
-                )
-                .allowsHitTesting(false)
+            .frame(width: 292, height: 202)
+            .contentShape(shape)
+            .onTapGesture {
+                onFlip()
             }
     }
+}
 
+/// 纯 120Hz CoreAnimation CALayer GPU 舞台：
+/// - 3D 8 字悬浮、跟手倾角、0°↔180° 翻转弹簧、阴影与背光位移全部在 CADisplayLink 回调中直写 CALayer.transform（零 SwiftUI 重绘、零 CAKeyframeAnimation m34 极分解消失缺陷、零 .compositingGroup() 裁剪）；
+/// - 100% 保留完整新版正反卡面视觉与背面人物点光源彩色唤醒，且与 120Hz 刚体运动彻底解耦（翻转全程 0 SwiftUI 重绘，零翻转后卡顿）。
+private struct HarborHoloCardGPUStage<Front: View, Back: View>: NSViewRepresentable {
+    let brandID: String
+    let tier: AIAccountCardTier
+    let dailyActivity: [AgentDailyUsagePoint]
+    let sheenToken: Int
+    let ceremonyTiltX: Double
+    let ceremonyTiltY: Double
+    let isCeremonyActive: Bool
+    let colorScheme: ColorScheme
+    let reduceMotion: Bool
+    let frontContent: (CGSize) -> Front
+    let backContent: (CGSize) -> Back
+
+    private final class PassthroughView: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    private final class ActiveFacePivotView: NSView {
+        weak var frontHost: NSView?
+        weak var backHost: NSView?
+        var showingBack = false
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            let local = convert(point, from: superview)
+            guard bounds.contains(local) else { return nil }
+            let active = showingBack ? backHost : frontHost
+            return active?.hitTest(local)
+        }
+    }
+
+    final class StageView: NSView {
+        let physics = HoloCardPhysicsEngine()
+        let frontShader = HoloCardFaceShaderState()
+        let backShader = HoloCardFaceShaderState()
+        let backdropShader = HoloCardFaceShaderState()
+
+        private let backdropContainer = PassthroughView(frame: .zero)
+        let backdropHost: NSHostingView<AnyView>
+        private let pivotView = ActiveFacePivotView(frame: .zero)
+        let frontHost: NSHostingView<AnyView>
+        let backHost: NSHostingView<AnyView>
+
+        var ceremonyTiltX: Double = 0
+        var ceremonyTiltY: Double = 0
+        var isCeremonyActive: Bool = false
+        var reduceMotion: Bool = false
+
+        nonisolated(unsafe) private var displayLink: CADisplayLink?
+        nonisolated(unsafe) private var fallbackTimer: Timer?
+        nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
+        private weak var attachedScreen: NSScreen?
+        private var trackingArea: NSTrackingArea?
+        private var lastShaderSyncTime: TimeInterval = 0
+        private var lastBackdropSyncTime: TimeInterval = 0
+        private var startTimestamp: TimeInterval = 0
+        private var lastLayoutSize: CGSize = .zero
+        private var warmupFrameCount: Int = 0
+
+        private final class DisplayLinkProxy: NSObject {
+            weak var owner: StageView?
+            init(owner: StageView) { self.owner = owner }
+            @objc func onDisplayLink(_ link: CADisplayLink) {
+                MainActor.assumeIsolated {
+                    owner?.handleDisplayLink(link)
+                }
+            }
+        }
+
+        override init(frame frameRect: NSRect) {
+            self.backdropHost = NSHostingView(rootView: AnyView(EmptyView()))
+            self.frontHost = NSHostingView(rootView: AnyView(EmptyView()))
+            self.backHost = NSHostingView(rootView: AnyView(EmptyView()))
+            super.init(frame: frameRect)
+
+            wantsLayer = true
+            clipsToBounds = false
+            layer?.masksToBounds = false
+            layer?.backgroundColor = NSColor.clear.cgColor
+
+            backdropContainer.wantsLayer = true
+            backdropContainer.clipsToBounds = false
+            backdropContainer.layer?.masksToBounds = false
+            backdropContainer.layer?.backgroundColor = NSColor.clear.cgColor
+            backdropContainer.layer?.zPosition = -400
+
+            backdropHost.sizingOptions = []
+            backdropHost.wantsLayer = true
+            backdropHost.clipsToBounds = false
+            backdropHost.layer?.masksToBounds = false
+            backdropHost.layer?.backgroundColor = NSColor.clear.cgColor
+
+            pivotView.wantsLayer = true
+            pivotView.clipsToBounds = false
+            pivotView.layer?.masksToBounds = false
+            pivotView.layer?.backgroundColor = NSColor.clear.cgColor
+            // 彻底分离背光阴影与 3D 卡片深度平面，杜绝倾斜/旋转时半张卡片穿过 z = 0 与阴影相交产生旋转明暗交界线
+            pivotView.layer?.zPosition = 400
+
+            frontHost.sizingOptions = []
+            frontHost.wantsLayer = true
+            frontHost.clipsToBounds = false
+            frontHost.layer?.masksToBounds = false
+            frontHost.layer?.backgroundColor = NSColor.clear.cgColor
+            frontHost.layer?.opacity = 1
+
+            backHost.sizingOptions = []
+            backHost.wantsLayer = true
+            backHost.clipsToBounds = false
+            backHost.layer?.masksToBounds = false
+            backHost.layer?.backgroundColor = NSColor.clear.cgColor
+            backHost.layer?.opacity = 0.001
+
+            pivotView.frontHost = frontHost
+            pivotView.backHost = backHost
+
+            backdropContainer.addSubview(backdropHost)
+            // 先添加背面再添加正面：首帧以 0.001 透明度藏在正面背后完成 Metal 显存预热，翻转至背面零解码卡顿
+            pivotView.addSubview(backHost)
+            pivotView.addSubview(frontHost)
+            addSubview(backdropContainer)
+            addSubview(pivotView)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func layout() {
+            super.layout()
+            let w = bounds.width > 1 ? bounds.width : 292
+            let h = bounds.height > 1 ? bounds.height : 202
+            let targetSize = CGSize(width: w, height: h)
+            // 严禁在 CALayer 带有 3D transform 时重复写入 view.frame，否则会破坏 CoreAnimation 图层几何
+            guard targetSize != lastLayoutSize else { return }
+            lastLayoutSize = targetSize
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            pivotView.layer?.transform = CATransform3DIdentity
+            backdropHost.layer?.transform = CATransform3DIdentity
+            let cardRect = NSRect(x: 0, y: 0, width: w, height: h)
+            let backdropRect = NSRect(x: (w - 468) * 0.5, y: (h - 378) * 0.5, width: 468, height: 378)
+            backdropContainer.frame = cardRect
+            backdropHost.frame = backdropRect
+            pivotView.frame = cardRect
+            frontHost.frame = cardRect
+            backHost.frame = cardRect
+            CATransaction.commit()
+            if window != nil {
+                applyFrame(at: CACurrentMediaTime(), forceShaderSync: false)
+            }
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let area = trackingArea {
+                removeTrackingArea(area)
+            }
+            let area = NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            )
+            addTrackingArea(area)
+            trackingArea = area
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            updatePointer(from: event)
+        }
+
+        override func mouseMoved(with event: NSEvent) {
+            updatePointer(from: event)
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            physics.endPointer()
+        }
+
+        private func updatePointer(from event: NSEvent) {
+            let pt = convert(event.locationInWindow, from: nil)
+            let w = max(1.0, bounds.width)
+            let h = max(1.0, bounds.height)
+            let normX = Double(pt.x / w)
+            // AppKit 默认坐标原点在左下（isFlipped == false），换算到 SwiftUI 上 0 下 1 坐标系
+            let normY = Double(isFlipped ? (pt.y / h) : (1.0 - pt.y / h))
+            physics.setPointer(x: normX, y: normY)
+        }
+
+        func toggleFlip() {
+            physics.toggleFlip(reduceMotion: reduceMotion)
+            if reduceMotion {
+                applyFrame(at: CACurrentMediaTime(), forceShaderSync: true)
+            }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let obs = screenObserver {
+                NotificationCenter.default.removeObserver(obs)
+                screenObserver = nil
+            }
+            if let win = window {
+                screenObserver = NotificationCenter.default.addObserver(
+                    forName: NSWindow.didChangeScreenNotification,
+                    object: win,
+                    queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.ensureDisplayLinkForCurrentScreen()
+                    }
+                }
+                if startTimestamp == 0 {
+                    startTimestamp = CACurrentMediaTime()
+                }
+                ensureDisplayLinkForCurrentScreen()
+                applyFrame(at: CACurrentMediaTime(), forceShaderSync: true)
+            } else {
+                stopDisplayLink()
+            }
+        }
+
+        func ensureDisplayLinkForCurrentScreen() {
+            guard window != nil, !reduceMotion else {
+                stopDisplayLink()
+                if window != nil {
+                    applyFrame(at: CACurrentMediaTime(), forceShaderSync: true)
+                }
+                return
+            }
+            let currentScreen = window?.screen ?? NSScreen.main
+            if displayLink != nil && attachedScreen === currentScreen {
+                return
+            }
+            stopDisplayLink()
+            attachedScreen = currentScreen
+            let proxy = DisplayLinkProxy(owner: self)
+            let link = self.displayLink(target: proxy, selector: #selector(DisplayLinkProxy.onDisplayLink(_:)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+
+        func stopDisplayLink() {
+            displayLink?.invalidate()
+            displayLink = nil
+            fallbackTimer?.invalidate()
+            fallbackTimer = nil
+            attachedScreen = nil
+        }
+
+        private func handleDisplayLink(_ link: CADisplayLink) {
+            let ts = link.targetTimestamp > 0
+                ? link.targetTimestamp
+                : (link.timestamp > 0 ? link.timestamp : CACurrentMediaTime())
+            applyFrame(at: ts, forceShaderSync: false)
+        }
+
+        func applyFrame(at ts: TimeInterval, forceShaderSync: Bool) {
+            if startTimestamp == 0 { startTimestamp = ts }
+            physics.step(at: ts, reduceMotion: reduceMotion)
+
+            let clampedFlip = min(180.0, max(0.0, physics.flipAngle))
+            let showingBack = clampedFlip >= 90.0
+            let isFlipping = abs(physics.flipAngle - physics.targetFlipAngle) > 0.35
+            let rawFaceYaw = showingBack ? (clampedFlip - 180.0) : clampedFlip
+            let safeFaceYaw: Double = {
+                if abs(abs(rawFaceYaw) - 90.0) < 0.35 {
+                    return rawFaceYaw >= 0 ? 89.65 : -89.65
+                }
+                return rawFaceYaw
+            }()
+
+            let cosFlip = abs(cos(clampedFlip * .pi / 180.0))
+            let flipStability = cosFlip * cosFlip
+            let flipLiftScale = 1.0 + 0.032 * sin(clampedFlip * .pi / 180.0)
+
+            let hoverAmount = physics.hover
+            let idleWeight = 1.0 - hoverAmount
+            let elapsed = ts - startTimestamp
+            let idleBreath = reduceMotion ? 0.5 : (0.5 + 0.5 * sin(elapsed * 1.35))
+            // Figure-8 Lissajous 从精确 (0, 0, 0) 启动，鼠标离开与打开卡片零跳变
+            let phase = (elapsed * (2.0 * .pi / 7.2)).truncatingRemainder(dividingBy: 2.0 * .pi)
+            let idleFloatTiltX = reduceMotion ? 0.0 : sin(phase) * 1.55 * idleWeight
+            let idleFloatTiltY = reduceMotion ? 0.0 : sin(phase * 2.0) * 1.95 * idleWeight
+            let idleLiftPts = reduceMotion ? 0.0 : sin(phase) * 2.50 * idleWeight
+
+            let tiltX = (physics.tiltX + ceremonyTiltX + idleFloatTiltX) * flipStability
+            let tiltY = (physics.tiltY + ceremonyTiltY + idleFloatTiltY) * flipStability
+            let totalYaw = max(-89.65, min(89.65, safeFaceYaw + tiltY))
+            let liftUpPts = (3.5 * hoverAmount + idleLiftPts) * flipStability
+            let cardScale = CGFloat((1.0 + 0.024 * hoverAmount) * flipLiftScale)
+
+            let w = bounds.width > 1 ? bounds.width : 292
+            let h = bounds.height > 1 ? bounds.height : 202
+            let cx = w * 0.5
+            let cy = h * 0.5
+
+            // AppKit 默认坐标 (+Y 向上)：rx 取 -tiltX 使光标按压上边缘时上沿向屏幕内压低，ry 取 +totalYaw，ty 取 +liftUpPts
+            var rot = CATransform3DIdentity
+            rot.m34 = -1.0 / 680.0
+            rot = CATransform3DRotate(rot, CGFloat(-tiltX * .pi / 180.0), 1, 0, 0)
+            rot = CATransform3DRotate(rot, CGFloat(totalYaw * .pi / 180.0), 0, 1, 0)
+            rot = CATransform3DScale(rot, cardScale, cardScale, 1.0)
+            let toOrigin = CATransform3DMakeTranslation(-cx, -cy, 0)
+            let back = CATransform3DMakeTranslation(cx, cy + CGFloat(liftUpPts), 0)
+            let cardTransform = CATransform3DConcat(CATransform3DConcat(toOrigin, rot), back)
+
+            // 底层阴影与霓虹背光同步走 120Hz CALayer GPU 位移与呼吸缩放
+            let bw: CGFloat = 468
+            let bh: CGFloat = 378
+            let bcx = bw * 0.5
+            let bcy = bh * 0.5
+            let glowScaleX = CGFloat((isCeremonyActive ? 1.07 : (1.0 + 0.03 * hoverAmount + 0.024 * idleWeight * idleBreath)) * (0.68 + 0.32 * cosFlip))
+            let glowScaleY = CGFloat(isCeremonyActive ? 1.07 : (1.0 + 0.03 * hoverAmount + 0.024 * idleWeight * idleBreath))
+            let shadowShiftX = CGFloat(-tiltY * 1.3)
+            let shadowShiftY = CGFloat(-tiltX * 0.85)
+            var bScale = CATransform3DMakeScale(glowScaleX, glowScaleY, 1.0)
+            bScale = CATransform3DConcat(CATransform3DMakeTranslation(-bcx, -bcy, 0), bScale)
+            let backdropTransform = CATransform3DConcat(bScale, CATransform3DMakeTranslation(bcx + shadowShiftX, bcy + shadowShiftY, 0))
+
+            let faceChanged = (pivotView.showingBack != showingBack)
+            pivotView.showingBack = showingBack
+            warmupFrameCount += 1
+            let backHiddenOpacity: Float = warmupFrameCount <= 2 ? 0.001 : 0.0
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            pivotView.layer?.transform = cardTransform
+            backdropHost.layer?.transform = backdropTransform
+            frontHost.layer?.opacity = showingBack ? 0 : 1
+            backHost.layer?.opacity = showingBack ? 1 : backHiddenOpacity
+            CATransaction.commit()
+
+            // 翻转过程中完全暂停 SwiftUI 光影更新，确保 0°↔180° 全程纯 120Hz GPU 零卡顿
+            if isFlipping && !forceShaderSync && !faceChanged {
+                return
+            }
+
+            let isActiveMotion = hoverAmount > 0.008 || isCeremonyActive
+            let shaderInterval: TimeInterval = isActiveMotion ? (1.0 / 60.0) : (showingBack ? (1.0 / 20.0) : (1.0 / 24.0))
+            if forceShaderSync || faceChanged || (ts - lastShaderSyncTime) >= shaderInterval {
+                lastShaderSyncTime = ts
+                let ambientLightX = 0.5 + (reduceMotion ? 0 : 0.18 * sin(elapsed * 0.72)) * idleWeight
+                let ambientLightY = 0.48 + (reduceMotion ? 0 : 0.11 * cos(elapsed * 0.58)) * idleWeight
+                let unit = CGPoint(
+                    x: physics.lightX * hoverAmount + ambientLightX * idleWeight,
+                    y: physics.lightY * hoverAmount + ambientLightY * idleWeight
+                )
+                let parallax = CGSize(
+                    width: CGFloat(tiltY) * 0.44,
+                    height: CGFloat(-tiltX) * 0.40
+                )
+                let idleHeat = 0.36 + 0.28 * idleBreath
+                let heat = isCeremonyActive ? 1.0 : (idleHeat * idleWeight + 1.0 * hoverAmount)
+
+                let targetShader = showingBack ? backShader : frontShader
+                targetShader.time = elapsed
+                targetShader.unit = unit
+                targetShader.hoverAmount = hoverAmount
+                targetShader.tiltX = tiltX
+                targetShader.tiltY = tiltY
+                targetShader.parallax = parallax
+                targetShader.heat = heat
+                targetShader.rimPhase = physics.rimPhase
+                targetShader.idleBreath = idleBreath
+
+                if forceShaderSync || isActiveMotion || (ts - lastBackdropSyncTime) >= (1.0 / 20.0) {
+                    lastBackdropSyncTime = ts
+                    backdropShader.unit = unit
+                    backdropShader.hoverAmount = hoverAmount
+                    backdropShader.heat = heat
+                    backdropShader.idleBreath = idleBreath
+                }
+            }
+        }
+
+        deinit {
+            displayLink?.invalidate()
+            fallbackTimer?.invalidate()
+            if let obs = screenObserver {
+                NotificationCenter.default.removeObserver(obs)
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> StageView {
+        let view = StageView(frame: NSRect(x: 0, y: 0, width: 292, height: 202))
+        syncContent(into: view)
+        return view
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: StageView, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 292, height: 202)
+    }
+
+    func updateNSView(_ nsView: StageView, context: Context) {
+        syncContent(into: nsView)
+    }
+
+    static func dismantleNSView(_ nsView: StageView, coordinator: ()) {
+        nsView.stopDisplayLink()
+        nsView.physics.resetAll()
+    }
+
+    private func syncContent(into view: StageView) {
+        let isDark = colorScheme == .dark
+        view.ceremonyTiltX = ceremonyTiltX
+        view.ceremonyTiltY = ceremonyTiltY
+        view.isCeremonyActive = isCeremonyActive
+        view.reduceMotion = reduceMotion
+
+        let flipAction: () -> Void = { [weak view] in
+            view?.toggleFlip()
+        }
+
+        view.backdropHost.rootView = AnyView(
+            HoloCardBackdropLayerView(
+                tier: tier,
+                isDark: isDark,
+                isCeremonyActive: isCeremonyActive,
+                shader: view.backdropShader
+            )
+            .environment(\.colorScheme, colorScheme)
+        )
+
+        view.frontHost.rootView = AnyView(
+            HoloCardFullFidelityFaceView(
+                brandID: brandID,
+                tier: tier,
+                isBackFace: false,
+                dailyActivity: dailyActivity,
+                sheenToken: sheenToken,
+                isCeremonyActive: isCeremonyActive,
+                isDark: isDark,
+                shader: view.frontShader,
+                onFlip: flipAction,
+                content: frontContent
+            )
+            .environment(\.colorScheme, colorScheme)
+        )
+
+        view.backHost.rootView = AnyView(
+            HoloCardFullFidelityFaceView(
+                brandID: brandID,
+                tier: tier,
+                isBackFace: true,
+                dailyActivity: [],
+                sheenToken: sheenToken,
+                isCeremonyActive: isCeremonyActive,
+                isDark: isDark,
+                shader: view.backShader,
+                onFlip: flipAction,
+                content: backContent
+            )
+            .environment(\.colorScheme, colorScheme)
+        )
+
+        if view.window != nil {
+            view.ensureDisplayLinkForCurrentScreen()
+        }
+    }
+}
+
+/// 统一单物理引擎、120Hz CALayer GPU 驱动的完整新版可翻转 AI 会员卡舞台。
+private struct HoloFlippableAccountCard<Front: View, Back: View>: View {
+    let brandID: String
+    let tier: AIAccountCardTier
+    let dailyActivity: [AgentDailyUsagePoint]
+    let sheenToken: Int
+    let ceremonyTiltX: Double
+    let ceremonyTiltY: Double
+    let isCeremonyActive: Bool
+    private let frontContent: (CGSize) -> Front
+    private let backContent: (CGSize) -> Back
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(
+        brandID: String,
+        tier: AIAccountCardTier = .plus,
+        dailyActivity: [AgentDailyUsagePoint] = [],
+        sheenToken: Int = 0,
+        ceremonyTiltX: Double = 0,
+        ceremonyTiltY: Double = 0,
+        isCeremonyActive: Bool = false,
+        @ViewBuilder frontContent: @escaping (CGSize) -> Front,
+        @ViewBuilder backContent: @escaping (CGSize) -> Back
+    ) {
+        self.brandID = brandID
+        self.tier = tier
+        self.dailyActivity = dailyActivity
+        self.sheenToken = sheenToken
+        self.ceremonyTiltX = ceremonyTiltX
+        self.ceremonyTiltY = ceremonyTiltY
+        self.isCeremonyActive = isCeremonyActive
+        self.frontContent = frontContent
+        self.backContent = backContent
+    }
+
+    var body: some View {
+        HarborHoloCardGPUStage(
+            brandID: brandID,
+            tier: tier,
+            dailyActivity: dailyActivity,
+            sheenToken: sheenToken,
+            ceremonyTiltX: ceremonyTiltX,
+            ceremonyTiltY: ceremonyTiltY,
+            isCeremonyActive: isCeremonyActive,
+            colorScheme: colorScheme,
+            reduceMotion: reduceMotion,
+            frontContent: frontContent,
+            backContent: backContent
+        )
+        .frame(width: 292, height: 202)
+    }
 }
 
 /// 会员卡吉祥物资产元信息缓存（放在泛型类型外部，避免 generic 类型内静态存储属性）
@@ -7085,30 +7915,69 @@ private struct HoloCardTierPattern: View, Equatable {
                 strokeEmbossed(waves, color: strokeColor, lineWidth: 0.72)
 
             case .flagship:
-                // 黑金尊享：双相位交织黄金扭索花纹 + 精致同心微环
-                var waves = Path()
-                for waveIdx in 0..<10 {
-                    let baseY = size.height * (0.08 + CGFloat(waveIdx) * 0.094) + shiftY * 0.35
-                    let phase = Double(waveIdx) * 0.58 + Double(shiftX) * 0.045
-                    let amp: CGFloat = 12.5
-                    var x: CGFloat = 0
-                    while x <= size.width {
-                        let norm = Double(x / max(1, size.width))
-                        let y = baseY + CGFloat(sin(norm * .pi * 4.6 + phase) * cos(norm * .pi * 1.8 - phase * 0.5)) * amp
-                        if x == 0 { waves.move(to: CGPoint(x: x, y: y)) } else { waves.addLine(to: CGPoint(x: x, y: y)) }
-                        x += 4
-                    }
+                // 黑金尊享：瑞士高级制表级拉丝金属斜纹 + 右下角表盘太阳纹（Sunburst Guilloché）+ Art-Deco 切角金线内框
+                let hairlineStep: CGFloat = 11.5
+                var fineSlant = Path()
+                let span = size.width + size.height
+                var sx: CGFloat = -size.height + shiftX * 0.25
+                while sx < span {
+                    fineSlant.move(to: CGPoint(x: sx, y: 0))
+                    fineSlant.addLine(to: CGPoint(x: sx + size.height, y: size.height))
+                    sx += hairlineStep
                 }
-                strokeEmbossed(waves, color: baseInk.opacity(min(0.32, alpha * 1.18)), lineWidth: 0.76)
+                ctx.stroke(fineSlant, with: .color(baseInk.opacity(alpha * 0.44)), lineWidth: 0.45)
 
-                // 左侧徽章级细密同心微环
-                let badgeCenter = CGPoint(x: 24 + shiftX * 0.3, y: size.height * 0.5 + shiftY * 0.3)
-                var rings = Path()
-                for k in 1...7 {
-                    let r = CGFloat(k) * 13.0
-                    rings.addEllipse(in: CGRect(x: badgeCenter.x - r, y: badgeCenter.y - r, width: r * 2, height: r * 2))
+                // 右下角放射状表盘太阳纹（柔托右侧水印，不与左侧方案文字冲突）
+                let sunOrigin = CGPoint(x: size.width * 0.90 + shiftX * 0.3, y: size.height * 0.96 + shiftY * 0.3)
+                let innerR: CGFloat = 34
+                let outerR: CGFloat = max(size.width, size.height) * 1.15
+                var sunRays = Path()
+                let rayCount = 22
+                for idx in 0..<rayCount {
+                    let frac = Double(idx) / Double(rayCount - 1)
+                    let angle = .pi + frac * (.pi * 0.56) // 从左下 180° 向上展开至左上方 ~280°
+                    let dx = cos(angle)
+                    let dy = sin(angle)
+                    sunRays.move(to: CGPoint(x: sunOrigin.x + dx * innerR, y: sunOrigin.y + dy * innerR))
+                    sunRays.addLine(to: CGPoint(x: sunOrigin.x + dx * outerR, y: sunOrigin.y + dy * outerR))
                 }
-                strokeEmbossed(rings, color: baseInk.opacity(alpha * 0.78), lineWidth: 0.55)
+                ctx.stroke(sunRays, with: .color(baseInk.opacity(alpha * 0.50)), lineWidth: 0.42)
+
+                // Art-Deco 45° 切角香槟金双细线内框 + 四角菱形微钻点缀
+                let inset: CGFloat = 9.0
+                let chamfer: CGFloat = 10.0
+                let minX = inset
+                let maxX = size.width - inset
+                let minY = inset
+                let maxY = size.height - inset
+                var frame = Path()
+                frame.move(to: CGPoint(x: minX + chamfer, y: minY))
+                frame.addLine(to: CGPoint(x: maxX - chamfer, y: minY))
+                frame.addLine(to: CGPoint(x: maxX, y: minY + chamfer))
+                frame.addLine(to: CGPoint(x: maxX, y: maxY - chamfer))
+                frame.addLine(to: CGPoint(x: maxX - chamfer, y: maxY))
+                frame.addLine(to: CGPoint(x: minX + chamfer, y: maxY))
+                frame.addLine(to: CGPoint(x: minX, y: maxY - chamfer))
+                frame.addLine(to: CGPoint(x: minX, y: minY + chamfer))
+                frame.closeSubpath()
+                strokeEmbossed(frame, color: baseInk.opacity(alpha * 0.72), lineWidth: 0.55)
+
+                let cornerOffsets: [(CGFloat, CGFloat)] = [
+                    (minX + chamfer * 0.34, minY + chamfer * 0.34),
+                    (maxX - chamfer * 0.34, minY + chamfer * 0.34),
+                    (maxX - chamfer * 0.34, maxY - chamfer * 0.34),
+                    (minX + chamfer * 0.34, maxY - chamfer * 0.34),
+                ]
+                var diamonds = Path()
+                let dr: CGFloat = 1.65
+                for (dx, dy) in cornerOffsets {
+                    diamonds.move(to: CGPoint(x: dx, y: dy - dr))
+                    diamonds.addLine(to: CGPoint(x: dx + dr, y: dy))
+                    diamonds.addLine(to: CGPoint(x: dx, y: dy + dr))
+                    diamonds.addLine(to: CGPoint(x: dx - dr, y: dy))
+                    diamonds.closeSubpath()
+                }
+                ctx.fill(diamonds, with: .color(baseInk.opacity(alpha * 0.85)))
             }
         }
         .allowsHitTesting(false)
@@ -7205,7 +8074,7 @@ private struct HoloExpandedParticles: View {
     ]
 
     var body: some View {
-        Canvas { context, size in
+        Canvas(opaque: false, rendersAsynchronously: true) { context, size in
             let t = reduceMotion ? 0 : time
             let dx = CGFloat(unit.x - 0.5) * 22
             let dy = CGFloat(unit.y - 0.5) * 18
@@ -7398,6 +8267,7 @@ private struct QuotaCostSparkBars: View {
     @State private var chartWidth: CGFloat = 1
 
     private static let dayCount = 22
+    @State private var seriesCache = QuotaDayCache<[AgentDailyUsagePoint], [BarDatum]>()
 
     private struct BarDatum {
         let label: String
@@ -7408,15 +8278,15 @@ private struct QuotaCostSparkBars: View {
     }
 
     var body: some View {
-        let series = barSeries()
+        let series = seriesCache.resolve(points, at: Date(timeIntervalSince1970: now), build: barSeries)
         let hasAny = series.contains { $0.value > 0 }
         let peak = max(0.0001, series.map(\.value).max() ?? 1)
         let ink = colorScheme == .dark ? Color.white : Color(red: 0.10, green: 0.13, blue: 0.20)
 
         VStack(alignment: .leading, spacing: 4) {
-            TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 30), paused: reduceMotion || !hasAny || revealDone)) { timeline in
+            TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 60), paused: reduceMotion || !hasAny || revealDone)) { timeline in
                 let elapsed = (reduceMotion || revealDone) ? 2.0 : max(0, timeline.date.timeIntervalSince(revealAt))
-                Canvas { context, size in
+                Canvas(opaque: false, rendersAsynchronously: true) { context, size in
                     let n = CGFloat(Self.dayCount)
                     let spacing: CGFloat = 3.0
                     let barW = max(3.5, (size.width - spacing * (n - 1)) / n)
@@ -7498,7 +8368,12 @@ private struct QuotaCostSparkBars: View {
                 }
             }
 
-            if let idx = hoveredIndex, series.indices.contains(idx) {
+            let displayIndex: Int? = {
+                if let idx = hoveredIndex, series.indices.contains(idx) { return idx }
+                if let latestActive = series.lastIndex(where: { $0.value > 0 }) { return latestActive }
+                return series.isEmpty ? nil : series.count - 1
+            }()
+            if let idx = displayIndex, series.indices.contains(idx) {
                 let item = series[idx]
                 HStack(spacing: 6) {
                     Text(item.label)
@@ -7523,12 +8398,6 @@ private struct QuotaCostSparkBars: View {
                     Spacer(minLength: 0)
                 }
                 .monospacedDigit()
-                .transition(
-                    .asymmetric(
-                        insertion: .opacity.combined(with: .move(edge: .top)).combined(with: .scale(scale: 0.98, anchor: .top)),
-                        removal: .opacity.combined(with: .move(edge: .top))
-                    )
-                )
             }
         }
         .clipped()
@@ -7550,12 +8419,12 @@ private struct QuotaCostSparkBars: View {
         .accessibilityHidden(true)
     }
 
-    private func barSeries() -> [BarDatum] {
-        let byKey = Dictionary(uniqueKeysWithValues: points.map { ($0.dayKey, $0) })
-        let cal = Calendar.current
-        let today = cal.startOfDay(for: Date(timeIntervalSince1970: now))
+    private func barSeries(calendar cal: Calendar, today: Date) -> [BarDatum] {
+        let byKey = AgentDailyUsagePoint.groupedByDay(points)
         let fmt = Self.dayKeyFormatter
         let labelFmt = Self.shortDayFormatter
+        fmt.timeZone = cal.timeZone
+        labelFmt.timeZone = cal.timeZone
 
         let windowDays: [(key: String, label: String, point: AgentDailyUsagePoint?)] = (0..<Self.dayCount).reversed().map { offset in
             guard let d = cal.date(byAdding: .day, value: -offset, to: today) else {
@@ -7646,6 +8515,11 @@ private struct QuotaTokenHeatmap: View {
 
     private static let weeks = 28
     private static let rows = 7
+    private struct GridInput: Equatable {
+        let points: [AgentDailyUsagePoint]
+        let mode: QuotaHeatmapMode
+    }
+    @State private var gridCache = QuotaDayCache<GridInput, GridModel>()
 
     private struct GridModel {
         let levels: [[Int]]          // [col][row], -1 = future day, 0...4 = intensity
@@ -7653,7 +8527,7 @@ private struct QuotaTokenHeatmap: View {
     }
 
     var body: some View {
-        let grid = buildGrid()
+        let grid = gridCache.resolve(GridInput(points: points, mode: mode), build: buildGrid)
         let isDark = colorScheme == .dark
         let ink = isDark ? Color.white : Color(red: 0.08, green: 0.14, blue: 0.22)
         let palette = HarborPalette(scheme: colorScheme)
@@ -7705,19 +8579,17 @@ private struct QuotaTokenHeatmap: View {
         .accessibilityHidden(true)
     }
 
-    private func buildGrid() -> GridModel {
-        var cal = Calendar(identifier: .gregorian)
-        cal.firstWeekday = 2 // Monday
-        let today = cal.startOfDay(for: Date())
+    private func buildGrid(calendar cal: Calendar, today: Date) -> GridModel {
         let weekdayIndex = (cal.component(.weekday, from: today) + 5) % 7 // Mon=0 ... Sun=6
         let currentWeekStart = cal.date(byAdding: .day, value: -weekdayIndex, to: today) ?? today
         let gridStart = cal.date(byAdding: .day, value: -(Self.weeks - 1) * 7, to: currentWeekStart) ?? today
 
         var tokenMap: [String: Double] = [:]
         for pt in points {
-            tokenMap[pt.dayKey] = Double(pt.tokens)
+            tokenMap[pt.dayKey, default: 0] += Double(pt.tokens)
         }
         let fmt = Self.dayKeyFormatter
+        fmt.timeZone = cal.timeZone
 
         var rawValues = Array(repeating: Array(repeating: 0.0, count: Self.rows), count: Self.weeks)
         var isFuture = Array(repeating: Array(repeating: false, count: Self.rows), count: Self.weeks)
@@ -8460,6 +9332,10 @@ struct AgentQuotaDescriptor: Identifiable, Hashable {
     let category: Category
 }
 
+extension Notification.Name {
+    static let openAgentQuotaAddSheet = Notification.Name("OpenAgentQuotaAddSheet")
+}
+
 enum AgentQuotaCatalog {
     static let all: [AgentQuotaDescriptor] = [
         .init(id: "codex", name: "Codex", short: "Codex", category: .subscription),
@@ -8467,18 +9343,35 @@ enum AgentQuotaCatalog {
         .init(id: "antigravity", name: "Antigravity", short: "AGY", category: .subscription),
         .init(id: "gemini", name: "Gemini", short: "Gemini", category: .subscription),
         .init(id: "grok", name: "Grok", short: "Grok", category: .subscription),
+        .init(id: "perplexity", name: "Perplexity", short: "PPLX", category: .subscription),
+        .init(id: "poe", name: "Poe", short: "Poe", category: .subscription),
         .init(id: "deepseek", name: "DeepSeek", short: "DS", category: .api),
         .init(id: "openrouter", name: "OpenRouter", short: "OR", category: .api),
+        .init(id: "openai-api", name: "OpenAI API", short: "OAI", category: .api),
+        .init(id: "anthropic-api", name: "Anthropic API", short: "ANT", category: .api),
+        .init(id: "siliconflow", name: "硅基流动", short: "SF", category: .api),
+        .init(id: "volcengine", name: "火山方舟", short: "ARK", category: .api),
         .init(id: "qwen-cloud", name: "通义千问", short: "Qwen", category: .api),
         .init(id: "kimi", name: "Kimi", short: "Kimi", category: .api),
         .init(id: "glm", name: "GLM", short: "GLM", category: .api),
         .init(id: "seed", name: "Seed", short: "Seed", category: .api),
         .init(id: "minimax", name: "MiniMax", short: "MiniMax", category: .api),
         .init(id: "mistral", name: "Mistral", short: "MST", category: .api),
+        .init(id: "groq", name: "Groq", short: "Groq", category: .api),
+        .init(id: "xai", name: "xAI API", short: "xAI", category: .api),
+        .init(id: "together", name: "Together AI", short: "TG", category: .api),
         .init(id: "cursor", name: "Cursor", short: "CUR", category: .ide),
         .init(id: "copilot", name: "GitHub Copilot", short: "CPL", category: .ide),
         .init(id: "windsurf", name: "Windsurf", short: "WSF", category: .ide),
-        .init(id: "cline", name: "Cline", short: "Cline", category: .cli)
+        .init(id: "trae", name: "Trae", short: "Trae", category: .ide),
+        .init(id: "kiro", name: "Kiro", short: "Kiro", category: .ide),
+        .init(id: "augment", name: "Augment Code", short: "AUG", category: .ide),
+        .init(id: "zed", name: "Zed AI", short: "Zed", category: .ide),
+        .init(id: "cline", name: "Cline", short: "Cline", category: .cli),
+        .init(id: "opencode", name: "OpenCode", short: "OC", category: .cli),
+        .init(id: "aider", name: "Aider", short: "Aider", category: .cli),
+        .init(id: "roo", name: "Roo Code", short: "Roo", category: .cli),
+        .init(id: "amp", name: "Amp", short: "Amp", category: .cli)
     ]
 
     static func canonicalID(for id: String) -> String {
@@ -8505,13 +9398,19 @@ enum AgentQuotaCatalog {
 
 enum AgentQuotaPreferences {
     static let key = "harborAgentQuotaEnabledAgents"
+    static let minimumCount = 3
     static let defaultIDs = ["codex", "antigravity", "claude", "deepseek"]
+    @MainActor static var pendingOpenAddSheet = false
 
     static var raw: String {
         UserDefaults.standard.string(forKey: key) ?? defaultIDs.joined(separator: ",")
     }
 
     static var ids: [String] {
+        enabledIDs(from: raw)
+    }
+
+    static func enabledIDs(from raw: String) -> [String] {
         var seen = Set<String>()
         let list = raw
             .split(separator: ",")
@@ -8599,28 +9498,32 @@ struct QuotaCostAnalyticsView: View {
         var total: Double { perProvider.values.reduce(0, +) }
     }
 
+    private struct BucketInput: Equatable {
+        let providers: [AgentProviderUsage]
+        let days: Int
+    }
+    @State private var bucketCache = QuotaDayCache<BucketInput, [DayBucket]>()
+
     private var buckets: [DayBucket] {
-        var cal = Calendar(identifier: .gregorian)
-        cal.firstWeekday = 2
-        let today = cal.startOfDay(for: Date())
+        let input = BucketInput(providers: scopedProviders, days: days)
+        return bucketCache.resolve(input) { cal, today in
+            makeBuckets(input, cal: cal, today: today)
+        }
+    }
+
+    private func makeBuckets(_ input: BucketInput, cal: Calendar, today: Date) -> [DayBucket] {
         var map: [String: [String: Double]] = [:]
-        var dateOf: [String: Date] = [:]
-        for provider in scopedProviders {
+        for provider in input.providers {
             for point in provider.dailyActivity ?? [] {
                 guard let cost = point.costUSD, cost > 0 else { continue }
                 map[point.dayKey, default: [:]][provider.id, default: 0] += cost
-                if dateOf[point.dayKey] == nil, let parsed = QuotaDetailFormat.dayKey.date(from: point.dayKey) {
-                    dateOf[point.dayKey] = parsed
-                }
             }
         }
-        return (0..<days).reversed().compactMap { offset -> DayBucket? in
+        QuotaDetailFormat.dayKey.timeZone = cal.timeZone
+        return (0..<input.days).reversed().compactMap { offset -> DayBucket? in
             guard let date = cal.date(byAdding: .day, value: -offset, to: today) else { return nil }
             let key = QuotaDetailFormat.dayKey.string(from: date)
-            if let entry = map[key], let d = dateOf[key] {
-                return DayBucket(id: key, date: d, perProvider: entry)
-            }
-            return DayBucket(id: key, date: date, perProvider: [:])
+            return DayBucket(id: key, date: date, perProvider: map[key] ?? [:])
         }
     }
 
@@ -9164,6 +10067,1324 @@ struct QuotaTokenAnalyticsView: View {
                 if value <= p50 { return 2 }
                 if value <= p80 { return 3 }
                 return 4
+            }
+        }
+    }
+}
+
+// MARK: - Large Agent HUD Analytics Window (Expanded Detail View)
+
+@MainActor
+private final class QuotaAnalyticsHUDWindowController: NSObject, NSWindowDelegate {
+    static let shared = QuotaAnalyticsHUDWindowController()
+
+    private var window: NSWindow?
+    private var hostingController: NSHostingController<QuotaAgentHUDWindowView>?
+    private var presentationToken: Int = 0
+    private var isDismissing: Bool = false
+    private var appearanceObserver: AnyCancellable?
+
+    private func applyAppearance(to win: NSWindow) {
+        switch Defaults[.appAppearance] {
+        case .dark: win.appearance = NSAppearance(named: .darkAqua)
+        case .light: win.appearance = NSAppearance(named: .aqua)
+        case .system: win.appearance = nil
+        }
+    }
+
+    private func bindAppearanceObserver() {
+        appearanceObserver?.cancel()
+        appearanceObserver = Defaults.publisher(.appAppearance)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self, let win = self.window else { return }
+                self.applyAppearance(to: win)
+            }
+    }
+
+    func present(
+        focusedProviderID: String?,
+        initialFocus: QuotaDetailKind,
+        scheme: ColorScheme
+    ) {
+        isDismissing = false
+        presentationToken += 1
+        let rootView = QuotaAgentHUDWindowView(
+            initialFocusedID: focusedProviderID,
+            initialFocus: initialFocus,
+            preferredScheme: scheme,
+            presentationToken: presentationToken
+        ) { [weak self] in
+            self?.dismiss()
+        }
+
+        if let existing = window, let host = hostingController {
+            host.rootView = rootView
+            applyAppearance(to: existing)
+            bindAppearanceObserver()
+            let finalFrame = existing.frame
+            let startFrame = NSRect(
+                x: finalFrame.origin.x + 16,
+                y: finalFrame.origin.y + 12,
+                width: max(existing.minSize.width, finalFrame.width - 32),
+                height: max(existing.minSize.height, finalFrame.height - 24)
+            )
+            existing.setFrame(startFrame, display: false)
+            existing.alphaValue = 0
+            NSApp.activate(ignoringOtherApps: true)
+            existing.makeKeyAndOrderFront(nil)
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.30
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.3, 1.0)
+                existing.animator().setFrame(finalFrame, display: true)
+                existing.animator().alphaValue = 1.0
+            }
+            return
+        }
+
+        let host = NSHostingController(rootView: rootView)
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 960, height: 700),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = "Agent 用量详情"
+        win.titleVisibility = .hidden
+        win.titlebarAppearsTransparent = true
+        win.isMovableByWindowBackground = true
+        win.isReleasedWhenClosed = false
+        win.isOpaque = false
+        win.hasShadow = true
+        win.minSize = NSSize(width: 780, height: 540)
+        win.backgroundColor = .clear
+        applyAppearance(to: win)
+        win.contentViewController = host
+        win.delegate = self
+
+        let screen = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }) ?? NSScreen.main
+        if let visible = screen?.visibleFrame {
+            let finalW: CGFloat = min(980, visible.width - 64)
+            let finalH: CGFloat = min(710, visible.height - 64)
+            let finalX = visible.midX - finalW * 0.5
+            let finalY = visible.midY - finalH * 0.5
+            let startFrame = NSRect(x: finalX + 26, y: finalY + 22, width: finalW - 52, height: finalH - 42)
+            let finalFrame = NSRect(x: finalX, y: finalY, width: finalW, height: finalH)
+            win.setFrame(startFrame, display: false)
+            win.alphaValue = 0
+            NSApp.activate(ignoringOtherApps: true)
+            win.makeKeyAndOrderFront(nil)
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.34
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.3, 1.0)
+                win.animator().setFrame(finalFrame, display: true)
+                win.animator().alphaValue = 1.0
+            }
+        } else {
+            win.center()
+            win.alphaValue = 0
+            NSApp.activate(ignoringOtherApps: true)
+            win.makeKeyAndOrderFront(nil)
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.28
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.3, 1.0)
+                win.animator().alphaValue = 1.0
+            }
+        }
+
+        self.window = win
+        self.hostingController = host
+        bindAppearanceObserver()
+    }
+
+    func dismiss() {
+        guard let win = window, !isDismissing else { return }
+        isDismissing = true
+        appearanceObserver?.cancel()
+        appearanceObserver = nil
+        let dismissToken = presentationToken
+        let cur = win.frame
+        let endFrame = NSRect(
+            x: cur.origin.x + 18,
+            y: cur.origin.y + 14,
+            width: max(win.minSize.width, cur.width - 36),
+            height: max(win.minSize.height, cur.height - 28)
+        )
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.22
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0.0, 1.0, 1.0)
+            win.animator().setFrame(endFrame, display: true)
+            win.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.presentationToken == dismissToken, self.window === win else { return }
+                win.orderOut(nil)
+                win.setFrame(cur, display: false)
+                win.alphaValue = 1
+                self.isDismissing = false
+                self.window = nil
+                self.hostingController = nil
+            }
+        })
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard !isDismissing else { return false }
+        dismiss()
+        return false
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        appearanceObserver?.cancel()
+        appearanceObserver = nil
+        window = nil
+        hostingController = nil
+        isDismissing = false
+    }
+}
+
+private enum QuotaHUDRange: Int, CaseIterable, Identifiable {
+    case today = 1
+    case week = 7
+    case month = 30
+    case quarter = 90
+    case year = 365
+
+    var id: Int { rawValue }
+    var title: String {
+        switch self {
+        case .today: "今天"
+        case .week: "7 天"
+        case .month: "30 天"
+        case .quarter: "90 天"
+        case .year: "一年"
+        }
+    }
+}
+
+/// 将 NSScrollView 滚动条强制设为 iOS 风格悬浮自动隐藏细条（.overlay），消除传统桌面常驻粗滚动条槽
+private struct HarborIOSOverlayScrollConfigurator: NSViewRepresentable {
+    let isDark: Bool
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        DispatchQueue.main.async { applyOverlayStyle(from: view) }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async { applyOverlayStyle(from: nsView) }
+    }
+
+    private func applyOverlayStyle(from view: NSView) {
+        var cursor: NSView? = view.superview
+        while let current = cursor {
+            if let scroll = current as? NSScrollView {
+                scroll.scrollerStyle = .overlay
+                scroll.autohidesScrollers = true
+                scroll.hasVerticalScroller = true
+                scroll.hasHorizontalScroller = false
+                scroll.drawsBackground = false
+                scroll.scrollerKnobStyle = isDark ? .light : .dark
+                scroll.verticalScroller?.scrollerStyle = .overlay
+                scroll.verticalScroller?.controlSize = .small
+                break
+            }
+            cursor = current.superview
+        }
+    }
+}
+
+/// 详细额度页专用克制液态玻璃底板：
+/// 在原生 macOS 26 .regular 液态玻璃折射之上叠加适度烟熏/柔瓷滤层，
+/// 既保留一眼可辨的光学通透感与顶部高光边，又不过度透底影响图表与数字清晰度。
+private struct QuotaHUDLiquidGlassBackdrop: View {
+    let isDark: Bool
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        ZStack {
+            if reduceTransparency {
+                shape.fill(isDark ? Color(red: 0.065, green: 0.072, blue: 0.088) : Color(red: 0.94, green: 0.95, blue: 0.97))
+            } else {
+                if #available(macOS 26.0, *) {
+                    if isDark {
+                        Color.clear
+                            .glassEffect(
+                                .regular.tint(Color(red: 0.04, green: 0.048, blue: 0.065).opacity(0.28)),
+                                in: shape
+                            )
+                    } else {
+                        Color.clear
+                            .glassEffect(.clear, in: shape)
+                    }
+                } else {
+                    HarborVisualEffectBackdrop(material: isDark ? .hudWindow : .popover)
+                        .clipShape(shape)
+                }
+
+                // 夜间模式保留暗色烟熏，日间模式保持晶莹通透同时保证图表数字清晰
+                shape.fill(
+                    LinearGradient(
+                        stops: isDark
+                            ? [
+                                .init(color: Color(red: 0.042, green: 0.050, blue: 0.066).opacity(0.58), location: 0.0),
+                                .init(color: Color(red: 0.052, green: 0.060, blue: 0.078).opacity(0.46), location: 0.50),
+                                .init(color: Color(red: 0.042, green: 0.050, blue: 0.066).opacity(0.56), location: 1.0),
+                            ]
+                            : [
+                                .init(color: Color(red: 0.96, green: 0.97, blue: 0.99).opacity(0.28), location: 0.0),
+                                .init(color: Color(red: 0.97, green: 0.98, blue: 0.995).opacity(0.18), location: 0.52),
+                                .init(color: Color(red: 0.96, green: 0.97, blue: 0.99).opacity(0.24), location: 1.0),
+                            ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+
+                // 顶部极淡液态环境光折射
+                RadialGradient(
+                    colors: [
+                        Color(red: 0.24, green: 0.80, blue: 0.64).opacity(isDark ? 0.08 : 0.065),
+                        Color(red: 0.38, green: 0.60, blue: 1.0).opacity(isDark ? 0.055 : 0.04),
+                        .clear,
+                    ],
+                    center: .topLeading,
+                    startRadius: 20,
+                    endRadius: 560
+                )
+                .clipShape(shape)
+
+                // 顶部光学斜切高光线 + 底部微弱光学回弹
+                shape.fill(
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.white.opacity(isDark ? 0.14 : 0.48), location: 0.0),
+                            .init(color: Color.clear, location: 0.065),
+                            .init(color: Color.clear, location: 0.90),
+                            .init(color: Color.white.opacity(isDark ? 0.045 : 0.16), location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+
+                // 精致 1px 液态玻璃边缘描边
+                shape.strokeBorder(
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.white.opacity(isDark ? 0.38 : 0.90), location: 0.0),
+                            .init(color: Color.white.opacity(isDark ? 0.13 : 0.36), location: 0.28),
+                            .init(color: Color.white.opacity(isDark ? 0.20 : 0.52), location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1
+                )
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// 详细额度页顶部时间分段胶囊：轻点缀液态玻璃材质，与大窗口底板形成克制的层次呼应
+private struct QuotaHUDGlassCapsuleBackground: View {
+    let isDark: Bool
+    let fallbackFill: Color
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        let capsule = Capsule(style: .continuous)
+        if reduceTransparency {
+            capsule.fill(fallbackFill)
+        } else if #available(macOS 26.0, *) {
+            Color.clear
+                .glassEffect(
+                    .regular.tint(isDark ? Color.white.opacity(0.05) : Color.white.opacity(0.32)),
+                    in: capsule
+                )
+        } else {
+            capsule.fill(fallbackFill)
+        }
+    }
+}
+
+/// 可交互 KPI 曲线卡片：支持鼠标沿折线划过实时查看任意一天的精确日期与数值，切换页面时曲线平滑动态展开
+private struct QuotaHUDInteractiveKPICard: View {
+    let title: String
+    let value: String
+    let subtitle: String
+    let points: [(label: String, formatted: String, value: Double)]
+    let tint: Color
+    let reveal: CGFloat
+    let palette: HarborPalette
+    let isDark: Bool
+    var isFocused: Bool = false
+
+    @State private var hoverIdx: Int? = nil
+    @State private var isHovered: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let activePoint: (label: String, formatted: String, value: Double)? = {
+            guard let hoverIdx, points.indices.contains(hoverIdx) else { return nil }
+            return points[hoverIdx]
+        }()
+
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 4) {
+                Text(title)
+                    .harborFont(10.5, weight: .medium)
+                    .foregroundStyle(palette.tertiary)
+                Spacer(minLength: 2)
+                if let activePoint {
+                    Text(activePoint.label)
+                        .harborFont(9.5, weight: .semibold, design: .rounded)
+                        .foregroundStyle(tint)
+                        .transition(.opacity)
+                }
+            }
+            Text(activePoint?.formatted ?? value)
+                .harborFont(20, weight: .bold, design: .rounded)
+                .foregroundStyle(palette.primary)
+                .monospacedDigit()
+                .contentTransition(.numericText())
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            Text(activePoint != nil ? "悬停单日数据" : subtitle)
+                .harborFont(9.5, weight: .regular)
+                .foregroundStyle(palette.tertiary)
+                .lineLimit(1)
+
+            GeometryReader { geo in
+                let values = points.map(\.value)
+                let maxVal = max(1, values.max() ?? 1)
+                ZStack {
+                    Canvas { ctx, size in
+                        guard values.count >= 2 else { return }
+                        var path = Path()
+                        for (i, v) in values.enumerated() {
+                            let x = size.width * CGFloat(i) / CGFloat(max(1, values.count - 1))
+                            let y = size.height - (size.height - 4) * CGFloat(v / maxVal) * reveal - 2
+                            if i == 0 { path.move(to: CGPoint(x: x, y: y)) }
+                            else { path.addLine(to: CGPoint(x: x, y: y)) }
+                        }
+                        var fillPath = path
+                        fillPath.addLine(to: CGPoint(x: size.width, y: size.height))
+                        fillPath.addLine(to: CGPoint(x: 0, y: size.height))
+                        fillPath.closeSubpath()
+                        ctx.fill(
+                            fillPath,
+                            with: .linearGradient(
+                                Gradient(colors: [tint.opacity(isHovered ? 0.32 : 0.22), tint.opacity(0.0)]),
+                                startPoint: CGPoint(x: 0, y: 0),
+                                endPoint: CGPoint(x: 0, y: size.height)
+                            )
+                        )
+                        ctx.stroke(path, with: .color(tint.opacity(0.95)), style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
+
+                        if let hoverIdx, values.indices.contains(hoverIdx) {
+                            let x = size.width * CGFloat(hoverIdx) / CGFloat(max(1, values.count - 1))
+                            let y = size.height - (size.height - 4) * CGFloat(values[hoverIdx] / maxVal) * reveal - 2
+                            var guide = Path()
+                            guide.move(to: CGPoint(x: x, y: 0))
+                            guide.addLine(to: CGPoint(x: x, y: size.height))
+                            ctx.stroke(guide, with: .color(tint.opacity(0.45)), style: StrokeStyle(lineWidth: 0.9, dash: [2, 2]))
+                            let halo = CGRect(x: x - 4.5, y: y - 4.5, width: 9, height: 9)
+                            ctx.fill(Path(ellipseIn: halo), with: .color(tint.opacity(0.28)))
+                            let dot = CGRect(x: x - 2.6, y: y - 2.6, width: 5.2, height: 5.2)
+                            ctx.fill(Path(ellipseIn: dot), with: .color(tint))
+                        }
+                    }
+                }
+                .contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let pt):
+                        guard !points.isEmpty else { return }
+                        let ratio = max(0, min(1, pt.x / max(1, geo.size.width)))
+                        let idx = Int((ratio * CGFloat(max(0, points.count - 1))).rounded())
+                        if hoverIdx != idx {
+                            hoverIdx = idx
+                        }
+                    case .ended:
+                        hoverIdx = nil
+                    }
+                }
+            }
+            .frame(height: 24)
+        }
+        .padding(13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .harborLiquidGlassCard(radius: 14, emphasized: isHovered || isFocused)
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(isFocused ? tint.opacity(isDark ? 0.55 : 0.42) : .clear, lineWidth: 1.0)
+        )
+        .scaleEffect(isHovered && !reduceMotion ? 1.012 : 1.0)
+        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.80), value: isHovered)
+        .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.84), value: hoverIdx)
+        .onHover { isHovered = $0 }
+    }
+}
+
+/// 可点击筛选的按智能体明细液态玻璃卡片
+private struct QuotaHUDAgentInteractiveCard<Content: View>: View {
+    let isSelected: Bool
+    let tint: Color
+    let onTap: () -> Void
+    @ViewBuilder let content: Content
+
+    @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button(action: onTap) {
+            content
+                .padding(14)
+                .harborLiquidGlassCard(radius: 15, emphasized: isHovered || isSelected)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        .strokeBorder(
+                            isSelected ? tint.opacity(0.65) : (isHovered ? Color.white.opacity(0.24) : .clear),
+                            lineWidth: isSelected ? 1.2 : 0.85
+                        )
+                )
+                .scaleEffect(isHovered && !reduceMotion ? 1.012 : 1.0)
+                .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.80), value: isHovered)
+        .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.82), value: isSelected)
+        .onHover { isHovered = $0 }
+    }
+}
+
+private struct QuotaAgentHUDWindowView: View {
+    @AppStorage(AgentQuotaPreferences.key) private var enabledQuotaAgentsRaw = AgentQuotaPreferences.defaultIDs.joined(separator: ",")
+    @State private var usage = UnifiedActivities.shared.agentUsage
+    private var providers: [AgentProviderUsage] {
+        QuotaAnalyticsStore.enabled(AgentQuotaPreferences.enabledIDs(from: enabledQuotaAgentsRaw), from: usage)
+    }
+    let initialFocusedID: String?
+    let initialFocus: QuotaDetailKind
+    let preferredScheme: ColorScheme
+    let presentationToken: Int
+    let onClose: () -> Void
+
+    @Default(.appAppearance) private var appAppearance
+    @Environment(\.colorScheme) private var systemColorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var hudFilterNS
+    @Namespace private var hudRangeNS
+    @State private var selectedProviderID: String? = nil
+    @State private var focusedKind: QuotaDetailKind = .tokens
+    @State private var range: QuotaHUDRange = .month
+    @State private var hoveredDayKey: String? = nil
+    @State private var pinnedDayKey: String? = nil
+    @State private var hoveredBarDayKey: String? = nil
+    @State private var pinnedBarDayKey: String? = nil
+    @State private var hoveredShareID: String? = nil
+    @State private var appeared = false
+    @State private var chartReveal: CGFloat = 0
+
+    private var resolvedScheme: ColorScheme { appAppearance.colorScheme ?? systemColorScheme }
+    private var isDark: Bool { resolvedScheme == .dark }
+    private var palette: HarborPalette { HarborPalette(scheme: resolvedScheme) }
+    private var cardBG: Color { isDark ? Color.white.opacity(0.07) : Color.white.opacity(0.38) }
+    private var cardBorder: Color { isDark ? Color.white.opacity(0.15) : Color.white.opacity(0.68) }
+
+    @State private var analytics = QuotaAnalyticsStore()
+    private typealias DayAggregate = QuotaAnalyticsStore.Day
+
+    private func compactTokensHUD(_ value: Int) -> String { QuotaAnalyticsStore.tokens(value) }
+    private func formatUSDHUD(_ value: Double) -> String { QuotaAnalyticsStore.money(value) }
+
+    private func triggerDataTransition() {
+        guard !reduceMotion else {
+            chartReveal = 1.0
+            return
+        }
+        chartReveal = 0.08
+        withAnimation(.spring(response: 0.52, dampingFraction: 0.80)) {
+            chartReveal = 1.0
+        }
+    }
+
+    var body: some View {
+        let providers = self.providers
+        let snapshot = analytics.snapshot(providers: providers, selection: selectedProviderID, days: range.rawValue)
+        let series = snapshot.series
+        let yearSeries = snapshot.year.series
+        let totalTokens = snapshot.totalTokens
+        let totalCost = snapshot.totalCost
+        let activeDays = snapshot.activeDays
+        let avgActiveTokens = activeDays > 0 ? totalTokens / activeDays : 0
+        let peakDay = snapshot.peakDay
+        let yearActiveDays = snapshot.year.activeDays
+        let yearAvgTokens = snapshot.year.average
+        let yearPeak = snapshot.year.peak
+        let streaks = snapshot.year.streaks
+        let providerShares = snapshot.providerShares
+        let tokenPoints = snapshot.tokenPoints
+        let costPoints = snapshot.costPoints
+        let activePoints = snapshot.activePoints
+
+        VStack(spacing: 0) {
+            // Top Agent HUD Filter Bar
+            HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        hudFilterPill(id: nil, title: "全部 Agent", isSelected: selectedProviderID == nil)
+                        ForEach(providers, id: \.id) { p in
+                            hudFilterPill(
+                                id: p.id,
+                                title: AgentQuotaAccountStore.shared.displayName(for: p.id),
+                                isSelected: selectedProviderID.map { AgentProviderUsage.matchesProviderID(p.id, query: $0) } ?? false
+                            )
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                Spacer(minLength: 8)
+
+                HStack(spacing: 2) {
+                    ForEach(QuotaHUDRange.allCases) { item in
+                        let selected = range == item
+                        Button {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.82)) {
+                                range = item
+                                pinnedBarDayKey = nil
+                            }
+                            triggerDataTransition()
+                        } label: {
+                            Text(item.title)
+                                .harborFont(11, weight: selected ? .semibold : .medium)
+                                .foregroundStyle(selected ? palette.primary : palette.secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background {
+                                    if selected {
+                                        Capsule(style: .continuous)
+                                            .fill(isDark ? Color.white.opacity(0.18) : Color.white.opacity(0.88))
+                                            .overlay(
+                                                Capsule(style: .continuous)
+                                                    .strokeBorder(Color.white.opacity(isDark ? 0.30 : 0.95), lineWidth: 0.75)
+                                            )
+                                            .shadow(color: Color.black.opacity(isDark ? 0.24 : 0.08), radius: 4, y: 1)
+                                            .matchedGeometryEffect(id: "hud-range-pill", in: hudRangeNS)
+                                    }
+                                }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(3)
+                .background {
+                    QuotaHUDGlassCapsuleBackground(isDark: isDark, fallbackFill: cardBG)
+                }
+                .overlay(Capsule(style: .continuous).strokeBorder(cardBorder, lineWidth: 0.75))
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 36)
+            .padding(.bottom, 12)
+
+            ScrollViewReader { scrollProxy in
+            ScrollView(.vertical, showsIndicators: true) {
+                Color.clear
+                    .frame(height: 0)
+                    .background(HarborIOSOverlayScrollConfigurator(isDark: isDark))
+
+                VStack(alignment: .leading, spacing: 14) {
+                    // 1. 5-Column Interactive KPI Strip
+                    HStack(spacing: 10) {
+                        QuotaHUDInteractiveKPICard(
+                            title: "Token",
+                            value: compactTokensHUD(totalTokens),
+                            subtitle: "近 \(range.title) 总用量",
+                            points: tokenPoints,
+                            tint: Color(red: 0.22, green: 0.84, blue: 0.54),
+                            reveal: chartReveal,
+                            palette: palette,
+                            isDark: isDark,
+                            isFocused: focusedKind == .tokens
+                        )
+                        QuotaHUDInteractiveKPICard(
+                            title: "按 API 价格折合",
+                            value: formatUSDHUD(totalCost),
+                            subtitle: "估算等值 API 成本",
+                            points: costPoints,
+                            tint: Color(red: 0.34, green: 0.64, blue: 1.0),
+                            reveal: chartReveal,
+                            palette: palette,
+                            isDark: isDark,
+                            isFocused: focusedKind == .cost
+                        )
+                        QuotaHUDInteractiveKPICard(
+                            title: "活跃日均",
+                            value: compactTokensHUD(avgActiveTokens),
+                            subtitle: "平均每日 Token",
+                            points: tokenPoints,
+                            tint: Color(red: 0.62, green: 0.48, blue: 1.0),
+                            reveal: chartReveal,
+                            palette: palette,
+                            isDark: isDark
+                        )
+                        QuotaHUDInteractiveKPICard(
+                            title: "活跃天数",
+                            value: "\(activeDays) / \(series.count)",
+                            subtitle: "有用量的天数",
+                            points: activePoints,
+                            tint: Color(red: 0.96, green: 0.68, blue: 0.24),
+                            reveal: chartReveal,
+                            palette: palette,
+                            isDark: isDark
+                        )
+                        QuotaHUDInteractiveKPICard(
+                            title: "最高单日",
+                            value: compactTokensHUD(peakDay?.totalTokens ?? 0),
+                            subtitle: peakDay.map { $0.label } ?? "—",
+                            points: tokenPoints,
+                            tint: Color(red: 0.94, green: 0.42, blue: 0.56),
+                            reveal: chartReveal,
+                            palette: palette,
+                            isDark: isDark
+                        )
+                    }
+
+                    // 2. Full-Width Usage Rhythm 52-Week Heatmap Card
+                    let inspectedDayKey = hoveredDayKey ?? pinnedDayKey
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(alignment: .firstTextBaseline) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("使用节奏")
+                                    .harborFont(13.5, weight: .semibold)
+                                    .foregroundStyle(palette.primary)
+                                Text("每天的 Token · 悬停或点击任意格子固定查看当日用量与成本")
+                                    .harborFont(10.5, weight: .regular)
+                                    .foregroundStyle(palette.tertiary)
+                            }
+                            Spacer()
+                            if let inspectedDayKey,
+                               let hit = yearSeries.first(where: { $0.dayKey == inspectedDayKey }) {
+                                HStack(spacing: 8) {
+                                    Text(hit.label)
+                                        .harborFont(11, weight: .semibold)
+                                        .foregroundStyle(palette.primary)
+                                    Text(compactTokensHUD(hit.totalTokens) + " Tokens")
+                                        .harborFont(11, weight: .bold, design: .rounded)
+                                        .foregroundStyle(Color(red: 0.22, green: 0.84, blue: 0.54))
+                                        .monospacedDigit()
+                                        .contentTransition(.numericText())
+                                    if hit.totalCostUSD > 0 {
+                                        Text(formatUSDHUD(hit.totalCostUSD))
+                                            .harborFont(11, weight: .medium, design: .rounded)
+                                            .foregroundStyle(palette.secondary)
+                                            .monospacedDigit()
+                                            .contentTransition(.numericText())
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(palette.activeFill, in: Capsule())
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(isDark ? 0.16 : 0.45), lineWidth: 0.7))
+                                .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                            }
+                        }
+                        .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.84), value: inspectedDayKey)
+
+                        hudYearHeatmap(year: snapshot.year, activeKey: inspectedDayKey)
+
+                        Divider().opacity(0.35)
+
+                        HStack(spacing: 16) {
+                            hudMiniStat(title: "活跃天数", value: "\(yearActiveDays) / \(yearSeries.count)", caption: "有用量的天数")
+                            hudMiniStat(title: "活跃日平均", value: compactTokensHUD(yearAvgTokens), caption: "平均 Token")
+                            hudMiniStat(
+                                title: "用得最多的一天",
+                                value: compactTokensHUD(yearPeak?.totalTokens ?? 0),
+                                caption: yearPeak.map { $0.label } ?? "—"
+                            )
+                            hudMiniStat(title: "连续使用", value: "\(streaks.current) 天", caption: "最长 \(streaks.longest) 天")
+                        }
+                    }
+                    .padding(16)
+                    .harborLiquidGlassCard(radius: 16, emphasized: focusedKind == .tokens)
+                    .id("hud-section-tokens")
+
+                    // 3. Two-Column Row: Animated Token Trend Bars + Animated Interactive Agent Share Donut
+                    HStack(alignment: .top, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(alignment: .firstTextBaseline) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Token 趋势")
+                                        .harborFont(13.5, weight: .semibold)
+                                        .foregroundStyle(palette.primary)
+                                    Text("悬停或点击柱条查看当日各 Agent 分布")
+                                        .harborFont(10, weight: .regular)
+                                        .foregroundStyle(palette.tertiary)
+                                }
+                                Spacer()
+                                VStack(alignment: .trailing, spacing: 1) {
+                                    Text(compactTokensHUD(totalTokens))
+                                        .harborFont(15, weight: .bold, design: .rounded)
+                                        .foregroundStyle(palette.primary)
+                                        .monospacedDigit()
+                                        .contentTransition(.numericText())
+                                    Text("按 API 价格估算 ≈\(formatUSDHUD(totalCost))")
+                                        .harborFont(10, weight: .regular)
+                                        .foregroundStyle(palette.tertiary)
+                                        .contentTransition(.numericText())
+                                }
+                            }
+                            hudStackedTrendBars(series: series)
+                        }
+                        .padding(16)
+                        .frame(maxWidth: .infinity, minHeight: 234, alignment: .topLeading)
+                        .harborLiquidGlassCard(radius: 16, emphasized: focusedKind == .cost)
+                        .id("hud-section-cost")
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("各 Agent 占比")
+                                    .harborFont(13.5, weight: .semibold)
+                                    .foregroundStyle(palette.primary)
+                                Text("悬停高亮 · 点击任意 Agent 筛选详情")
+                                    .harborFont(10, weight: .regular)
+                                    .foregroundStyle(palette.tertiary)
+                            }
+                            HStack(spacing: 14) {
+                                hudDonutChart(shares: providerShares, totalTokens: totalTokens, totalCost: totalCost)
+                                    .frame(width: 114, height: 114)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    ForEach(providerShares.prefix(5), id: \.provider.id) { item in
+                                        let isRowFocused = hoveredShareID == item.provider.id
+                                            || (selectedProviderID.map { AgentProviderUsage.matchesProviderID(item.provider.id, query: $0) } ?? false)
+                                        Button {
+                                            withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82)) {
+                                                if selectedProviderID == item.provider.id {
+                                                    selectedProviderID = nil
+                                                } else {
+                                                    selectedProviderID = item.provider.id
+                                                }
+                                            }
+                                            triggerDataTransition()
+                                        } label: {
+                                            HStack(spacing: 6) {
+                                                Circle()
+                                                    .fill(QuotaBrandInk.color(for: item.provider.id))
+                                                    .frame(width: 7, height: 7)
+                                                    .scaleEffect(isRowFocused ? 1.25 : 1.0)
+                                                QuotaBrandCircleBadge(id: item.provider.id, size: 14)
+                                                Text(AgentQuotaAccountStore.shared.displayName(for: item.provider.id))
+                                                    .harborFont(11, weight: isRowFocused ? .semibold : .medium)
+                                                    .foregroundStyle(palette.primary)
+                                                    .lineLimit(1)
+                                                Spacer(minLength: 4)
+                                                Text(compactTokensHUD(item.tokens))
+                                                    .harborFont(10.5, weight: .semibold, design: .rounded)
+                                                    .foregroundStyle(palette.primary)
+                                                    .monospacedDigit()
+                                                    .contentTransition(.numericText())
+                                                Text("\(Int((item.share * 100).rounded()))%")
+                                                    .harborFont(10, weight: .medium, design: .rounded)
+                                                    .foregroundStyle(palette.tertiary)
+                                                    .monospacedDigit()
+                                                    .contentTransition(.numericText())
+                                                    .frame(width: 28, alignment: .trailing)
+                                            }
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 3)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                    .fill(isRowFocused ? palette.activeFill : Color.clear)
+                                            )
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .onHover { hovering in
+                                            withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.82)) {
+                                                hoveredShareID = hovering ? item.provider.id : (hoveredShareID == item.provider.id ? nil : hoveredShareID)
+                                            }
+                                        }
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .frame(maxHeight: .infinity, alignment: .center)
+                        }
+                        .padding(16)
+                        .frame(minWidth: 344, maxWidth: 344, minHeight: 234, alignment: .topLeading)
+                        .harborLiquidGlassCard(radius: 16)
+                    }
+
+                    // 4. Bottom "按智能体" Interactive Per-Agent Breakdown Grid
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("按智能体")
+                                .harborFont(13.5, weight: .semibold)
+                                .foregroundStyle(palette.primary)
+                            Spacer()
+                            Text("点击卡片聚焦筛选 · 共 \(providerShares.count) 个")
+                                .harborFont(10.5, weight: .medium)
+                                .foregroundStyle(palette.tertiary)
+                        }
+
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 260, maximum: 340), spacing: 12)], spacing: 12) {
+                            ForEach(providerShares, id: \.provider.id) { item in
+                                hudAgentDetailCard(item: item)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 24)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .onAppear {
+                focusedKind = initialFocus
+                if initialFocus == .cost {
+                    DispatchQueue.main.async {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.86)) {
+                            scrollProxy.scrollTo("hud-section-cost", anchor: .center)
+                        }
+                    }
+                }
+            }
+            .onChange(of: presentationToken) { _, _ in
+                focusedKind = initialFocus
+                let targetID = initialFocus == .cost ? "hud-section-cost" : "hud-section-tokens"
+                DispatchQueue.main.async {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.86)) {
+                        scrollProxy.scrollTo(targetID, anchor: initialFocus == .cost ? .center : .top)
+                    }
+                }
+            }
+            }
+        }
+        .background {
+            QuotaHUDLiquidGlassBackdrop(isDark: isDark)
+                .ignoresSafeArea()
+        }
+        .environment(\.colorScheme, resolvedScheme)
+        .preferredColorScheme(appAppearance.colorScheme)
+        .scaleEffect(appeared ? 1.0 : 0.96)
+        .opacity(appeared ? 1.0 : 0.0)
+        .onAppear {
+            focusedKind = initialFocus
+            selectedProviderID = initialFocusedID
+            if !appeared {
+                withAnimation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84)) {
+                    appeared = true
+                }
+            }
+            triggerDataTransition()
+        }
+        .onReceive(UnifiedActivities.shared.$agentUsage) { latest in
+            if latest != usage { usage = latest }
+        }
+        .onChange(of: presentationToken) { _, _ in
+            focusedKind = initialFocus
+            selectedProviderID = initialFocusedID
+            pinnedDayKey = nil
+            pinnedBarDayKey = nil
+            appeared = false
+            withAnimation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84)) {
+                appeared = true
+            }
+            triggerDataTransition()
+        }
+        .onExitCommand(perform: onClose)
+    }
+
+    @ViewBuilder
+    private func hudFilterPill(id: String?, title: String, isSelected: Bool) -> some View {
+        Button {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82)) {
+                selectedProviderID = id
+                pinnedDayKey = nil
+                pinnedBarDayKey = nil
+            }
+            triggerDataTransition()
+        } label: {
+            HStack(spacing: 5) {
+                if let id {
+                    QuotaBrandCircleBadge(id: id, size: 14)
+                }
+                Text(title)
+                    .harborFont(11, weight: isSelected ? .semibold : .medium)
+                    .foregroundStyle(isSelected ? palette.primary : palette.secondary)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 5.5)
+            .background {
+                if isSelected {
+                    Capsule(style: .continuous)
+                        .fill(isDark ? Color.white.opacity(0.18) : Color.white.opacity(0.88))
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(Color.white.opacity(isDark ? 0.32 : 0.94), lineWidth: 0.8)
+                        )
+                        .shadow(color: Color.black.opacity(isDark ? 0.24 : 0.08), radius: 5, y: 1.5)
+                        .matchedGeometryEffect(id: "hud-filter-pill", in: hudFilterNS)
+                } else {
+                    Capsule(style: .continuous)
+                        .fill(cardBG)
+                        .overlay(Capsule(style: .continuous).strokeBorder(cardBorder.opacity(0.65), lineWidth: 0.7))
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func hudMiniStat(title: String, value: String, caption: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .harborFont(10, weight: .medium)
+                .foregroundStyle(palette.tertiary)
+            Text(value)
+                .harborFont(15, weight: .bold, design: .rounded)
+                .foregroundStyle(palette.primary)
+                .monospacedDigit()
+                .contentTransition(.numericText())
+            Text(caption)
+                .harborFont(9.5, weight: .regular)
+                .foregroundStyle(palette.tertiary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func hudYearHeatmap(year: QuotaAnalyticsStore.Year, activeKey: String?) -> some View {
+        let weeks = 53
+        let rows = 7
+        let maxTokens = max(1, year.peak?.totalTokens ?? 0)
+        let gridDays = year.grid
+
+        VStack(alignment: .leading, spacing: 6) {
+            GeometryReader { geo in
+                let gap: CGFloat = 2.5
+                let cellW = max(6, (geo.size.width - gap * CGFloat(weeks - 1)) / CGFloat(weeks))
+                let cellH = min(cellW, 13)
+                Canvas { ctx, size in
+                    for col in 0..<weeks {
+                        for row in 0..<rows {
+                            let x = CGFloat(col) * (cellW + gap)
+                            let y = CGFloat(row) * (cellH + gap)
+                            let rect = CGRect(x: x, y: y, width: cellW, height: cellH)
+                            guard let day = gridDays[col][row] else {
+                                ctx.fill(
+                                    Path(roundedRect: rect, cornerRadius: 2.5),
+                                    with: .color(isDark ? Color.white.opacity(0.025) : Color.black.opacity(0.025))
+                                )
+                                continue
+                            }
+                            let tk = day.totalTokens
+                            let ratio = tk > 0 ? pow(Double(tk) / Double(maxTokens), 0.55) : 0
+                            let color: Color = tk == 0
+                                ? (isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.07))
+                                : Color(red: 0.14, green: 0.84, blue: 0.44).opacity((0.24 + 0.76 * ratio) * Double(max(0.35, chartReveal)))
+                            ctx.fill(Path(roundedRect: rect, cornerRadius: 2.5), with: .color(color))
+                            if activeKey == day.dayKey {
+                                ctx.stroke(
+                                    Path(roundedRect: rect.insetBy(dx: -0.6, dy: -0.6), cornerRadius: 3),
+                                    with: .color(isDark ? Color.white.opacity(0.92) : Color.black.opacity(0.75)),
+                                    lineWidth: 1.3
+                                )
+                            }
+                        }
+                    }
+                }
+                .contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let pt):
+                        let col = min(weeks - 1, max(0, Int(pt.x / max(1, cellW + gap))))
+                        let row = min(rows - 1, max(0, Int(pt.y / max(1, cellH + gap))))
+                        let key = gridDays[col][row]?.dayKey
+                        if key != hoveredDayKey { hoveredDayKey = key }
+                    case .ended:
+                        if hoveredDayKey != nil { hoveredDayKey = nil }
+                    }
+                }
+                .onTapGesture { location in
+                    let col = min(weeks - 1, max(0, Int(location.x / max(1, cellW + gap))))
+                    let row = min(rows - 1, max(0, Int(location.y / max(1, cellH + gap))))
+                    guard let key = gridDays[col][row]?.dayKey else { return }
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.84)) {
+                        pinnedDayKey = (pinnedDayKey == key) ? nil : key
+                    }
+                }
+            }
+            .frame(height: 7 * 13 + 6 * 2.5)
+
+            HStack {
+                Text("近 52 周活跃热力图（周一至周日对齐）")
+                    .harborFont(9.5, weight: .regular)
+                    .foregroundStyle(palette.tertiary)
+                Spacer()
+                HStack(spacing: 3) {
+                    Text("少").harborFont(9, weight: .regular).foregroundStyle(palette.tertiary)
+                    ForEach(0..<5, id: \.self) { lv in
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(lv == 0
+                                  ? (isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.08))
+                                  : Color(red: 0.14, green: 0.84, blue: 0.44).opacity(0.22 + Double(lv) * 0.19))
+                            .frame(width: 9, height: 9)
+                    }
+                    Text("多").harborFont(9, weight: .regular).foregroundStyle(palette.tertiary)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func hudStackedTrendBars(series: [DayAggregate]) -> some View {
+        let maxTokens = max(1, series.map(\.totalTokens).max() ?? 1)
+        let activeBarKey = hoveredBarDayKey ?? pinnedBarDayKey
+
+        VStack(alignment: .leading, spacing: 8) {
+            GeometryReader { geo in
+                let count = max(1, series.count)
+                let gap: CGFloat = count > 90 ? 0.8 : (count > 35 ? 1.6 : 3.5)
+                let barW = max(2.0, (geo.size.width - gap * CGFloat(count - 1)) / CGFloat(count))
+                let maxH = max(20, geo.size.height)
+
+                HStack(alignment: .bottom, spacing: gap) {
+                    ForEach(series) { day in
+                        let isActive = activeBarKey == day.dayKey
+                        let dimmed = activeBarKey != nil && !isActive
+                        let totalH: CGFloat = day.totalTokens > 0
+                            ? max(4, maxH * CGFloat(Double(day.totalTokens) / Double(maxTokens)) * chartReveal)
+                            : 2.5
+
+                        VStack(spacing: 0) {
+                            if day.totalTokens <= 0 {
+                                RoundedRectangle(cornerRadius: 1, style: .continuous)
+                                    .fill(palette.tertiary.opacity(0.26))
+                                    .frame(width: barW, height: 2.5)
+                            } else {
+                                VStack(spacing: 0.8) {
+                                    ForEach(Array(day.byProvider.reversed().enumerated()), id: \.offset) { _, seg in
+                                        let segH = max(1.5, totalH * CGFloat(Double(seg.tokens) / Double(max(1, day.totalTokens))))
+                                        RoundedRectangle(cornerRadius: barW >= 5 ? 2.2 : 1.2, style: .continuous)
+                                            .fill(QuotaBrandInk.color(for: seg.id).opacity(dimmed ? 0.42 : 0.94))
+                                            .frame(width: barW, height: segH)
+                                    }
+                                }
+                                .shadow(color: isActive ? Color.white.opacity(isDark ? 0.35 : 0.0) : .clear, radius: 4)
+                            }
+                        }
+                        .frame(width: barW, height: maxH, alignment: .bottom)
+                        .scaleEffect(x: isActive ? 1.12 : 1.0, y: 1.0, anchor: .bottom)
+                        .contentShape(Rectangle())
+                        .onHover { hovering in
+                            if hovering {
+                                hoveredBarDayKey = day.dayKey
+                            } else if hoveredBarDayKey == day.dayKey {
+                                hoveredBarDayKey = nil
+                            }
+                        }
+                        .onTapGesture {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.82)) {
+                                pinnedBarDayKey = (pinnedBarDayKey == day.dayKey) ? nil : day.dayKey
+                            }
+                        }
+                    }
+                }
+                .animation(reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.82), value: chartReveal)
+                .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.84), value: activeBarKey)
+            }
+            .frame(height: 138)
+
+            if let key = activeBarKey, let day = series.first(where: { $0.dayKey == key }) {
+                HStack(spacing: 8) {
+                    Text(day.label)
+                        .harborFont(10.5, weight: .semibold)
+                        .foregroundStyle(palette.primary)
+                    Text(compactTokensHUD(day.totalTokens) + " Tokens")
+                        .harborFont(10.5, weight: .bold, design: .rounded)
+                        .foregroundStyle(palette.primary)
+                        .contentTransition(.numericText())
+                    if day.totalCostUSD > 0 {
+                        Text(formatUSDHUD(day.totalCostUSD))
+                            .harborFont(10.5, weight: .medium, design: .rounded)
+                            .foregroundStyle(palette.secondary)
+                            .contentTransition(.numericText())
+                    }
+                    Spacer()
+                }
+                .transition(.opacity)
+            } else {
+                HStack {
+                    Text(series.first.map { $0.label } ?? "")
+                        .harborFont(9.5, weight: .regular)
+                        .foregroundStyle(palette.tertiary)
+                    Spacer()
+                    Text(series.last.map { $0.label } ?? "")
+                        .harborFont(9.5, weight: .regular)
+                        .foregroundStyle(palette.tertiary)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func hudDonutChart(
+        shares: [(provider: AgentProviderUsage, tokens: Int, cost: Double, share: Double)],
+        totalTokens: Int,
+        totalCost: Double
+    ) -> some View {
+        let segments: [(id: String, start: CGFloat, end: CGFloat, color: Color)] = {
+            var out: [(String, CGFloat, CGFloat, Color)] = []
+            var cursor: CGFloat = 0
+            for item in shares where item.share > 0.005 {
+                let sweep = CGFloat(item.share)
+                let start = cursor
+                let end = max(start + 0.004, cursor + sweep - 0.008)
+                out.append((item.provider.id, start, end, QuotaBrandInk.color(for: item.provider.id)))
+                cursor += sweep
+            }
+            return out
+        }()
+        let focusedShare = hoveredShareID.flatMap { id in shares.first(where: { $0.provider.id == id }) }
+
+        ZStack {
+            Circle()
+                .stroke(isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.08), lineWidth: 12)
+                .padding(8)
+
+            ForEach(segments, id: \.id) { seg in
+                let isFocused = hoveredShareID == seg.id
+                    || (selectedProviderID.map { AgentProviderUsage.matchesProviderID(seg.id, query: $0) } ?? false)
+                let dimmed = hoveredShareID != nil && hoveredShareID != seg.id
+                Circle()
+                    .trim(from: seg.start * chartReveal, to: seg.end * chartReveal)
+                    .stroke(
+                        seg.color.opacity(dimmed ? 0.35 : 0.96),
+                        style: StrokeStyle(lineWidth: isFocused ? 14 : 12, lineCap: .round)
+                    )
+                    .rotationEffect(.degrees(-90))
+                    .padding(8)
+                    .shadow(color: isFocused ? seg.color.opacity(0.55) : .clear, radius: 5)
+            }
+            .animation(reduceMotion ? nil : .spring(response: 0.52, dampingFraction: 0.80), value: chartReveal)
+            .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.82), value: hoveredShareID)
+
+            VStack(spacing: 1) {
+                Text(compactTokensHUD(focusedShare?.tokens ?? totalTokens))
+                    .harborFont(13.5, weight: .bold, design: .rounded)
+                    .foregroundStyle(palette.primary)
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                Text(focusedShare.map { formatUSDHUD($0.cost) } ?? formatUSDHUD(totalCost))
+                    .harborFont(9, weight: .medium, design: .rounded)
+                    .foregroundStyle(palette.tertiary)
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func hudAgentDetailCard(item: (provider: AgentProviderUsage, tokens: Int, cost: Double, share: Double)) -> some View {
+        let p = item.provider
+        let tint = QuotaBrandInk.color(for: p.id)
+        let recent = (p.dailyActivity ?? []).suffix(20).map { Double($0.tokens) }
+        let isCardSelected = selectedProviderID.map { AgentProviderUsage.matchesProviderID(p.id, query: $0) } ?? false
+
+        QuotaHUDAgentInteractiveCard(
+            isSelected: isCardSelected,
+            tint: tint,
+            onTap: {
+                withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82)) {
+                    selectedProviderID = isCardSelected ? nil : p.id
+                }
+                triggerDataTransition()
+            }
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 7) {
+                    QuotaBrandCircleBadge(id: p.id, size: 18)
+                    Text(AgentQuotaAccountStore.shared.displayName(for: p.id))
+                        .harborFont(13, weight: .semibold)
+                        .foregroundStyle(palette.primary)
+                    Spacer()
+                    Text("\(Int((item.share * 100).rounded()))%")
+                        .harborFont(10, weight: .semibold, design: .rounded)
+                        .foregroundStyle(palette.secondary)
+                        .contentTransition(.numericText())
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(palette.subtleFill, in: Capsule())
+                }
+
+                HStack(alignment: .bottom) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(compactTokensHUD(item.tokens))
+                            .harborFont(22, weight: .bold, design: .rounded)
+                            .foregroundStyle(palette.primary)
+                            .monospacedDigit()
+                            .contentTransition(.numericText())
+                        Text("估算费用 ≈\(formatUSDHUD(item.cost))")
+                            .harborFont(10, weight: .medium)
+                            .foregroundStyle(palette.tertiary)
+                            .contentTransition(.numericText())
+                    }
+                    Spacer()
+                    Canvas { ctx, size in
+                        let mx = max(1, recent.max() ?? 1)
+                        let n = max(1, recent.count)
+                        let gap: CGFloat = 2
+                        let bw = max(2, (size.width - gap * CGFloat(n - 1)) / CGFloat(n))
+                        for (i, v) in recent.enumerated() {
+                            let h = v > 0 ? max(3, size.height * CGFloat(v / mx) * chartReveal) : 2
+                            let rect = CGRect(x: CGFloat(i) * (bw + gap), y: size.height - h, width: bw, height: h)
+                            ctx.fill(Path(roundedRect: rect, cornerRadius: 1.5), with: .color(tint.opacity(v > 0 ? 0.9 : 0.22)))
+                        }
+                    }
+                    .frame(width: 82, height: 28)
+                }
+
+                Divider().opacity(0.3)
+
+                if let bill = p.billing, let balance = bill.balance {
+                    HStack {
+                        Text("API 账户余额")
+                            .harborFont(10.5, weight: .medium)
+                            .foregroundStyle(palette.secondary)
+                        Spacer()
+                        Text(AgentUsageSelection.amount(balance, bill.currencyCode))
+                            .harborFont(12, weight: .bold, design: .rounded)
+                            .foregroundStyle(palette.primary)
+                            .monospacedDigit()
+                    }
+                } else if !p.windows.isEmpty {
+                    VStack(spacing: 5) {
+                        ForEach(Array(p.windows.prefix(2).enumerated()), id: \.offset) { _, win in
+                            let rem = min(100, max(0, win.remaining))
+                            HStack(spacing: 6) {
+                                Text(win.label ?? win.cycle)
+                                    .harborFont(10, weight: .medium)
+                                    .foregroundStyle(palette.secondary)
+                                    .lineLimit(1)
+                                Spacer()
+                                Text("剩余 \(Int(rem.rounded()))%")
+                                    .harborFont(10, weight: .semibold, design: .rounded)
+                                    .foregroundStyle(palette.primary)
+                                    .monospacedDigit()
+                            }
+                        }
+                    }
+                } else {
+                    Text("暂无实时额度窗口，仅统计本地 Token")
+                        .harborFont(10, weight: .regular)
+                        .foregroundStyle(palette.tertiary)
+                }
             }
         }
     }

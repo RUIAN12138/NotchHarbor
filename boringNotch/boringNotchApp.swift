@@ -10,6 +10,7 @@ import ApplicationServices
 import Combine
 import Defaults
 import KeyboardShortcuts
+import Security
 import Sparkle
 import SwiftUI
 
@@ -97,10 +98,53 @@ private enum SystemIslandAccessibility {
 struct DynamicNotchApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 
+    /// 仅对正式 Developer ID 分发签名包开启后台静默自动下载/安装，避免本地 Apple Development / ad-hoc 调试包被线上版本自动覆盖。
+    private static var isDistributionSignedBuild: Bool {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let selfCode = code else { return false }
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(selfCode, [], &staticCode) == errSecSuccess, let sCode = staticCode else { return false }
+        var infoCF: CFDictionary?
+        guard SecCodeCopySigningInformation(sCode, SecCSFlags(rawValue: kSecCSSigningInformation), &infoCF) == errSecSuccess,
+              let info = infoCF as? [String: Any],
+              let certs = info[kSecCodeInfoCertificates as String] as? [SecCertificate],
+              let leaf = certs.first else {
+            return false
+        }
+        var summary: CFString?
+        guard SecCertificateCopyCommonName(leaf, &summary) == errSecSuccess,
+              let cn = summary as String? else {
+            return false
+        }
+        return cn.hasPrefix("Developer ID Application:")
+    }
+
     @MainActor static let updaterController: SPUStandardUpdaterController? = {
         guard let feed = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String,
               !feed.isEmpty else { return nil }
-        return SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+        let controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+        let updater = controller.updater
+        if isDistributionSignedBuild {
+            let migrationKey = "harborAutoDownloadUpdatesDefaultV1"
+            if !UserDefaults.standard.bool(forKey: migrationKey) {
+                UserDefaults.standard.set(true, forKey: migrationKey)
+                if updater.automaticallyChecksForUpdates {
+                    updater.automaticallyDownloadsUpdates = true
+                }
+            }
+            if updater.automaticallyChecksForUpdates && updater.automaticallyDownloadsUpdates {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(5))
+                    if updater.canCheckForUpdates {
+                        updater.checkForUpdatesInBackground()
+                    }
+                }
+            }
+        } else {
+            // 本地开发签名包关闭自动静默下载，保留手动「检查更新」能力
+            updater.automaticallyDownloadsUpdates = false
+        }
+        return controller
     }()
 
     init() {

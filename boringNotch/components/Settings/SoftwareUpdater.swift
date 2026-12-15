@@ -57,6 +57,9 @@ struct UpdaterSettingsView: View {
                 .disabled(!automaticallyChecksForUpdates)
                 .onChange(of: automaticallyDownloadsUpdates) { _, newValue in
                     updater.automaticallyDownloadsUpdates = newValue
+                    if newValue && updater.automaticallyChecksForUpdates && updater.canCheckForUpdates {
+                        updater.checkForUpdatesInBackground()
+                    }
                 }
 
             HStack {

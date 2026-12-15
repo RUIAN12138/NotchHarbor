@@ -31,6 +31,19 @@ enum IslandAgentProgress {
         return line.islandClipped(42)
     }
 
+    /// 从推理文本中逐句筛选第一条隐私安全的摘要，屏蔽路径、命令与密钥片段。
+    static func reasoningSummary(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let sample = String(raw.prefix(1536))
+        let normalized = sample.replacingOccurrences(of: ". ", with: "\n")
+        for chunk in normalized.split(whereSeparator: { $0.isNewline || "。！？".contains($0) }).prefix(8) {
+            if let clean = text(String(chunk)) {
+                return clean
+            }
+        }
+        return nil
+    }
+
     static func basename(_ path: String?) -> String {
         guard let path else { return "" }
         let base = (path.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).lastPathComponent
@@ -52,7 +65,15 @@ enum IslandAgentProgress {
         if name == "exec" || name == "exec_command" || name == "bash" || name == "shell"
             || name.contains("run_command") || name.contains("shell_command") || name.contains("terminal") {
             if let cmd = (args["cmd"] ?? args["command"] ?? args["CommandLine"]) as? String {
-                return shell(cmd)
+                let classified = shell(cmd)
+                if classified.verb == "执行终端命令",
+                   let summary = text(args["toolSummary"] as? String) {
+                    return (summary, "")
+                }
+                return classified
+            }
+            if let summary = text(args["toolSummary"] as? String) {
+                return (summary, "")
             }
             if let argv = args["command"] as? [String], !argv.isEmpty {
                 return shell(argv.count > 2 && argv[1].contains("c") && argv[1].hasPrefix("-")
@@ -80,7 +101,7 @@ enum IslandAgentProgress {
             return patch(patchBody)
         }
         func file() -> String {
-            for key in ["file_path", "path", "TargetFile", "AbsolutePath", "filePath", "filename", "notebook_path", "DirectoryPath"] {
+            for key in ["file_path", "path", "Path", "TargetFile", "AbsolutePath", "filePath", "filename", "notebook_path", "DirectoryPath"] {
                 if let path = args[key] as? String { return basename(path) }
             }
             return ""
@@ -94,7 +115,8 @@ enum IslandAgentProgress {
         if ["rg", "glob", "grep"].contains(name) || ["grep_search", "find_by_name", "search_files", "search_file"].contains(where: name.contains) {
             return ("检索代码与文件", "")
         }
-        if name == "todowrite" || name == "update_plan" { return ("更新任务清单", "") }
+        if name == "todowrite" || name == "update_plan" || name == "update_steps" { return ("更新任务清单", "") }
+        if name == "update_focus" { return ("更新任务焦点", "") }
         if name == "task" || name == "agent" || name.contains("spawn_agent") || name.contains("invoke_subagent") { return ("启动子任务", "") }
         if name.contains("wait_agent") { return ("等待子任务", "") }
         if name.contains("github") { return ("访问 GitHub", "") }
@@ -209,7 +231,7 @@ enum IslandAgentProgress {
         }
         // A generic, completed wrapper adds no information to a real update.
         if context != nil, let step, step.isCompleted, !step.isError,
-           ["执行工具操作", "运行 JavaScript 脚本", "查看执行进度"].contains(step.verb),
+           ["执行工具操作", "运行 JavaScript 脚本", "查看执行进度", "更新任务焦点"].contains(step.verb),
            action == step.formattedLine {
             action = nil
         }

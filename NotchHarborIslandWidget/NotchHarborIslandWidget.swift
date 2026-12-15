@@ -777,22 +777,17 @@ struct NotchHarborLiveActivityWidget: Widget {
                     Text("第 \(s.stepCount) 步")
                 }
                 if s.urgency.isBusy || s.urgency.requiresIntervention {
-                    let elapsedText: String = {
-                        if let label = s.elapsedLabel, !label.isEmpty {
-                            return label
-                        }
-                        let total = max(0, Int(Date().timeIntervalSince(s.startDate)))
-                        let h = total / 3600
-                        let m = (total % 3600) / 60
-                        let sec = total % 60
-                        return h > 0
-                            ? String(format: "%d:%02d:%02d", h, m, sec)
-                            : String(format: "%d:%02d", m, sec)
-                    }()
                     HStack(spacing: 3) {
                         Image(systemName: "clock")
                             .accessibilityLabel("运行耗时")
-                        Text(elapsedText)
+                        // WidgetKit advances this clock without re-archiving the island.
+                        // Bound its width so the timer cannot squeeze out the task title.
+                        Text(timerInterval: s.startDate...s.startDate.addingTimeInterval(365 * 86400),
+                             countsDown: false, showsHours: true)
+                            .monospacedDigit()
+                            .minimumScaleFactor(0.8)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 49, alignment: .trailing)
                             .contentTransition(.identity)
                     }
                 }

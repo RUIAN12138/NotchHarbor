@@ -109,7 +109,11 @@ final class CodexDesktopApprovals: @unchecked Sendable {
                   let lastNewline = data.lastIndex(of: 10) else { return }
             let oldOffset = cursor.offset
             cursor.offset = start + UInt64(lastNewline + 1)
-            let complete = data.prefix(lastNewline + 1).split(separator: 10)
+            let bytes = data.prefix(lastNewline + 1)
+            // Most appended bytes are not approval events. Advance the cursor,
+            // but avoid splitting and allocating a slice for each unrelated line.
+            guard signalBytes.contains(where: { bytes.range(of: $0) != nil }) else { return }
+            let complete = bytes.split(separator: 10)
             let lines = start > oldOffset ? complete.dropFirst() : complete[...]
             let clock = ISO8601DateFormatter()
             clock.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -648,17 +652,20 @@ final class CodexDesktopApprovalPanel: @unchecked Sendable {
         guard trustedPID else { return false }
         let root = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(root, 0.10)
-        let windows = Self.attribute(root, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        let windows = Self.windowRoots(Self.attribute(root, kAXWindowsAttribute) as? [AXUIElement] ?? [], app: root)
         var queue = windows.filter { Self.attribute($0, kAXMinimizedAttribute) as? Bool != true }
+        var visited = Set<AXUIElement>()
         var cursor = 0
         while cursor < queue.count, cursor < 240 {
             let node = queue[cursor]
             cursor += 1
-            if Self.isOfficialWebArea(node) { return true }
-            let nodeRole = Self.role(node)
-            if ![kAXStaticTextRole, kAXImageRole, kAXButtonRole, "AXInlineTextBox"].contains(nodeRole) {
-                queue += (Self.attribute(node, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(64)
+            guard visited.insert(node).inserted else { continue }
+            let (nodeRole, children) = Self.traversalAttributes(node)
+            if nodeRole == "AXWebArea" {
+                if Self.isOfficialWebArea(node, role: nodeRole) { return true }
+                continue
             }
+            if !Self.skipSubtree(nodeRole) { queue += children.prefix(64) }
         }
         return false
     }
@@ -683,7 +690,7 @@ final class CodexDesktopApprovalPanel: @unchecked Sendable {
         }
         let root = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(root, 0.35)
-        let windows = Self.attribute(root, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        let windows = Self.windowRoots(Self.attribute(root, kAXWindowsAttribute) as? [AXUIElement] ?? [], app: root)
         if windows.isEmpty {
             noteDiagnostic("transient_empty_windows")
             return .transientUnavailable
@@ -696,8 +703,39 @@ final class CodexDesktopApprovalPanel: @unchecked Sendable {
         return sawWebArea ? .absent : .transientUnavailable
     }
 
-    private static func isOfficialWebArea(_ node: AXUIElement) -> Bool {
-        guard role(node) == "AXWebArea",
+    // AXWindows can contain the application itself. Its AXChildren can point
+    // straight back to it, producing an endless menu tree with no document.
+    static func windowRoots(_ windows: [AXUIElement], app: AXUIElement) -> [AXUIElement] {
+        var seen: Set<AXUIElement> = [app]
+        return windows.filter { seen.insert($0).inserted }
+    }
+
+    static func skipSubtree(_ role: String) -> Bool {
+        switch role {
+        case kAXStaticTextRole, kAXImageRole, "AXInlineTextBox", kAXButtonRole,
+             kAXMenuBarRole, kAXMenuBarItemRole, kAXMenuRole, kAXMenuItemRole, kAXApplicationRole:
+            return true
+        default: return false
+        }
+    }
+
+    private static let traversalKeys = [kAXRoleAttribute, kAXChildrenAttribute] as CFArray
+
+    private static func traversalAttributes(_ node: AXUIElement) -> (String, [AXUIElement]) {
+        var values: CFArray?
+        if AXUIElementCopyMultipleAttributeValues(node, traversalKeys, .init(rawValue: 0), &values) == .success,
+           let pair = values as? [AnyObject], pair.count == 2, let kind = pair[0] as? String {
+            if skipSubtree(kind) { return (kind, []) }
+            if let children = pair[1] as? [AXUIElement] { return (kind, children) }
+            // An individual AX attribute may be unavailable even on success.
+            return (kind, attribute(node, kAXChildrenAttribute) as? [AXUIElement] ?? [])
+        }
+        let kind = role(node)
+        return (kind, skipSubtree(kind) ? [] : (attribute(node, kAXChildrenAttribute) as? [AXUIElement] ?? []))
+    }
+
+    private static func isOfficialWebArea(_ node: AXUIElement, role: String) -> Bool {
+        guard role == "AXWebArea",
               let raw = attribute(node, kAXURLAttribute),
               let url = (raw as? URL) ?? (raw as? String).flatMap(URL.init(string:)),
               url.scheme == "app", url.host(percentEncoded: false) == "-"
@@ -708,7 +746,7 @@ final class CodexDesktopApprovalPanel: @unchecked Sendable {
     private static func uniqueMatchWithSummary(in windows: [AXUIElement], pid: pid_t) -> (Match?, String, Bool) {
         // A separate web area may belong to an in-app web page. Accept controls
         // only from Codex's own application document and never a nested frame.
-        struct QueueEntry {
+        struct QueueEntry: Hashable {
             let element: AXUIElement
             let window: AXUIElement
             let insideDocument: Bool
@@ -721,16 +759,18 @@ final class CodexDesktopApprovalPanel: @unchecked Sendable {
         var webAreas = 0
         var buttonsSeen = 0
         var allowCandidates = 0
-        let leafRoles: Set<String> = [kAXStaticTextRole, kAXImageRole, "AXInlineTextBox"]
+        // Preserve the window and document boundary in the key. Never reuse
+        // matches across windows or across approval attempts.
+        var visited = Set<QueueEntry>()
         while cursor < list.count, cursor < 12_000, ContinuousClock.now < limit {
             let entry = list[cursor]
             let node = entry.element
             cursor += 1
-            let nodeRole = role(node)
-            if leafRoles.contains(nodeRole) { continue }
+            guard visited.insert(entry).inserted else { continue }
+            let (nodeRole, kids) = traversalAttributes(node)
             var inside = entry.insideDocument
             if nodeRole == "AXWebArea" {
-                guard !inside, isOfficialWebArea(node) else { continue }
+                guard !inside, isOfficialWebArea(node, role: nodeRole) else { continue }
                 inside = true
                 webAreas += 1
             }
@@ -745,7 +785,7 @@ final class CodexDesktopApprovalPanel: @unchecked Sendable {
                 }
                 continue
             }
-            let kids = attribute(node, kAXChildrenAttribute) as? [AXUIElement] ?? []
+            if kids.isEmpty { continue }
             if kids.count <= 600 {
                 list += kids.map { QueueEntry(element: $0, window: entry.window, insideDocument: inside) }
             } else {

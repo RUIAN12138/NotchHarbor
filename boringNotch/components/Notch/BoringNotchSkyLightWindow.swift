@@ -397,12 +397,10 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
     }
 
     func applyGlobalAppearance() {
-        switch Defaults[.notchGlassPreset] {
-        case .pureBlack, .siriFade:
+        let preset = Defaults[.notchGlassPreset]
+        if preset == .pureBlack || (Defaults[.notchGlassUserCustomized] && preset == .siriFade) {
             appearance = NSAppearance(named: .darkAqua)
             return
-        case .clearFlow, .obsidian, .borderless:
-            break
         }
         switch Defaults[.appAppearance] {
         case .dark: appearance = NSAppearance(named: .darkAqua)
@@ -430,6 +428,14 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
             .store(in: &observers)
 
         Defaults.publisher(.notchGlassPreset)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.applyGlobalAppearance()
+                }
+            }
+            .store(in: &observers)
+
+        Defaults.publisher(.notchGlassUserCustomized)
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.applyGlobalAppearance()

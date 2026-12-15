@@ -1050,18 +1050,27 @@ private struct AirPodsBottomSheetView: View {
                         if reduceTransparency {
                             shape.fill(isDark ? Color(red: 0.12, green: 0.13, blue: 0.15) : Color(white: 0.95))
                         } else if #available(macOS 26.0, *) {
-                            let tint = isDark ? Color.black.opacity(0.14) : Color.white.opacity(0.18)
-                            Color.clear
-                                .glassEffect(.clear.tint(tint), in: shape)
-                            shape.fill(
-                                LinearGradient(
-                                    colors: isDark
-                                        ? [Color.black.opacity(0.22), Color.black.opacity(0.06)]
-                                        : [Color.white.opacity(0.32), Color.white.opacity(0.10)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
+                            if isDark {
+                                Color.clear
+                                    .glassEffect(.clear.tint(Color.black.opacity(0.18)), in: shape)
+                                shape.fill(
+                                    LinearGradient(
+                                        colors: [Color.black.opacity(0.26), Color.black.opacity(0.10)],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
                                 )
-                            )
+                            } else {
+                                Color.clear
+                                    .glassEffect(.clear, in: shape)
+                                shape.fill(
+                                    LinearGradient(
+                                        colors: [Color.white.opacity(0.12), Color.white.opacity(0.03)],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                )
+                            }
                         } else {
                             shape.fill(isDark ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.regularMaterial))
                         }

@@ -6,9 +6,21 @@ import tempfile
 repo = Path(__file__).resolve().parents[1]
 checks = r'''
 import Foundation
+import ApplicationServices
 
 @main struct Check {
     static func main() throws {
+        // Creating opaque AX references requires no query, prompt or click.
+        let app = AXUIElementCreateApplication(getpid())
+        let alias = AXUIElementCreateApplication(getpid())
+        let other = AXUIElementCreateApplication(getppid())
+        let roots = CodexDesktopApprovalPanel.windowRoots([alias, other, other, app], app: app)
+        precondition(roots == [other])
+        precondition(CodexDesktopApprovalPanel.windowRoots([alias], app: app).isEmpty)
+        precondition(CodexDesktopApprovalPanel.skipSubtree(kAXMenuBarRole))
+        precondition(!CodexDesktopApprovalPanel.skipSubtree(kAXWindowRole))
+        precondition(!CodexDesktopApprovalPanel.skipSubtree("AXWebArea"))
+        precondition(!CodexDesktopApprovalPanel.skipSubtree(kAXGroupRole))
         let clock = ISO8601DateFormatter()
         clock.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let now = clock.date(from: "2026-11-25T02:44:43.000Z")!

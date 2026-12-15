@@ -8,8 +8,9 @@ import tempfile
 import time
 import sys
 
-if len(sys.argv) != 3:
-    raise SystemExit("Usage: install-local.py BUILT_APP BACKUP_DIRECTORY")
+defer_if_locked = sys.argv[3:] == ["--defer-window-check-while-locked"]
+if len(sys.argv) != 3 and not defer_if_locked:
+    raise SystemExit("Usage: install-local.py BUILT_APP BACKUP_DIRECTORY [--defer-window-check-while-locked]")
 build = Path(sys.argv[1]).resolve(strict=True)
 artifact = Path(sys.argv[2]).resolve()
 artifact.mkdir(parents=True, exist_ok=True)
@@ -57,6 +58,36 @@ def running_pids(app, executable):
             matches.append(int(pid))
     return matches
 
+def stop_installed(app, executable):
+    # A launch agent re-opening an exiting app may bind to its old process
+    # before the new binary is in place. Also wait on the rollback path.
+    targets = set(running_pids(app, executable))
+    if not targets:
+        return
+    for sig, attempts in ((15, 20), (9, 10)):
+        for pid in targets & set(running_pids(app, executable)):
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        for _ in range(attempts):
+            if not (targets & set(running_pids(app, executable))):
+                return
+            time.sleep(.15)
+    if targets & set(running_pids(app, executable)):
+        raise RuntimeError("Notch Harbor has not exited, keeping the current application bundle in place.")
+
+
+def locked_session(checker):
+    return subprocess.check_output([str(checker), '--session-state'], text=True).strip() == 'locked'
+
+
+def launch_check(checker, installed, allow_locked):
+    if allow_locked and locked_session(checker):
+        return [str(checker), str(installed)]
+    return [str(checker), str(installed), '--quiet-launch']
+
+
 def migrate_container():
     containers = Path.home() / 'Library/Containers'
     old_data = containers / legacy_identity / 'Data/Library'
@@ -102,6 +133,8 @@ with tempfile.TemporaryDirectory(prefix="harbor-runtime-check-") as check_dir:
     (artifact/"check-local-window").write_bytes(checker.read_bytes())
 checker = artifact/"check-local-window"
 checker.chmod(0o700)
+if not defer_if_locked and locked_session(checker):
+    raise SystemExit("Unlock the Mac to verify the panel. Installation has not started.")
 settings = info(build)
 assert all(settings[k] == 'Notch Harbor' for k in ('CFBundleName', 'CFBundleDisplayName')), settings.get('CFBundleName')
 old_identity = info(old)['CFBundleIdentifier']
@@ -146,15 +179,10 @@ with tempfile.TemporaryDirectory(dir='/Applications', prefix='.notch-harbor-') a
     run('codesign', '--verify', '--deep', '--strict', str(candidate))
     for job in (service, old_service):
         subprocess.run(['launchctl', 'bootout', job], capture_output=True)
-    for pid in running_pids(new, executable):
-        os.kill(pid, 15)
-    for _ in range(20):
-        if not running_pids(new, executable):
-            break
-        time.sleep(.15)
-    for pid in running_pids(new, executable):
-        os.kill(pid, 9)
     try:
+        stop_installed(new, executable)
+        if running_pids(new, executable):
+            raise RuntimeError("Notch Harbor relaunched while preparing the replacement.")
         run(lsregister, '-u', str(old), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         old.rename(previous)
         candidate.rename(new)
@@ -169,10 +197,10 @@ with tempfile.TemporaryDirectory(dir='/Applications', prefix='.notch-harbor-') a
         # RunAtLoad already opens the app. A second open (even with -g) calls
         # applicationShouldHandleReopen and deliberately brings up Settings.
         bootstrap(plist)
-        quiet_check = [str(checker), str(new), '--quiet-launch']
+        start_check = launch_check(checker, new, defer_if_locked)
         login = None
         if updated.get('RunAtLoad'):
-            login = subprocess.run(quiet_check, capture_output=True, text=True)
+            login = subprocess.run(start_check, capture_output=True, text=True)
         if login is not None and login.returncode == 0:
             pid = int(login.stdout)
         else:
@@ -190,8 +218,11 @@ with tempfile.TemporaryDirectory(dir='/Applications', prefix='.notch-harbor-') a
                 if attempt == 3:
                     launch.check_returncode()
                 time.sleep(1)
-            pid = int(subprocess.check_output(quiet_check, text=True))
-        stable_pid = int(subprocess.check_output(quiet_check, text=True))
+            pid = int(subprocess.check_output(start_check, text=True))
+        if '--quiet-launch' not in start_check:
+            time.sleep(2)
+        verification = launch_check(checker, new, defer_if_locked)
+        stable_pid = int(subprocess.check_output(verification, text=True))
         assert stable_pid == pid
         assert running_pids(new, executable) == [pid]
         run('codesign', '--verify', '--deep', '--strict', str(new))
@@ -203,11 +234,7 @@ with tempfile.TemporaryDirectory(dir='/Applications', prefix='.notch-harbor-') a
     except BaseException:
         subprocess.run(['launchctl', 'bootout', service], capture_output=True)
         if previous.exists() and new.exists():
-            for candidate_pid in running_pids(new, executable):
-                try:
-                    os.kill(candidate_pid, 15)
-                except ProcessLookupError:
-                    pass
+            stop_installed(new, executable)
             subprocess.run([lsregister, '-u', str(new)], capture_output=True)
             shutil.rmtree(new)
         if previous.exists():
@@ -217,6 +244,9 @@ with tempfile.TemporaryDirectory(dir='/Applications', prefix='.notch-harbor-') a
         for path, original in previous_jobs.items():
             path.write_bytes(original)
         run(lsregister, '-f', str(old), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        old_ext = old / 'Contents/PlugIns/NotchHarborIslandWidget.appex'
+        if old_ext.is_dir():
+            subprocess.run(['pluginkit', '-a', str(old_ext)], capture_output=True)
         preferred = plist if old_identity == harbor_identity else old_plist
         if preferred in previous_jobs:
             bootstrap(preferred)
@@ -226,5 +256,7 @@ with tempfile.TemporaryDirectory(dir='/Applications', prefix='.notch-harbor-') a
 subprocess.run([lsregister, '-u', str(build)], capture_output=True)
 if not (os.statvfs(build).f_flag & os.ST_RDONLY):
     shutil.rmtree(build)
+if '--quiet-launch' not in verification:
+    print("Screen locked. Process launch verified, panel and Settings checks deferred until unlock.")
 print(f'Installed and running: {new} (PID {pid})')
 print(f'Backup: {backup}')

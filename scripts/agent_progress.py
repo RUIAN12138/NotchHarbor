@@ -571,31 +571,61 @@ def _extract_antigravity_brain_info(brain_dir):
                     continue
                 if row.get('type') == 'USER_INPUT':
                     if turn_started_at is None:
-                        turn_started_at = _parse_iso_or_epoch(row.get('timestamp') or row.get('createdAt'))
+                        turn_started_at = _parse_iso_or_epoch(
+                            row.get('created_at') or row.get('timestamp') or row.get('createdAt')
+                        )
                     # Stop walking back at the start of the current turn so previous turns never leak.
                     break
                 tool_calls = row.get('tool_calls')
                 if isinstance(tool_calls, list) and tool_calls:
-                    last_tc = tool_calls[-1]
-                    if isinstance(last_tc, dict):
-                        fn = last_tc.get('function') if isinstance(last_tc.get('function'), dict) else last_tc
-                        if not tool_name:
-                            tname = fn.get('name') or last_tc.get('name') or last_tc.get('tool_name')
-                            if isinstance(tname, str) and tname.strip():
-                                tool_name = ' '.join(tname.split())[:60]
-                        if not status_text:
-                            args = fn.get('arguments')
-                            if isinstance(args, str) and args.strip().startswith('{'):
-                                try:
-                                    args = _read_json(args)
-                                except ValueError:
-                                    args = None
-                            if isinstance(args, dict):
-                                for ek in ('TaskStatus', 'explanation', 'intent', 'Description', 'TaskName'):
+                    for tc in reversed(tool_calls):
+                        if not isinstance(tc, dict):
+                            continue
+                        fn = tc.get('function') if isinstance(tc.get('function'), dict) else tc
+                        tname = fn.get('name') or tc.get('name') or tc.get('tool_name')
+                        short_name = tname.rsplit('.', 1)[-1].lower() if isinstance(tname, str) else ''
+                        args = fn.get('args') if isinstance(fn.get('args'), dict) else fn.get('arguments')
+                        if isinstance(args, str) and args.strip().startswith('{'):
+                            try:
+                                args = _read_json(args)
+                            except ValueError:
+                                args = None
+                        if isinstance(args, dict):
+                            unwrapped = {}
+                            for ak, av in args.items():
+                                if isinstance(av, str):
+                                    sv = av.strip()
+                                    if sv and sv[0] in ('"', '[', '{'):
+                                        try:
+                                            av = _read_json(sv)
+                                        except ValueError:
+                                            pass
+                                unwrapped[ak] = av
+                            args = unwrapped
+                        if not tool_name and isinstance(tname, str) and tname.strip() and short_name not in ('update_focus', 'update_steps'):
+                            tool_name = ' '.join(tname.split())[:60]
+                        if not status_text and isinstance(args, dict):
+                            if short_name == 'update_steps' and isinstance(args.get('steps'), list):
+                                for step in args['steps']:
+                                    if isinstance(step, dict) and str(step.get('status') or '').lower() == 'in_progress':
+                                        st_title = step.get('title')
+                                        if isinstance(st_title, str) and st_title.strip():
+                                            status_text = ' '.join(st_title.split())[:100]
+                                            break
+                            if not status_text:
+                                for ek in ('focus', 'toolSummary', 'TaskStatus', 'explanation', 'intent', 'Description', 'TaskName'):
                                     ev = args.get(ek)
                                     if isinstance(ev, str) and ev.strip():
                                         status_text = ' '.join(ev.split())[:100]
                                         break
+                if not status_text and row.get('type') == 'PLANNER_RESPONSE':
+                    thinking = row.get('thinking')
+                    if isinstance(thinking, str) and thinking.strip():
+                        for chunk in re.split(r'[\r\n。！？]+|\.\s+', thinking[:1024]):
+                            cleaned = ' '.join(re.sub(r'`[^`]*`|\*\*', '', chunk).strip('#* \t').split())
+                            if cleaned and not re.search(r'(?i)(?:sk-|gh[pousr]_|token[=:\s]|secret|password|://|(?:^|\s)(?:~/|/))', cleaned):
+                                status_text = cleaned[:96]
+                                break
                 if not tool_name:
                     for tk in ('tool_name', 'toolName', 'tool'):
                         tv = row.get(tk)

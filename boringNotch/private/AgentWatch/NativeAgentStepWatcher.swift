@@ -134,7 +134,7 @@ final class NativeAgentStepWatcher: ObservableObject {
         conversationID: String?,
         progress: AgentProgress? = nil
     ) -> AgentWatchSessionSnapshot? {
-        guard isRunning, [.codex, .claude, .gemini].contains(brand) else { return nil }
+        guard isRunning, [.codex, .claude, .gemini, .antigravity].contains(brand) else { return nil }
         // A brand alone never identifies a conversation. In particular, never
         // borrow another session's summary while two windows are active.
         let ids = [conversationID, sessionID].compactMap { value -> String? in
@@ -229,6 +229,7 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
     private let claudeRoot: String
     private let codexRoot: String
     private let geminiRoot: String
+    private let antigravityRoots: [String]
 
     private static let tailReadBytes = 128 * 1024
     private static let initialScanMaxAge: TimeInterval = 900
@@ -240,18 +241,38 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
         self.onUpdate = onUpdate
         // FileManager.homeDirectoryForCurrentUser can be the sandbox container.
         // Reuse the same read-only locations as the conversation history page.
-        func root(_ source: AgentConversationSource) -> String {
-            let url = roots[source] ?? source.defaultDirectory
-                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(source.directory)
+        func physicalPath(_ url: URL) -> String {
             // FSEvents and FileManager enumerators use the physical path. On macOS
             // URL.standardizedFileURL can shorten /private/var back to /var.
             guard let physical = realpath(url.path, nil) else { return url.standardizedFileURL.path }
             defer { free(physical) }
             return String(cString: physical)
         }
+        func root(_ source: AgentConversationSource) -> String {
+            let url = roots[source] ?? source.defaultDirectory
+                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(source.directory)
+            return physicalPath(url)
+        }
         self.claudeRoot = root(.claude)
         self.codexRoot = root(.codex)
         self.geminiRoot = root(.gemini)
+        if let customAG = roots[.antigravity] {
+            self.antigravityRoots = [physicalPath(customAG)]
+        } else {
+            var agURLs: [URL] = []
+            if let primary = AgentConversationSource.antigravity.defaultDirectory {
+                agURLs.append(primary)
+            }
+            agURLs.append(contentsOf: AgentConversationSource.antigravity.additionalDirectories)
+            if agURLs.isEmpty {
+                agURLs.append(
+                    FileManager.default.homeDirectoryForCurrentUser
+                        .appendingPathComponent(AgentConversationSource.antigravity.directory)
+                )
+            }
+            var seen = Set<String>()
+            self.antigravityRoots = agURLs.map(physicalPath).filter { seen.insert($0).inserted }
+        }
     }
 
     func observe(brand: NativeIslandAgentBrand, id: String, knownPath: String?) {
@@ -267,6 +288,17 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
             if let last = self.lastLookups[id], now - last < 15 { return }
             self.lastLookups = self.lastLookups.filter { now - $0.value < 15 }
             self.lastLookups[id] = now
+            if source == .antigravity {
+                let lower = identity.uuidString.lowercased()
+                for agRoot in self.antigravityRoots {
+                    let direct = "\(agRoot)/\(lower)/.system_generated/logs/transcript.jsonl"
+                    if FileManager.default.fileExists(atPath: direct) {
+                        self.enqueueChangedPaths([direct])
+                        return
+                    }
+                }
+                return
+            }
             let path = source == .codex ? self.codexRoot : (source == .claude ? self.claudeRoot : self.geminiRoot)
             if let url = try? AgentConversationHistory.find(in: URL(fileURLWithPath: path), source: source, id: identity) {
                 self.enqueueChangedPaths([url.path])
@@ -298,7 +330,7 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
     private func startStreamOnQueue() {
         guard streamRef == nil else { return }
         let fm = FileManager.default
-        let roots = [claudeRoot, codexRoot, geminiRoot].filter { fm.fileExists(atPath: $0) }
+        let roots = ([claudeRoot, codexRoot, geminiRoot] + antigravityRoots).filter { fm.fileExists(atPath: $0) }
         guard !roots.isEmpty else { return }
 
         var context = FSEventStreamContext(
@@ -401,6 +433,27 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
                 candidates.append((path: path, mtime: mtime))
             }
         }
+        // Antigravity transcript lives inside hidden `.system_generated/logs/transcript.jsonl`,
+        // so probe each conversation folder directly instead of descending hidden trees.
+        for agRoot in antigravityRoots where fm.fileExists(atPath: agRoot) {
+            let rootURL = URL(fileURLWithPath: agRoot)
+            guard let dirs = try? fm.contentsOfDirectory(
+                at: rootURL,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+            for dirURL in dirs {
+                let transcriptURL = dirURL
+                    .appendingPathComponent(".system_generated", isDirectory: true)
+                    .appendingPathComponent("logs", isDirectory: true)
+                    .appendingPathComponent("transcript.jsonl", isDirectory: false)
+                guard let vals = try? transcriptURL.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey]),
+                      vals.isRegularFile == true,
+                      let mtime = vals.contentModificationDate?.timeIntervalSince1970,
+                      mtime >= cutoff else { continue }
+                candidates.append((path: transcriptURL.path, mtime: mtime))
+            }
+        }
 
         candidates.sort { $0.mtime > $1.mtime }
         var snapshots: [AgentWatchSessionSnapshot] = []
@@ -424,6 +477,9 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
         }
         if path.hasPrefix(geminiRoot + "/") {
             return path.contains("/chats/") && (path.hasSuffix(".json") || path.hasSuffix(".jsonl"))
+        }
+        if antigravityRoots.contains(where: { path.hasPrefix($0 + "/") }) {
+            return path.hasSuffix("/.system_generated/logs/transcript.jsonl")
         }
         return false
     }
@@ -462,7 +518,7 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
             $0.offset <= size && size - $0.offset <= UInt64(burstLimit) ? $0.offset : nil
         }
         let budget = path.hasSuffix(".json") || skip != nil ? burstLimit : Self.tailReadBytes
-        guard let data = readTailData(path: path, maxBytes: budget, startingAt: skip, expectedSize: size),
+        guard let data = readTailData(path: path, maxBytes: budget, startingAt: skip, expectedSize: size, inode: fp.inode),
               !data.isEmpty else {
             fingerprints.removeValue(forKey: path)
             return nil
@@ -488,17 +544,20 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
         if path.hasPrefix(geminiRoot + "/") {
             return AgentWatchParser.parseGeminiChatJSON(data: data, filePath: path, mtime: mtime)
         }
+        if antigravityRoots.contains(where: { path.hasPrefix($0 + "/") }) {
+            return AgentWatchParser.parseAntigravityTranscriptJSONL(data: data, filePath: path, mtime: mtime)
+        }
         return nil
     }
 
-    private func readTailData(path: String, maxBytes: Int, startingAt: UInt64?, expectedSize: UInt64) -> Data? {
-        let fd = open(path, O_RDONLY | O_NOFOLLOW)
+    private func readTailData(path: String, maxBytes: Int, startingAt: UInt64?, expectedSize: UInt64, inode: ino_t) -> Data? {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
 
         var st = stat()
         guard fstat(fd, &st) == 0 else { return nil }
-        guard (st.st_mode & S_IFMT) == S_IFREG, st.st_uid == getuid(),
+        guard (st.st_mode & S_IFMT) == S_IFREG, st.st_uid == getuid(), st.st_ino == inode,
               st.st_size >= 0, UInt64(st.st_size) >= expectedSize else { return nil }
         let fileSize = Int(expectedSize)
         guard fileSize > 0 else { return nil }
@@ -532,6 +591,8 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
 // MARK: - 隐私安全日志解析器（Claude Code / Codex / Gemini CLI）
 
 private enum AgentWatchParser {
+    private static let fractionalTime = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let wholeTime = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
     private static let isoFormatterWithFractional: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -547,9 +608,7 @@ private enum AgentWatchParser {
     // MARK: Claude Code (~/.claude/projects/**/*.jsonl)
 
     static func parseClaudeJSONL(data: Data, filePath: String, mtime: TimeInterval) -> AgentWatchSessionSnapshot? {
-        guard let text = String(data: data, encoding: .utf8) else { return nil }
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
-        guard !lines.isEmpty else { return nil }
+        guard !data.isEmpty else { return nil }
 
         var sessionID = URL(fileURLWithPath: filePath).deletingPathExtension().lastPathComponent
         var steps: [AgentWatchStep] = []
@@ -561,9 +620,8 @@ private enum AgentWatchParser {
         var totalStepCount = 0
         var turnStart: TimeInterval?
 
-        for rawLine in lines {
-            guard let lineData = rawLine.data(using: .utf8),
-                  let obj = (try? JSONSerialization.jsonObject(with: lineData)) as? [String: Any] else {
+        for line in AgentJSONRecords(data) {
+            guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else {
                 continue
             }
 
@@ -708,8 +766,8 @@ private enum AgentWatchParser {
             compacting = false
         }
 
-        for line in data.split(separator: 10) {
-            guard let obj = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
+        for line in AgentJSONRecords(data) {
+            guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
                   let type = obj["type"] as? String, let payload = obj["payload"] as? [String: Any] else { continue }
             let timestamp = parseTimestamp(obj["timestamp"])
             let ts = timestamp ?? mtime
@@ -807,30 +865,12 @@ private enum AgentWatchParser {
     // MARK: Gemini CLI (~/.gemini/tmp/**/chats/*.json or *.jsonl)
 
     static func parseGeminiChatJSON(data: Data, filePath: String, mtime: TimeInterval) -> AgentWatchSessionSnapshot? {
-        var sid: String?
-        var messages: [[String: Any]] = []
-        let records: [Data] = filePath.hasSuffix(".jsonl") ? data.split(separator: 10).map { Data($0) } : [data]
-        for record in records {
-            guard let row = (try? JSONSerialization.jsonObject(with: record)) as? [String: Any] else { continue }
-            if let id = row["sessionId"] as? String { sid = id }
-            if let saved = (row["messages"] ?? (row["$set"] as? [String: Any])?["messages"]) as? [[String: Any]] {
-                messages = saved
-            } else if let id = row["$rewindTo"] as? String {
-                if let index = messages.lastIndex(where: { ($0["id"] as? String) == id }) {
-                    messages = Array(messages.prefix(index + 1))
-                } else { messages.removeAll() }
-            } else if let type = row["type"] as? String, type == "gemini" || type == "user" {
-                if let id = row["id"] as? String, let index = messages.lastIndex(where: { $0["id"] as? String == id }) {
-                    messages[index] = row
-                } else { messages.append(row) }
-            }
-        }
-        guard !messages.isEmpty else { return nil }
-        let sessionID = sid ?? extractUUIDFromFilename(filePath)
+        guard let parsed = try? AgentConversationHistory.geminiRecords(data, single: !filePath.hasSuffix(".jsonl")),
+              !parsed.messages.isEmpty else { return nil }
+        let sessionID = parsed.sessionID ?? extractUUIDFromFilename(filePath)
             ?? URL(fileURLWithPath: filePath).deletingPathExtension().lastPathComponent
-        if let start = messages.lastIndex(where: { $0["type"] as? String == "user" }) {
-            messages = Array(messages.suffix(from: start))
-        }
+        let start = parsed.messages.lastIndex { $0["type"] as? String == "user" } ?? 0
+        let messages = parsed.messages[start...]
 
         var steps: [AgentWatchStep] = []
         var totalStepCount = 0
@@ -875,6 +915,173 @@ private enum AgentWatchParser {
             activeSubagentCount: 0,
             isCompacting: false,
             stuckLoopWarning: detectStuckLoop(in: recentSteps)
+        )
+    }
+
+    // MARK: Antigravity (~/.gemini/antigravity*/brain/<uuid>/.system_generated/logs/transcript.jsonl)
+
+    static func parseAntigravityTranscriptJSONL(data: Data, filePath: String, mtime: TimeInterval) -> AgentWatchSessionSnapshot? {
+        let components = URL(fileURLWithPath: filePath).pathComponents
+        let sessionID: String = {
+            if let genIdx = components.lastIndex(of: ".system_generated"), genIdx > 0 {
+                let candidate = components[genIdx - 1]
+                if !candidate.isEmpty { return candidate.lowercased() }
+            }
+            return extractUUIDFromFilename(filePath)
+                ?? URL(fileURLWithPath: filePath).deletingLastPathComponent().lastPathComponent
+        }()
+
+        var steps: [AgentWatchStep] = []
+        var total = 0
+        var plan: AgentWatchTodoProgress?
+        var note: String?
+        var noteAt: TimeInterval?
+        var turnStart: TimeInterval?
+        var receivedEvent = false
+
+        func unwrapJSONValue(_ raw: Any) -> Any {
+            guard let str = raw as? String else { return raw }
+            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let first = trimmed.first, first == "\"" || first == "[" || first == "{",
+                  let data = trimmed.data(using: .utf8),
+                  let decoded = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) else {
+                return raw
+            }
+            return decoded
+        }
+
+        func unwrapAntigravityArgs(_ raw: Any?) -> [String: Any] {
+            let dict = parseArgumentsDict(raw)
+            var out: [String: Any] = [:]
+            out.reserveCapacity(dict.count)
+            for (k, v) in dict {
+                out[k] = unwrapJSONValue(v)
+            }
+            return out
+        }
+
+        func parseAntigravitySteps(_ args: [String: Any]) -> AgentWatchTodoProgress? {
+            guard let list = args["steps"] as? [[String: Any]], !list.isEmpty else { return nil }
+            var done = 0
+            var activeLabel: String?
+            for item in list {
+                let status = ((item["status"] as? String) ?? "").lowercased()
+                if status == "done" || status == "completed" {
+                    done += 1
+                } else if status == "in_progress" && activeLabel == nil {
+                    activeLabel = item["title"] as? String
+                }
+            }
+            return AgentWatchTodoProgress(
+                completed: done,
+                total: list.count,
+                currentLabel: IslandAgentProgress.text(activeLabel)?.islandClipped(22)
+            )
+        }
+
+        for line in AgentJSONRecords(data) {
+            guard let row = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+                  let type = row["type"] as? String else { continue }
+            let timestamp = parseTimestamp(row["created_at"] ?? row["timestamp"] ?? row["createdAt"])
+            let ts = timestamp ?? mtime
+
+            switch type {
+            case "USER_INPUT":
+                steps.removeAll(keepingCapacity: true)
+                total = 0
+                plan = nil
+                note = nil
+                noteAt = nil
+                turnStart = ts
+                receivedEvent = true
+
+            case "PLANNER_RESPONSE":
+                var focusNote: String?
+                if let toolCalls = row["tool_calls"] as? [[String: Any]] {
+                    for (idx, tc) in toolCalls.enumerated() {
+                        let fn = (tc["function"] as? [String: Any]) ?? tc
+                        guard let name = (fn["name"] as? String) ?? (tc["name"] as? String),
+                              !name.isEmpty else { continue }
+                        let shortName = name.lowercased().split(separator: ".").last.map(String.init) ?? name.lowercased()
+                        let args = unwrapAntigravityArgs(fn["args"] ?? fn["arguments"] ?? tc["args"])
+                        if shortName == "update_focus" {
+                            if let focus = IslandAgentProgress.text(args["focus"] as? String) {
+                                focusNote = "进度 · \(focus)"
+                            }
+                            continue
+                        }
+                        if shortName == "update_steps" {
+                            if let parsed = parseAntigravitySteps(args) {
+                                plan = parsed
+                            }
+                            continue
+                        }
+                        let action = IslandAgentProgress.describe(name, args: args)
+                        let stepID = (tc["id"] as? String) ?? "\(row["step_index"] ?? total)-\(idx)-\(shortName)"
+                        total += 1
+                        steps.append(AgentWatchStep(
+                            id: stepID,
+                            verb: action.verb,
+                            safeTarget: action.target,
+                            durationMs: nil,
+                            isCompleted: false,
+                            isError: false,
+                            timestamp: ts
+                        ))
+                    }
+                }
+                if let thinking = row["thinking"] as? String,
+                   let reasoning = IslandAgentProgress.reasoningSummary(thinking) {
+                    note = "推理 · \(reasoning)"
+                    noteAt = ts
+                } else if let focusNote {
+                    note = focusNote
+                    noteAt = ts
+                }
+                receivedEvent = true
+
+            case "GENERIC":
+                let status = ((row["status"] as? String) ?? "").uppercased()
+                let content = (row["content"] as? String) ?? ""
+                let failed = status == "ERROR" || status == "FAILED"
+                    || content.range(of: #"(?m)^Command exited with code (?:[1-9]\d*|-\d+)\b"#, options: .regularExpression) != nil
+                if let openIdx = steps.firstIndex(where: { !$0.isCompleted }) {
+                    let old = steps[openIdx]
+                    let ms = timestamp != nil && ts >= old.timestamp && ts - old.timestamp < 86400
+                        ? Int(((ts - old.timestamp) * 1000).rounded()) : nil
+                    steps[openIdx] = AgentWatchStep(
+                        id: old.id,
+                        verb: old.verb,
+                        safeTarget: old.safeTarget,
+                        durationMs: ms,
+                        isCompleted: true,
+                        isError: failed,
+                        timestamp: old.timestamp
+                    )
+                }
+                receivedEvent = true
+
+            default:
+                continue
+            }
+        }
+
+        guard receivedEvent, !steps.isEmpty || note != nil || plan != nil else { return nil }
+        let recent = Array(steps.suffix(8))
+        return AgentWatchSessionSnapshot(
+            brand: .antigravity,
+            sessionID: sessionID,
+            filePath: filePath,
+            updatedAt: mtime,
+            recentSteps: recent,
+            totalStepCount: total,
+            todoProgress: plan,
+            activeSubagentCount: recent.filter { !$0.isCompleted && $0.verb == "启动子任务" }.count,
+            isCompacting: false,
+            stuckLoopWarning: detectStuckLoop(in: recent),
+            publicNote: note,
+            noteAt: noteAt,
+            turnStartedAt: turnStart
         )
     }
 
@@ -942,7 +1149,8 @@ private enum AgentWatchParser {
             return num > 1_000_000_000_000 ? num / 1000.0 : num
         }
         if let str = value as? String, !str.isEmpty {
-            if let d = isoFormatterWithFractional.date(from: str) ?? isoFormatterStandard.date(from: str) {
+            let style = str.utf8.contains(46) ? fractionalTime : wholeTime
+            if let d = (try? style.parse(str)) ?? isoFormatterWithFractional.date(from: str) ?? isoFormatterStandard.date(from: str) {
                 return d.timeIntervalSince1970
             }
         }

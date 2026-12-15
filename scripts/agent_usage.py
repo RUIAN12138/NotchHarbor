@@ -4,6 +4,7 @@ No credential files, network requests, prompts or transcript content are emitted
 """
 import base64
 import fcntl
+import hashlib
 import select
 import shutil
 from datetime import datetime, timedelta
@@ -20,8 +21,13 @@ import uuid
 
 USAGE_CACHE_SECONDS = 6
 HISTORY_CACHE_SECONDS = 20
-HISTORY_CACHE_VERSION = 9
+HISTORY_CACHE_VERSION = 10
+HISTORY_DAYS = 365
 CODEX_SESSION_CACHE_VERSION = 2
+CODEX_READ_BUDGET = 512 * 1024 * 1024
+# Single pass over large tool outputs. Only decode records that may affect
+# token counters, plan selection or pricing, regardless of JSON field order.
+_CODEX_USAGE_MARKER = re.compile(br'"(?:token_count|rate_limits|model)"')
 CLI_POLL_CACHE_SECONDS = 75
 CLI_POLL_FAILURE_SECONDS = 900
 # Limit only the spawned usage query. A failed authentication must not launch
@@ -58,6 +64,8 @@ def window(value):
 
 
 def remaining_resets(source):
+    if not isinstance(source, dict):
+        return None
     for key in ('rateLimitResetCredits', 'rate_limit_reset_credits'):
         summary = source.get(key)
         if isinstance(summary, dict):
@@ -69,6 +77,39 @@ def remaining_resets(source):
         value = source.get(key)
         if type(value) is int and 0 <= value <= 1_000_000:
             return value
+    return None
+
+
+def _valid_expiry_epoch(raw, now=None):
+    epoch = snapshot_time(raw)
+    if epoch is None or not math.isfinite(epoch) or epoch <= 86400:
+        return None
+    limit_hi = (now if now is not None else time.time()) + 732 * 86400
+    if epoch > limit_hi:
+        return None
+    return float(epoch)
+
+
+def remaining_reset_expiry(source, now=None):
+    if not isinstance(source, dict):
+        return None
+    for key in ('rateLimitResetCredits', 'rate_limit_reset_credits'):
+        summary = source.get(key)
+        if isinstance(summary, dict):
+            for name in (
+                'expiresAt', 'expires_at',
+                'resetAt', 'reset_at',
+                'resetsAt', 'resets_at',
+                'nextGrantAt', 'next_grant_at',
+                'creditExpiresAt', 'credit_expires_at',
+            ):
+                epoch = _valid_expiry_epoch(summary.get(name), now=now)
+                if epoch is not None:
+                    return epoch
+    for key in ('resetCreditsExpiresAt', 'reset_credits_expires_at'):
+        epoch = _valid_expiry_epoch(source.get(key), now=now)
+        if epoch is not None:
+            return epoch
     return None
 
 
@@ -124,6 +165,9 @@ def read_snapshot(path, now):
                     count = remaining_resets(limits)
                     if count is not None:
                         result['resetCount'] = count
+                    reset_exp = remaining_reset_expiry(limits, now=now)
+                    if reset_exp is not None:
+                        result['resetExpiresAt'] = reset_exp
                     return result
                 except (ValueError, TypeError, AttributeError, OverflowError, RecursionError):
                     continue
@@ -147,6 +191,9 @@ def validate_cached(value, now):
         return None
     if type(value.get('resetCount')) is int and 0 <= value['resetCount'] <= 1_000_000:
         result['resetCount'] = value['resetCount']
+    reset_exp = _valid_expiry_epoch(value.get('resetExpiresAt'), now=now)
+    if reset_exp is not None:
+        result['resetExpiresAt'] = reset_exp
     plan = value.get('planType')
     result['planType'] = plan[:32] if isinstance(plan, str) and all(c.isalnum() or c in '_- ' for c in plan) else None
     return result
@@ -399,6 +446,11 @@ def widget_provider(entry, now):
         if count is not None:
             result['resetCount'] = count
             break
+    for source in (usage_body, entry):
+        reset_exp = remaining_reset_expiry(source, now=now)
+        if reset_exp is not None:
+            result['resetExpiresAt'] = reset_exp
+            break
     plan_keys = (
         'planName', 'planType', 'plan', 'accountPlan', 'subscriptionType',
         'subscriptionTier', 'rateLimitTier', 'tierName', 'userTier', 'tier',
@@ -510,7 +562,7 @@ def _parse_daily_usage(rows):
         if not isinstance(day, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
             continue
         raw_tokens = item.get('totalTokens') if 'totalTokens' in item else item.get('tokens', 0)
-        tokens = int(raw_tokens) if type(raw_tokens) in (int, float) and math.isfinite(raw_tokens) and 0 <= raw_tokens <= 10**14 else 0
+        tokens = int(raw_tokens) if number(raw_tokens) is not None and 0 <= raw_tokens <= 10**14 else 0
         cost = number(item.get('costUSD'))
         valid_cost = round(float(cost), 4) if cost is not None and 0 <= cost <= 1e9 else None
         if tokens <= 0 and (valid_cost is None or valid_cost <= 0):
@@ -522,7 +574,7 @@ def _parse_daily_usage(rows):
             prev['tokens'] = max(prev['tokens'], tokens)
             if valid_cost is not None:
                 prev['costUSD'] = max(prev.get('costUSD', 0.0), valid_cost)
-    return [merged[k] for k in sorted(merged.keys())[-220:]]
+    return [merged[k] for k in sorted(merged.keys())[-HISTORY_DAYS:]]
 
 
 def _has_dual_pool_labels(windows):
@@ -1121,6 +1173,51 @@ def _read_codex_account_limits(home):
             proc.wait()
 
 
+def _decode_jwt_claims(token):
+    """Decode local OIDC JWT claims without network calls or secret leakage."""
+    if not isinstance(token, str):
+        return {}
+    parts = token.split('.')
+    if len(parts) < 2:
+        return {}
+    payload_b64 = parts[1]
+    if not payload_b64 or len(payload_b64) > 32768:
+        return {}
+    pad = (-len(payload_b64)) % 4
+    try:
+        raw = base64.urlsafe_b64decode(payload_b64 + ('=' * pad))
+        claims = json.loads(raw.decode('utf-8', errors='ignore'))
+    except (ValueError, TypeError):
+        return {}
+    return claims if isinstance(claims, dict) else {}
+
+
+def _codex_subscription_expiry(tokens, account_id, account_header, now):
+    """Resolve Codex subscription renewal/expiry timestamp as the reset credit expiration."""
+    if isinstance(tokens, dict):
+        claims = _decode_jwt_claims(tokens.get('id_token'))
+        auth_claim = claims.get('https://api.openai.com/auth')
+        if isinstance(auth_claim, dict):
+            epoch = _valid_expiry_epoch(auth_claim.get('chatgpt_subscription_active_until'), now=now)
+            if epoch is not None and epoch > now:
+                return epoch
+        access_token = tokens.get('access_token')
+        if isinstance(access_token, str) and access_token:
+            query = ('?account_id=' + account_id) if re.fullmatch(r'[A-Za-z0-9_-]{1,128}', account_id or '') else ''
+            sub = _quota_json(
+                'https://chatgpt.com/backend-api/subscriptions' + query,
+                access_token,
+                extra_header=account_header,
+            )
+            if isinstance(sub, dict):
+                ent = sub.get('entitlement') if isinstance(sub.get('entitlement'), dict) else {}
+                for cand in (sub.get('active_until'), ent.get('renews_at'), ent.get('expires_at')):
+                    epoch = _valid_expiry_epoch(cand, now=now)
+                    if epoch is not None:
+                        return epoch
+    return None
+
+
 def _codex_account_snapshot(home, now):
     # The account endpoint also returns reset credits that older app-server versions omit.
     try:
@@ -1151,6 +1248,11 @@ def _codex_account_snapshot(home, now):
                     count = remaining_resets(body)
                     if count is not None:
                         result['resetCount'] = count
+                    reset_exp = remaining_reset_expiry(body, now=now)
+                    if reset_exp is None and (count or 0) > 0:
+                        reset_exp = _codex_subscription_expiry(tokens, account, account_header, now)
+                    if reset_exp is not None:
+                        result['resetExpiresAt'] = reset_exp
                     return result
     except (OSError, ValueError, TypeError, AttributeError, subprocess.TimeoutExpired):
         pass
@@ -1165,6 +1267,9 @@ def _codex_account_snapshot(home, now):
         entry = None
     elif remaining_resets(raw) is not None:
         entry['resetCount'] = remaining_resets(raw)
+        reset_exp = remaining_reset_expiry(raw, now=now)
+        if reset_exp is not None:
+            entry['resetExpiresAt'] = reset_exp
     return entry
 
 
@@ -1295,6 +1400,8 @@ def collect_provider_usage(home, now, codex_snapshot):
                                        if (w := codex_snapshot.get(key)) is not None]
         if 'resetCount' in codex_snapshot and codex_snapshot['updatedAt'] >= existing.get('updatedAt', 0):
             merged_codex['resetCount'] = codex_snapshot['resetCount']
+        if 'resetExpiresAt' in codex_snapshot and codex_snapshot['updatedAt'] >= existing.get('updatedAt', 0):
+            merged_codex['resetExpiresAt'] = codex_snapshot['resetExpiresAt']
         # Live rate_limits.plan_type from Codex's own session log is authoritative.
         plan_from_snap = _normalize_plan_name(codex_snapshot.get('planType'))
         if plan_from_snap:
@@ -1328,12 +1435,21 @@ def collect_provider_usage(home, now, codex_snapshot):
 
 def _load_local_history_cache(home, now):
     cache_path = home / '.multiagent-notch/token-history-cache.json'
+    projects = {}
+    agy_memo = {}
+    today = datetime.fromtimestamp(now).date().isoformat()
+    zone = [*time.tzname, time.timezone, time.altzone]
     try:
         if not cache_path.is_symlink() and cache_path.is_file():
             info = cache_path.stat()
-            if info.st_uid == os.getuid() and info.st_size <= 262_144:
+            if info.st_uid == os.getuid() and info.st_size <= 1_048_576:
                 cached = json.loads(cache_path.read_text())
-                if isinstance(cached, dict) and cached.get('version') == HISTORY_CACHE_VERSION:
+                if (isinstance(cached, dict) and cached.get('version') == HISTORY_CACHE_VERSION
+                        and cached.get('day') == today and cached.get('zone') == zone):
+                    if isinstance(cached.get('projects'), dict):
+                        projects = cached['projects']
+                    if isinstance(cached.get('antigravitySources'), dict):
+                        agy_memo = cached['antigravitySources']
                     stamp = number(cached.get('checkedAt'))
                     data = cached.get('data')
                     if stamp is not None and 0 <= now - stamp < HISTORY_CACHE_SECONDS and isinstance(data, dict):
@@ -1376,7 +1492,7 @@ def _load_local_history_cache(home, now):
             elif pt.get('costUSD') and not merged_days[dk].get('costUSD'):
                 merged_days[dk]['costUSD'] = pt['costUSD']
         if merged_days:
-            merged['daily'] = [merged_days[k] for k in sorted(merged_days.keys())[-220:]]
+            merged['daily'] = [merged_days[k] for k in sorted(merged_days.keys())[-HISTORY_DAYS:]]
         for k in ('tokensAllTime', 'tokens1Day', 'tokens30Days'):
             if k in extra:
                 merged[k] = max(int(merged.get(k) or 0), int(extra.get(k) or 0))
@@ -1428,7 +1544,7 @@ def _load_local_history_cache(home, now):
 
     # 2. Claude CodexBar cost-usage report memo + local ~/.claude/projects jsonl & stats-cache rollup
     claude_hist = _read_codexbar_memo('claude-')
-    local_claude_hist, local_deepseek_hist = _scan_claude_history(home, now)
+    local_claude_hist, local_deepseek_hist = _scan_claude_history(home, now, memo=projects)
     claude_hist = _merge_daily_hist(claude_hist, local_claude_hist)
     if claude_hist:
         data['claude'] = claude_hist
@@ -1436,7 +1552,7 @@ def _load_local_history_cache(home, now):
         data['deepseek'] = local_deepseek_hist
 
     # 3. Antigravity (agy) local brain transcript & session activity rollup (numeric only)
-    agy_hist = _scan_antigravity_history(home, now)
+    agy_hist = _scan_antigravity_history(home, now, memo=agy_memo)
 
     # 4. Gemini CLI local session activity rollup (numeric only)
     gem_hist = _scan_gemini_history(home, now)
@@ -1454,7 +1570,7 @@ def _load_local_history_cache(home, now):
                 else:
                     merged_days[dk] = dict(pt)
             agy_hist = dict(agy_hist)
-            agy_hist['daily'] = [merged_days[k] for k in sorted(merged_days.keys())[-220:]]
+            agy_hist['daily'] = [merged_days[k] for k in sorted(merged_days.keys())[-HISTORY_DAYS:]]
         else:
             agy_hist = dict(gem_hist)
     if agy_hist:
@@ -1466,7 +1582,8 @@ def _load_local_history_cache(home, now):
             tmp = cache_path.with_name(cache_path.name + '.' + uuid.uuid4().hex + '.tmp')
             fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             with os.fdopen(fd, 'w') as stream:
-                json.dump({'version': HISTORY_CACHE_VERSION, 'checkedAt': now, 'data': data}, stream)
+                json.dump({'version': HISTORY_CACHE_VERSION, 'checkedAt': now, 'day': today, 'zone': zone,
+                           'projects': projects, 'antigravitySources': agy_memo, 'data': data}, stream, separators=(',', ':'))
             tmp.replace(cache_path)
         except OSError:
             pass
@@ -1597,41 +1714,42 @@ def _pb_extract_gen_model_mapping(blob):
     return out
 
 
-def _estimate_model_cost_usd(model_name, input_tokens, output_tokens, cache_read_tokens=0, cache_write_tokens=0):
-    """Best-effort reference cost estimate in USD per 1M tokens.
+# Store the public pricing category only, never a raw model or a conversation.
+_PRICE_USD = {
+    'claude-opus': (5.00, 25.00, 0.50, 6.25),
+    'claude-haiku': (0.80, 4.00, 0.08, 1.00),
+    'claude-sonnet': (3.00, 15.00, 0.30, 3.75),
+    'flash-lite': (0.10, 0.40, 0.025, 0.125),
+    'flash': (0.30, 2.50, 0.075, 0.375),
+    'deepseek-reasoner': (0.55, 2.19, 0.14, 0.55),
+    'deepseek-chat': (0.27, 1.10, 0.07, 0.27),
+    'gemini': (1.25, 10.00, 0.3125, 1.5625),
+    'gpt-5': (2.50, 10.00, 0.25, 2.50),
+}
 
-    Returns None when the model cannot be mapped reliably (never fabricates zero or guessed billing).
-    """
-    if not isinstance(model_name, str):
-        return None
-    m = model_name.strip().lower()
+
+def _price_key(model_name):
+    m = model_name.strip().lower() if isinstance(model_name, str) else ''
     if not m or m.startswith('enum:'):
         return None
-
-    # Rates per 1M tokens: (input, output, cache_read, cache_write)
     if 'claude' in m:
-        if 'opus' in m:
-            rates = (5.00, 25.00, 0.50, 6.25)
-        elif 'haiku' in m:
-            rates = (0.80, 4.00, 0.08, 1.00)
-        else:
-            rates = (3.00, 15.00, 0.30, 3.75)
-    elif 'flash-lite' in m or (m.startswith('gemini') and m.endswith('-low')):
-        rates = (0.10, 0.40, 0.025, 0.125)
-    elif 'flash' in m:
-        rates = (0.30, 2.50, 0.075, 0.375)
-    elif 'deepseek' in m:
-        if 'reasoner' in m or 'r1' in m:
-            rates = (0.55, 2.19, 0.14, 0.55)
-        else:
-            rates = (0.27, 1.10, 0.07, 0.27)
-    elif 'gemini' in m:
-        rates = (1.25, 10.00, 0.3125, 1.5625)
-    elif m.startswith('gpt-5') or m.startswith('o3') or m.startswith('o4'):
-        rates = (2.50, 10.00, 0.25, 2.50)
-    else:
-        return None
+        return 'claude-opus' if 'opus' in m else ('claude-haiku' if 'haiku' in m else 'claude-sonnet')
+    if 'flash-lite' in m or (m.startswith('gemini') and m.endswith('-low')):
+        return 'flash-lite'
+    if 'flash' in m:
+        return 'flash'
+    if 'deepseek' in m:
+        return 'deepseek-reasoner' if 'reasoner' in m or 'r1' in m else 'deepseek-chat'
+    if 'gemini' in m:
+        return 'gemini'
+    return 'gpt-5' if m.startswith(('gpt-5', 'o3', 'o4')) else None
 
+
+def _estimate_model_cost_usd(model_name, input_tokens, output_tokens, cache_read_tokens=0, cache_write_tokens=0):
+    """Reference USD per million tokens, unknown model prices stay unknown."""
+    rates = _PRICE_USD.get(_price_key(model_name))
+    if rates is None:
+        return None
     in_r, out_r, cr_r, cw_r = rates
     cost = (
         max(0, int(input_tokens)) * in_r
@@ -1642,8 +1760,143 @@ def _estimate_model_cost_usd(model_name, input_tokens, output_tokens, cache_read
     return cost if math.isfinite(cost) and cost >= 0 else None
 
 
-def _scan_antigravity_history(home, now):
+def _history_revision(st):
+    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+
+
+def _open_history_database(path, revision, wal_stamp):
+    """Read active WAL files normally. An isolated snapshot handles closed WAL archives."""
+    uri = path.absolute().as_uri()
+    con = None
+    try:
+        con = sqlite3.connect(uri + '?mode=ro', uri=True, timeout=0.4)
+        # Sidecars are often opened lazily, on the first query.
+        con.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone()
+    except sqlite3.OperationalError as error:
+        if con is not None:
+            con.close()
+        if wal_stamp is not None or 'unable to open database file' not in str(error).lower():
+            raise
+    except BaseException:
+        if con is not None:
+            con.close()
+        raise
+    else:
+        return con
+
+    def standalone():
+        if _history_revision(path.lstat()) != revision:
+            return False
+        for ext in ('-wal', '-shm', '-journal'):
+            try:
+                os.lstat(str(path) + ext)
+            except FileNotFoundError:
+                continue
+            return False
+        return True
+
+    if not standalone():
+        raise OSError("Conversation database in transition")
+    # A read-only SQLite connection may still need to create missing WAL files.
+    # Never mark a live, writable source immutable. Clone to a private 0700
+    # directory on macOS and unlink the clone as soon as SQLite holds its fd.
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix='notchharbor-stats-') as folder:
+        copy = Path(folder) / 'snapshot.db'
+        subprocess.run(['/bin/cp', '-c', str(path), str(copy)], check=True, timeout=3,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if not standalone() or copy.is_symlink() or copy.stat().st_size != revision[2]:
+            raise OSError("Conversation database changed during snapshot")
+        con = sqlite3.connect(copy.as_uri() + '?mode=ro&immutable=1', uri=True, timeout=0.4)
+        try:
+            copy.unlink()
+        except BaseException:
+            con.close()
+            raise
+        return con
+
+
+def _antigravity_sources(home, cutoff, now):
+    """Only reuse totals if *both* sources (including WAL) are unchanged."""
+    db_paths = []
+    transcripts = []
+    deadline = time.monotonic() + 2.0
+    complete = True
+    uid = os.getuid()
+    for name in ('antigravity', 'antigravity-cli', 'antigravity-ide'):
+        root = home / '.gemini' / name
+        if root.is_symlink():
+            continue
+        directory = root / 'conversations'
+        if not directory.is_symlink() and directory.is_dir():
+            try:
+                with os.scandir(directory) as children:
+                    for item in children:
+                        if time.monotonic() > deadline:
+                            complete = False
+                            break
+                        if not item.name.endswith('.db'):
+                            continue
+                        st = item.stat(follow_symlinks=False)
+                        if not stat.S_ISREG(st.st_mode) or st.st_uid != uid or st.st_size > 268_435_456:
+                            continue
+                        try:
+                            wal = os.lstat(item.path + '-wal')
+                            if not stat.S_ISREG(wal.st_mode) or wal.st_uid != uid:
+                                continue
+                            wal_stamp = _history_revision(wal)
+                        except FileNotFoundError:
+                            wal_stamp = None
+                        db_paths.append((Path(item.path), _history_revision(st), wal_stamp))
+            except OSError:
+                complete = False
+        if name == 'antigravity-ide':
+            continue
+        brain = root / 'brain'
+        if brain.is_symlink() or not brain.is_dir():
+            continue
+        try:
+            with os.scandir(brain) as entries:
+                for item in entries:
+                    if time.monotonic() > deadline:
+                        complete = False
+                        break
+                    if not item.is_dir(follow_symlinks=False):
+                        continue
+                    try:
+                        transcript = Path(item.path) / '.system_generated/logs/transcript.jsonl'
+                        st = transcript.lstat()
+                    except FileNotFoundError:
+                        continue
+                    if (stat.S_ISREG(st.st_mode) and st.st_uid == uid
+                            and st.st_mtime >= cutoff and st.st_size <= 33_554_432):
+                        transcripts.append((transcript, _history_revision(st)))
+        except OSError:
+            complete = False
+    db_paths.sort(key=lambda item: (-item[1][3], item[0]))
+    transcripts.sort(key=lambda item: (-item[1][3], item[0]))
+    db_paths, transcripts = db_paths[:1024], transcripts[:1024]
+    digest = hashlib.blake2b(digest_size=16)
+    digest.update(str((datetime.fromtimestamp(now).date(), time.tzname, time.timezone, time.altzone)).encode())
+    for path, *stamps in db_paths + transcripts:
+        # Hash names and metadata only. Keep all source paths and messages out
+        # of the aggregate checkpoint.
+        digest.update(os.fsencode(path))
+        digest.update(str(stamps).encode())
+    return db_paths, transcripts, digest.hexdigest() if complete else None
+
+
+def _scan_antigravity_history(home, now, *, memo=None):
     cutoff = now - 366 * 86400
+    db_paths, transcripts, signature = _antigravity_sources(home, cutoff, now)
+    if memo is not None and signature and memo.get('signature') == signature:
+        cached = memo.get('summary')
+        if isinstance(cached, dict) and _parse_daily_usage(cached.get('daily')) == cached.get('daily'):
+            if all(type(cached.get(k)) is int and cached[k] >= 0
+                   for k in ('tokensAllTime', 'tokens1Day', 'tokens30Days')):
+                return cached
+    if memo is not None:
+        memo.clear()
     day_tokens = {}
     day_costs = {}
     seen_resp_ids = set()
@@ -1662,38 +1915,26 @@ def _scan_antigravity_history(home, now):
     # 1) Primary source: Antigravity Desktop / CLI / IDE SQLite conversation DBs
     db_cache_path = home / '.multiagent-notch/antigravity-db-usage-cache.json'
     db_cache_files = {}
+    db_cache_stamp = 0
+    zone = [*time.tzname, time.timezone, time.altzone]
     try:
         if not db_cache_path.is_symlink() and db_cache_path.is_file():
             st_c = db_cache_path.lstat()
             if stat.S_ISREG(st_c.st_mode) and st_c.st_uid == os.getuid() and st_c.st_size <= 4_194_304:
                 loaded_c = json.loads(db_cache_path.read_text())
-                if isinstance(loaded_c, dict) and loaded_c.get('version') == 1 and isinstance(loaded_c.get('files'), dict):
+                if (isinstance(loaded_c, dict) and loaded_c.get('version') == 1
+                        and loaded_c.get('zone', zone) == zone and isinstance(loaded_c.get('files'), dict)):
                     db_cache_files = loaded_c['files']
-    except (OSError, ValueError, TypeError):
+                    db_cache_stamp = number(loaded_c.get('updatedAt')) or 0
+    except (OSError, ValueError, TypeError, RecursionError):
         db_cache_files = {}
 
-    db_paths = []
-    for dname in ('antigravity', 'antigravity-cli', 'antigravity-ide'):
-        conv_dir = home / '.gemini' / dname / 'conversations'
-        if conv_dir.is_symlink() or not conv_dir.is_dir():
-            continue
-        try:
-            for p in conv_dir.iterdir():
-                if not p.name.endswith('.db') or p.is_symlink():
-                    continue
-                st = p.lstat()
-                if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_size <= 268_435_456:
-                    db_paths.append((st.st_mtime_ns, st.st_size, p))
-        except OSError:
-            continue
-
-    db_paths.sort(key=lambda item: item[0], reverse=True)
     new_db_cache_files = {}
     cache_dirty = False
     global_enum_map = {}
 
     # Seed enum_to_model from cached DBs first
-    for _, _, p in db_paths:
+    for p, _, _ in db_paths:
         c_entry = db_cache_files.get(str(p))
         if isinstance(c_entry, dict) and isinstance(c_entry.get('enumMap'), dict):
             for k, v in c_entry['enumMap'].items():
@@ -1703,27 +1944,31 @@ def _scan_antigravity_history(home, now):
                     pass
 
     parse_deadline = time.monotonic() + 4.0
-    for mtime_ns, fsize, dbp in db_paths[:1024]:
+    oldest_key = datetime.fromtimestamp(cutoff).date().isoformat()
+    tomorrow_key = datetime.fromtimestamp(now + 86400).date().isoformat()
+    for dbp, revision, wal_signature in db_paths:
         key = str(dbp)
-        try:
-            wal = dbp.with_name(dbp.name + '-wal').stat()
-            wal_signature = [wal.st_ino, wal.st_mtime_ns, wal.st_size]
-        except FileNotFoundError:
-            wal_signature = None
-        except OSError:
-            continue
+        mtime_ns = revision[3]
         cached_item = db_cache_files.get(key)
-        if (
-            isinstance(cached_item, dict)
-            and cached_item.get('mtimeNs') == mtime_ns
-            and cached_item.get('size') == fsize
-            and cached_item.get('wal') == wal_signature
-            and isinstance(cached_item.get('records'), list)
-        ):
+        # Migrate v1 entries in place only if the file and its write-ahead log
+        # predate the saved observation. Keep legacy metadata for rollback.
+        metadata = dict(mtimeNs=mtime_ns, size=revision[2],
+                        wal=[wal_signature[1], wal_signature[3], wal_signature[2]] if wal_signature else None)
+        valid = isinstance(cached_item, dict) and isinstance(cached_item.get('records'), list)
+        legacy = (valid and 'revision' not in cached_item and 0 < db_cache_stamp <= now + 60
+                  and all(cached_item.get(k) == v for k, v in metadata.items())
+                  and revision[4] <= db_cache_stamp * 1e9
+                  and (not wal_signature or wal_signature[4] <= db_cache_stamp * 1e9))
+        metadata.update(revision=revision, walRevision=wal_signature)
+        if legacy or (valid and all(cached_item.get(k) == v for k, v in metadata.items())):
+            if legacy:
+                cached_item = dict(cached_item, **metadata)
+                cache_dirty = True
             new_db_cache_files[key] = cached_item
             records = cached_item['records']
         else:
             if time.monotonic() > parse_deadline:
+                signature = None
                 if isinstance(cached_item, dict) and isinstance(cached_item.get('records'), list):
                     new_db_cache_files[key] = cached_item
                     records = cached_item['records']
@@ -1734,7 +1979,7 @@ def _scan_antigravity_history(home, now):
                 records = []
                 local_enum_map = {}
                 try:
-                    con = sqlite3.connect(f'file:{dbp}?mode=ro', uri=True, timeout=0.4)
+                    con = _open_history_database(dbp, revision, wal_signature)
                     try:
                         # Scan steps.metadata for ModelUsage (f9) + timestamp (f1/f7) + model_enum (f11) + gen_idx (f20.f3)
                         pending_rows = []
@@ -1816,13 +2061,12 @@ def _scan_antigravity_history(home, now):
                             records.append([resp_id or '', dk, m_name, inp, out, cw, cr])
                     finally:
                         con.close()
-                except (OSError, sqlite3.Error, ValueError, TypeError):
+                except (OSError, sqlite3.Error, ValueError, TypeError, OverflowError, RecursionError, subprocess.SubprocessError):
+                    signature = None
                     continue
 
                 new_db_cache_files[key] = {
-                    'mtimeNs': mtime_ns,
-                    'wal': wal_signature,
-                    'size': fsize,
+                    **metadata,
                     'enumMap': {str(k): v for k, v in local_enum_map.items()},
                     'records': records,
                 }
@@ -1831,14 +2075,14 @@ def _scan_antigravity_history(home, now):
             if not isinstance(rec, list) or len(rec) < 7:
                 continue
             resp_id, dk, m_name, inp, out, cw, cr = rec[:7]
+            if (not isinstance(resp_id, str) or not isinstance(dk, str) or not oldest_key <= dk <= tomorrow_key
+                    or not all(type(v) is int and 0 <= v <= 10**14 for v in (inp, out, cw, cr))):
+                continue
             if resp_id:
                 if resp_id in seen_resp_ids:
                     continue
                 seen_resp_ids.add(resp_id)
-            if not m_name and isinstance(cached_item, dict):
-                # Allow newly discovered enum mappings from other DBs to resolve old records if needed
-                pass
-            tot = int(inp) + int(out) + int(cw) + int(cr)
+            tot = inp + out + cw + cr
             est_cost = _estimate_model_cost_usd(m_name, inp, out, cache_read_tokens=cr, cache_write_tokens=cw)
             record(dk, tot, est_cost)
 
@@ -1848,75 +2092,68 @@ def _scan_antigravity_history(home, now):
             tmp = db_cache_path.with_name(db_cache_path.name + '.' + uuid.uuid4().hex + '.tmp')
             fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             with os.fdopen(fd, 'w') as stream:
-                json.dump({'version': 1, 'updatedAt': now, 'files': new_db_cache_files}, stream)
+                json.dump({'version': 1, 'updatedAt': now, 'zone': zone, 'files': new_db_cache_files},
+                          stream, separators=(',', ':'))
             tmp.replace(db_cache_path)
         except OSError:
             pass
 
-    # 2) Secondary fallback: transcript.jsonl under brain directories (kept for tests & lightweight sessions)
-    roots = [home / '.gemini/antigravity/brain', home / '.gemini/antigravity-cli/brain']
+    # 2) Lightweight sessions may have only a transcript. Reconcile request
+    # identifiers with the DB, but never put conversation content in the memo.
     deadline = time.monotonic() + 2.0
-    visited_dirs = 0
-    for root in roots:
-        if time.monotonic() > deadline or root.is_symlink() or not root.is_dir():
-            continue
+    for path, revision in transcripts:
+        if time.monotonic() > deadline:
+            signature = None
+            break
         try:
-            children = sorted(root.iterdir(), key=lambda p: p.lstat().st_mtime if not p.is_symlink() else 0, reverse=True)
-        except OSError:
-            continue
-        for session_dir in children[:1024]:
-            if time.monotonic() > deadline or visited_dirs >= 1024:
-                break
-            try:
-                st = session_dir.lstat()
-                if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'rb') as stream:
+                st = os.fstat(fd)
+                if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()
+                        or revision != _history_revision(st)):
+                    signature = None
                     continue
-            except OSError:
-                continue
-            visited_dirs += 1
-            transcript = session_dir / '.system_generated/logs/transcript.jsonl'
-            try:
-                if not transcript.is_symlink() and transcript.is_file():
-                    t_st = transcript.lstat()
-                    if stat.S_ISREG(t_st.st_mode) and t_st.st_uid == os.getuid() and t_st.st_mtime >= cutoff:
-                        if t_st.st_size <= 33_554_432:
-                            fd = os.open(transcript, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                            with os.fdopen(fd, 'rb') as stream:
-                              for line in stream:
-                                if not line:
-                                    continue
-                                try:
-                                    row = json.loads(line)
-                                except ValueError:
-                                    continue
-                                if not isinstance(row, dict):
-                                    continue
-                                rid = row.get('requestId') or row.get('responseId') or row.get('id')
-                                if isinstance(rid, str) and rid in seen_resp_ids:
-                                    continue
-                                ts = (snapshot_time(row.get('createdAt') or row.get('timestamp') or row.get('created_at'))
-                                      or t_st.st_mtime)
-                                dk = stamp_to_day(ts)
-                                if not dk:
-                                    continue
-                                tok = None
-                                for k in ('totalTokens', 'total_tokens', 'tokens'):
-                                    v = number(row.get(k))
-                                    if v is not None and 0 < v <= 10**12:
-                                        tok = int(v)
-                                        break
-                                if tok is None and isinstance(row.get('usageMetadata'), dict):
-                                    v = number(row['usageMetadata'].get('totalTokenCount'))
-                                    if v is not None and 0 < v <= 10**12:
-                                        tok = int(v)
-                                if tok is not None:
-                                    if isinstance(rid, str) and rid:
-                                        seen_resp_ids.add(rid)
-                                    record(dk, tok, None)
-            except OSError:
-                pass
+                for line in _snapshot_lines(stream, st.st_size):
+                    # Most records are chat or tool output, without usage fields.
+                    if b'token' not in line and b'Token' not in line and b'\\u' not in line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except (ValueError, RecursionError):
+                        continue
+                    if not isinstance(row, dict):
+                        continue
+                    tok = None
+                    for k in ('totalTokens', 'total_tokens', 'tokens'):
+                        v = number(row.get(k))
+                        if v is not None and 0 < v <= 10**12:
+                            tok = int(v)
+                            break
+                    if tok is None and isinstance(row.get('usageMetadata'), dict):
+                        v = number(row['usageMetadata'].get('totalTokenCount'))
+                        if v is not None and 0 < v <= 10**12:
+                            tok = int(v)
+                    if tok is None:
+                        continue
+                    rid = row.get('requestId') or row.get('responseId') or row.get('id')
+                    if isinstance(rid, str) and rid in seen_resp_ids:
+                        continue
+                    ts = (snapshot_time(row.get('createdAt') or row.get('timestamp') or row.get('created_at'))
+                          or st.st_mtime)
+                    dk = stamp_to_day(ts)
+                    if dk:
+                        if isinstance(rid, str) and rid:
+                            seen_resp_ids.add(rid)
+                        record(dk, tok)
+                if revision != _history_revision(os.fstat(fd)):
+                    signature = None
+        except OSError:
+            signature = None
 
-    return _daily_token_summary(day_tokens, day_costs, now)
+    result = _daily_token_summary(day_tokens, day_costs, now)
+    if signature and result and memo is not None:
+        memo.update(signature=signature, summary=result)
+    return result
 
 
 def _daily_token_summary(day_tokens, day_costs, now):
@@ -1926,7 +2163,7 @@ def _daily_token_summary(day_tokens, day_costs, now):
     today_key = today_dt.strftime('%Y-%m-%d')
     cutoff_30d = (today_dt - timedelta(days=29)).strftime('%Y-%m-%d')
     daily = []
-    for k in sorted(day_tokens.keys())[-220:]:
+    for k in sorted(day_tokens.keys())[-HISTORY_DAYS:]:
         pt = dict(dayKey=k, tokens=day_tokens[k])
         if k in day_costs and day_costs[k] > 0:
             pt['costUSD'] = round(day_costs[k], 4)
@@ -2055,19 +2292,92 @@ def _find_zstd_binary():
     return None
 
 
-def _parse_codex_stream(stream, fallback_mtime, cutoff, now):
-    file_days = {}
-    file_costs = {}
-    file_plan = None
-    session_model = 'gpt-5-codex'
-    previous_total = None
-    accounted_total = 0
-    for line in stream:
-        if b'"token_count"' not in line and b'"rate_limits"' not in line and b'"model"' not in line:
+def _codex_prefix_signature(stream, size):
+    """Bounded change/rotation guard. Never retain raw session bytes."""
+    digest = hashlib.blake2b(digest_size=16)
+    block = 4096
+    for pos in sorted({0, max(0, (size - block) // 2), max(0, size - block)}):
+        digest.update(os.pread(stream.fileno(), min(block, size - pos), pos))
+    return digest.hexdigest()
+
+
+def _codex_snapshot_end(stream, size):
+    """Cap a cold read, not the lifetime of a growing session. Split at LF."""
+    limit = stream.tell() + CODEX_READ_BUDGET
+    if size <= limit:
+        return size
+    # Large session, possibly including a long image/tool output. Back up to a
+    # complete record so a later poll can resume without counting it twice.
+    pos = limit
+    while pos > stream.tell():
+        length = min(65536, pos - stream.tell())
+        pos -= length
+        index = os.pread(stream.fileno(), length, pos).rfind(b'\n')
+        if index >= 0:
+            return pos + index + 1
+    raise OSError("No complete session record in read budget")
+
+
+def _snapshot_lines(stream, end):
+    # An unbounded file iterator can read into the next turn while the current
+    # scan is still running. Pin the end, leaving new bytes for the next poll.
+    left = end - stream.tell()
+    while left > 0:
+        line = stream.readline(left)
+        if not line:
+            raise OSError("Session truncated during scan")
+        left -= len(line)
+        yield line
+
+
+def _codex_resume(stream, entry, info, cutoff, now):
+    """Only append on the same growing file, at a completed record boundary."""
+    if not isinstance(entry, dict) or not isinstance(entry.get('resume'), dict):
+        return None
+    cursor, size, days = entry['resume'], entry.get('size'), entry.get('days')
+    if (type(size) is not int or not 0 < size < info.st_size
+            or entry.get('device') != info.st_dev or entry.get('inode') != info.st_ino
+            or type(entry.get('mtimeNs')) is not int or entry['mtimeNs'] > info.st_mtime_ns
+            or not isinstance(days, dict) or not isinstance(cursor.get('costs'), dict)
+            or cursor.get('day') != datetime.fromtimestamp(now).date().isoformat()
+            or 'pricing' not in cursor
+            or (cursor['pricing'] is not None and (not isinstance(cursor['pricing'], str)
+                                                   or cursor['pricing'] not in _PRICE_USD))
+            or type(cursor.get('accounted')) is not int or not 0 <= cursor['accounted'] <= 2**64
+            or cursor.get('previous') not in (None, cursor['accounted'])
+            or (number(cursor.get('oldest')) or 0) < cutoff
+            or cursor.get('signature') != _codex_prefix_signature(stream, size)):
+        return None
+    if not all(isinstance(v, list) and len(v) == 2 and type(v[0]) is int and 0 < v[0] <= 10**14
+               for v in days.values()):
+        return None
+    if not all(k in days and number(v) is not None and 0 <= v <= 1e9 for k, v in cursor['costs'].items()):
+        return None
+    stream.seek(size)
+    return entry
+
+
+def _parse_codex_stream(stream, fallback_mtime, cutoff, now, *, previous=None, progress=None, end=None):
+    # Keep the unrounded day costs for subsequent increments: rounding each
+    # small turn would silently discard dozens of sub-cent charges.
+    resume = previous['resume'] if previous else {}
+    file_days = {k: v[0] for k, v in previous['days'].items()} if previous else {}
+    file_costs = dict(resume.get('costs', {}))
+    file_plan = previous.get('planName') if previous else None
+    session_model = resume.get('pricing', 'gpt-5-codex')
+    previous_total = resume.get('previous')
+    accounted_total = resume.get('accounted', 0)
+    oldest = resume.get('oldest', now)
+    can_resume = True
+    terminated = True
+    lines = stream if end is None else _snapshot_lines(stream, end)
+    for line in lines:
+        terminated = line.endswith(b'\n')
+        if not _CODEX_USAGE_MARKER.search(line):
             continue
         try:
             rec = json.loads(line)
-        except (ValueError, UnicodeError):
+        except (ValueError, UnicodeError, RecursionError):
             continue
         if not isinstance(rec, dict):
             continue
@@ -2114,14 +2424,24 @@ def _parse_codex_stream(stream, fallback_mtime, cutoff, now):
             accounted_total += delta
         if delta <= 0 or delta > 10**12:
             continue
-        ts = snapshot_time(rec.get('timestamp')) or fallback_mtime
+        ts = snapshot_time(rec.get('timestamp'))
+        if not ts:
+            ts = fallback_mtime
+            can_resume = False  # Later appends change mtime attribution.
         if not cutoff <= ts <= now + 86400:
+            if ts > now + 86400:
+                can_resume = False
             continue
+        oldest = min(ts, oldest)
         dk = datetime.fromtimestamp(ts).astimezone().strftime('%Y-%m-%d')
         file_days[dk] = min(10**14, file_days.get(dk, 0) + delta)
         cost = _estimate_model_cost_usd(session_model, max(0, inp - cached), out, cache_read_tokens=cached)
         if cost is not None and cost >= 0:
             file_costs[dk] = min(1e9, file_costs.get(dk, 0.0) + cost)
+    if progress is not None and can_resume and terminated:
+        progress.update(day=datetime.fromtimestamp(now).date().isoformat(), oldest=oldest,
+                        pricing=_price_key(session_model), costs=file_costs,
+                        previous=previous_total, accounted=accounted_total)
     days_out = {}
     for dk, tok in file_days.items():
         days_out[dk] = [tok, round(file_costs.get(dk, 0.0), 4)]
@@ -2135,15 +2455,17 @@ def _scan_codex_history(home, now):
     zstd_bin = _find_zstd_binary()
 
     cache_path = home / '.multiagent-notch/codex-session-usage-cache.json'
+    zone = [*time.tzname, time.timezone, time.altzone]
     cached_files = {}
     try:
         if not cache_path.is_symlink() and cache_path.is_file():
             st_c = cache_path.lstat()
             if stat.S_ISREG(st_c.st_mode) and st_c.st_uid == os.getuid() and st_c.st_size <= 8_388_608:
                 loaded = json.loads(cache_path.read_text())
-                if isinstance(loaded, dict) and loaded.get('version') == CODEX_SESSION_CACHE_VERSION and isinstance(loaded.get('files'), dict):
+                if (isinstance(loaded, dict) and loaded.get('version') == CODEX_SESSION_CACHE_VERSION
+                        and loaded.get('zone', zone) == zone and isinstance(loaded.get('files'), dict)):
                     cached_files = loaded['files']
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, RecursionError):
         cached_files = {}
 
     files = []
@@ -2163,8 +2485,9 @@ def _scan_codex_history(home, now):
                     p = Path(dpath) / fn
                     try:
                         st = p.lstat()
-                        if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_mtime >= cutoff and st.st_size <= 536_870_912:
-                            files.append((st.st_mtime, st.st_mtime_ns, st.st_size, is_zst, p))
+                        if (stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_mtime >= cutoff
+                                and (not is_zst or st.st_size <= CODEX_READ_BUDGET)):
+                            files.append((st.st_mtime, st, is_zst, p))
                     except OSError:
                         continue
         except OSError:
@@ -2180,13 +2503,21 @@ def _scan_codex_history(home, now):
     cache_dirty = False
     parse_deadline = time.monotonic() + 8.0
 
-    for mtime, mtime_ns, fsize, is_zst, p in files[:2000]:
+    oldest_key = datetime.fromtimestamp(cutoff).date().isoformat()
+    today_key = datetime.fromtimestamp(now).date().isoformat()
+    for mtime, info, is_zst, p in files[:2000]:
+        mtime_ns, fsize = info.st_mtime_ns, info.st_size
         key = str(p)
         c_item = cached_files.get(key)
+        # Replaced (including same-length) files must not inherit earlier totals.
+        if isinstance(c_item, dict) and (c_item.get('device', info.st_dev) != info.st_dev
+                                        or c_item.get('inode', info.st_ino) != info.st_ino):
+            c_item = None
         if (
             isinstance(c_item, dict)
             and c_item.get('mtimeNs') == mtime_ns
             and c_item.get('size') == fsize
+            and c_item.get('ctimeNs', info.st_ctime_ns) == info.st_ctime_ns
             and isinstance(c_item.get('days'), dict)
         ):
             days_map = c_item['days']
@@ -2196,6 +2527,7 @@ def _scan_codex_history(home, now):
             days_map = {}
             file_plan = None
             parsed_ok = False
+            progress = {}
             if is_zst:
                 proc = None
                 try:
@@ -2206,8 +2538,8 @@ def _scan_codex_history(home, now):
                     )
                     if proc.stdout is not None:
                         days_map, file_plan = _parse_codex_stream(proc.stdout, mtime, cutoff, now)
-                        parsed_ok = True
-                except OSError:
+                        parsed_ok = proc.wait(timeout=1.5) == 0
+                except (OSError, subprocess.TimeoutExpired):
                     parsed_ok = False
                 finally:
                     if proc is not None:
@@ -2217,16 +2549,40 @@ def _scan_codex_history(home, now):
                             proc.wait(timeout=1.5)
                         except Exception:
                             proc.kill()
+                            proc.wait()
             else:
                 try:
                     fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                     with os.fdopen(fd, 'rb') as stream:
-                        days_map, file_plan = _parse_codex_stream(stream, mtime, cutoff, now)
-                        parsed_ok = True
+                        current = os.fstat(fd)
+                        if (not os.path.samestat(info, current) or not stat.S_ISREG(current.st_mode)
+                                or current.st_uid != os.getuid()):
+                            continue
+                        previous = _codex_resume(stream, c_item, current, cutoff, now)
+                        end = _codex_snapshot_end(stream, current.st_size)
+                        signature = _codex_prefix_signature(stream, end)
+                        days_map, file_plan = _parse_codex_stream(
+                            stream, current.st_mtime, cutoff, now, previous=previous, progress=progress, end=end)
+                        after = os.fstat(fd)
+                        unchanged = (after.st_size, after.st_mtime_ns, after.st_ctime_ns) == (
+                            current.st_size, current.st_mtime_ns, current.st_ctime_ns)
+                        # A live append is safe only at a complete, unchanged prefix.
+                        # Do not use the new EOF: the extra records have not been read.
+                        appended = (after.st_size > current.st_size and bool(progress)
+                                    and signature == _codex_prefix_signature(stream, end))
+                        parsed_ok = (unchanged or appended) and os.path.samestat(after, p.lstat())
+                        if progress:
+                            progress['signature'] = signature
+                        elif end < current.st_size:
+                            parsed_ok = False
+                        info, mtime_ns, fsize = current, current.st_mtime_ns, end
                 except OSError:
                     parsed_ok = False
             if parsed_ok:
-                entry_c = {'mtimeNs': mtime_ns, 'size': fsize, 'days': days_map}
+                entry_c = dict(mtimeNs=mtime_ns, size=fsize, days=days_map,
+                               device=info.st_dev, inode=info.st_ino, ctimeNs=info.st_ctime_ns)
+                if progress:
+                    entry_c['resume'] = progress
                 if file_plan:
                     entry_c['planName'] = file_plan
                 new_cache_files[key] = entry_c
@@ -2235,6 +2591,8 @@ def _scan_codex_history(home, now):
                 days_map = c_item['days']
                 file_plan = c_item.get('planName')
                 new_cache_files[key] = c_item
+            else:
+                continue
         else:
             if isinstance(c_item, dict) and isinstance(c_item.get('days'), dict):
                 days_map = c_item['days']
@@ -2246,6 +2604,8 @@ def _scan_codex_history(home, now):
         if latest_plan is None and isinstance(file_plan, str) and file_plan:
             latest_plan = file_plan
         for dk, pair in days_map.items():
+            if not isinstance(dk, str) or not oldest_key <= dk <= today_key:
+                continue
             if isinstance(pair, list) and len(pair) >= 1:
                 tok = int(number(pair[0]) or 0)
                 cost = float(number(pair[1]) or 0.0) if len(pair) >= 2 else 0.0
@@ -2260,7 +2620,8 @@ def _scan_codex_history(home, now):
             tmp = cache_path.with_name(cache_path.name + '.' + uuid.uuid4().hex + '.tmp')
             fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             with os.fdopen(fd, 'w') as stream:
-                json.dump({'version': CODEX_SESSION_CACHE_VERSION, 'files': new_cache_files}, stream)
+                json.dump({'version': CODEX_SESSION_CACHE_VERSION, 'zone': zone,
+                           'files': new_cache_files}, stream, separators=(',', ':'))
             tmp.replace(cache_path)
         except OSError:
             pass
@@ -2271,7 +2632,7 @@ def _scan_codex_history(home, now):
     return res or None
 
 
-def _scan_claude_history(home, now):
+def _scan_claude_history(home, now, *, memo=None):
     """Scan local ~/.claude/projects/**/*.jsonl and ~/.claude/stats-cache.json for full daily token & cost rollup.
 
     Splits records by model so deepseek* calls routed through Claude Code are attributed
@@ -2280,12 +2641,16 @@ def _scan_claude_history(home, now):
     cutoff = now - 366 * 86400
     buckets = {'claude': ({}, {}), 'deepseek': ({}, {})}
     root = home / '.claude/projects'
+    stats_path = home / '.claude/stats-cache.json'
+    signature = None
+    complete = True
     if not root.is_symlink() and root.is_dir():
         deadline = time.monotonic() + 3.0
         candidates = []
         try:
             for dpath, dirs, fnames in os.walk(root, followlinks=False):
                 if time.monotonic() > deadline or len(candidates) >= 2000:
+                    complete = False
                     break
                 dirs[:] = [d for d in dirs if not (Path(dpath) / d).is_symlink()]
                 for fn in fnames:
@@ -2295,25 +2660,53 @@ def _scan_claude_history(home, now):
                     try:
                         st = p.lstat()
                         if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_mtime >= cutoff and st.st_size <= 67_108_864:
-                            candidates.append((st.st_mtime, p))
+                            candidates.append((st.st_mtime, p, st))
                     except OSError:
-                        continue
+                        complete = False
         except OSError:
-            pass
+            complete = False
         candidates.sort(key=lambda item: item[0], reverse=True)
+        candidates = candidates[:1500]
+        # A request may be present in two project logs. Cache the deduplicated
+        # *set*, not individual file totals. No IDs, paths, or text are saved.
+        if complete and memo is not None:
+            digest = hashlib.blake2b(digest_size=16)
+            for _, path, info in candidates:
+                digest.update(os.fsencode(path))
+                digest.update(str((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)).encode())
+            try:
+                st = stats_path.lstat()
+                digest.update(str((st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)).encode())
+            except FileNotFoundError:
+                pass
+            except OSError:
+                complete = False
+            signature = digest.hexdigest()
+            if complete and memo.get('signature') == signature:
+                cached = memo.get('summaries')
+                if isinstance(cached, list) and len(cached) == 2 and all(
+                    x is None or (isinstance(x, dict) and isinstance(x.get('daily'), list)) for x in cached
+                ):
+                    return tuple(cached)
         seen_ids = set()
-        for mtime, p in candidates[:1500]:
+        for mtime, p, info in candidates:
             if time.monotonic() > deadline:
+                complete = False
                 break
             try:
                 fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                 with os.fdopen(fd, 'rb') as stream:
+                    current = os.fstat(fd)
+                    if (not os.path.samestat(info, current) or current.st_ctime_ns != info.st_ctime_ns
+                            or current.st_uid != os.getuid() or not stat.S_ISREG(current.st_mode)):
+                        complete = False
+                        continue
                     for line in stream:
                         if b'"usage"' not in line:
                             continue
                         try:
                             row = json.loads(line)
-                        except (ValueError, UnicodeError):
+                        except (ValueError, UnicodeError, RecursionError):
                             continue
                         if not isinstance(row, dict):
                             continue
@@ -2348,10 +2741,9 @@ def _scan_claude_history(home, now):
                         if cost is not None and cost >= 0:
                             day_costs[dk] = min(1e9, day_costs.get(dk, 0.0) + cost)
             except OSError:
-                continue
+                complete = False
 
     # 补充读取 ~/.claude/stats-cache.json 中的历史每日模型用量（补齐已被清理的旧 JSONL 日期）
-    stats_path = home / '.claude/stats-cache.json'
     try:
         if not stats_path.is_symlink() and stats_path.is_file():
             s_st = stats_path.lstat()
@@ -2379,11 +2771,15 @@ def _scan_claude_history(home, now):
                             buckets['claude'][0][dk] = max(buckets['claude'][0].get(dk, 0), c_sum)
                         if d_sum > 0:
                             buckets['deepseek'][0][dk] = max(buckets['deepseek'][0].get(dk, 0), d_sum)
-    except (OSError, ValueError, TypeError):
-        pass
+    except (OSError, ValueError, TypeError, RecursionError):
+        complete = False
 
-    return (_daily_token_summary(*buckets['claude'], now),
-            _daily_token_summary(*buckets['deepseek'], now))
+    summaries = [_daily_token_summary(*buckets[k], now) for k in ('claude', 'deepseek')]
+    if memo is not None:
+        memo.clear()
+        if complete and signature:
+            memo.update(signature=signature, summaries=summaries)
+    return tuple(summaries)
 
 
 def _enrich_local_history(home, now, entries):
@@ -2441,7 +2837,7 @@ def _enrich_local_history(home, now, entries):
                     day_map[dk]['costUSD'] = sq_cost
 
         if day_map:
-            merged_daily = [day_map[k] for k in sorted(day_map.keys())[-220:]]
+            merged_daily = [day_map[k] for k in sorted(day_map.keys())[-HISTORY_DAYS:]]
             entry['dailyActivity'] = merged_daily
         else:
             merged_daily = []

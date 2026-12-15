@@ -18,17 +18,12 @@ struct AgentQuotaSettingsSection: View {
     ) ?? [:]
 
     private var enabledIDs: [String] {
-        let list = enabledAgentsRaw
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        return list.isEmpty ? AgentQuotaPreferences.defaultIDs : list
+        AgentQuotaPreferences.enabledIDs(from: enabledAgentsRaw)
     }
 
     private var layoutModeHint: String {
         switch enabledIDs.count {
-        case ...1: "单 Agent 模式（自动隐藏顶部切换条）"
-        case 2...4: "完整胶囊模式（图标 + 短名）"
+        case ...4: "完整胶囊模式（图标 + 短名，最少 \(AgentQuotaPreferences.minimumCount) 个）"
         case 5...6: "Dock 放大模式（悬浮放大并显示名称）"
         default: "Dock 放大 + 快捷跳转模式"
         }
@@ -101,7 +96,7 @@ struct AgentQuotaSettingsSection: View {
             }
 
             HStack {
-                Text("当前排版：\(layoutModeHint)")
+                Text("当前排版：\(layoutModeHint) · 额度页顶部图标也支持长按拖动换序")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -113,6 +108,18 @@ struct AgentQuotaSettingsSection: View {
                     .controlSize(.mini)
                 }
             }
+        }
+        .onAppear {
+            if AgentQuotaPreferences.pendingOpenAddSheet {
+                AgentQuotaPreferences.pendingOpenAddSheet = false
+                DispatchQueue.main.async {
+                    showAddSheet = true
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .openAgentQuotaAddSheet)) { _ in
+            AgentQuotaPreferences.pendingOpenAddSheet = false
+            showAddSheet = true
         }
         .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
             let latest = (UserDefaults.standard.dictionary(forKey: "notchHarbor.manualProviderPlans") as? [String: String]) ?? [:]
@@ -127,7 +134,8 @@ struct AgentQuotaSettingsSection: View {
                     var next = enabledIDs
                     if enabled {
                         if !next.contains(id) { next.append(id) }
-                    } else if next.count > 1 {
+                    } else {
+                        guard next.count > AgentQuotaPreferences.minimumCount else { return }
                         next.removeAll { $0 == id }
                     }
                     updateEnabledIDs(next)
@@ -153,7 +161,6 @@ struct AgentQuotaSettingsSection: View {
             }
         )
         let title = accountStore.displayName(for: id)
-        let short = accountStore.shortTitle(for: id) ?? String(title.prefix(3))
         let category = accountStore.customAgent(for: id) != nil ? "自定义 API" : AgentQuotaCatalog.categoryTitle(for: id)
         let badge = statusText(for: id)
         let planLabel = resolvedPlanLabel(for: id)
@@ -198,7 +205,10 @@ struct AgentQuotaSettingsSection: View {
                             accountStore.removeCustomAgent(id: id)
                             var next = enabledIDs
                             next.removeAll { $0 == id }
-                            updateEnabledIDs(next.isEmpty ? AgentQuotaPreferences.defaultIDs : next)
+                            for fallback in AgentQuotaPreferences.defaultIDs where next.count < AgentQuotaPreferences.minimumCount {
+                                if !next.contains(fallback) { next.append(fallback) }
+                            }
+                            updateEnabledIDs(next)
                         }
                         .controlSize(.mini)
                     }
@@ -267,8 +277,8 @@ struct AgentQuotaSettingsSection: View {
                             .frame(width: 20, height: 20)
                     }
                     .buttonStyle(.borderless)
-                    .disabled(total <= 1)
-                    .help("从额度页移除")
+                    .disabled(total <= AgentQuotaPreferences.minimumCount)
+                    .help(total <= AgentQuotaPreferences.minimumCount ? "额度页最少保留 \(AgentQuotaPreferences.minimumCount) 个 Agent" : "从额度页移除")
                 }
             }
             .padding(.vertical, 2)
@@ -421,8 +431,9 @@ struct AgentQuotaSettingsSection: View {
 
     private func removeAgent(id: String) {
         var list = enabledIDs
-        guard list.count > 1 else { return }
+        guard list.count > AgentQuotaPreferences.minimumCount else { return }
         list.removeAll { $0 == id }
+        guard list.count >= AgentQuotaPreferences.minimumCount else { return }
         updateEnabledIDs(list)
     }
 }
@@ -499,7 +510,7 @@ private struct AgentQuotaCatalogPickerSheet: View {
                     .keyboardShortcut(.cancelAction)
             }
 
-            TextField("搜索 Agent（如 Cursor、Gemini、Kimi、Qwen...）", text: $searchText)
+            TextField("搜索 Agent（如 Cursor、Trae、OpenCode、硅基流动、Kimi...）", text: $searchText)
                 .textFieldStyle(.roundedBorder)
 
             HStack(spacing: 6) {
@@ -544,6 +555,8 @@ private struct AgentQuotaCatalogPickerSheet: View {
                             .labelsHidden()
                             .toggleStyle(.switch)
                             .controlSize(.small)
+                            .disabled(isEnabled && enabledIDs.count <= AgentQuotaPreferences.minimumCount)
+                            .help(isEnabled && enabledIDs.count <= AgentQuotaPreferences.minimumCount ? "额度页最少保留 \(AgentQuotaPreferences.minimumCount) 个 Agent" : (isEnabled ? "从额度页移除" : "添加到额度页"))
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)

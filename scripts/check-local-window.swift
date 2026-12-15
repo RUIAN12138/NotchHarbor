@@ -1,6 +1,14 @@
 import AppKit
 import CoreGraphics
 
+// Window Server can hide all application windows while the session is
+// locked. Let the installer distinguish this from an actual launch failure.
+if CommandLine.arguments.dropFirst().first == "--session-state" {
+    let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+    print((session?["CGSSessionScreenIsLocked"] as? Bool) == true ? "locked" : "unlocked")
+    exit(EXIT_SUCCESS)
+}
+
 let path = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true).resolvingSymlinksInPath()
 let id = Bundle(url: path)?.bundleIdentifier
 let verifyQuietLaunch = CommandLine.arguments.contains("--quiet-launch")

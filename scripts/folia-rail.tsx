@@ -1,8 +1,17 @@
-import React, {useEffect, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {useMotionValue, MotionConfig, motion, AnimatePresence} from 'framer-motion';
+import {
+    AnimatePresence,
+    MotionConfig,
+    MotionValue,
+    motion,
+    motionValue,
+    useMotionValue,
+    useTransform,
+} from 'framer-motion';
 import MonetLyricsRail from 'folia/MonetLyricsRail';
 import {buildMonetVisibleLineEntries} from 'folia/monetLyricsModel';
+import {resolveMonetGlow} from 'folia/monetLyricMotion';
 import {estimateLrcLineEndTime} from 'foliaUtils/lyrics/estimatedLineTiming';
 
 type SnapshotWord = {
@@ -16,7 +25,11 @@ type SnapshotLine = {
     endTime?: number;
     text: string;
     words?: SnapshotWord[];
+    translation?: string;
 };
+
+type DesktopStyle = 'stage3d' | 'kinetic' | 'karaoke' | 'duet' | 'vertical' | 'minimal';
+type AnimationIntensity = 'calm' | 'normal' | 'vivid';
 
 type Snapshot = {
     key: string;
@@ -35,6 +48,15 @@ type Snapshot = {
     strongContrast?: boolean;
     lineCount: number;
     desktop?: boolean;
+    desktopStyle?: DesktopStyle;
+    animationIntensity?: AnimationIntensity;
+    accentInk?: string;
+    secondaryAccentInk?: string;
+    particles?: boolean;
+    showTranslation?: boolean;
+    alignLeft?: boolean;
+    songTitle?: string;
+    artistName?: string;
     horizontal?: boolean;
     wordPop?: boolean;
     desktopFont?: number;
@@ -53,18 +75,98 @@ type PlaybackAnchor = {
     lines: SnapshotLine[];
 };
 
+type NormalizedLine = {
+    startTime: number;
+    endTime: number;
+    fullText: string;
+    words: SnapshotWord[];
+    translation?: string;
+    isInterlude: boolean;
+};
+
+type SweepToken = {
+    text: string;
+    startTime: number;
+    endTime: number;
+    isSpace: boolean;
+};
+
 let update: (data: Snapshot) => void = () => {};
+let pushAudioPower: (level: number) => void = () => {};
+
+const STILL_CLOCK = motionValue(0);
+const STILL_POWER = motionValue(0);
+
 const baseTheme = {
-    name: 'Notch', backgroundColor: '#17191e', primaryColor: '#ffffff', accentColor: '#ffffff',
-    secondaryColor: '#adb2bf', fontStyle: 'sans', fontWeight: 700, animationIntensity: 'normal',
+    name: 'Notch',
+    backgroundColor: '#17191e',
+    primaryColor: '#ffffff',
+    accentColor: '#ffffff',
+    secondaryColor: '#adb2bf',
+    fontStyle: 'sans',
+    fontWeight: 700,
+    animationIntensity: 'normal',
 } as const;
-const defaultFonts = '-apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Display", sans-serif';
+
+const defaultFonts = '-apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", sans-serif';
+const FOLIA_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
+const FOLIA_SPRING = {type: 'spring' as const, stiffness: 235, damping: 29, mass: 0.78};
+
+const CJK_CHAR_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
+const CLOSING_PUNCT_RE = /^[,.;:!?\'"’”)\]，。！？、；：）》】]/;
+const PAUSE_PUNCT_RE = /[，。！？、；：,.!?;:]/;
+const INTERLUDE_PLACEHOLDER_RE = /^[\s·•●○\-—~～/\\|]+$/;
+
+function clamp(v: number, min: number, max: number): number {
+    return Math.min(max, Math.max(min, v));
+}
+
+function smoothstep(x: number): number {
+    const t = clamp(x, 0, 1);
+    return t * t * (3 - 2 * t);
+}
+
+function intensityScale(intensity: AnimationIntensity | undefined): number {
+    if (intensity === 'calm') return 0.52;
+    if (intensity === 'vivid') return 1.32;
+    return 1.0;
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+    const clean = hex.replace('#', '').trim();
+    if (clean.length === 6) {
+        const r = parseInt(clean.slice(0, 2), 16);
+        const g = parseInt(clean.slice(2, 4), 16);
+        const b = parseInt(clean.slice(4, 6), 16);
+        if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+            return [r, g, b];
+        }
+    }
+    return [126, 247, 212];
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+    const [r, g, b] = hexToRgb(hex);
+    return `rgba(${r}, ${g}, ${b}, ${clamp(alpha, 0, 1).toFixed(3)})`;
+}
+
+function mixHex(a: string, b: string, ratio: number): string {
+    const [r1, g1, b1] = hexToRgb(a);
+    const [r2, g2, b2] = hexToRgb(b);
+    const t = clamp(ratio, 0, 1);
+    const r = Math.round(r1 + (r2 - r1) * t);
+    const g = Math.round(g1 + (g2 - g1) * t);
+    const bl = Math.round(b1 + (b2 - b1) * t);
+    return `rgb(${r}, ${g}, ${bl})`;
+}
 
 function findLineIndex(lines: SnapshotLine[], elapsed: number): number {
-    let low = 0, high = lines.length;
+    let low = 0;
+    let high = lines.length;
     while (low < high) {
         const mid = (low + high) >>> 1;
-        if (lines[mid].time <= elapsed) low = mid + 1; else high = mid;
+        if (lines[mid].time <= elapsed) low = mid + 1;
+        else high = mid;
     }
     return low - 1;
 }
@@ -85,22 +187,14 @@ function estimateElapsed(anchor: PlaybackAnchor, nowPerf: number): number {
     }
     if (Number.isFinite(anchor.duration) && anchor.duration > 0) {
         elapsed = anchor.repeatOne && anchor.playing && anchor.rate > 0
-            ? elapsed % anchor.duration : Math.min(anchor.duration, elapsed);
+            ? elapsed % anchor.duration
+            : Math.min(anchor.duration, elapsed);
     }
     return Math.max(0, elapsed);
 }
 
-type PopToken = {
-    text: string;
-    startTime: number;
-    endTime: number;
-};
-
-const CJK_CHAR_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
-const CLOSING_PUNCT_RE = /^[,.;:!?\'"’”)\]]/;
-
-function tokenizeForPop(line: {startTime: number; endTime: number; fullText: string; words: SnapshotWord[]}): PopToken[] {
-    const out: PopToken[] = [];
+function tokenizeForFolia(line: NormalizedLine): SweepToken[] {
+    const out: SweepToken[] = [];
     const hasWordLevel = line.words.length > 1;
     if (hasWordLevel) {
         for (const w of line.words) {
@@ -111,7 +205,12 @@ function tokenizeForPop(line: {startTime: number; endTime: number; fullText: str
                 const span = Math.max(0.06, w.endTime - w.startTime);
                 const step = span / chars.length;
                 chars.forEach((ch, idx) => {
-                    out.push({text: ch, startTime: w.startTime + idx * step, endTime: w.startTime + (idx + 1) * step});
+                    out.push({
+                        text: ch,
+                        startTime: w.startTime + idx * step,
+                        endTime: w.startTime + (idx + 1) * step,
+                        isSpace: /^\s+$/.test(ch),
+                    });
                 });
             } else {
                 if (out.length > 0) {
@@ -124,269 +223,1324 @@ function tokenizeForPop(line: {startTime: number; endTime: number; fullText: str
                         prev.text = prev.text + ' ';
                     }
                 }
-                out.push({text: w.text, startTime: w.startTime, endTime: w.endTime});
+                out.push({
+                    text: w.text,
+                    startTime: w.startTime,
+                    endTime: Math.max(w.startTime + 0.04, w.endTime),
+                    isSpace: /^\s+$/.test(w.text),
+                });
             }
         }
         if (out.length > 0) return out;
     }
+
     const rawTokens = line.fullText.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]|[^\s\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+\s*|\s+/g) ?? [line.fullText];
     const tokens = rawTokens.filter(t => t.length > 0);
-    const totalWeight = tokens.reduce((sum, t) => sum + (t.trim().length === 0 ? 0.25 : Math.min(2.2, 0.7 + t.trim().length * 0.25)), 0) || 1;
-    const span = Math.max(0.25, (line.endTime - line.startTime) * 0.90);
+    const weightOf = (t: string) => {
+        if (!t.trim()) return 0.22;
+        if (PAUSE_PUNCT_RE.test(t) && t.trim().length === 1) return 1.15;
+        return Math.min(2.4, 0.72 + t.trim().length * 0.26);
+    };
+    const totalWeight = tokens.reduce((sum, t) => sum + weightOf(t), 0) || 1;
+    const span = Math.max(0.28, (line.endTime - line.startTime) * 0.92);
     let cursor = line.startTime;
     for (const t of tokens) {
-        const w = t.trim().length === 0 ? 0.25 : Math.min(2.2, 0.7 + t.trim().length * 0.25);
-        const dur = (w / totalWeight) * span;
-        out.push({text: t, startTime: cursor, endTime: cursor + dur});
+        const dur = (weightOf(t) / totalWeight) * span;
+        out.push({
+            text: t,
+            startTime: cursor,
+            endTime: cursor + Math.max(0.04, dur),
+            isSpace: !t.trim(),
+        });
         cursor += dur;
     }
     return out;
 }
 
-function computeLineSweepPercent(line: {startTime: number; endTime: number; fullText: string; words: SnapshotWord[]}, time: number): number {
-    if (time <= line.startTime) return 0;
-    if (time >= line.endTime) return 100;
-    if (line.words.length > 1) {
-        const totalChars = Math.max(1, line.words.reduce((sum, w) => sum + Math.max(1, w.text.length), 0));
-        let doneChars = 0;
-        for (const w of line.words) {
-            const weight = Math.max(1, w.text.length);
-            if (time >= w.endTime) {
-                doneChars += weight;
-            } else if (time > w.startTime) {
-                const frac = (time - w.startTime) / Math.max(0.03, w.endTime - w.startTime);
-                doneChars += weight * Math.max(0, Math.min(1, frac));
-                break;
-            } else {
-                break;
-            }
-        }
-        return Math.max(0, Math.min(100, (doneChars / totalChars) * 100));
-    }
-    return Math.max(0, Math.min(100, ((time - line.startTime) / Math.max(0.1, line.endTime - line.startTime)) * 100));
-}
+// MARK: - Zero-Rerender Folia Syllable Sweep (Framer Motion MotionValue)
 
-function DesktopLyricsStage({
+const FoliaSweepToken: React.FC<{
+    token: SweepToken;
+    tokenIndex: number;
+    lineEndTime: number;
+    isActive: boolean;
+    isPassed: boolean;
+    clock: MotionValue<number>;
+    audioPower: MotionValue<number>;
+    litColor: string;
+    accentColor: string;
+    baseColor: string;
+    fontPx: number;
+    mult: number;
+    kinetic?: boolean;
+    vertical?: boolean;
+    reduced: boolean;
+}> = ({
+    token,
+    tokenIndex,
+    lineEndTime,
+    isActive,
+    isPassed,
+    clock,
+    audioPower,
+    litColor,
+    accentColor,
+    baseColor,
+    fontPx,
+    mult,
+    kinetic = false,
+    vertical = false,
+    reduced,
+}) => {
+    const activeClock = isActive ? clock : STILL_CLOCK;
+    const activePower = isActive ? audioPower : STILL_POWER;
+    const span = Math.max(0.05, token.endTime - token.startTime);
+
+    const sweepMask = useTransform(activeClock, t => {
+        if (!isActive) return 'none';
+        if (t <= token.startTime) return 'linear-gradient(90deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0) 100%)';
+        if (t >= token.endTime) return 'linear-gradient(90deg, rgba(0,0,0,1) 0%, rgba(0,0,0,1) 100%)';
+        const p = (t - token.startTime) / span;
+        const feather = 28;
+        const head = p * (100 + feather);
+        const solid = Math.max(0, head - feather);
+        const edge = Math.min(100, head);
+        const dir = vertical ? '180deg' : '90deg';
+        return `linear-gradient(${dir}, rgba(0,0,0,1) 0%, rgba(0,0,0,1) ${solid.toFixed(1)}%, rgba(0,0,0,0.88) ${((solid + edge) * 0.5).toFixed(1)}%, rgba(0,0,0,0) ${edge.toFixed(1)}%, rgba(0,0,0,0) 100%)`;
+    });
+
+    const glowOpacity = useTransform([activeClock, activePower], ([rawT, rawP]) => {
+        if (!isActive || token.isSpace) return 0;
+        const t = rawT as number;
+        const p = rawP as number;
+        if (t <= token.startTime) return 0;
+        const baseGlow = resolveMonetGlow(t, token.startTime, token.endTime, lineEndTime);
+        return clamp(baseGlow * (0.72 + 0.34 * mult) * (0.86 + 0.32 * p), 0, 1);
+    });
+
+    const liftEnvelope = useTransform(activeClock, t => {
+        if (!isActive || reduced || token.isSpace) return 0;
+        if (t <= token.startTime) return 0;
+        const attackDur = Math.max(0.08, Math.min(0.28, span * 0.72));
+        const releaseDur = kinetic ? Math.max(0.26, span * 0.95) : Math.max(0.32, span * 1.1);
+        const peakAt = token.startTime + attackDur;
+        if (t <= peakAt) {
+            return smoothstep((t - token.startTime) / attackDur);
+        }
+        const decay = 1 - smoothstep((t - peakAt) / releaseDur);
+        return decay;
+    });
+
+    const yOffset = useTransform(liftEnvelope, env => {
+        if (reduced || !isActive || vertical) return 0;
+        const amp = kinetic ? -6.2 * mult : -2.1 * mult;
+        return env * amp;
+    });
+
+    const scale = useTransform(liftEnvelope, env => {
+        if (reduced || !isActive) return 1;
+        const boost = kinetic ? 0.145 * mult : (vertical ? 0.045 * mult : 0.032 * mult);
+        return 1 + env * boost;
+    });
+
+    const rotate = useTransform(liftEnvelope, env => {
+        if (reduced || !isActive || !kinetic) return 0;
+        const dir = tokenIndex % 2 === 0 ? -1 : 1;
+        return dir * 1.6 * mult * Math.sin(env * Math.PI);
+    });
+
+    const glowHalo = useMemo(() => {
+        const r1 = Math.round(fontPx * (kinetic ? 0.38 : 0.28));
+        const r2 = Math.round(fontPx * (kinetic ? 0.85 : 0.68));
+        return `0 0 ${r1}px ${hexToRgba(accentColor, 0.92)}, 0 0 ${r2}px ${hexToRgba(accentColor, 0.56)}`;
+    }, [accentColor, fontPx, kinetic]);
+
+    const crispShadow = '0 1px 2.5px rgba(0,0,0,0.62), 0 4px 16px rgba(0,0,0,0.34)';
+    const litTextColor = useMemo(() => mixHex(litColor, accentColor, kinetic ? 0.22 : 0.12), [litColor, accentColor, kinetic]);
+    const rendered = token.text.replace(/ /g, '\u00A0');
+    const padY = Math.round(fontPx * 0.35);
+
+    if (!isActive) {
+        return (
+            <span
+                style={{
+                    color: isPassed ? litColor : baseColor,
+                    textShadow: crispShadow,
+                }}
+            >
+                {rendered}
+            </span>
+        );
+    }
+
+    return (
+        <motion.span
+            style={{
+                position: 'relative',
+                display: 'inline-block',
+                whiteSpace: 'pre',
+                transformOrigin: vertical ? 'center center' : 'center 78%',
+                y: yOffset,
+                scale,
+                rotate,
+                willChange: reduced ? 'auto' : 'transform',
+            }}
+        >
+            {/* Compositor-only smoothstep glow halo */}
+            {!token.isSpace && (
+                <motion.span
+                    aria-hidden
+                    style={{
+                        position: 'absolute',
+                        inset: 0,
+                        color: 'transparent',
+                        textShadow: glowHalo,
+                        opacity: glowOpacity,
+                        pointerEvents: 'none',
+                        willChange: 'opacity',
+                    }}
+                >
+                    {rendered}
+                </motion.span>
+            )}
+            {/* Base upcoming glyph */}
+            <span
+                style={{
+                    position: 'relative',
+                    color: baseColor,
+                    textShadow: crispShadow,
+                }}
+            >
+                {rendered}
+            </span>
+            {/* Feathered masked lit glyph */}
+            <motion.span
+                aria-hidden
+                style={{
+                    position: 'absolute',
+                    left: 0,
+                    right: 0,
+                    top: -padY,
+                    bottom: -padY,
+                    paddingTop: padY,
+                    paddingBottom: padY,
+                    color: litTextColor,
+                    textShadow: crispShadow,
+                    WebkitMaskImage: sweepMask,
+                    maskImage: sweepMask,
+                    WebkitMaskRepeat: 'no-repeat',
+                    maskRepeat: 'no-repeat',
+                    pointerEvents: 'none',
+                }}
+            >
+                {rendered}
+            </motion.span>
+        </motion.span>
+    );
+};
+
+const FoliaSweepLine: React.FC<{
+    line: NormalizedLine;
+    isActive: boolean;
+    isPassed?: boolean;
+    clock: MotionValue<number>;
+    audioPower: MotionValue<number>;
+    litColor: string;
+    accentColor: string;
+    baseColor: string;
+    fontPx: number;
+    mult: number;
+    kinetic?: boolean;
+    vertical?: boolean;
+    reduced: boolean;
+}> = ({
+    line,
+    isActive,
+    isPassed = false,
+    clock,
+    audioPower,
+    litColor,
+    accentColor,
+    baseColor,
+    fontPx,
+    mult,
+    kinetic = false,
+    vertical = false,
+    reduced,
+}) => {
+    const tokens = useMemo(() => tokenizeForFolia(line), [line]);
+    return (
+        <>
+            {tokens.map((tok, idx) => (
+                <FoliaSweepToken
+                    key={`${line.startTime}-${idx}`}
+                    token={tok}
+                    tokenIndex={idx}
+                    lineEndTime={line.endTime}
+                    isActive={isActive}
+                    isPassed={isPassed}
+                    clock={clock}
+                    audioPower={audioPower}
+                    litColor={litColor}
+                    accentColor={accentColor}
+                    baseColor={baseColor}
+                    fontPx={fontPx}
+                    mult={mult}
+                    kinetic={kinetic}
+                    vertical={vertical}
+                    reduced={reduced}
+                />
+            ))}
+        </>
+    );
+};
+
+// MARK: - Folia Luminous / Fume Ambient Mist & Delicate Motes
+
+const FoliaAmbientMist: React.FC<{
+    accentColor: string;
+    secondaryColor: string;
+    audioPower: MotionValue<number>;
+    intensity: AnimationIntensity;
+    enabled: boolean;
+    reduced: boolean;
+    withMotes?: boolean;
+}> = ({accentColor, secondaryColor, audioPower, intensity, enabled, reduced, withMotes = false}) => {
+    const mult = intensityScale(intensity);
+    const mistScale = useTransform(audioPower, p => 0.94 + p * 0.16 * mult);
+    const mistOpacity = useTransform(audioPower, p => clamp((0.20 + p * 0.24) * mult, 0.10, 0.56));
+    const secondaryOpacity = useTransform(audioPower, p => clamp((0.15 + p * 0.20) * mult, 0.08, 0.44));
+
+    const motes = useMemo(() => (
+        Array.from({length: 10}, (_, i) => ({
+            left: `${8 + ((i * 23 + 7) % 84)}%`,
+            top: `${26 + ((i * 19 + 11) % 58)}%`,
+            size: 2.2 + (i % 3) * 1.1,
+            dur: `${7.2 + (i % 4) * 2.1}s`,
+            delay: `${-(i * 1.15)}s`,
+            dx: `${(i % 2 === 0 ? 1 : -1) * (8 + (i % 4) * 5)}px`,
+            op: (0.22 + (i % 3) * 0.10).toFixed(2),
+            accent: i % 2 === 0,
+        }))
+    ), []);
+
+    if (!enabled || reduced) return null;
+
+    return (
+        <div
+            aria-hidden
+            style={{
+                position: 'absolute',
+                inset: 0,
+                pointerEvents: 'none',
+                overflow: 'hidden',
+                zIndex: 0,
+            }}
+        >
+            {/* Primary Luminous Lobe */}
+            <motion.div
+                style={{
+                    position: 'absolute',
+                    left: '12%',
+                    right: '12%',
+                    top: '8%',
+                    bottom: '8%',
+                    scale: mistScale,
+                    opacity: mistOpacity,
+                    background: `radial-gradient(closest-side at 42% 52%, ${hexToRgba(accentColor, 0.34)} 0%, ${hexToRgba(accentColor, 0.16)} 38%, ${hexToRgba(accentColor, 0.04)} 70%, transparent 100%)`,
+                    willChange: 'transform, opacity',
+                }}
+            />
+            {/* Secondary Fume Lobe */}
+            <motion.div
+                style={{
+                    position: 'absolute',
+                    left: '16%',
+                    right: '8%',
+                    top: '10%',
+                    bottom: '10%',
+                    scale: mistScale,
+                    opacity: secondaryOpacity,
+                    background: `radial-gradient(closest-side at 64% 48%, ${hexToRgba(secondaryColor, 0.30)} 0%, ${hexToRgba(secondaryColor, 0.12)} 42%, transparent 100%)`,
+                    willChange: 'transform, opacity',
+                }}
+            />
+            {/* Whisper-light Bokeh Motes (Kinetic mode only) */}
+            {withMotes && motes.map((m, idx) => (
+                <span
+                    key={idx}
+                    className="folia-mote"
+                    style={{
+                        left: m.left,
+                        top: m.top,
+                        width: m.size,
+                        height: m.size,
+                        background: m.accent ? hexToRgba(accentColor, 0.85) : 'rgba(255,255,255,0.78)',
+                        boxShadow: `0 0 ${m.size * 3}px ${m.accent ? hexToRgba(accentColor, 0.65) : 'rgba(255,255,255,0.45)'}`,
+                        ['--dur' as string]: m.dur,
+                        ['--delay' as string]: m.delay,
+                        ['--dx' as string]: m.dx,
+                        ['--op' as string]: m.op,
+                    }}
+                />
+            ))}
+        </div>
+    );
+};
+
+// MARK: - Folia Prelude / Interlude Breathing Dots
+
+const FoliaPreludeOrbs: React.FC<{
+    accentColor: string;
+    upcomingText?: string;
+    fontPx: number;
+    fontStack: string;
+    align: 'left' | 'center';
+    audioPower: MotionValue<number>;
+    reduced: boolean;
+}> = ({accentColor, upcomingText, fontPx, fontStack, align, audioPower, reduced}) => {
+    const dotSize = Math.max(7, Math.min(11, Math.round(fontPx * 0.30)));
+    const orbScale = useTransform(audioPower, p => 1 + p * 0.22);
+
+    return (
+        <motion.div
+            initial={{opacity: 0, y: 6}}
+            animate={{opacity: 1, y: 0}}
+            exit={{opacity: 0, y: -6}}
+            transition={{duration: 0.32, ease: FOLIA_EASE}}
+            style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: align === 'left' ? 'flex-start' : 'center',
+                justifyContent: 'center',
+                gap: 10,
+                fontFamily: fontStack,
+                maxWidth: '92%',
+            }}
+        >
+            <motion.div
+                style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: Math.round(dotSize * 1.15),
+                    scale: reduced ? 1 : orbScale,
+                }}
+            >
+                {[0, 1, 2].map(idx => (
+                    <span
+                        key={idx}
+                        style={{
+                            width: dotSize,
+                            height: dotSize,
+                            borderRadius: 999,
+                            background: idx === 1 ? accentColor : 'rgba(255,255,255,0.88)',
+                            boxShadow: `0 0 12px ${hexToRgba(accentColor, 0.72)}, 0 1px 4px rgba(0,0,0,0.45)`,
+                            animation: reduced ? undefined : `foliaDotBreath 1.75s ease-in-out ${(idx * 0.24).toFixed(2)}s infinite`,
+                        }}
+                    />
+                ))}
+            </motion.div>
+            {upcomingText ? (
+                <div
+                    style={{
+                        fontSize: Math.max(13, Math.round(fontPx * 0.56)),
+                        fontWeight: 500,
+                        color: 'rgba(255,255,255,0.52)',
+                        textShadow: '0 1px 6px rgba(0,0,0,0.52)',
+                        textAlign: align,
+                        maxWidth: '100%',
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                    }}
+                >
+                    {upcomingText}
+                </div>
+            ) : null}
+        </motion.div>
+    );
+};
+
+// MARK: - Stage 1: 莫奈流光 (Folia Monet Floating Focus Stage — Default)
+
+const FoliaMonetStage: React.FC<{
+    lines: NormalizedLine[];
+    currentIndex: number;
+    clock: MotionValue<number>;
+    audioPower: MotionValue<number>;
+    fontPx: number;
+    fontStack: string;
+    litColor: string;
+    accentColor: string;
+    secondaryColor: string;
+    intensity: AnimationIntensity;
+    particles: boolean;
+    showTranslation: boolean;
+    alignLeft: boolean;
+    reduced: boolean;
+    onSeek: (time: number) => void;
+}> = ({
     lines,
     currentIndex,
     clock,
+    audioPower,
     fontPx,
     fontStack,
-    color,
-    singleLine,
-    horizontal,
+    litColor,
+    accentColor,
+    secondaryColor,
+    intensity,
+    particles,
+    showTranslation,
+    alignLeft,
     reduced,
     onSeek,
-}: {
-    lines: {startTime: number; endTime: number; fullText: string; words: SnapshotWord[]}[];
-    currentIndex: number;
-    clock: ReturnType<typeof useMotionValue<number>>;
-    fontPx: number;
-    fontStack: string;
-    color: string;
-    singleLine: boolean;
-    horizontal: boolean;
-    reduced: boolean;
-    onSeek: (time: number) => void;
-}) {
-    const safeIndex = Math.max(0, currentIndex);
-    const activeLine = lines[safeIndex] ?? null;
-    const [sweepPct, setSweepPct] = useState(0);
+}) => {
+    const [peekOffset, setPeekOffset] = useState(0);
+    const peekTimerRef = useRef<number | null>(null);
+    const mult = intensityScale(intensity);
 
     useEffect(() => {
-        if (!activeLine) {
-            setSweepPct(0);
-            return;
-        }
-        const update = (time: number) => {
-            const next = Math.round(computeLineSweepPercent(activeLine, time) * 2) / 2;
-            setSweepPct(prev => (prev === next ? prev : next));
-        };
-        update(clock.get());
-        return clock.on('change', update);
-    }, [activeLine, clock]);
+        setPeekOffset(0);
+    }, [currentIndex]);
 
-    const renderLine = (line: {startTime: number; endTime: number; fullText: string; words: SnapshotWord[]} | undefined, idx: number, isActive: boolean, align: 'left' | 'center' | 'right', sizePx: number) => {
-        if (!line) return <div key={`empty-${idx}`} />;
-        const pct = isActive ? sweepPct : (idx < safeIndex ? 100 : 0);
-        const activeStyle: React.CSSProperties = isActive ? {
-            backgroundImage: `linear-gradient(90deg, ${color} ${pct}%, color-mix(in srgb, ${color} 44%, transparent) ${pct}%)`,
-            WebkitBackgroundClip: 'text',
-            backgroundClip: 'text',
-            WebkitTextFillColor: 'transparent',
-            filter: 'drop-shadow(0 1.5px 5px rgba(0,0,0,0.58))',
-        } : {
-            color,
-            opacity: idx < safeIndex ? 0.56 : 0.62,
-            textShadow: '0 1px 4px rgba(0,0,0,0.45)',
-        };
-        return (
+    useEffect(() => () => {
+        if (peekTimerRef.current !== null) window.clearTimeout(peekTimerRef.current);
+    }, []);
+
+    const handleWheel = useCallback((e: React.WheelEvent) => {
+        if (!lines.length || Math.abs(e.deltaY) < 6) return;
+        const step = e.deltaY > 0 ? 1 : -1;
+        setPeekOffset(prev => {
+            const base = Math.max(0, currentIndex);
+            const nextIdx = clamp(base + prev + step, 0, lines.length - 1);
+            return nextIdx - base;
+        });
+        if (peekTimerRef.current !== null) window.clearTimeout(peekTimerRef.current);
+        peekTimerRef.current = window.setTimeout(() => setPeekOffset(0), 2200);
+    }, [currentIndex, lines.length]);
+
+    const activeLine = currentIndex >= 0 ? lines[currentIndex] : null;
+    const isInterlude = !activeLine || activeLine.isInterlude;
+    const anchorIndex = clamp((currentIndex < 0 ? 0 : currentIndex) + peekOffset, 0, Math.max(0, lines.length - 1));
+    const align: 'left' | 'center' = alignLeft ? 'left' : 'center';
+    const baseColor = 'rgba(255, 255, 255, 0.36)';
+
+    const visibleIndices = useMemo(() => {
+        const out: number[] = [];
+        for (let offset = -1; offset <= 1; offset++) {
+            const idx = anchorIndex + offset;
+            if (idx >= 0 && idx < lines.length && !lines[idx].isInterlude) {
+                out.push(idx);
+            }
+        }
+        return out;
+    }, [anchorIndex, lines]);
+
+    return (
+        <div
+            className="folia-desk-stage folia-monet-mask"
+            onWheel={handleWheel}
+            style={{
+                fontFamily: fontStack,
+                padding: alignLeft ? '10px 20px 10px 6px' : '10px 26px',
+                alignItems: alignLeft ? 'flex-start' : 'center',
+            }}
+        >
+            <FoliaAmbientMist
+                accentColor={accentColor}
+                secondaryColor={secondaryColor}
+                audioPower={audioPower}
+                intensity={intensity}
+                enabled={particles}
+                reduced={reduced}
+            />
+
             <div
-                key={`desk-${idx}-${line.startTime}`}
-                role="button"
-                tabIndex={0}
-                className="desktop-lyric-line"
-                onClick={() => onSeek(line.startTime)}
-                onKeyDown={e => { if (e.key === 'Enter') onSeek(line.startTime); }}
                 style={{
-                    fontSize: sizePx,
-                    fontWeight: isActive ? 700 : 600,
-                    textAlign: align,
-                    transform: reduced ? undefined : (isActive ? 'scale(1)' : 'scale(0.96)'),
-                    ...activeStyle,
+                    position: 'relative',
+                    zIndex: 1,
+                    width: '100%',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: alignLeft ? 'flex-start' : 'center',
+                    justifyContent: 'center',
+                    gap: Math.max(8, Math.round(fontPx * 0.34)),
                 }}
             >
-                {line.fullText}
+                <AnimatePresence mode="popLayout" initial={false}>
+                    {isInterlude && peekOffset === 0 ? (
+                        <FoliaPreludeOrbs
+                            key="monet-prelude"
+                            accentColor={accentColor}
+                            upcomingText={lines[Math.max(0, currentIndex + 1)]?.fullText}
+                            fontPx={fontPx}
+                            fontStack={fontStack}
+                            align={align}
+                            audioPower={audioPower}
+                            reduced={reduced}
+                        />
+                    ) : (
+                        visibleIndices.map(idx => {
+                            const line = lines[idx];
+                            const offset = idx - anchorIndex;
+                            const isFocal = offset === 0;
+                            const isActuallyActive = idx === currentIndex;
+                            const isPassed = idx < currentIndex;
+                            const targetScale = isFocal ? 1 : (offset < 0 ? 0.80 : 0.84);
+                            const targetOpacity = isFocal ? 1 : (offset < 0 ? 0.32 : 0.54);
+                            const targetBlur = reduced ? 0 : (isFocal ? 0 : (offset < 0 ? 1.35 : 0.75));
+                            const subSize = Math.max(12, Math.round(fontPx * 0.54));
+
+                            return (
+                                <motion.div
+                                    key={`monet-${idx}-${line.startTime}`}
+                                    layout={reduced ? false : 'position'}
+                                    role="button"
+                                    tabIndex={0}
+                                    onClick={() => {
+                                        setPeekOffset(0);
+                                        onSeek(line.startTime);
+                                    }}
+                                    onKeyDown={e => {
+                                        if (e.key === 'Enter' || e.key === ' ') {
+                                            e.preventDefault();
+                                            setPeekOffset(0);
+                                            onSeek(line.startTime);
+                                        }
+                                    }}
+                                    initial={reduced ? {opacity: targetOpacity} : {
+                                        opacity: 0,
+                                        y: offset >= 0 ? 22 : -22,
+                                        scale: targetScale * 0.96,
+                                        filter: 'blur(4px)',
+                                    }}
+                                    animate={{
+                                        opacity: targetOpacity,
+                                        y: 0,
+                                        scale: targetScale,
+                                        filter: `blur(${targetBlur}px)`,
+                                    }}
+                                    exit={reduced ? {opacity: 0} : {
+                                        opacity: 0,
+                                        y: offset <= 0 ? -24 : 24,
+                                        scale: targetScale * 0.94,
+                                        filter: 'blur(5px)',
+                                        transition: {duration: 0.22, ease: FOLIA_EASE},
+                                    }}
+                                    transition={{
+                                        layout: FOLIA_SPRING,
+                                        y: FOLIA_SPRING,
+                                        scale: FOLIA_SPRING,
+                                        opacity: {duration: 0.30, ease: FOLIA_EASE},
+                                        filter: {duration: 0.32, ease: FOLIA_EASE},
+                                    }}
+                                    style={{
+                                        width: '100%',
+                                        textAlign: align,
+                                        transformOrigin: alignLeft ? 'left center' : 'center center',
+                                        cursor: 'pointer',
+                                        userSelect: 'none',
+                                        WebkitUserSelect: 'none',
+                                    }}
+                                >
+                                    <div
+                                        style={{
+                                            fontSize: fontPx,
+                                            fontWeight: isFocal ? 800 : 600,
+                                            lineHeight: 1.24,
+                                            letterSpacing: '0.01em',
+                                            textWrap: 'balance',
+                                            wordBreak: 'break-word',
+                                        }}
+                                    >
+                                        <FoliaSweepLine
+                                            line={line}
+                                            isActive={isActuallyActive}
+                                            isPassed={isPassed}
+                                            clock={clock}
+                                            audioPower={audioPower}
+                                            litColor={litColor}
+                                            accentColor={accentColor}
+                                            baseColor={isFocal ? baseColor : 'rgba(255, 255, 255, 0.72)'}
+                                            fontPx={fontPx}
+                                            mult={mult}
+                                            reduced={reduced}
+                                        />
+                                    </div>
+                                    {isFocal && showTranslation && line.translation ? (
+                                        <motion.div
+                                            key={`monet-tr-${idx}`}
+                                            initial={reduced ? {opacity: 0.78} : {opacity: 0, y: 6}}
+                                            animate={{opacity: 0.78, y: 0}}
+                                            transition={{duration: 0.28, delay: 0.04, ease: FOLIA_EASE}}
+                                            style={{
+                                                marginTop: Math.max(4, Math.round(fontPx * 0.16)),
+                                                fontSize: subSize,
+                                                fontWeight: 500,
+                                                lineHeight: 1.32,
+                                                color: 'rgba(244, 248, 255, 0.84)',
+                                                textShadow: '0 1px 6px rgba(0,0,0,0.58)',
+                                                textWrap: 'balance',
+                                            }}
+                                        >
+                                            {line.translation}
+                                        </motion.div>
+                                    ) : null}
+                                </motion.div>
+                            );
+                        })
+                    )}
+                </AnimatePresence>
             </div>
+        </div>
+    );
+};
+
+// MARK: - Stage 2: 跃动 PV (Folia Kinetic / Tilt Stage)
+
+const FoliaKineticStage: React.FC<{
+    lines: NormalizedLine[];
+    currentIndex: number;
+    clock: MotionValue<number>;
+    audioPower: MotionValue<number>;
+    fontPx: number;
+    fontStack: string;
+    litColor: string;
+    accentColor: string;
+    secondaryColor: string;
+    intensity: AnimationIntensity;
+    particles: boolean;
+    showTranslation: boolean;
+    reduced: boolean;
+    onSeek: (time: number) => void;
+}> = ({
+    lines,
+    currentIndex,
+    clock,
+    audioPower,
+    fontPx,
+    fontStack,
+    litColor,
+    accentColor,
+    secondaryColor,
+    intensity,
+    particles,
+    showTranslation,
+    reduced,
+    onSeek,
+}) => {
+    const activeLine = currentIndex >= 0 ? lines[currentIndex] : null;
+    const nextLine = lines[Math.max(0, currentIndex + 1)] ?? null;
+    const isInterlude = !activeLine || activeLine.isInterlude;
+    const mult = intensityScale(intensity);
+    const pvFont = Math.max(22, Math.round(fontPx * 1.16));
+    const subText = (showTranslation && activeLine?.translation)
+        ? activeLine.translation
+        : (!nextLine?.isInterlude ? nextLine?.fullText : undefined);
+
+    return (
+        <div
+            className="folia-desk-stage"
+            style={{
+                fontFamily: fontStack,
+                padding: '10px 26px',
+                perspective: '980px',
+            }}
+        >
+            <FoliaAmbientMist
+                accentColor={accentColor}
+                secondaryColor={secondaryColor}
+                audioPower={audioPower}
+                intensity={intensity}
+                enabled={particles}
+                reduced={reduced}
+                withMotes
+            />
+            <div
+                style={{
+                    position: 'relative',
+                    zIndex: 1,
+                    width: '100%',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                }}
+            >
+                <AnimatePresence mode="wait">
+                    {isInterlude ? (
+                        <FoliaPreludeOrbs
+                            key="kinetic-prelude"
+                            accentColor={accentColor}
+                            upcomingText={!nextLine?.isInterlude ? nextLine?.fullText : undefined}
+                            fontPx={fontPx}
+                            fontStack={fontStack}
+                            align="center"
+                            audioPower={audioPower}
+                            reduced={reduced}
+                        />
+                    ) : (
+                        <motion.div
+                            key={`kinetic-${currentIndex}-${activeLine.startTime}`}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => onSeek(activeLine.startTime)}
+                            onKeyDown={e => { if (e.key === 'Enter') onSeek(activeLine.startTime); }}
+                            initial={reduced ? {opacity: 1} : {
+                                opacity: 0,
+                                y: 18,
+                                scale: 0.94,
+                                rotateX: 12 * mult,
+                                filter: 'blur(4px)',
+                            }}
+                            animate={{
+                                opacity: 1,
+                                y: 0,
+                                scale: 1,
+                                rotateX: 0,
+                                filter: 'blur(0px)',
+                            }}
+                            exit={reduced ? {opacity: 0} : {
+                                opacity: 0,
+                                y: -14,
+                                scale: 0.96,
+                                rotateX: -8 * mult,
+                                filter: 'blur(3.5px)',
+                            }}
+                            transition={{duration: 0.30, ease: FOLIA_EASE}}
+                            style={{
+                                width: '100%',
+                                maxWidth: '96%',
+                                textAlign: 'center',
+                                cursor: 'pointer',
+                                userSelect: 'none',
+                                WebkitUserSelect: 'none',
+                                transformStyle: 'preserve-3d',
+                            }}
+                        >
+                            <div
+                                style={{
+                                    fontSize: pvFont,
+                                    fontWeight: 900,
+                                    lineHeight: 1.24,
+                                    letterSpacing: '0.02em',
+                                    textWrap: 'balance',
+                                    wordBreak: 'break-word',
+                                }}
+                            >
+                                <FoliaSweepLine
+                                    line={activeLine}
+                                    isActive
+                                    clock={clock}
+                                    audioPower={audioPower}
+                                    litColor={litColor}
+                                    accentColor={accentColor}
+                                    baseColor="rgba(255, 255, 255, 0.38)"
+                                    fontPx={pvFont}
+                                    mult={mult}
+                                    kinetic
+                                    reduced={reduced}
+                                />
+                            </div>
+                            {subText ? (
+                                <motion.div
+                                    initial={reduced ? {opacity: 0.64} : {opacity: 0, y: 6}}
+                                    animate={{opacity: showTranslation && activeLine.translation ? 0.78 : 0.48, y: 0}}
+                                    transition={{duration: 0.28, delay: 0.05, ease: FOLIA_EASE}}
+                                    style={{
+                                        marginTop: Math.max(6, Math.round(pvFont * 0.22)),
+                                        fontSize: Math.max(12, Math.round(pvFont * 0.44)),
+                                        fontWeight: 600,
+                                        color: 'rgba(244, 248, 255, 0.88)',
+                                        textShadow: '0 1px 8px rgba(0,0,0,0.58)',
+                                        whiteSpace: 'nowrap',
+                                        overflow: 'hidden',
+                                        textOverflow: 'ellipsis',
+                                        maxWidth: '90%',
+                                        marginInline: 'auto',
+                                    }}
+                                >
+                                    {subText}
+                                </motion.div>
+                            ) : null}
+                        </motion.div>
+                    )}
+                </AnimatePresence>
+            </div>
+        </div>
+    );
+};
+
+// MARK: - Stage 3 & 6: 浮名流光 (Dual-Line Karaoke) & 极简灵动 (Minimal Single-Line)
+
+const FoliaFlowStage: React.FC<{
+    lines: NormalizedLine[];
+    currentIndex: number;
+    clock: MotionValue<number>;
+    audioPower: MotionValue<number>;
+    fontPx: number;
+    fontStack: string;
+    litColor: string;
+    accentColor: string;
+    secondaryColor: string;
+    intensity: AnimationIntensity;
+    particles: boolean;
+    showTranslation: boolean;
+    singleLine: boolean;
+    reduced: boolean;
+    onSeek: (time: number) => void;
+}> = ({
+    lines,
+    currentIndex,
+    clock,
+    audioPower,
+    fontPx,
+    fontStack,
+    litColor,
+    accentColor,
+    secondaryColor,
+    intensity,
+    particles,
+    showTranslation,
+    singleLine,
+    reduced,
+    onSeek,
+}) => {
+    const activeLine = currentIndex >= 0 ? lines[currentIndex] : null;
+    const nextLine = lines[Math.max(0, currentIndex + 1)] ?? null;
+    const isInterlude = !activeLine || activeLine.isInterlude;
+    const mult = intensityScale(intensity);
+
+    return (
+        <div className="folia-desk-stage" style={{fontFamily: fontStack, padding: '8px 24px'}}>
+            {!singleLine && (
+                <FoliaAmbientMist
+                    accentColor={accentColor}
+                    secondaryColor={secondaryColor}
+                    audioPower={audioPower}
+                    intensity={intensity}
+                    enabled={particles}
+                    reduced={reduced}
+                />
+            )}
+            <div
+                style={{
+                    position: 'relative',
+                    zIndex: 1,
+                    width: '100%',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: singleLine ? 4 : Math.max(7, Math.round(fontPx * 0.28)),
+                }}
+            >
+                <AnimatePresence mode="wait">
+                    {isInterlude ? (
+                        <FoliaPreludeOrbs
+                            key="flow-prelude"
+                            accentColor={accentColor}
+                            upcomingText={!nextLine?.isInterlude ? nextLine?.fullText : undefined}
+                            fontPx={fontPx}
+                            fontStack={fontStack}
+                            align="center"
+                            audioPower={audioPower}
+                            reduced={reduced}
+                        />
+                    ) : (
+                        <motion.div
+                            key={`flow-${currentIndex}-${activeLine.startTime}`}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => onSeek(activeLine.startTime)}
+                            onKeyDown={e => { if (e.key === 'Enter') onSeek(activeLine.startTime); }}
+                            initial={reduced ? {opacity: 1} : {opacity: 0, y: 12, filter: 'blur(3px)'}}
+                            animate={{opacity: 1, y: 0, filter: 'blur(0px)'}}
+                            exit={reduced ? {opacity: 0} : {opacity: 0, y: -10, filter: 'blur(3px)'}}
+                            transition={{duration: 0.26, ease: FOLIA_EASE}}
+                            style={{
+                                width: '100%',
+                                textAlign: 'center',
+                                cursor: 'pointer',
+                                userSelect: 'none',
+                                WebkitUserSelect: 'none',
+                            }}
+                        >
+                            <div
+                                style={{
+                                    fontSize: fontPx,
+                                    fontWeight: 800,
+                                    lineHeight: 1.24,
+                                    textWrap: 'balance',
+                                    wordBreak: 'break-word',
+                                }}
+                            >
+                                <FoliaSweepLine
+                                    line={activeLine}
+                                    isActive
+                                    clock={clock}
+                                    audioPower={audioPower}
+                                    litColor={litColor}
+                                    accentColor={accentColor}
+                                    baseColor="rgba(255, 255, 255, 0.36)"
+                                    fontPx={fontPx}
+                                    mult={mult}
+                                    reduced={reduced}
+                                />
+                            </div>
+                            {showTranslation && activeLine.translation ? (
+                                <div
+                                    style={{
+                                        marginTop: Math.max(4, Math.round(fontPx * 0.14)),
+                                        fontSize: Math.max(12, Math.round(fontPx * 0.54)),
+                                        fontWeight: 500,
+                                        color: 'rgba(244, 248, 255, 0.78)',
+                                        textShadow: '0 1px 6px rgba(0,0,0,0.58)',
+                                        textWrap: 'balance',
+                                    }}
+                                >
+                                    {activeLine.translation}
+                                </div>
+                            ) : null}
+                        </motion.div>
+                    )}
+                </AnimatePresence>
+
+                {!singleLine && !isInterlude && nextLine && !nextLine.isInterlude && !(showTranslation && activeLine?.translation) ? (
+                    <motion.div
+                        key={`flow-next-${currentIndex + 1}`}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => onSeek(nextLine.startTime)}
+                        onKeyDown={e => { if (e.key === 'Enter') onSeek(nextLine.startTime); }}
+                        initial={reduced ? {opacity: 0.54} : {opacity: 0, y: 8}}
+                        animate={{opacity: 0.54, y: 0}}
+                        transition={{duration: 0.28, ease: FOLIA_EASE}}
+                        style={{
+                            fontSize: Math.max(14, Math.round(fontPx * 0.72)),
+                            fontWeight: 600,
+                            color: 'rgba(255,255,255,0.88)',
+                            filter: reduced ? undefined : 'blur(0.45px)',
+                            textShadow: '0 1px 6px rgba(0,0,0,0.52)',
+                            textAlign: 'center',
+                            maxWidth: '92%',
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            cursor: 'pointer',
+                            userSelect: 'none',
+                        }}
+                    >
+                        {nextLine.fullText}
+                    </motion.div>
+                ) : null}
+            </div>
+        </div>
+    );
+};
+
+// MARK: - Stage 4: 对位群唱 (Asymmetric Staggered Duet)
+
+const FoliaDuetStage: React.FC<{
+    lines: NormalizedLine[];
+    currentIndex: number;
+    clock: MotionValue<number>;
+    audioPower: MotionValue<number>;
+    fontPx: number;
+    fontStack: string;
+    litColor: string;
+    accentColor: string;
+    intensity: AnimationIntensity;
+    showTranslation: boolean;
+    reduced: boolean;
+    onSeek: (time: number) => void;
+}> = ({
+    lines,
+    currentIndex,
+    clock,
+    audioPower,
+    fontPx,
+    fontStack,
+    litColor,
+    accentColor,
+    intensity,
+    showTranslation,
+    reduced,
+    onSeek,
+}) => {
+    const safeIndex = Math.max(0, currentIndex);
+    const pairStart = 2 * Math.floor(safeIndex / 2);
+    const topLine = lines[pairStart] ?? null;
+    const bottomLine = lines[pairStart + 1] ?? null;
+    const isPrelude = currentIndex < 0;
+    const mult = intensityScale(intensity);
+
+    if (isPrelude) {
+        return (
+            <div className="folia-desk-stage" style={{fontFamily: fontStack, padding: '8px 26px'}}>
+                <FoliaPreludeOrbs
+                    accentColor={accentColor}
+                    upcomingText={lines[0]?.fullText}
+                    fontPx={fontPx}
+                    fontStack={fontStack}
+                    align="center"
+                    audioPower={audioPower}
+                    reduced={reduced}
+                />
+            </div>
+        );
+    }
+
+    const renderTrack = (line: NormalizedLine | null, idx: number, align: 'left' | 'right') => {
+        if (!line || line.isInterlude) return <div style={{minHeight: fontPx * 1.15}} />;
+        const isActive = idx === currentIndex;
+        const isPassed = idx < currentIndex;
+        return (
+            <motion.div
+                key={`duet-${idx}-${line.startTime}`}
+                role="button"
+                tabIndex={0}
+                onClick={() => onSeek(line.startTime)}
+                onKeyDown={e => { if (e.key === 'Enter') onSeek(line.startTime); }}
+                initial={reduced ? {opacity: isActive ? 1 : 0.56} : {
+                    opacity: 0,
+                    x: align === 'left' ? -14 : 14,
+                    filter: 'blur(3px)',
+                }}
+                animate={{
+                    opacity: isActive ? 1 : (isPassed ? 0.52 : 0.62),
+                    x: 0,
+                    scale: isActive ? 1 : 0.94,
+                    filter: reduced ? 'blur(0px)' : (isActive ? 'blur(0px)' : 'blur(0.45px)'),
+                }}
+                transition={{duration: 0.30, ease: FOLIA_EASE}}
+                style={{
+                    width: '100%',
+                    textAlign: align,
+                    transformOrigin: align === 'left' ? 'left center' : 'right center',
+                    cursor: 'pointer',
+                    userSelect: 'none',
+                    WebkitUserSelect: 'none',
+                }}
+            >
+                <div
+                    style={{
+                        fontSize: fontPx,
+                        fontWeight: isActive ? 800 : 600,
+                        lineHeight: 1.24,
+                        textWrap: 'balance',
+                        wordBreak: 'break-word',
+                    }}
+                >
+                    <FoliaSweepLine
+                        line={line}
+                        isActive={isActive}
+                        isPassed={isPassed}
+                        clock={clock}
+                        audioPower={audioPower}
+                        litColor={litColor}
+                        accentColor={accentColor}
+                        baseColor={isActive ? 'rgba(255,255,255,0.36)' : 'rgba(255,255,255,0.72)'}
+                        fontPx={fontPx}
+                        mult={mult}
+                        reduced={reduced}
+                    />
+                </div>
+                {isActive && showTranslation && line.translation ? (
+                    <div
+                        style={{
+                            marginTop: 4,
+                            fontSize: Math.max(12, Math.round(fontPx * 0.52)),
+                            fontWeight: 500,
+                            color: 'rgba(244,248,255,0.76)',
+                            textShadow: '0 1px 6px rgba(0,0,0,0.56)',
+                        }}
+                    >
+                        {line.translation}
+                    </div>
+                ) : null}
+            </motion.div>
         );
     };
 
-    if (horizontal) {
-        const pairStart = 2 * Math.floor(safeIndex / 2);
-        const leftLine = lines[pairStart];
-        const rightLine = lines[pairStart + 1];
+    return (
+        <div className="folia-duet-grid" style={{fontFamily: fontStack}}>
+            {renderTrack(topLine, pairStart, 'left')}
+            {renderTrack(bottomLine, pairStart + 1, 'right')}
+        </div>
+    );
+};
+
+// MARK: - Stage 5: 诗意竖排 (Folia Vertical Poetry)
+
+const FoliaVerticalStage: React.FC<{
+    lines: NormalizedLine[];
+    currentIndex: number;
+    clock: MotionValue<number>;
+    audioPower: MotionValue<number>;
+    fontPx: number;
+    fontStack: string;
+    litColor: string;
+    accentColor: string;
+    intensity: AnimationIntensity;
+    showTranslation: boolean;
+    songTitle?: string;
+    reduced: boolean;
+    onSeek: (time: number) => void;
+}> = ({
+    lines,
+    currentIndex,
+    clock,
+    audioPower,
+    fontPx,
+    fontStack,
+    litColor,
+    accentColor,
+    intensity,
+    showTranslation,
+    songTitle,
+    reduced,
+    onSeek,
+}) => {
+    const activeLine = currentIndex >= 0 ? lines[currentIndex] : null;
+    const nextLine = lines[Math.max(0, currentIndex + 1)] ?? null;
+    const isInterlude = !activeLine || activeLine.isInterlude;
+    const mult = intensityScale(intensity);
+    const mainSize = clamp(fontPx, 18, 36);
+    const subSize = Math.max(13, Math.round(mainSize * 0.68));
+    const cleanTitle = (songTitle ?? '').trim();
+
+    if (isInterlude) {
         return (
-            <div className="desktop-lyrics-stage horizontal" style={{fontFamily: fontStack}}>
-                {renderLine(leftLine, pairStart, pairStart === safeIndex, 'left', fontPx)}
-                {renderLine(rightLine, pairStart + 1, pairStart + 1 === safeIndex, 'right', fontPx)}
+            <div className="folia-desk-stage" style={{fontFamily: fontStack}}>
+                <FoliaPreludeOrbs
+                    accentColor={accentColor}
+                    upcomingText={!nextLine?.isInterlude ? nextLine?.fullText : undefined}
+                    fontPx={mainSize}
+                    fontStack={fontStack}
+                    align="center"
+                    audioPower={audioPower}
+                    reduced={reduced}
+                />
             </div>
         );
     }
 
-    const nextLine = singleLine ? undefined : lines[safeIndex + 1];
     return (
-        <div className="desktop-lyrics-stage" style={{fontFamily: fontStack}}>
-            {renderLine(activeLine ?? undefined, safeIndex, true, 'center', fontPx)}
-            {!singleLine && nextLine ? renderLine(nextLine, safeIndex + 1, false, 'center', Math.max(14, Math.round(fontPx * 0.78))) : null}
-        </div>
-    );
-}
-
-function WordPopLyrics({
-    lines,
-    currentIndex,
-    clock,
-    fontPx,
-    fontStack,
-    color,
-    reduced,
-    onSeek,
-}: {
-    lines: {startTime: number; endTime: number; fullText: string; words: SnapshotWord[]}[];
-    currentIndex: number;
-    clock: ReturnType<typeof useMotionValue<number>>;
-    fontPx: number;
-    fontStack: string;
-    color: string;
-    reduced: boolean;
-    onSeek: (time: number) => void;
-}) {
-    const activeLine = lines[currentIndex] ?? null;
-    const tokens = useMemo(() => (activeLine ? tokenizeForPop(activeLine) : []), [activeLine]);
-    const [revealedCount, setRevealedCount] = useState(0);
-
-    useEffect(() => {
-        if (!tokens.length) {
-            setRevealedCount(0);
-            return;
-        }
-        const computeCount = (time: number) => {
-            let count = 0;
-            for (let i = 0; i < tokens.length; i++) {
-                if (time + 0.04 >= tokens[i].startTime) count = i + 1;
-                else break;
-            }
-            return Math.max(1, count);
-        };
-        setRevealedCount(computeCount(clock.get()));
-        return clock.on('change', time => {
-            const next = computeCount(time);
-            setRevealedCount(prev => (prev === next ? prev : next));
-        });
-    }, [tokens, clock]);
-
-    const visibleTokens = tokens.slice(0, revealedCount);
-
-    return (
-        <div className="word-pop-stage" style={{fontFamily: fontStack, color}}>
+        <div className="folia-vertical-root" style={{fontFamily: fontStack}}>
+            {/* Active Right Poetry Column */}
             <AnimatePresence mode="wait">
-                {activeLine ? (
-                    <motion.div
-                        key={`pop-line-${currentIndex}-${activeLine.startTime}`}
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => onSeek(activeLine.startTime)}
-                        onKeyDown={e => { if (e.key === 'Enter') onSeek(activeLine.startTime); }}
-                        initial={reduced ? {opacity: 1} : {opacity: 0, y: 8}}
-                        animate={{opacity: 1, y: 0}}
-                        exit={reduced ? {opacity: 0} : {opacity: 0, y: -8}}
-                        transition={{duration: 0.20, ease: [0.22, 1, 0.36, 1]}}
-                        style={{
-                            fontSize: fontPx,
-                            fontWeight: 700,
-                            lineHeight: 1.30,
-                            cursor: 'pointer',
-                            maxWidth: '100%',
-                            width: '100%',
-                            display: 'block',
-                            textAlign: 'center',
-                            textWrap: 'balance',
-                            wordBreak: 'break-word',
-                            textShadow: '0 1.5px 5px rgba(0,0,0,0.62)',
-                        }}
-                    >
-                        {visibleTokens.map((tok, idx) => {
-                            const isNewest = idx === visibleTokens.length - 1;
-                            const rendered = tok.text.replace(/ /g, '\u00A0');
-                            return (
-                                <motion.span
-                                    key={`${currentIndex}-${idx}`}
-                                    initial={reduced ? {opacity: 1} : {opacity: 0, y: 10, scale: 0.78}}
-                                    animate={{
-                                        opacity: 1,
-                                        y: 0,
-                                        scale: isNewest && !reduced ? 1.05 : 1,
-                                    }}
-                                    transition={reduced ? {duration: 0.08} : {
-                                        type: 'spring',
-                                        stiffness: 440,
-                                        damping: 26,
-                                        mass: 0.65,
-                                    }}
-                                    style={{
-                                        display: 'inline-block',
-                                        whiteSpace: 'pre',
-                                        transformOrigin: 'center bottom',
-                                        willChange: 'transform, opacity',
-                                    }}
-                                >
-                                    {rendered}
-                                </motion.span>
-                            );
-                        })}
-                    </motion.div>
-                ) : (
-                    <motion.div
-                        key="pop-prelude"
-                        initial={{opacity: 0}}
-                        animate={{opacity: 0.72}}
-                        exit={{opacity: 0}}
-                        style={{fontSize: Math.max(16, fontPx * 0.78), fontWeight: 600}}
-                    >
-                        •••
-                    </motion.div>
-                )}
+                <motion.div
+                    key={`vert-main-${currentIndex}-${activeLine.startTime}`}
+                    role="button"
+                    tabIndex={0}
+                    className="folia-vertical-col"
+                    onClick={() => onSeek(activeLine.startTime)}
+                    onKeyDown={e => { if (e.key === 'Enter') onSeek(activeLine.startTime); }}
+                    initial={reduced ? {opacity: 1} : {opacity: 0, y: 14, filter: 'blur(3px)'}}
+                    animate={{opacity: 1, y: 0, filter: 'blur(0px)'}}
+                    exit={reduced ? {opacity: 0} : {opacity: 0, y: -12, filter: 'blur(3px)'}}
+                    transition={{duration: 0.30, ease: FOLIA_EASE}}
+                    style={{
+                        fontSize: mainSize,
+                        fontWeight: 800,
+                        userSelect: 'none',
+                        WebkitUserSelect: 'none',
+                    }}
+                >
+                    <FoliaSweepLine
+                        line={activeLine}
+                        isActive
+                        clock={clock}
+                        audioPower={audioPower}
+                        litColor={litColor}
+                        accentColor={accentColor}
+                        baseColor="rgba(255, 255, 255, 0.38)"
+                        fontPx={mainSize}
+                        mult={mult}
+                        vertical
+                        reduced={reduced}
+                    />
+                </motion.div>
             </AnimatePresence>
+
+            {/* Optional Translation or Next Line Column */}
+            {showTranslation && activeLine.translation ? (
+                <motion.div
+                    key={`vert-tr-${currentIndex}`}
+                    className="folia-vertical-col"
+                    initial={reduced ? {opacity: 0.72} : {opacity: 0, y: 10}}
+                    animate={{opacity: 0.72, y: 0}}
+                    transition={{duration: 0.30, delay: 0.05, ease: FOLIA_EASE}}
+                    style={{
+                        fontSize: subSize,
+                        fontWeight: 500,
+                        color: 'rgba(244, 248, 255, 0.86)',
+                        textShadow: '0 2px 8px rgba(0,0,0,0.58)',
+                        marginTop: 18,
+                    }}
+                >
+                    {activeLine.translation}
+                </motion.div>
+            ) : nextLine && !nextLine.isInterlude ? (
+                <div
+                    role="button"
+                    tabIndex={0}
+                    className="folia-vertical-col"
+                    onClick={() => onSeek(nextLine.startTime)}
+                    onKeyDown={e => { if (e.key === 'Enter') onSeek(nextLine.startTime); }}
+                    style={{
+                        fontSize: subSize,
+                        fontWeight: 600,
+                        color: 'rgba(255, 255, 255, 0.82)',
+                        opacity: 0.44,
+                        filter: reduced ? undefined : 'blur(0.55px)',
+                        textShadow: '0 2px 8px rgba(0,0,0,0.55)',
+                        marginTop: 24,
+                        userSelect: 'none',
+                    }}
+                >
+                    {nextLine.fullText}
+                </div>
+            ) : null}
+
+            {/* Subtle Song Colophon Seal */}
+            {cleanTitle ? (
+                <div
+                    aria-hidden
+                    className="folia-vertical-col"
+                    style={{
+                        fontSize: 11,
+                        fontWeight: 600,
+                        letterSpacing: '0.18em',
+                        color: hexToRgba(accentColor, 0.62),
+                        textShadow: '0 1px 4px rgba(0,0,0,0.55)',
+                        alignSelf: 'flex-end',
+                        marginBottom: 8,
+                        pointerEvents: 'none',
+                        userSelect: 'none',
+                    }}
+                >
+                    「{cleanTitle.slice(0, 12)}」
+                </div>
+            ) : null}
         </div>
     );
-}
+};
+
+// MARK: - Root Rail Component
 
 function Rail() {
     const [snapshot, setSnapshot] = useState<Snapshot>();
     const [current, setCurrent] = useState(-1);
     const clock = useMotionValue(0);
+    const audioPower = useMotionValue(0);
     const anchorRef = useRef<PlaybackAnchor | null>(null);
     const rafRef = useRef<number | null>(null);
+    const audioTargetRef = useRef(0);
+    const audioSmoothRef = useRef(0);
+    const lastAudioSignalAtRef = useRef(0);
 
     useEffect(() => {
         const stopLoop = () => {
@@ -395,23 +1549,42 @@ function Rail() {
                 rafRef.current = null;
             }
         };
+
         const step = () => {
             rafRef.current = null;
             const anchor = anchorRef.current;
             if (!anchor) return;
-            const nowElapsed = estimateElapsed(anchor, performance.now());
+            const nowPerf = performance.now();
+            const nowElapsed = estimateElapsed(anchor, nowPerf);
             clock.set(nowElapsed);
+
+            // Smooth audio energy envelope (real CoreAudio tap if fresh, gentle organic breath fallback)
+            const hasLiveAudio = (nowPerf - lastAudioSignalAtRef.current) < 550;
+            const targetPower = anchor.playing
+                ? (hasLiveAudio ? audioTargetRef.current : (0.10 + 0.06 * Math.sin(nowPerf * 0.0022)))
+                : 0;
+            const coeff = targetPower > audioSmoothRef.current ? 0.24 : 0.10;
+            audioSmoothRef.current += (targetPower - audioSmoothRef.current) * coeff;
+            audioPower.set(audioSmoothRef.current);
+
             const nextIndex = findLineIndex(anchor.lines, nowElapsed);
             setCurrent(prev => (prev === nextIndex ? prev : nextIndex));
             if (anchor.playing && anchor.rate > 0 && !document.hidden) {
                 rafRef.current = requestAnimationFrame(step);
             }
         };
+
         const handleVisibility = () => {
             stopLoop();
             if (!document.hidden && anchorRef.current) step();
         };
         document.addEventListener('visibilitychange', handleVisibility);
+
+        pushAudioPower = level => {
+            if (!Number.isFinite(level)) return;
+            audioTargetRef.current = clamp(level, 0, 1);
+            lastAudioSignalAtRef.current = performance.now();
+        };
 
         update = data => {
             document.documentElement.classList.toggle('desktop-lyrics', Boolean(data.desktop));
@@ -436,15 +1609,30 @@ function Rail() {
             anchorRef.current = anchor;
             const initialElapsed = estimateElapsed(anchor, nowPerf);
             clock.set(initialElapsed);
+            if (!anchor.playing) {
+                audioTargetRef.current = 0;
+                audioSmoothRef.current = 0;
+                audioPower.set(0);
+            }
             setSnapshot(previous => previous?.key === data.key
                 && previous.reduced === data.reduced
+                && previous.playing === data.playing
                 && previous.desktopFont === data.desktopFont
+                && previous.fontFamily === data.fontFamily
                 && previous.albumInk === data.albumInk
+                && previous.accentInk === data.accentInk
+                && previous.secondaryAccentInk === data.secondaryAccentInk
                 && previous.lightSurface === data.lightSurface
                 && previous.strongContrast === data.strongContrast
                 && previous.lineCount === data.lineCount
                 && previous.horizontal === data.horizontal
-                && previous.wordPop === data.wordPop ? previous : data);
+                && previous.wordPop === data.wordPop
+                && previous.desktopStyle === data.desktopStyle
+                && previous.animationIntensity === data.animationIntensity
+                && previous.particles === data.particles
+                && previous.showTranslation === data.showTranslation
+                && previous.alignLeft === data.alignLeft
+                && previous.songTitle === data.songTitle ? previous : data);
             const nextIndex = findLineIndex(data.lines, initialElapsed);
             setCurrent(prev => (prev === nextIndex ? prev : nextIndex));
             if (anchor.playing && anchor.rate > 0 && !document.hidden) {
@@ -453,19 +1641,22 @@ function Rail() {
                 stopLoop();
             }
         };
+
         (window as any).webkit.messageHandlers.foliaReady.postMessage(null);
         return () => {
             stopLoop();
             document.removeEventListener('visibilitychange', handleVisibility);
         };
-    }, [clock]);
+    }, [clock, audioPower]);
 
-    const lines = useMemo(() => snapshot?.lines.map((line, index, list) => {
+    const lines = useMemo<NormalizedLine[]>(() => snapshot?.lines.map((line, index, list) => {
         const nextTime = list[index + 1]?.time;
         const maxEnd = nextTime !== undefined
             ? Math.max(line.time + 0.05, nextTime)
             : Math.max(line.time + 0.5, snapshot.duration > 0 ? snapshot.duration : line.time + 5);
-        const text = line.text || '间奏';
+        const trimmed = (line.text ?? '').trim();
+        const isInterlude = !trimmed || INTERLUDE_PLACEHOLDER_RE.test(trimmed);
+        const text = isInterlude ? '间奏' : trimmed;
         const naturalEnd = typeof line.endTime === 'number' && Number.isFinite(line.endTime) && line.endTime > line.time
             ? Math.min(maxEnd, line.endTime)
             : Math.min(maxEnd, Math.max(line.time + 0.25, estimateLrcLineEndTime(text, line.time, nextTime)));
@@ -481,57 +1672,70 @@ function Rail() {
             endTime: naturalEnd,
             fullText: text,
             words,
+            translation: line.translation?.trim() || undefined,
+            isInterlude,
         };
     }) ?? [], [snapshot?.lines, snapshot?.duration]);
 
     const theme = useMemo(() => ({
         ...baseTheme,
         primaryColor: snapshot?.albumInk ?? baseTheme.primaryColor,
-        accentColor: snapshot?.albumInk ?? baseTheme.accentColor,
+        accentColor: snapshot?.accentInk ?? snapshot?.albumInk ?? '#7ef7d4',
+        secondaryAccentColor: snapshot?.secondaryAccentInk ?? snapshot?.accentInk ?? '#7bb8ff',
         secondaryColor: baseTheme.secondaryColor,
-    }), [snapshot?.albumInk]);
+    }), [snapshot?.albumInk, snapshot?.accentInk, snapshot?.secondaryAccentInk]);
 
     const singleLine = snapshot?.lineCount === 1;
-    const isWordPop = Boolean(snapshot?.desktop && snapshot?.wordPop);
-    const fonts = snapshot?.desktop && snapshot.fontFamily === 'noto-sans' ? '"Noto Sans SC", "PingFang SC", "Hiragino Sans GB", ' + defaultFonts
-        : snapshot?.desktop && snapshot.fontFamily === 'noto-serif' ? '"Noto Serif SC", "Songti SC", "STSong", ' + defaultFonts : defaultFonts;
+    const resolvedStyle: DesktopStyle = snapshot?.desktopStyle
+        ?? (snapshot?.wordPop ? 'kinetic' : snapshot?.horizontal ? 'duet' : singleLine ? 'minimal' : 'stage3d');
+    const intensity: AnimationIntensity = snapshot?.animationIntensity ?? 'normal';
+    const particlesEnabled = snapshot?.particles !== false;
+    const showTranslation = snapshot?.showTranslation !== false;
+    const alignLeft = Boolean(snapshot?.alignLeft);
+
+    const fonts = snapshot?.desktop && snapshot.fontFamily === 'noto-sans'
+        ? '"Noto Sans SC", "PingFang SC", "Hiragino Sans GB", ' + defaultFonts
+        : snapshot?.desktop && snapshot.fontFamily === 'noto-serif'
+            ? '"Noto Serif SC", "Songti SC", "STSong", ' + defaultFonts
+            : defaultFonts;
+
     const [viewport, setViewport] = useState(() => [window.innerWidth, window.innerHeight]);
     useEffect(() => {
         const resize = () => setViewport([window.innerWidth, window.innerHeight]);
         window.addEventListener('resize', resize);
         return () => window.removeEventListener('resize', resize);
     }, []);
+
     const desktopFont = useMemo(() => {
         if (!snapshot) return 16;
-        const requestedDesktopFont = Math.max(12, Math.min(64, snapshot.desktopFont ?? 27));
+        const requested = clamp(snapshot.desktopFont ?? 27, 14, 56);
         const canvas = document.createElement('canvas');
         const ctx = canvas.getContext('2d');
         if (snapshot.desktop) {
-            const maxForHeight = Math.max(20, Math.floor(viewport[1] * (singleLine || snapshot.horizontal || isWordPop ? 0.62 : 0.44)));
-            const upper = Math.min(requestedDesktopFont, maxForHeight);
-            if (!ctx) return upper;
-            const start = snapshot.horizontal ? 2 * Math.floor(Math.max(0, current) / 2) : Math.max(0, current);
-            const candidates = [lines[start]?.fullText ?? '',
-                ...(singleLine || isWordPop ? [] : [lines[start + 1]?.fullText ?? ''])].filter(Boolean);
-            if (!candidates.length) return upper;
-            const availW = Math.max(180, viewport[0] * (snapshot.horizontal ? 0.44 : 0.90));
-            const availH = Math.max(36, viewport[1] * 0.88);
-            const maxWraps = 2;
-            for (let font = upper; font >= 14; font -= 1) {
-                let totalH = 0;
-                let fits = true;
-                candidates.forEach((line, index) => {
-                    const size = snapshot.horizontal || index === 0 ? font : font * 0.78;
-                    ctx.font = `700 ${size}px ${fonts}`;
-                    const wraps = line.split('\n').reduce((sum, part) => sum + Math.max(1, Math.ceil(ctx.measureText(part).width / availW)), 0);
-                    if (wraps > maxWraps) fits = false;
-                    const h = wraps * size * 1.32 + 4;
-                    totalH = snapshot.horizontal ? Math.max(totalH, h) : totalH + h;
-                });
-                if (fits && totalH <= availH) return font;
+            if (resolvedStyle === 'vertical') {
+                return clamp(requested, 18, 36);
             }
-            return Math.max(14, Math.min(upper, 18));
+            const activeText = lines[Math.max(0, current)]?.fullText ?? '';
+            const heightFactor = resolvedStyle === 'stage3d' ? 0.24
+                : resolvedStyle === 'kinetic' ? 0.34
+                : resolvedStyle === 'minimal' ? 0.56
+                : resolvedStyle === 'duet' ? 0.30
+                : 0.34;
+            const maxForH = Math.max(18, Math.floor(viewport[1] * heightFactor));
+            const upper = Math.min(requested, maxForH);
+            if (!ctx || !activeText) return upper;
+            const availW = Math.max(200, viewport[0] * 0.88);
+            const maxLines = resolvedStyle === 'minimal' ? 1 : 2;
+            const scaleBonus = resolvedStyle === 'kinetic' ? 1.16 : 1.0;
+            for (let font = upper; font >= 15; font -= 1) {
+                ctx.font = `800 ${Math.round(font * scaleBonus)}px ${fonts}`;
+                const wraps = Math.max(1, Math.ceil(ctx.measureText(activeText).width / availW));
+                if (wraps <= maxLines) return font;
+            }
+            return Math.max(15, Math.min(upper, 18));
         }
+
+        // Notch compact rail font measurement (preserved intact)
         if (!ctx) return 15;
         const start = snapshot.horizontal ? 2 * Math.floor(Math.max(0, current) / 2) : Math.max(0, current);
         const candidates = [lines[start]?.fullText ?? '',
@@ -550,7 +1754,8 @@ function Rail() {
             if (used <= height) return font;
         }
         return 0;
-    }, [snapshot?.desktop, snapshot?.desktopFont, snapshot?.horizontal, isWordPop, lines, current, singleLine, viewport, fonts]);
+    }, [snapshot?.desktop, snapshot?.desktopFont, snapshot?.horizontal, resolvedStyle, lines, current, singleLine, viewport, fonts]);
+
     const entries = useMemo(() => buildMonetVisibleLineEntries({
         lines,
         currentLineIndex: current,
@@ -569,9 +1774,14 @@ function Rail() {
         const check = () => {
             frame = null;
             if (document.hidden) return;
-            const rail = document.querySelector('#rail .word-pop-stage, #rail .desktop-lyrics-stage, #rail .lyrics-layout .relative, #rail .compact-overflow');
+            const rail = document.querySelector('#rail .folia-desk-stage, #rail .folia-duet-grid, #rail .folia-vertical-root, #rail .lyrics-layout .relative, #rail .compact-overflow');
             const bounds = rail?.getBoundingClientRect();
-            const visible = bounds && (rail!.classList.contains('word-pop-stage') || rail!.classList.contains('desktop-lyrics-stage')
+            const isDirectStage = rail && (
+                rail.classList.contains('folia-desk-stage')
+                || rail.classList.contains('folia-duet-grid')
+                || rail.classList.contains('folia-vertical-root')
+            );
+            const visible = bounds && (isDirectStage
                 || [...rail!.querySelectorAll('[role=button]')].some(row => {
                     const rect = row.getBoundingClientRect();
                     return rect.height > 0 && rect.bottom > bounds.top && rect.top < bounds.bottom
@@ -587,7 +1797,7 @@ function Rail() {
         return () => {
             if (frame !== null) cancelAnimationFrame(frame);
         };
-    }, [lines, isWordPop, snapshot?.horizontal, snapshot?.lineCount]);
+    }, [lines, resolvedStyle, snapshot?.horizontal, snapshot?.lineCount]);
 
     const overflowRow = useRef<HTMLDivElement>(null);
     useEffect(() => {
@@ -597,54 +1807,118 @@ function Rail() {
             if (!row) return;
             const line = lines[current];
             const duration = Math.max(0.1, line.endTime - line.startTime);
-            const progress = Math.max(0, Math.min(1, ((time - line.startTime) / duration - 0.10) / 0.80));
+            const progress = clamp(((time - line.startTime) / duration - 0.10) / 0.80, 0, 1);
             row.scrollLeft = (row.scrollWidth - row.clientWidth) * progress;
         };
         move(clock.get());
         return clock.on('change', move);
     }, [desktopFont, current, lines, clock]);
+
     if (!snapshot || !lines.length) return null;
     const layoutClass = snapshot.strongContrast ? 'lyrics-layout bright-glass-lyrics' : 'lyrics-layout';
-    if (isWordPop) {
-        return <MotionConfig reducedMotion={snapshot.reduced ? 'always' : 'never'}>
-            <div className={layoutClass}>
-                <WordPopLyrics
-                    lines={lines}
-                    currentIndex={current}
-                    clock={clock}
-                    fontPx={desktopFont}
-                    fontStack={fonts}
-                    color={theme.primaryColor}
-                    reduced={snapshot.reduced}
-                    onSeek={elapsed => (window as any).webkit.messageHandlers.foliaSeek.postMessage(elapsed)}
-                />
-            </div>
-        </MotionConfig>;
-    }
+    const postSeek = (elapsed: number) => (window as any).webkit.messageHandlers.foliaSeek.postMessage(elapsed);
+
     if (snapshot.desktop) {
-        return <MotionConfig reducedMotion={snapshot.reduced ? 'always' : 'never'}>
-            <div className={layoutClass}>
-                <DesktopLyricsStage
-                    lines={lines}
-                    currentIndex={current}
-                    clock={clock}
-                    fontPx={desktopFont}
-                    fontStack={fonts}
-                    color={theme.primaryColor}
-                    singleLine={singleLine}
-                    horizontal={Boolean(snapshot.horizontal)}
-                    reduced={snapshot.reduced}
-                    onSeek={elapsed => (window as any).webkit.messageHandlers.foliaSeek.postMessage(elapsed)}
-                />
-            </div>
-        </MotionConfig>;
+        return (
+            <MotionConfig reducedMotion={snapshot.reduced ? 'always' : 'never'}>
+                <div className={layoutClass}>
+                    {resolvedStyle === 'stage3d' ? (
+                        <FoliaMonetStage
+                            lines={lines}
+                            currentIndex={current}
+                            clock={clock}
+                            audioPower={audioPower}
+                            fontPx={desktopFont}
+                            fontStack={fonts}
+                            litColor={theme.primaryColor}
+                            accentColor={theme.accentColor}
+                            secondaryColor={theme.secondaryAccentColor}
+                            intensity={intensity}
+                            particles={particlesEnabled}
+                            showTranslation={showTranslation}
+                            alignLeft={alignLeft}
+                            reduced={snapshot.reduced}
+                            onSeek={postSeek}
+                        />
+                    ) : resolvedStyle === 'kinetic' ? (
+                        <FoliaKineticStage
+                            lines={lines}
+                            currentIndex={current}
+                            clock={clock}
+                            audioPower={audioPower}
+                            fontPx={desktopFont}
+                            fontStack={fonts}
+                            litColor={theme.primaryColor}
+                            accentColor={theme.accentColor}
+                            secondaryColor={theme.secondaryAccentColor}
+                            intensity={intensity}
+                            particles={particlesEnabled}
+                            showTranslation={showTranslation}
+                            reduced={snapshot.reduced}
+                            onSeek={postSeek}
+                        />
+                    ) : resolvedStyle === 'duet' ? (
+                        <FoliaDuetStage
+                            lines={lines}
+                            currentIndex={current}
+                            clock={clock}
+                            audioPower={audioPower}
+                            fontPx={desktopFont}
+                            fontStack={fonts}
+                            litColor={theme.primaryColor}
+                            accentColor={theme.accentColor}
+                            intensity={intensity}
+                            showTranslation={showTranslation}
+                            reduced={snapshot.reduced}
+                            onSeek={postSeek}
+                        />
+                    ) : resolvedStyle === 'vertical' ? (
+                        <FoliaVerticalStage
+                            lines={lines}
+                            currentIndex={current}
+                            clock={clock}
+                            audioPower={audioPower}
+                            fontPx={desktopFont}
+                            fontStack={fonts}
+                            litColor={theme.primaryColor}
+                            accentColor={theme.accentColor}
+                            intensity={intensity}
+                            showTranslation={showTranslation}
+                            songTitle={snapshot.songTitle}
+                            reduced={snapshot.reduced}
+                            onSeek={postSeek}
+                        />
+                    ) : (
+                        <FoliaFlowStage
+                            lines={lines}
+                            currentIndex={current}
+                            clock={clock}
+                            audioPower={audioPower}
+                            fontPx={desktopFont}
+                            fontStack={fonts}
+                            litColor={theme.primaryColor}
+                            accentColor={theme.accentColor}
+                            secondaryColor={theme.secondaryAccentColor}
+                            intensity={intensity}
+                            particles={particlesEnabled}
+                            showTranslation={showTranslation}
+                            singleLine={resolvedStyle === 'minimal' || singleLine}
+                            reduced={snapshot.reduced}
+                            onSeek={postSeek}
+                        />
+                    )}
+                </div>
+            </MotionConfig>
+        );
     }
+
+    // Notch built-in compact lyrics (unchanged)
     if (!snapshot.desktop && desktopFont === 0) {
         const index = Math.max(current, 0);
         return <div className={layoutClass + ' compact-overflow'} style={{color: theme.primaryColor}}>
             {lines.slice(index, index + (singleLine ? 1 : 2)).map((line, slot) =>
                 <div ref={slot === 0 ? overflowRow : undefined} key={line.startTime} role="button" tabIndex={0}
-                    onClick={() => (window as any).webkit.messageHandlers.foliaSeek.postMessage(line.startTime)}
+                    onClick={() => postSeek(line.startTime)}
                     onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.click(); }}
                     style={{overflowX:'auto',scrollbarWidth:'none',whiteSpace:'nowrap',fontSize:slot ? 11 : 13,
                         lineHeight:'1.2',fontWeight:slot ? 500 : 700,opacity:slot ? 0.8 : 1}}>
@@ -652,6 +1926,7 @@ function Rail() {
                 </div>)}
         </div>;
     }
+
     const isAsymmetricDesktop = Boolean(snapshot.desktop && snapshot.horizontal);
     return <MotionConfig reducedMotion={snapshot.reduced ? 'always' : 'never'}>
         <div
@@ -679,7 +1954,7 @@ function Rail() {
                 alignEnd={isAsymmetricDesktop && slot === 1}
                 freezeCompletedLines={Boolean(snapshot.desktop && snapshot.horizontal)}
                 emptyText=""
-                onLyricLineSeek={elapsed => (window as any).webkit.messageHandlers.foliaSeek.postMessage(elapsed)}
+                onLyricLineSeek={postSeek}
             />;
             if (!isAsymmetricDesktop) return rail;
             return <div
@@ -700,5 +1975,8 @@ let cachedLines: SnapshotLine[] = [];
 (window as any).updateFolia = (data: Snapshot) => {
     if (data.lines) cachedLines = data.lines;
     update({...data, lines: cachedLines});
+};
+(window as any).setFoliaAudioPower = (level: number) => {
+    pushAudioPower(level);
 };
 createRoot(document.getElementById('rail')!).render(<Rail />);

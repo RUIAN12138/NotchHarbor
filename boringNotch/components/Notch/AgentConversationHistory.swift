@@ -86,6 +86,40 @@ struct AgentConversationPage: Sendable {
     var before: UInt64?
 }
 
+/// Walk bounded transcript bytes lazily. No array of copied lines, and no
+/// full-file UTF-8 decode just to find a newline. Slices may start above zero.
+struct AgentJSONRecords: Sequence, IteratorProtocol {
+    private let data: Data
+    private var offset = 0
+    private let single: Bool
+
+    init(_ data: Data, single: Bool = false, skipFragment: Bool = false) {
+        self.data = data
+        self.single = single
+        if skipFragment && !single { offset = endOfRecord() + 1 }
+    }
+
+    private func endOfRecord() -> Int {
+        guard !single, offset < data.count else { return data.count }
+        return data.withUnsafeBytes { bytes in
+            guard let base = bytes.baseAddress,
+                  let end = memchr(base.advanced(by: offset), 10, bytes.count - offset)
+            else { return bytes.count }
+            return base.distance(to: UnsafeRawPointer(end))
+        }
+    }
+
+    mutating func next() -> Data? {
+        while offset < data.count {
+            let start = offset
+            let end = endOfRecord()
+            offset = end + 1
+            if end > start { return data[(data.startIndex + start)..<(data.startIndex + end)] }
+        }
+        return nil
+    }
+}
+
 enum AgentConversationHistory {
     enum AccessError: Error, Equatable { case noAccess, noSession }
 
@@ -181,8 +215,8 @@ enum AgentConversationHistory {
         guard let handle = try? FileHandle(forReadingFrom: file) else { return false }
         defer { try? handle.close() }
         guard let header = try? handle.read(upToCount: 131_072) else { return false }
-        for line in header.lazy.split(separator: 10).prefix(16) {
-            guard let row = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
+        for line in AgentJSONRecords(header).prefix(16) {
+            guard let row = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
                   row["type"] as? String == "session_meta",
                   let payload = row["payload"] as? [String: Any],
                   let identity = payload["id"] as? String else { continue }
@@ -196,8 +230,8 @@ enum AgentConversationHistory {
         defer { try? handle.close() }
         guard let data = try? handle.read(upToCount: 131_072) else { return false }
         if file.pathExtension == "jsonl",
-           let first = data.lazy.split(separator: 10).first,
-           let row = (try? JSONSerialization.jsonObject(with: Data(first))) as? [String: Any] {
+           let first = AgentJSONRecords(data).first(where: { _ in true }),
+           let row = (try? JSONSerialization.jsonObject(with: first)) as? [String: Any] {
             return (row["sessionId"] as? String).flatMap(UUID.init(uuidString:)) == id
         }
         // The legacy JSON header puts the UUID before the message array.
@@ -217,58 +251,16 @@ enum AgentConversationHistory {
         let maxRead: UInt64 = 16 * 1024 * 1024
         let start = end > maxRead && file.pathExtension == "jsonl" ? end - maxRead : 0
         guard end - start <= maxRead else { throw AccessError.noAccess }
+        var skipFragment = false
+        if start > 0 {
+            try handle.seek(toOffset: start - 1)
+            skipFragment = try handle.read(upToCount: 1)?.first != 10
+        }
         try handle.seek(toOffset: start)
         let data = (try handle.read(upToCount: Int(end - start))) ?? Data()
-        var records: [[String: Any]] = []
-        var positions: [String: Int] = [:]
-        func reindex() {
-            positions.removeAll(keepingCapacity: true)
-            for (index, row) in records.enumerated() {
-                if let id = row["id"] as? String { positions[id] = index }
-            }
-        }
-        func apply(_ row: [String: Any]) {
-            if let saved = row["messages"] as? [[String: Any]]
-                ?? (row["$set"] as? [String: Any])?["messages"] as? [[String: Any]] {
-                records = saved
-                reindex()
-            } else if let rewind = row["$rewindTo"] as? String, let index = positions[rewind] {
-                records = Array(records.prefix(index + 1))
-                reindex()
-            } else if let patch = row["$patch"] as? [String: Any] {
-                for update in (patch["updates"] as? [[String: Any]]) ?? [patch] {
-                    guard let id = update["id"] as? String, let index = positions[id] else { continue }
-                    if let content = update["content"] { records[index]["content"] = content }
-                    if let content = update["displayContent"] { records[index]["displayContent"] = content }
-                }
-                if let removed = patch["removeIds"] as? [String], !removed.isEmpty {
-                    let ids = Set(removed)
-                    records.removeAll { row in (row["id"] as? String).map(ids.contains) ?? false }
-                    reindex()
-                }
-                if let order = patch["orderIds"] as? [String], !order.isEmpty {
-                    let ordered = order.compactMap { positions[$0].map { records[$0] } }
-                    let known = Set(order)
-                    records = ordered + records.filter { row in !((row["id"] as? String).map(known.contains) ?? false) }
-                    reindex()
-                }
-            } else if row["type"] as? String == "user" || row["type"] as? String == "gemini" {
-                if let id = row["id"] as? String {
-                    if let old = positions[id] { records[old] = row; return }
-                    positions[id] = records.count
-                }
-                records.append(row)
-            }
-        }
-        if file.pathExtension == "jsonl" {
-            let lines = data.split(separator: 10)
-            for line in start == 0 ? lines[...] : lines.dropFirst() {
-                try Task.checkCancellation()
-                if let row = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any] { apply(row) }
-            }
-        } else if let row = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-            apply(row)
-        }
+        let records = try geminiRecords(data, single: file.pathExtension != "jsonl",
+                                        skipFragment: skipFragment).messages
+
         let endIndex = Int(min(before ?? .max, UInt64(records.count)))
         var latest: [AgentConversationMessage] = []
         for index in (0..<endIndex).reversed() {
@@ -279,6 +271,76 @@ enum AgentConversationHistory {
             latest.append(message)
         }
         return AgentConversationPage(messages: latest.reversed(), before: nil)
+    }
+
+    /// Both the step watcher and history must replay the same journal:
+    /// a rewind deletes its pivot, while orderIds names a suffix.
+    static func geminiRecords(_ data: Data, single: Bool, skipFragment: Bool = false) throws
+        -> (sessionID: String?, messages: [[String: Any]]) {
+        var sessionID: String?
+        var records: [[String: Any]] = []
+        var positions: [String: Int] = [:]
+        func reindex() {
+            positions.removeAll(keepingCapacity: true)
+            for (index, row) in records.enumerated() {
+                if let id = row["id"] as? String { positions[id] = index }
+            }
+        }
+        func update(_ patch: [String: Any]) {
+            guard let id = patch["id"] as? String, let index = positions[id] else { return }
+            if let content = patch["content"] { records[index]["content"] = content }
+            if let display = patch["displayContent"] { records[index]["displayContent"] = display }
+            if let changes = patch["toolCalls"] as? [[String: Any]],
+               var calls = records[index]["toolCalls"] as? [[String: Any]] {
+                for delta in changes {
+                    guard let call = delta["id"] as? String,
+                          let i = calls.firstIndex(where: { $0["id"] as? String == call }) else { continue }
+                    if let result = delta["result"] { calls[i]["result"] = result }
+                    if let status = delta["status"] { calls[i]["status"] = status }
+                }
+                records[index]["toolCalls"] = calls
+            }
+        }
+        func apply(_ row: [String: Any]) {
+            if let id = row["sessionId"] as? String { sessionID = id }
+            if let saved = row["messages"] as? [[String: Any]]
+                ?? (row["$set"] as? [String: Any])?["messages"] as? [[String: Any]] {
+                records = saved
+                reindex()
+            } else if let rewind = row["$rewindTo"] as? String {
+                records.removeSubrange((positions[rewind] ?? 0)..<records.count)
+                reindex()
+            } else if let patch = row["$patch"] as? [String: Any] {
+                update(patch)
+                for item in (patch["updates"] as? [[String: Any]]) ?? [] { update(item) }
+                if let removed = patch["removeIds"] as? [String], !removed.isEmpty {
+                    let ids = Set(removed)
+                    records.removeAll { row in (row["id"] as? String).map(ids.contains) ?? false }
+                    reindex()
+                }
+                if let order = patch["orderIds"] as? [String], !order.isEmpty {
+                    var known = Set<String>()
+                    let ordered = order.compactMap { id -> [String: Any]? in
+                        guard known.insert(id).inserted, let index = positions[id] else { return nil }
+                        return records[index]
+                    }
+                    records.removeAll { row in (row["id"] as? String).map(known.contains) ?? false }
+                    records.append(contentsOf: ordered)
+                    reindex()
+                }
+            } else if row["type"] as? String == "user" || row["type"] as? String == "gemini" {
+                if let id = row["id"] as? String {
+                    if let old = positions[id] { records[old] = row; return }
+                    positions[id] = records.count
+                }
+                records.append(row)
+            }
+        }
+        for line in AgentJSONRecords(data, single: single, skipFragment: skipFragment) {
+            try Task.checkCancellation()
+            if let row = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] { apply(row) }
+        }
+        return (sessionID, records)
     }
 
     private static func geminiMessage(_ row: [String: Any], offset: UInt64) -> AgentConversationMessage? {

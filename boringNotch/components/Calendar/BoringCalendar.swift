@@ -212,12 +212,12 @@ struct CalendarView: View {
                             .harborFont(12.5, weight: .semibold)
                             .foregroundStyle(.primary)
                         HStack(spacing: 3) {
-                            Text(selectedDate.formatted(.dateTime.year()))
+                            Text(selectedDate.formatted(.dateTime.year())).notchReadableText()
                                 .harborFont(10, weight: .medium)
                                 .monospacedDigit()
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color.primary.opacity(0.84))
                             if !viewingToday {
-                                Text("· 今")
+                                Text("· 今").notchReadableText()
                                     .harborFont(9.5, weight: .semibold)
                                     .foregroundStyle(Color.effectiveAccent)
                             }
@@ -250,9 +250,10 @@ struct CalendarView: View {
                         let available = calendarManager.eventCalendars.count
                         let shown = calendarManager.selectedEventCalendarCount
                         HarborLabel("\(shown)/\(available)", systemImage: "calendar.badge.checkmark")
+                            .notchReadableText()
                             .harborFont(9, weight: .semibold).monospacedDigit()
                             .labelStyle(.titleAndIcon)
-                            .foregroundStyle(shown < available ? .primary : .secondary)
+                            .foregroundStyle(shown < available ? Color.primary : Color.primary.opacity(0.86))
                     }
                     .fixedSize()
                     .menuStyle(.borderlessButton)
@@ -416,10 +417,14 @@ struct EventListView: View {
                     VStack(alignment: .leading, spacing: compact ? 2 : 6) {
                         HStack(alignment: .firstTextBaseline) {
                             Text(Calendar.current.isDateInToday(day) ? "今天" : Calendar.current.isDateInTomorrow(day) ? "明天" : day.formatted(.dateTime.weekday(.wide)))
+                                .notchReadableText()
                                 .harborFont(12, weight: .semibold)
+                                .foregroundStyle(.primary)
                             Spacer(minLength: 4)
                             Text(day.formatted(.dateTime.month(.twoDigits).day(.twoDigits)))
-                                .font(.caption).foregroundStyle(.secondary)
+                                .notchReadableText()
+                                .font(.caption)
+                                .foregroundStyle(Color.primary.opacity(0.82))
                         }
                         .padding(.horizontal, 8)
 
@@ -428,7 +433,9 @@ struct EventListView: View {
                         }
                         if dayEvents.isEmpty {
                             Text(events.isEmpty ? "暂无日程" : "当前没有可显示的日程")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .notchReadableText()
+                                .font(.caption)
+                                .foregroundStyle(Color.primary.opacity(0.80))
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                                 .padding(.horizontal, 8).padding(.top, compact ? 2 : 8)
                         } else {
@@ -473,11 +480,16 @@ struct EventListView: View {
         } label: {
             Group {
                 if compact {
+                    let rowInk = isEndedToday ? Color.primary.opacity(0.82) : Color.primary
                     HStack(spacing: 4) {
                         Circle()
-                            .fill(calendarColor)
+                            .fill(calendarColor.opacity(isEndedToday ? 0.80 : 1.0))
                             .frame(width: isLive ? 5 : 4, height: isLive ? 5 : 4)
-                        Text(event.title).notchReadableText().font(.caption).lineLimit(1)
+                        Text(event.title)
+                            .font(.caption.weight(isEndedToday ? .regular : .medium))
+                            .foregroundStyle(rowInk)
+                            .notchReadableText()
+                            .lineLimit(1)
                         Spacer(minLength: 3)
                         if isLive {
                             Text("进行中")
@@ -487,13 +499,19 @@ struct EventListView: View {
                                 .padding(.vertical, 1)
                                 .background(calendarColor.opacity(0.16), in: Capsule())
                         } else if event.isAllDay {
-                            Text("全天").font(.caption2).foregroundStyle(.secondary)
+                            Text("全天")
+                                .font(.caption2)
+                                .foregroundStyle(Color.primary.opacity(0.82))
+                                .notchReadableText()
                         } else {
-                            Text(event.start, style: .time).notchReadableText().font(.caption2).monospacedDigit()
+                            Text(event.start, style: .time)
+                                .font(.caption2.weight(.medium))
+                                .monospacedDigit()
+                                .foregroundStyle(rowInk)
+                                .notchReadableText()
                         }
                     }
                     .frame(minHeight: 19)
-                    .opacity(isEndedToday ? 0.55 : 1.0)
                 } else {
                     eventRow(event, isLive: isLive, isEndedToday: isEndedToday)
                 }

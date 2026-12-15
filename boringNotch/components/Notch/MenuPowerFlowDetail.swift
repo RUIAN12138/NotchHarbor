@@ -853,22 +853,25 @@ private func watts(_ value: Double?) -> String {
 private struct PowerPulseDot: View {
     let tint: Color
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulse = false
 
     var body: some View {
         if reduceMotion {
             dot
         } else {
-            TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 15))) { context in
-                let phase = context.date.timeIntervalSinceReferenceDate
-                    .truncatingRemainder(dividingBy: 2.0) / 2.0
-                ZStack {
-                    Circle()
-                        .stroke(tint.opacity(0.42 * (1 - phase)), lineWidth: 1)
-                        .frame(width: 6, height: 6)
-                        .scaleEffect(1 + phase * 2.2)
-                    dot
+            ZStack {
+                Circle()
+                    .stroke(tint.opacity(pulse ? 0.0 : 0.42), lineWidth: 1)
+                    .frame(width: 6, height: 6)
+                    .scaleEffect(pulse ? 3.2 : 1.0)
+                dot
+            }
+            .frame(width: 10, height: 10)
+            .onAppear {
+                pulse = false
+                withAnimation(.easeOut(duration: 2.0).repeatForever(autoreverses: false)) {
+                    pulse = true
                 }
-                .frame(width: 10, height: 10)
             }
         }
     }

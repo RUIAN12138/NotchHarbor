@@ -16,6 +16,7 @@ struct ShelfView: View {
     @StateObject var selection = ShelfSelectionModel.shared
     @StateObject private var quickLookService = QuickLookService()
     @State private var isHoveringClearStaged = false
+    @State private var isHoveringExpand = false
     private let spacing: CGFloat = 8
 
     private var isPanelTargeted: Bool {
@@ -78,21 +79,35 @@ struct ShelfView: View {
     var body: some View {
         GeometryReader { layout in
             let regions = ShelfDropLayout(size: layout.size)
-            HStack(spacing: 5) {
-                FileShareView()
-                    .padding(ShelfDropLayout.tileInset)
-                    .frame(width: regions.shareSize, height: regions.shelf.height)
+            if vm.isShelfExpanded {
                 panel
                     .padding(ShelfDropLayout.tileInset)
-                    .frame(width: regions.shelf.width, height: regions.shelf.height)
+                    .frame(width: layout.size.width, height: layout.size.height)
                     .contentShape(Rectangle())
                     .onDrop(of: GeneralDropTargetDelegate.types,
                             delegate: GeneralDropTargetDelegate(isTargeted: $vm.dragDetectorTargeting,
                                 enabled: !selection.isDragging, receive: handleDrop))
+            } else {
+                HStack(spacing: 5) {
+                    FileShareView()
+                        .padding(ShelfDropLayout.tileInset)
+                        .frame(width: regions.shareSize, height: regions.shelf.height)
+                    panel
+                        .padding(ShelfDropLayout.tileInset)
+                        .frame(width: regions.shelf.width, height: regions.shelf.height)
+                        .contentShape(Rectangle())
+                        .onDrop(of: GeneralDropTargetDelegate.types,
+                                delegate: GeneralDropTargetDelegate(isTargeted: $vm.dragDetectorTargeting,
+                                    enabled: !selection.isDragging, receive: handleDrop))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         }
-        .onDisappear { vm.dragDetectorTargeting = false }
+        .animation(reduceMotion ? nil : NotchPanelMotion.spring(reduceMotion: false), value: vm.isShelfExpanded)
+        .onDisappear {
+            vm.dragDetectorTargeting = false
+            vm.isShelfExpanded = false
+        }
         // Bind Quick Look to shelf selection
         .onChange(of: selection.selectedIDs) {
             updateQuickLookSelection()
@@ -135,11 +150,16 @@ struct ShelfView: View {
                     .padding(8)
             }
             .overlay(alignment: .topTrailing) {
-                if tvm.hasStagedItems {
-                    clearStagedButton
-                        .padding(.top, 5)
-                        .padding(.trailing, 6)
+                HStack(spacing: 5) {
+                    if tvm.hasStagedItems {
+                        clearStagedButton
+                    }
+                    if !tvm.isEmpty || vm.isShelfExpanded {
+                        expandShelfButton
+                    }
                 }
+                .padding(.top, 5)
+                .padding(.trailing, 6)
             }
             .overlay(alignment: .bottom) {
                 hintPill
@@ -187,6 +207,32 @@ struct ShelfView: View {
             if tvm.isEmpty {
                 emptyState
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
+            } else if vm.isShelfExpanded {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        HarborIcon(systemName: "tray.full")
+                            .harborFont(11, weight: .semibold)
+                            .foregroundStyle(.secondary)
+                        Text("暂存文件（\(tvm.items.count)）")
+                            .harborFont(11.5, weight: .semibold)
+                            .foregroundStyle(.primary)
+                        Spacer()
+                    }
+                    .padding(.trailing, tvm.hasStagedItems ? 52 : 26)
+
+                    ScrollView(.vertical, showsIndicators: true) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 84, maximum: 100), spacing: 10)], spacing: 10) {
+                            ForEach(Array(tvm.sortedItems.enumerated()), id: \.element.id) { index, item in
+                                ShelfItemView(item: item)
+                                    .environmentObject(quickLookService)
+                                    .transition(.harborListRow(index: index))
+                            }
+                        }
+                        .padding(.vertical, 4)
+                        .harborAnimation(HarborMotion.snappy, value: tvm.items.count)
+                    }
+                }
+                .transition(.opacity.combined(with: .scale(scale: 0.98)))
             } else {
                 ScrollView(.horizontal) {
                     HStack(spacing: spacing) {
@@ -200,17 +246,38 @@ struct ShelfView: View {
                     }
                     .harborAnimation(HarborMotion.snappy, value: tvm.items.count)
                 }
+                .background(ShelfHorizontalWheelBridge())
                 .reservesHorizontalNotchScrolling()
                 .padding(-spacing)
                 .scrollIndicators(.never)
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-
             }
         }
         .harborAnimation(HarborMotion.settle, value: tvm.isEmpty)
         .onAppear {
             ShelfStateViewModel.shared.cleanupInvalidItems()
         }
+    }
+
+    private var expandShelfButton: some View {
+        Button {
+            withAnimation(reduceMotion ? nil : NotchPanelMotion.spring(reduceMotion: false)) {
+                vm.isShelfExpanded.toggle()
+            }
+        } label: {
+            HarborIcon(systemName: vm.isShelfExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                .harborFont(10, weight: .medium)
+                .foregroundStyle(isHoveringExpand ? .primary : .secondary)
+                .frame(width: 22, height: 22)
+                .background {
+                    NotchControlSurface(shape: Circle(), isHovered: isHoveringExpand)
+                }
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHoveringExpand = $0 }
+        .help(vm.isShelfExpanded ? "收起暂存区" : "展开大屏暂存区")
+        .accessibilityLabel(vm.isShelfExpanded ? "收起暂存区" : "展开大屏暂存区")
     }
 
     /// One tap removes every file the clipboard watcher staged on its own.
@@ -338,5 +405,70 @@ struct ShelfTileSurface: View {
                     lineWidth: targeted ? 1.5 : 0.8
                 )
             }
+    }
+}
+
+/// Translates vertical mouse-wheel scrolling over the compact horizontal shelf
+/// into smooth horizontal scrolling so non-trackpad mice can browse shelved files.
+private struct ShelfHorizontalWheelBridge: NSViewRepresentable {
+    func makeNSView(context: Context) -> WheelView { WheelView() }
+    func updateNSView(_ nsView: WheelView, context: Context) {}
+    static func dismantleNSView(_ nsView: WheelView, coordinator: ()) { nsView.stop() }
+
+    final class WheelView: NSView {
+        private var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                guard let self, let window = self.window, event.window === window else { return event }
+                let point = self.convert(event.locationInWindow, from: nil)
+                guard self.bounds.width > 1, self.bounds.height > 1, self.bounds.contains(point) else { return event }
+                guard abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX), abs(event.scrollingDeltaY) > 0.01 else {
+                    return event
+                }
+                guard let scrollView = self.findScrollView() else { return event }
+                let docWidth = scrollView.documentView?.bounds.width ?? 0
+                let clipWidth = scrollView.contentView.bounds.width
+                let maxX = max(0, docWidth - clipWidth)
+                guard maxX > 1 else { return event }
+
+                let multiplier: CGFloat = event.hasPreciseScrollingDeltas ? 1.0 : 28.0
+                let delta = -event.scrollingDeltaY * multiplier
+                let currentOrigin = scrollView.contentView.bounds.origin
+                let nextX = min(maxX, max(0, currentOrigin.x + delta))
+                guard abs(nextX - currentOrigin.x) > 0.1 else { return nil }
+                scrollView.contentView.scroll(to: NSPoint(x: nextX, y: currentOrigin.y))
+                scrollView.reflectScrolledClipView(scrollView.contentView)
+                return nil
+            }
+        }
+
+        private func findScrollView() -> NSScrollView? {
+            var cursor: NSView? = superview
+            while let view = cursor {
+                if let sv = view as? NSScrollView { return sv }
+                if let hit = firstScrollView(in: view) { return hit }
+                cursor = view.superview
+            }
+            return nil
+        }
+
+        private func firstScrollView(in root: NSView) -> NSScrollView? {
+            for sub in root.subviews {
+                if let sv = sub as? NSScrollView { return sv }
+                if let nested = firstScrollView(in: sub) { return nested }
+            }
+            return nil
+        }
+
+        func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
     }
 }

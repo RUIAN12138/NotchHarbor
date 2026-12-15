@@ -411,10 +411,38 @@ def collect(directory, now, codex_root=None, doubao_logs=None, doubao_cli_logs=N
 
 
 
+def notification_bytes(payload, *, usage=False):
+    def encode(value):
+        return json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode()
+
+    data = encode(payload)
+    if not usage or len(data) < 262_144 or not isinstance(payload, list):
+        return data
+    # A full year for many accounts may exceed activity-notify's IPC limit.
+    # Keep every account, its totals and reset windows; trim oldest days first.
+    def limited(days):
+        return encode([
+            dict(entry, dailyActivity=entry['dailyActivity'][-days:] if days else [])
+            if isinstance(entry, dict) and isinstance(entry.get('dailyActivity'), list) else entry
+            for entry in payload
+        ])
+
+    lo, hi = 0, 365
+    best = limited(0)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        candidate = limited(mid)
+        if len(candidate) < 262_144:
+            best, lo = candidate, mid
+        else:
+            hi = mid - 1
+    return best
+
+
 def notify(helper, payload, *, usage=False):
     command = [str(helper), '--usage'] if usage else [str(helper)]
     try:
-        data = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode()
+        data = notification_bytes(payload, usage=usage)
         subprocess.run(command, input=data, check=True, timeout=5)
     except (OSError, subprocess.SubprocessError, UnicodeError) as error:
         print(f"{'Usage' if usage else 'Activity'} delivery failed ({type(error).__name__})", file=sys.stderr)

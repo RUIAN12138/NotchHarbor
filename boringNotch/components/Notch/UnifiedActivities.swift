@@ -267,6 +267,7 @@ struct AgentProviderUsage: Codable, Equatable, Identifiable {
     var cost1DayUSD: Double? = nil
     var cost30DaysUSD: Double? = nil
     var resetCount: Int? = nil
+    var resetExpiresAt: Double? = nil
     var dailyActivity: [AgentDailyUsagePoint]? = nil
     var accountName: String? = nil
     var accountEmail: String? = nil
@@ -276,7 +277,7 @@ struct AgentProviderUsage: Codable, Equatable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id, updatedAt, windows, billing, localTokens30Days
         case planName, creditsRemaining, tokens1Day, tokensAllTime
-        case cost1DayUSD, cost30DaysUSD, resetCount, dailyActivity
+        case cost1DayUSD, cost30DaysUSD, resetCount, resetExpiresAt, dailyActivity
         case accountName, accountEmail, accountAvatarURL
     }
 
@@ -301,7 +302,8 @@ struct AgentProviderUsage: Codable, Equatable, Identifiable {
             && (cost1DayUSD.map { $0.isFinite && (0...1_000_000_000).contains($0) } ?? true)
             && (cost30DaysUSD.map { $0.isFinite && (0...1_000_000_000).contains($0) } ?? true)
             && (resetCount.map { (0...1_000_000).contains($0) } ?? true)
-            && (dailyActivity.map { $0.count <= 260 && $0.allSatisfy(\.isValid) } ?? true)
+            && (resetExpiresAt.map { $0.isFinite && $0 > 0 && $0 < Date().timeIntervalSince1970 + 732 * 86400 } ?? true)
+            && (dailyActivity.map { $0.count <= 365 && $0.allSatisfy(\.isValid) } ?? true)
             && (accountName.map { (1...120).contains($0.count) } ?? true)
             && (accountEmail.map { (3...160).contains($0.count) && $0.contains("@") } ?? true)
             && (accountAvatarURL.map { $0.count <= 512 && ($0.hasPrefix("https://") || $0.hasPrefix("http://")) } ?? true)

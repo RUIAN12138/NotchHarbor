@@ -584,3 +584,50 @@ for explicit_output, expected in ((10, 10), (None, 5)):
     assert sum(v[0] for v in days.values()) == 100 + expected
     assert price.call_args.args[1:] == (60, expected) and price.call_args.kwargs['cache_read_tokens'] == 40
 print('PASS: reasoning is included once in output billing and in the missing-total fallback')
+
+# Codex reset credit expiry parsing: must prefer rate_limit_reset_credits.expires_at or JWT subscription active_until
+# and never confuse 7-day rolling window resetsAt with reset credit expiration.
+import base64
+jwt_payload = base64.urlsafe_b64encode(json.dumps({
+    'https://api.openai.com/auth': {
+        'chatgpt_plan_type': 'plus',
+        'chatgpt_subscription_active_until': '2027-01-12T11:53:17+00:00',
+    }
+}).encode()).decode().rstrip('=')
+fake_id_token = f'eyJhbGciOiJub25lIn0.{jwt_payload}.sig'
+sub_expiry_expected = datetime.fromisoformat('2027-01-12T11:53:17+00:00').timestamp()
+probe_now = int(datetime.fromisoformat('2026-12-15T07:00:00+00:00').timestamp())
+with tempfile.TemporaryDirectory() as directory:
+    home = Path(directory)
+    (home / '.codex').mkdir()
+    (home / '.codex/auth.json').write_text(json.dumps({
+        'tokens': {'id_token': fake_id_token, 'access_token': 'tok', 'account_id': 'acc_1'}
+    }))
+    wham_payload = {
+        'plan_type': 'plus',
+        'rate_limit': {
+            'primary_window': {'used_percent': 0, 'limit_window_seconds': 18000, 'reset_at': probe_now + 1000},
+            'secondary_window': {'used_percent': 69, 'limit_window_seconds': 604800, 'reset_at': probe_now + 381216},
+        },
+        'rate_limit_reset_credits': {'available_count': 1},
+    }
+    with patch.object(agent_usage, '_quota_json', return_value=wham_payload):
+        snap_jwt = agent_usage._codex_account_snapshot(home, probe_now)
+    assert snap_jwt['resetCount'] == 1
+    assert abs(snap_jwt['resetExpiresAt'] - sub_expiry_expected) < 1.0
+    assert abs(snap_jwt['resetExpiresAt'] - snap_jwt['secondary']['resetsAt']) > 86400
+
+    wham_explicit = dict(wham_payload, rate_limit_reset_credits={
+        'available_count': 2,
+        'expires_at': '2027-02-01T00:00:00+00:00',
+    })
+    with patch.object(agent_usage, '_quota_json', return_value=wham_explicit):
+        snap_exp = agent_usage._codex_account_snapshot(home, probe_now)
+    assert snap_exp['resetCount'] == 2
+    assert abs(snap_exp['resetExpiresAt'] - datetime.fromisoformat('2027-02-01T00:00:00+00:00').timestamp()) < 1.0
+
+    # collect_provider_usage merges resetExpiresAt cleanly
+    snap_jwt_copy = dict(snap_jwt, updatedAt=probe_now)
+    providers = {e['id']: e for e in collect_provider_usage(home, probe_now, snap_jwt_copy)}
+    assert abs(providers['codex']['resetExpiresAt'] - sub_expiry_expected) < 1.0
+print('PASS: Codex reset credit expiration uses explicit credit expiry / JWT subscription period')

@@ -244,6 +244,19 @@ with tempfile.TemporaryDirectory() as directory:
                     == ([expected] if expected else [])), (expected, items)
 print('PASS: confirmed approvals and terminal events survive duplicate hook ordering')
 
+# A large annual snapshot should lose only the oldest daily readings.
+days = [{"dayKey": "sample-key", "tokens": i + 1, "costUSD": 1234.5678} for i in range(365)]
+many = [{"id": str(i), "tokensAllTime": 45000, "dailyActivity": days} for i in range(24)]
+all_bytes = b.notification_bytes(many)
+packed = b.notification_bytes(many, usage=True)
+assert len(packed) < 262_144 < len(all_bytes)
+received = json.loads(packed)
+assert len(received) == len(many)
+assert all(v["tokensAllTime"] == 45000 and v["dailyActivity"][-1] == days[-1] for v in received)
+assert all(v["dailyActivity"] == days[-len(v["dailyActivity"]):] for v in received)
+assert len(many[0]["dailyActivity"]) == 365
+assert json.loads(b.notification_bytes(many[:2], usage=True)) == many[:2]
+
 # A failed state send must not suppress quota, or suppress a retry next poll.
 from contextlib import ExitStack, redirect_stderr
 from io import StringIO

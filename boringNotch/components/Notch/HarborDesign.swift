@@ -561,7 +561,7 @@ struct HarborSurfaceTensionShape: Shape {
 // MARK: - Popover Glass Surface (True High-Transparency Liquid Glass)
 
 /// Fallback behind-window translucent backdrop for macOS < 26.
-private struct HarborVisualEffectBackdrop: NSViewRepresentable {
+struct HarborVisualEffectBackdrop: NSViewRepresentable {
     var material: NSVisualEffectView.Material = .hudWindow
 
     func makeNSView(context: Context) -> NSVisualEffectView {
@@ -591,6 +591,7 @@ struct HarborPopoverLiquidGlassBackground: View {
     @Default(.notchGlassPreset) private var glassPreset
     @Default(.siriGlassTransparency) private var glassTransparency
     @Default(.notchGlassBorderless) private var glassBorderless
+    @Default(.notchGlassUserCustomized) private var glassUserCustomized
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -621,6 +622,7 @@ struct HarborPopoverLiquidGlassBackground: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         } else {
+            let autoThemeGlass = !glassUserCustomized && glassPreset != .pureBlack && glassPreset != .siriFade
             let density = 1.0 - t * 0.65
             let topOpacity: Double = {
                 switch glassPreset {
@@ -640,38 +642,72 @@ struct HarborPopoverLiquidGlassBackground: View {
             ZStack {
                 // 1. Native Liquid Glass clear refraction base (signature crystal-clear optical glass)
                 if #available(macOS 26.0, *) {
-                    Color.clear
-                        .glassEffect(
-                            .clear.tint(isDark ? Color.black.opacity(0.06) : Color.white.opacity(0.06)),
-                            in: shape
-                        )
+                    if autoThemeGlass {
+                        if isDark {
+                            Color.clear
+                                .glassEffect(.clear.tint(Color.black.opacity(0.16)), in: shape)
+                        } else {
+                            Color.clear
+                                .glassEffect(.clear, in: shape)
+                        }
+                    } else {
+                        Color.clear
+                            .glassEffect(
+                                .clear.tint(isDark ? Color.black.opacity(0.06) : Color.white.opacity(0.06)),
+                                in: shape
+                            )
+                    }
                 } else {
                     HarborVisualEffectBackdrop(material: isDark ? .hudWindow : .popover)
                         .clipShape(shape)
                 }
 
-                // 2. Unified vertical gradient synced with global Liquid Glass preset & transparency
-                shape.fill(
-                    LinearGradient(
-                        stops: isDark
-                            ? [
-                                .init(color: Color.black.opacity(min(0.95, topOpacity)), location: 0.0),
-                                .init(color: Color(red: 0.03, green: 0.035, blue: 0.05).opacity(min(0.88, topOpacity * 0.72)), location: 0.24),
-                                .init(color: Color(red: 0.04, green: 0.05, blue: 0.07).opacity(min(0.75, midOpacity)), location: 0.56),
-                                .init(color: Color.black.opacity(min(0.55, midOpacity * 0.35)), location: 0.86),
-                                .init(color: glassPreset == .obsidian ? Color.black.opacity(0.28) : Color.clear, location: 1.0),
-                            ]
-                            : [
-                                .init(color: Color(red: 0.96, green: 0.97, blue: 0.99).opacity(min(0.90, topOpacity)), location: 0.0),
-                                .init(color: Color(red: 0.96, green: 0.97, blue: 0.99).opacity(min(0.76, topOpacity * 0.68)), location: 0.26),
-                                .init(color: Color.white.opacity(min(0.62, midOpacity)), location: 0.58),
-                                .init(color: Color.white.opacity(min(0.42, midOpacity * 0.45)), location: 0.88),
-                                .init(color: glassPreset == .obsidian ? Color.white.opacity(0.32) : Color.clear, location: 1.0),
-                            ],
-                        startPoint: .top,
-                        endPoint: .bottom
+                // 2. Default: Night smoky dark glass / Day crystal-clear transparent glass;
+                //    when user customized sliders/presets, preserve custom opacity formula.
+                if autoThemeGlass {
+                    shape.fill(
+                        LinearGradient(
+                            stops: isDark
+                                ? [
+                                    .init(color: Color.black.opacity(0.72), location: 0.0),
+                                    .init(color: Color(red: 0.03, green: 0.035, blue: 0.05).opacity(0.56), location: 0.24),
+                                    .init(color: Color(red: 0.04, green: 0.05, blue: 0.07).opacity(0.42), location: 0.56),
+                                    .init(color: Color.black.opacity(0.20), location: 0.86),
+                                    .init(color: glassPreset == .obsidian ? Color.black.opacity(0.14) : Color.clear, location: 1.0),
+                                ]
+                                : [
+                                    .init(color: Color.white.opacity(0.18), location: 0.0),
+                                    .init(color: Color.white.opacity(0.10), location: 0.28),
+                                    .init(color: Color.white.opacity(0.04), location: 0.62),
+                                    .init(color: Color.clear, location: 1.0),
+                                ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
                     )
-                )
+                } else {
+                    shape.fill(
+                        LinearGradient(
+                            stops: isDark
+                                ? [
+                                    .init(color: Color.black.opacity(min(0.95, topOpacity)), location: 0.0),
+                                    .init(color: Color(red: 0.03, green: 0.035, blue: 0.05).opacity(min(0.88, topOpacity * 0.72)), location: 0.24),
+                                    .init(color: Color(red: 0.04, green: 0.05, blue: 0.07).opacity(min(0.75, midOpacity)), location: 0.56),
+                                    .init(color: Color.black.opacity(min(0.55, midOpacity * 0.35)), location: 0.86),
+                                    .init(color: glassPreset == .obsidian ? Color.black.opacity(0.28) : Color.clear, location: 1.0),
+                                ]
+                                : [
+                                    .init(color: Color(red: 0.96, green: 0.97, blue: 0.99).opacity(min(0.90, topOpacity)), location: 0.0),
+                                    .init(color: Color(red: 0.96, green: 0.97, blue: 0.99).opacity(min(0.76, topOpacity * 0.68)), location: 0.26),
+                                    .init(color: Color.white.opacity(min(0.62, midOpacity)), location: 0.58),
+                                    .init(color: Color.white.opacity(min(0.42, midOpacity * 0.45)), location: 0.88),
+                                    .init(color: glassPreset == .obsidian ? Color.white.opacity(0.32) : Color.clear, location: 1.0),
+                                ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                }
 
                 // 3. Subtle bottom glass caustics / ambient edge lift
                 if !isBorderless {

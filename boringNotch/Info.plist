@@ -40,6 +40,8 @@
 	<string>在你启用提醒事项后，显示所选列表的到期提醒。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>将语音转成 Agent 回复草稿，由你确认后发送。</string>
+	<key>SUAutomaticallyUpdate</key>
+	<true/>
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
 	<key>SUEnableDownloaderService</key>

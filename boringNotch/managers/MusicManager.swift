@@ -72,6 +72,7 @@ class MusicManager: ObservableObject {
     @Published private(set) var isSong = false
     @Published var album: String = "Self Love"
     @Published var isPlayerIdle: Bool = true
+    @Published private(set) var isMusicWingVisible: Bool = false
     @Published var animations: BoringAnimations = .init()
     @Published var avgColor: NSColor = .white
     @Published private(set) var artworkAccentColor: NSColor = .white
@@ -383,7 +384,7 @@ class MusicManager: ObservableObject {
         if volumeControlSupported != canAdjustVolume { volumeControlSupported = canAdjustVolume }
         if canFavoriteTrack != canFavorite { canFavoriteTrack = canFavorite }
 
-        // Check for playback state changes (playing/paused)
+        // Check for playback state changes (playing/paused) — 覆盖音乐与其他任意音频源
         if state.isPlaying != self.isPlaying {
             NSLog("Playback state changed: \(state.isPlaying ? "Playing" : "Paused")")
             harborAnimate(HarborMotion.smooth) {
@@ -391,7 +392,17 @@ class MusicManager: ObservableObject {
                 self.updateIdleState(state: state.isPlaying)
             }
             updateTimelineResyncSchedule()
+        } else if state.isPlaying && !self.isMusicWingVisible {
+            harborAnimate(HarborMotion.smooth) {
+                self.updateIdleState(state: true)
+            }
+        } else if !state.isPlaying && !state.hasPanelMedia && self.isMusicWingVisible && self.debounceIdleTask == nil {
+            harborAnimate(HarborMotion.smooth) {
+                self.updateIdleState(state: false)
+            }
         }
+
+        let preserveDuringLinger = !state.hasPanelMedia && !state.isPlaying && self.isMusicWingVisible
 
         // Check for changes in track metadata using last artwork change values
         let titleChanged = state.title != self.lastArtworkTitle
@@ -403,8 +414,8 @@ class MusicManager: ObservableObject {
         let artworkChanged = state.artwork != self.artworkData
         let hasContentChange = titleChanged || artistChanged || albumChanged || artworkChanged || bundleChanged
 
-        // Handle artwork and visual transitions for changed content
-        if hasContentChange {
+        // Handle artwork and visual transitions for changed content (关闭音乐/音频停留期间保留最后封面不清空)
+        if hasContentChange && !preserveDuringLinger {
             self.triggerFlipAnimation()
 
             if artworkChanged, let artwork = state.artwork {
@@ -434,16 +445,18 @@ class MusicManager: ObservableObject {
         let repeatModeChanged = state.repeatMode != self.repeatMode
         let volumeChanged = state.volume != self.volume
         
-        if state.title != self.songTitle {
-            self.songTitle = state.title
-        }
+        if !preserveDuringLinger {
+            if state.title != self.songTitle {
+                self.songTitle = state.title
+            }
 
-        if state.artist != self.artistName {
-            self.artistName = state.artist
-        }
+            if state.artist != self.artistName {
+                self.artistName = state.artist
+            }
 
-        if state.album != self.album {
-            self.album = state.album
+            if state.album != self.album {
+                self.album = state.album
+            }
         }
 
         if timeChanged {
@@ -551,8 +564,8 @@ class MusicManager: ObservableObject {
     }
 
     @MainActor
-    private func applyParsedLyrics(lrc: String, yrc: String? = nil, plainFallback: String? = nil) -> Bool {
-        let rich = MusicLyricText.parseRich(lrc: lrc, yrc: yrc)
+    private func applyParsedLyrics(lrc: String, yrc: String? = nil, tlyric: String? = nil, plainFallback: String? = nil) -> Bool {
+        let rich = MusicLyricText.parseRich(lrc: lrc, yrc: yrc, tlyric: tlyric)
         let timed = rich.isEmpty ? parseLRC(lrc) : rich.map { (time: $0.time, text: $0.text) }
         sourceRichLyrics = rich
         sourceTimedLyrics = timed
@@ -634,7 +647,7 @@ class MusicManager: ObservableObject {
             if preferNetEase,
                let netease = await self.fetchNetEaseLyrics(title: title, artist: artist, album: album, duration: duration) {
                 guard self.lyricsRequestID == requestID, !Task.isCancelled else { return }
-                if self.applyParsedLyrics(lrc: netease.lrc, yrc: netease.yrc) {
+                if self.applyParsedLyrics(lrc: netease.lrc, yrc: netease.yrc, tlyric: netease.tlyric) {
                     self.isFetchingLyrics = false
                     self.lyricsLogger.info("Loaded \(self.syncedLyrics.count, privacy: .public) timed lines from NetEase")
                     return
@@ -645,7 +658,7 @@ class MusicManager: ObservableObject {
             if !preferNetEase, self.lyricsRequestID == requestID, !Task.isCancelled, self.syncedLyrics.isEmpty,
                let netease = await self.fetchNetEaseLyrics(title: title, artist: artist, album: album, duration: duration) {
                 guard self.lyricsRequestID == requestID, !Task.isCancelled else { return }
-                if self.applyParsedLyrics(lrc: netease.lrc, yrc: netease.yrc) {
+                if self.applyParsedLyrics(lrc: netease.lrc, yrc: netease.yrc, tlyric: netease.tlyric) {
                     self.isFetchingLyrics = false
                     self.lyricsLogger.info("Loaded \(self.syncedLyrics.count, privacy: .public) fallback timed lines from NetEase")
                     return
@@ -661,7 +674,7 @@ class MusicManager: ObservableObject {
         }
     }
 
-    private func fetchNetEaseLyrics(title: String, artist: String, album: String, duration: Double) async -> (lrc: String, yrc: String?)? {
+    private func fetchNetEaseLyrics(title: String, artist: String, album: String, duration: Double) async -> (lrc: String, yrc: String?, tlyric: String?)? {
         guard !artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         func get(_ path: String, _ query: [URLQueryItem]) async throws -> [String: Any] {
             var address = URLComponents()
@@ -697,14 +710,17 @@ class MusicManager: ObservableObject {
                 guard let lyric = try? await get("/api/song/lyric", [
                     .init(name: "id", value: String(id)),
                     .init(name: "lv", value: "1"),
-                    .init(name: "yv", value: "1")
+                    .init(name: "yv", value: "1"),
+                    .init(name: "tv", value: "1")
                 ]) else { continue }
                 let lrc = (lyric["lrc"] as? [String: Any])?["lyric"] as? String ?? ""
                 let yrc = (lyric["yrc"] as? [String: Any])?["lyric"] as? String
+                let tlyric = (lyric["tlyric"] as? [String: Any])?["lyric"] as? String
                 let hasLrc = MusicLyricText.parse(lrc).contains(where: { !$0.text.isEmpty })
                 let hasYrc = yrc.map { MusicLyricText.parseYRC($0).contains(where: { !$0.text.isEmpty }) } ?? false
                 guard hasLrc || hasYrc else { continue }
-                return (lrc: lrc, yrc: hasYrc ? yrc : nil)
+                let cleanTlyric = tlyric?.trimmingCharacters(in: .whitespacesAndNewlines)
+                return (lrc: lrc, yrc: hasYrc ? yrc : nil, tlyric: (cleanTlyric?.isEmpty == false) ? cleanTlyric : nil)
             }
         }
         return nil
@@ -865,14 +881,31 @@ class MusicManager: ObservableObject {
     private func updateIdleState(state: Bool) {
         if state {
             isPlayerIdle = false
+            isMusicWingVisible = true
             debounceIdleTask?.cancel()
+            debounceIdleTask = nil
         } else {
             debounceIdleTask?.cancel()
+            let lingerSeconds = max(0, Defaults[.waitInterval])
+            if lingerSeconds <= 0 {
+                isPlayerIdle = true
+                isMusicWingVisible = false
+                return
+            }
             debounceIdleTask = Task { [weak self] in
                 guard let self = self else { return }
-                try? await Task.sleep(for: .seconds(Defaults[.waitInterval]))
-                withAnimation {
-                    self.isPlayerIdle = !self.isPlaying
+                do {
+                    try await Task.sleep(for: .seconds(lingerSeconds))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard !self.isPlaying else { return }
+                    harborAnimate(HarborMotion.smooth) {
+                        self.isPlayerIdle = true
+                        self.isMusicWingVisible = false
+                    }
                 }
             }
         }
@@ -1083,6 +1116,15 @@ enum MusicLyricText {
         let endTime: Double?
         let text: String
         let words: [TimedWord]
+        let translation: String?
+
+        init(time: Double, endTime: Double? = nil, text: String, words: [TimedWord] = [], translation: String? = nil) {
+            self.time = time
+            self.endTime = endTime
+            self.text = text
+            self.words = words
+            self.translation = translation
+        }
     }
 
     private static let inlineWordTagRegex = try? NSRegularExpression(pattern: #"<(\d{1,3}):([0-5]\d)(?:\.(\d{1,3}))?>"#)
@@ -1170,11 +1212,44 @@ enum MusicLyricText {
         return lines.sorted { $0.line.time == $1.line.time ? $0.order < $1.order : $0.line.time < $1.line.time }.map(\.line)
     }
 
-    static func parseRich(lrc: String, yrc: String? = nil) -> [TimedLine] {
+    private static func isReadableTranslation(_ text: String, matching original: String) -> Bool {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, cleaned != "//", cleaned != original.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            return false
+        }
+        return cleaned.unicodeScalars.contains { CharacterSet.alphanumerics.contains($0) || $0.value >= 0x3040 }
+    }
+
+    static func attachTranslations(_ lines: [TimedLine], tlyric: String?) -> [TimedLine] {
+        guard let tlyric, !tlyric.isEmpty, !lines.isEmpty else { return lines }
+        let translated = parse(tlyric).filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !translated.isEmpty else { return lines }
+        var used = Set<Int>()
+        return lines.map { line in
+            var bestIdx: Int?
+            var bestDelta = 0.65
+            for (idx, cand) in translated.enumerated() where !used.contains(idx) {
+                let delta = abs(cand.time - line.time)
+                if delta <= bestDelta {
+                    bestDelta = delta
+                    bestIdx = idx
+                } else if cand.time > line.time + 0.65 {
+                    break
+                }
+            }
+            guard let idx = bestIdx else { return line }
+            used.insert(idx)
+            let candidate = translated[idx].text
+            guard isReadableTranslation(candidate, matching: line.text) else { return line }
+            return TimedLine(time: line.time, endTime: line.endTime, text: line.text, words: line.words, translation: candidate)
+        }
+    }
+
+    static func parseRich(lrc: String, yrc: String? = nil, tlyric: String? = nil) -> [TimedLine] {
         if let yrc, !yrc.isEmpty {
             let parsedYRC = parseYRC(yrc)
             if parsedYRC.contains(where: { !$0.text.isEmpty }) {
-                return parsedYRC
+                return attachTranslations(parsedYRC, tlyric: tlyric)
             }
         }
         guard let stamp = lrcStampRegex,
@@ -1220,7 +1295,7 @@ enum MusicLyricText {
             }
         }
         let sorted = entries.sorted { $0.time == $1.time ? $0.order < $1.order : $0.time < $1.time }
-        return sorted.enumerated().map { index, item in
+        let built = sorted.enumerated().map { index, item -> TimedLine in
             let nextLineTime = index + 1 < sorted.count ? sorted[index + 1].time : nil
             let words: [TimedWord] = item.rawWords.enumerated().map { wIdx, w in
                 let wEnd: Double
@@ -1235,6 +1310,7 @@ enum MusicLyricText {
             }
             return TimedLine(time: item.time, endTime: words.last?.endTime, text: item.text, words: words)
         }
+        return attachTranslations(built, tlyric: tlyric)
     }
 }
 
@@ -1370,7 +1446,7 @@ enum MusicLyricCalibration {
                 let ws = max(0, w.startTime + shift)
                 return MusicLyricText.TimedWord(text: w.text, startTime: ws, endTime: max(ws + 0.02, w.endTime + shift))
             }
-            return MusicLyricText.TimedLine(time: start, endTime: end, text: line.text, words: words)
+            return MusicLyricText.TimedLine(time: start, endTime: end, text: line.text, words: words, translation: line.translation)
         }
     }
 
