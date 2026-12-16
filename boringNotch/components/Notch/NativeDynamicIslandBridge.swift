@@ -27,17 +27,17 @@ enum IslandRefreshPolicy {
         return normalized == rhs
     }
 
-    // Each ActivityKit update archives every presentation of the widget. Real
-    // steps advance the orb themselves. Space out cosmetic ticks on quiet turns.
+    // Match macOS liveactivitiesd's 1.0s non-chatty cadence so chronod never
+    // cancels archives and RenderServer smoothly interpolates orb motion at 60fps.
     static func nextTick(for state: NotchHarborIslandContentState, idleTicks: Int,
                          visible: Bool, reduceMotion: Bool, savingPower: Bool) -> TimeInterval? {
         guard visible, !reduceMotion else { return nil }
+        _ = idleTicks
         switch state.kind {
         case .faceUnlock where state.urgency.isBusy: return 0.42
         case .agent where state.urgency.isBusy:
-            if savingPower { return nil }
-            return idleTicks == 0 ? 1.6 : (idleTicks == 1 ? 4 : 12)
-        case .music where state.urgency == .playing: return savingPower ? nil : 0.85
+            return savingPower ? 1.8 : 1.05
+        case .music where state.urgency == .playing: return savingPower ? nil : 1.05
         default: return nil
         }
     }
@@ -115,7 +115,7 @@ final class NativeDynamicIslandController: ObservableObject {
     private let agentCompletionRetentionSeconds: TimeInterval = 60
     private let weatherWarningDisplayDuration: TimeInterval = 35
     private let busyAgentDismissGraceSeconds: TimeInterval = 5.0
-    private let minRoutinePushInterval: TimeInterval = 1.25
+    private let minRoutinePushInterval: TimeInterval = 1.05
     private var pendingAgentDismissTask: Task<Void, Never>?
     private var scheduledPushTask: Task<Void, Never>?
     private var lastBusyAgentShownAt: Date = .distantPast
@@ -347,6 +347,7 @@ final class NativeDynamicIslandController: ObservableObject {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.isSystemSuspended = false
+                    self.displayAsleep = false
                     self.displayLocked = GlanceLockMonitor.isScreenActuallyLocked()
                     try? await Task.sleep(for: .seconds(1.4))
                     self.syncDemand(allowStart: true, force: true)
@@ -883,6 +884,9 @@ final class NativeDynamicIslandController: ObservableObject {
         guard animationTimer == nil, let state = publishedState,
               currentActivity?.activityState == .active,
               isModePermitted, Defaults[.nativeDynamicIslandEnabled] else { return }
+        if displayLocked && !GlanceLockMonitor.isScreenActuallyLocked() {
+            displayLocked = false
+        }
         let info = ProcessInfo.processInfo
         let saving = info.isLowPowerModeEnabled || info.thermalState == .serious || info.thermalState == .critical
         guard let delay = IslandRefreshPolicy.nextTick(
@@ -913,6 +917,7 @@ final class NativeDynamicIslandController: ObservableObject {
         idleTicks = min(2, idleTicks + 1)
         animPhase = (animPhase + 1) % 240
         state.animPhase = animPhase
+        publishedState?.animPhase = animPhase
         enqueueUpdate(state, to: activity, alert: nil)
         #endif
     }
@@ -2911,7 +2916,19 @@ final class DynamicEnablerPatchManager: ObservableObject {
     @Published private(set) var lastStatusMessage: String = ""
     @Published private(set) var isAXIndicatorHidden: Bool = false
 
+    private var hasRefreshedOnce: Bool = false
+    private var isRefreshingStatus: Bool = false
+
     private init() {
+        // 严禁在 singleton init（_swift_once）内同步调用 Process.waitUntilExit()：
+        // waitUntilExit() 会在主线程泵送 RunLoop，容易导致并发启动任务重入 DynamicEnablerPatchManager.shared 触发 libdispatch 递归锁崩溃。
+        Task { @MainActor [weak self] in
+            self?.refreshStatusIfNeeded()
+        }
+    }
+
+    func refreshStatusIfNeeded() {
+        guard !hasRefreshedOnce else { return }
         refreshStatus()
     }
 
@@ -2935,6 +2952,10 @@ final class DynamicEnablerPatchManager: ObservableObject {
     }
 
     func refreshStatus() {
+        guard !isRefreshingStatus else { return }
+        isRefreshingStatus = true
+        defer { isRefreshingStatus = false }
+        hasRefreshedOnce = true
         let target = resolvePatchTarget()
         detectedTargetURL = target?.url
         isPatchRunning = checkPatchProcessRunning()

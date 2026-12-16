@@ -90,22 +90,18 @@ struct Checks {
         for item in [music, agent] {
             precondition(delay(item, visible: false) == nil)
             precondition(delay(item, reduced: true) == nil)
-            precondition(delay(item, lowPower: true) == nil)
         }
+        precondition(delay(music, lowPower: true) == nil)
+        precondition(delay(agent, lowPower: true) == 1.8)
         precondition(delay(.idleDefault) == nil && delay(calendar) == nil && delay(headphone) == nil)
-        precondition(delay(music) == 0.85)
-        var seconds = 0.0, count = 0
-        while let step = delay(agent, ticks: count), seconds + step < 60 {
-            precondition(step > 0)
-            count += 1
-            seconds += step
-        }
-        precondition(count > 0 && count <= 6)
+        precondition(delay(music) == 1.05)
+        let busyInterval = delay(agent, ticks: 0) ?? 0
+        precondition(busyInterval == 1.05 && delay(agent, ticks: 5) == 1.05)
         for urgency: NativeIslandUrgency in [.done, .approval, .attention, .idle] {
             agent.urgency = urgency
             precondition(delay(agent) == nil)
         }
-        print("island refresh checks passed / maximum cosmetic ticks per quiet agent minute:", count)
+        print("island refresh checks passed / active agent orb interval:", busyInterval)
     }
 }
 '''

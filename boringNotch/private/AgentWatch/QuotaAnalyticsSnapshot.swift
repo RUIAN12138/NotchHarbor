@@ -130,11 +130,6 @@ final class QuotaAnalyticsStore {
     }
 
     private static func makeYear(providers: [AgentProviderUsage], calendar: Calendar, today: Date) -> Year {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.dateFormat = "yyyy-MM-dd"
         let byDay = providers.map { ($0.id, AgentDailyUsagePoint.groupedByDay($0.dailyActivity ?? [])) }
         var series: [Day] = []
         series.reserveCapacity(365)
@@ -143,8 +138,11 @@ final class QuotaAnalyticsStore {
         var active = 0, total = 0, run = 0, longest = 0, current = 0
         for offset in (0..<365).reversed() {
             guard let date = calendar.date(byAdding: .day, value: -offset, to: today) else { continue }
-            let key = formatter.string(from: date)
-            let label = calendar.dateComponents([.month, .day], from: date)
+            let comps = calendar.dateComponents([.year, .month, .day], from: date)
+            let yr = comps.year ?? 0
+            let mo = comps.month ?? 0
+            let dy = comps.day ?? 0
+            let key = "\(yr)-\(mo < 10 ? "0" : "")\(mo)-\(dy < 10 ? "0" : "")\(dy)"
             var segments: [(String, Int, Double)] = []
             var tokens = 0, cost = 0.0
             for (id, map) in byDay {
@@ -153,7 +151,7 @@ final class QuotaAnalyticsStore {
                 tokens += value.tokens
                 cost += value.costUSD ?? 0
             }
-            let day = Day(dayKey: key, date: date, label: "\(label.month ?? 0)月\(label.day ?? 0)日",
+            let day = Day(dayKey: key, date: date, label: "\(mo)月\(dy)日",
                           totalTokens: tokens, totalCostUSD: cost, byProvider: segments)
             series.append(day)
             let index = 52 * 7 + lastRow - offset

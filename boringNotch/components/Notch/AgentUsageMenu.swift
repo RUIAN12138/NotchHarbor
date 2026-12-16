@@ -1746,6 +1746,11 @@ struct AgentUsagePopover: View {
                 .padding(10)
                 .harborLiquidGlassCard(radius: 15)
                 .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .onHover { hovering in
+                    if hovering {
+                        QuotaAnalyticsHUDWindowController.shared.prewarmIfNeeded(focusedProviderID: provider.id)
+                    }
+                }
                 .onTapGesture {
                     QuotaAnalyticsHUDWindowController.shared.present(
                         focusedProviderID: provider.id,
@@ -1760,6 +1765,11 @@ struct AgentUsagePopover: View {
                 .padding(10)
                 .harborLiquidGlassCard(radius: 15)
                 .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .onHover { hovering in
+                    if hovering {
+                        QuotaAnalyticsHUDWindowController.shared.prewarmIfNeeded(focusedProviderID: provider.id)
+                    }
+                }
                 .onTapGesture {
                     QuotaAnalyticsHUDWindowController.shared.present(
                         focusedProviderID: provider.id,
@@ -2468,6 +2478,7 @@ struct AgentUsagePopover: View {
             ceremonyTiltX: ceremonyTiltX,
             ceremonyTiltY: ceremonyTiltY,
             isCeremonyActive: activeCardCeremony != nil,
+            contentSignature: "\(isLocked)|\(isPinned)|\(provider.isAwaitingSync)|\(tierLabel)|\(balanceText ?? "")|\(monthlyValue)|\(resetsText ?? "")|\(showResetExpiryDetail)|\(holderName)|\(identitySubtitle)|\(provider.accountAvatarURL ?? "")|\(record.serial)",
             frontContent: { parallax in
                 VStack(alignment: .leading, spacing: 14) {
                     // 1. Header: Brand Badge + Name + Edition Pill + Chip / Lock Emblem
@@ -6502,7 +6513,7 @@ private final class HoloCardPhysicsEngine {
     private(set) var tiltY: Double = 0
     private var vTiltY: Double = 0
     private(set) var flipAngle: Double = 0
-    private var vFlipAngle: Double = 0
+    private(set) var vFlipAngle: Double = 0
     private(set) var rimPhase: Double = 0
 
     private var lastTimestamp: TimeInterval = 0
@@ -6533,7 +6544,7 @@ private final class HoloCardPhysicsEngine {
             vFlipAngle = 0
         } else {
             let dir = nextTarget > flipAngle ? 1.0 : -1.0
-            vFlipAngle += dir * 135.0
+            vFlipAngle += dir * 105.0
         }
     }
 
@@ -6587,7 +6598,7 @@ private final class HoloCardPhysicsEngine {
             integrate(&hover, &vHover, target: targetHovered, stiffness: 90.0, damping: 18.5, dt: h)
             integrate(&lightX, &vLightX, target: targetLightX, stiffness: 240.0, damping: 28.0, dt: h)
             integrate(&lightY, &vLightY, target: targetLightY, stiffness: 240.0, damping: 28.0, dt: h)
-            integrate(&flipAngle, &vFlipAngle, target: targetFlipAngle, stiffness: 185.0, damping: 24.5, dt: h)
+            integrate(&flipAngle, &vFlipAngle, target: targetFlipAngle, stiffness: 220.0, damping: 29.6, dt: h)
         }
         if abs(flipAngle - targetFlipAngle) < 0.005 && abs(vFlipAngle) < 0.05 {
             flipAngle = targetFlipAngle
@@ -6689,19 +6700,17 @@ private struct HoloCardBackdropLayerView: View {
                     startRadiusFraction: 0.05,
                     endRadiusFraction: 0.45
                 )
-                if hoverAmount > 0.005 || isCeremonyActive {
-                    RadialGradient(
-                        stops: [
-                            .init(color: tier.accentGlow.opacity(isDark ? 0.58 : 0.42), location: 0.0),
-                            .init(color: tier.accentGlow.opacity(isDark ? 0.20 : 0.13), location: 0.44),
-                            .init(color: .clear, location: 1.0),
-                        ],
-                        center: spotlightCenter,
-                        startRadius: 8,
-                        endRadius: 112
-                    )
-                    .opacity(isCeremonyActive ? 0.85 : (0.18 + 0.78 * hoverAmount))
-                }
+                RadialGradient(
+                    stops: [
+                        .init(color: tier.accentGlow.opacity(isDark ? 0.58 : 0.42), location: 0.0),
+                        .init(color: tier.accentGlow.opacity(isDark ? 0.20 : 0.13), location: 0.44),
+                        .init(color: .clear, location: 1.0),
+                    ],
+                    center: spotlightCenter,
+                    startRadius: 8,
+                    endRadius: 112
+                )
+                .opacity(isCeremonyActive ? 0.85 : (hoverAmount > 0.002 ? (0.18 + 0.78 * hoverAmount) : 0))
             }
             .frame(width: 468, height: 378)
             .opacity((tier == .flagship ? 0.68 : 0.56) * heat * (0.72 + 0.28 * idleBreath) * (isCeremonyActive ? 1.22 : 1.0))
@@ -6725,7 +6734,288 @@ private struct HoloCardBackdropLayerView: View {
     }
 }
 
-/// 完整原版高精度卡面视图（100% 保留微雕底纹视差、热力图视差、背面二创人物彩色点光源唤醒与金属反光、全量星芒与流光描边）
+/// 隔离观察 shader.parallax 的前景内容层：避免每帧光影/时间推进重建文字、按钮与头像视图。
+private struct HoloCardParallaxContentLayer<FaceContent: View>: View {
+    let shader: HoloCardFaceShaderState
+    let content: (CGSize) -> FaceContent
+
+    var body: some View {
+        content(shader.parallax)
+            .padding(16)
+    }
+}
+
+/// 隔离观察 shader 的预烘焙微雕底纹层：0 Canvas / 0 drawingGroup，仅做轻量 GPU offset/opacity。
+private struct HoloCardTierPatternLayer: View {
+    let tier: AIAccountCardTier
+    let isDark: Bool
+    let isBackFace: Bool
+    let shader: HoloCardFaceShaderState
+
+    var body: some View {
+        let unit = shader.unit
+        let hoverAmount = shader.hoverAmount
+        if let img = HoloCardTierPatternImageCache.image(tier: tier, isDark: isDark, isBackFace: isBackFace) {
+            Image(nsImage: img)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 292, height: 202)
+                .opacity(0.88 + 0.12 * hoverAmount)
+                .offset(
+                    x: (unit.x - 0.5) * 4.0 * CGFloat(hoverAmount),
+                    y: (unit.y - 0.5) * 2.5 * CGFloat(hoverAmount)
+                )
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+/// 隔离观察 shader.parallax 的正面半隐热力图层。
+private struct HoloCardParallaxHeatmapLayer: View {
+    let points: [AgentDailyUsagePoint]
+    let isDark: Bool
+    let shader: HoloCardFaceShaderState
+
+    var body: some View {
+        let parallax = shader.parallax
+        HoloCardSubtleHeatmap(points: points, isDark: isDark)
+            .equatable()
+            .frame(height: 82)
+            .padding(.horizontal, 14)
+            .offset(x: parallax.width * -0.35, y: 12 + parallax.height * -0.35)
+            .allowsHitTesting(false)
+    }
+}
+
+/// 背面二创人物水印异步单层 Canvas：
+/// 预羽化位图 + 单次 rendersAsynchronously Canvas 绘制底彩/聚光唤醒/压纹凹影/金属反光，
+/// 彻底移除三层嵌套 SwiftUI .mask() 离屏卡顿，100% 保留原有高级光学质感。
+private struct HoloCardBackMascotLayer: View {
+    let brandID: String
+    let tier: AIAccountCardTier
+    let isBackFace: Bool
+    let isDark: Bool
+    let shader: HoloCardFaceShaderState
+
+    var body: some View {
+        let cardSize = CGSize(width: 292, height: 202)
+        let unit = shader.unit
+        let hoverAmount = shader.hoverAmount
+        let tiltX = shader.tiltX
+        let tiltY = shader.tiltY
+        let parallax = shader.parallax
+
+        if isBackFace, let mascotMeta = CardMascotMetaStore.meta(for: brandID) {
+            let mascotW: CGFloat = 186
+            let mascotH: CGFloat = 204
+            let mascotOffsetX = 72.0 + parallax.width * -0.68
+            let mascotOffsetY = 12.0 + parallax.height * -0.68
+            let lightPxX = unit.x * cardSize.width
+            let lightPxY = unit.y * cardSize.height
+            let mascotMinX = cardSize.width * 0.5 + mascotOffsetX - mascotW * 0.5
+            let mascotMinY = cardSize.height * 0.5 + mascotOffsetY - mascotH * 0.5
+            let spotX = (lightPxX - mascotMinX) / mascotW
+            let spotY = (lightPxY - mascotMinY) / mascotH
+            let shadowDx = max(-1.0, min(1.0, (0.5 - spotX) * 0.85))
+            let shadowDy = max(-1.0, min(1.0, (0.5 - spotY) * 0.85 + 0.35))
+
+            let baseMetallic: Color = switch tier {
+            case .flagship: Color(red: 0.96, green: 0.82, blue: 0.46)
+            case .max: Color(red: 0.98, green: 0.68, blue: 0.72)
+            case .team: Color(red: 0.50, green: 0.90, blue: 0.74)
+            case .pro: Color(red: 0.78, green: 0.93, blue: 0.97)
+            case .plus: Color(red: 0.76, green: 0.80, blue: 1.0)
+            case .api: Color(red: 0.54, green: 0.84, blue: 1.0)
+            case .standard, .locked: isDark ? Color(red: 0.84, green: 0.87, blue: 0.92) : Color(red: 0.28, green: 0.32, blue: 0.40)
+            }
+            let specTint: Color = switch tier {
+            case .flagship: Color(red: 1.0, green: 0.94, blue: 0.74)
+            case .max: Color(red: 1.0, green: 0.88, blue: 0.90)
+            case .team: Color(red: 0.86, green: 1.0, blue: 0.93)
+            default: Color.white
+            }
+            let restBase = isDark ? 0.26 : 0.22
+            let sheenPeak = isDark ? (0.62 + 0.26 * hoverAmount) : (0.52 + 0.22 * hoverAmount)
+            let spotPeak = isDark ? (0.68 * hoverAmount) : (0.56 * hoverAmount)
+            let softFalloff = isDark ? (0.30 * hoverAmount) : (0.24 * hoverAmount)
+            let glintPos = max(0.14, min(0.86, 0.48 + (unit.x - 0.5) * 0.92 + tiltY * 0.022))
+            let glintBand = 0.22
+
+            Canvas(opaque: false, rendersAsynchronously: true) { ctx, size in
+                let rect = CGRect(origin: .zero, size: size)
+                let spotPt = CGPoint(x: spotX * size.width, y: spotY * size.height)
+
+                if mascotMeta.isTemplate {
+                    if let colorBase = mascotMeta.featheredDimColorImage {
+                        let resolvedBase = ctx.resolve(Image(nsImage: colorBase))
+                        ctx.drawLayer { layer in
+                            layer.opacity = isDark ? 0.14 : 0.12
+                            layer.draw(resolvedBase, in: rect)
+                        }
+                    }
+                    if hoverAmount > 0.005, let colorVivid = mascotMeta.featheredVividColorImage {
+                        let resolvedVivid = ctx.resolve(Image(nsImage: colorVivid))
+                        ctx.drawLayer { layer in
+                            layer.opacity = isDark ? (0.22 * hoverAmount) : (0.18 * hoverAmount)
+                            layer.draw(resolvedVivid, in: rect)
+                            layer.blendMode = .destinationIn
+                            layer.fill(
+                                Path(rect),
+                                with: .radialGradient(
+                                    Gradient(colors: [.white, .white.opacity(0.45), .clear]),
+                                    center: spotPt,
+                                    startRadius: 4,
+                                    endRadius: 112
+                                )
+                            )
+                        }
+                    }
+                    let resolvedMask = ctx.resolve(Image(nsImage: mascotMeta.featheredMaskImage))
+                    ctx.drawLayer { layer in
+                        let shadowRect = rect.offsetBy(dx: shadowDx, dy: shadowDy)
+                        layer.draw(resolvedMask, in: shadowRect)
+                        layer.blendMode = .sourceAtop
+                        layer.fill(Path(shadowRect), with: .color(Color.black.opacity(isDark ? 0.30 : 0.14)))
+                    }
+                    ctx.drawLayer { metal in
+                        let startY = CGFloat(max(0.0, 0.16 - tiltX * 0.018)) * size.height
+                        let endY = CGFloat(min(1.0, 0.84 + tiltX * 0.018)) * size.height
+                        metal.fill(
+                            Path(rect),
+                            with: .linearGradient(
+                                Gradient(stops: [
+                                    .init(color: baseMetallic.opacity(restBase * 0.85), location: 0.0),
+                                    .init(color: baseMetallic.opacity(restBase), location: max(0.0, glintPos - glintBand)),
+                                    .init(color: specTint.opacity(sheenPeak), location: glintPos),
+                                    .init(color: baseMetallic.opacity(restBase * 1.18), location: min(1.0, glintPos + glintBand)),
+                                    .init(color: baseMetallic.opacity(restBase * 0.80), location: 1.0),
+                                ]),
+                                startPoint: CGPoint(x: 0, y: startY),
+                                endPoint: CGPoint(x: size.width, y: endY)
+                            )
+                        )
+                        if hoverAmount > 0.002 {
+                            metal.blendMode = .plusLighter
+                            metal.fill(
+                                Path(rect),
+                                with: .radialGradient(
+                                    Gradient(stops: [
+                                        .init(color: specTint.opacity(spotPeak), location: 0.0),
+                                        .init(color: baseMetallic.opacity(softFalloff), location: 0.45),
+                                        .init(color: .clear, location: 1.0),
+                                    ]),
+                                    center: spotPt,
+                                    startRadius: 2,
+                                    endRadius: 118
+                                )
+                            )
+                        }
+                        metal.blendMode = .destinationIn
+                        metal.draw(resolvedMask, in: rect)
+                    }
+                } else {
+                    let resolvedImg = ctx.resolve(Image(nsImage: mascotMeta.featheredMaskImage))
+                    ctx.drawLayer { layer in
+                        layer.opacity = isDark ? 0.22 : 0.18
+                        layer.draw(resolvedImg, in: rect)
+                    }
+                    if hoverAmount > 0.002 {
+                        ctx.drawLayer { layer in
+                            layer.fill(
+                                Path(rect),
+                                with: .radialGradient(
+                                    Gradient(colors: [specTint.opacity(0.28 * hoverAmount), .clear]),
+                                    center: spotPt,
+                                    startRadius: 4,
+                                    endRadius: 112
+                                )
+                            )
+                            layer.blendMode = .destinationIn
+                            layer.draw(resolvedImg, in: rect)
+                        }
+                    }
+                }
+            }
+            .frame(width: mascotW, height: mascotH)
+            .offset(x: mascotOffsetX, y: mascotOffsetY)
+            .allowsHitTesting(false)
+        } else {
+            let isMonoDarkGlyph = isDark && ["codex", "openai", "gpt"].contains(brandID.lowercased())
+            let isDeepSeek = brandID.lowercased() == "deepseek"
+            QuotaBrandGlyph(
+                id: brandID,
+                size: isBackFace ? 112 : 126,
+                tint: tier == .flagship
+                    ? Color(red: 1.0, green: 0.86, blue: 0.50)
+                    : tier == .max
+                    ? Color(red: 1.0, green: 0.70, blue: 0.74)
+                    : tier == .team
+                    ? Color(red: 0.54, green: 0.94, blue: 0.76)
+                    : (isDark ? Color.white : Color.black)
+            )
+            .modifier(ConditionalColorInvert(enabled: isMonoDarkGlyph && tier != .flagship && tier != .max && tier != .team))
+            .saturation(isDeepSeek ? 0 : 1)
+            .opacity(isBackFace ? (isDark ? 0.11 : 0.09) : (isDeepSeek ? (isDark ? 0.15 : 0.12) : (isDark ? 0.22 : 0.18)))
+            .offset(
+                x: (isBackFace ? 82 : 76) + parallax.width * -0.8,
+                y: (isBackFace ? 30 : 22) + parallax.height * -0.8
+            )
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+/// 隔离观察 shader 的顶层光影与描边叠加层（金属漫反射晕、高光、星芒粒子、旋转流光边）。
+private struct HoloCardDynamicOverlayLayer: View {
+    let tier: AIAccountCardTier
+    let sheenToken: Int
+    let isCeremonyActive: Bool
+    let isDark: Bool
+    let shader: HoloCardFaceShaderState
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let time = shader.time
+        let unit = shader.unit
+        let hoverAmount = shader.hoverAmount
+        let tiltY = shader.tiltY
+        let heat = shader.heat
+        let rimPhase = shader.rimPhase
+
+        ZStack {
+            HoloExpandedFoil(unit: unit, hoverAmount: hoverAmount, strength: heat, isDark: isDark, tier: tier, time: time)
+            HoloExpandedGlare(unit: unit, hoverAmount: hoverAmount, isDark: isDark)
+            if tier != .locked {
+                let baseParticleOpacity = tier == .standard ? 0.16 : 0.26
+                let hoverParticleOpacity = tier == .standard ? 0.42 : 0.68
+                let particleOpacity = isCeremonyActive
+                    ? 0.88
+                    : (baseParticleOpacity + (hoverParticleOpacity - baseParticleOpacity) * hoverAmount)
+                HoloExpandedParticles(unit: unit, hoverAmount: isCeremonyActive ? 1.0 : hoverAmount, time: time)
+                    .opacity(particleOpacity)
+            }
+            if sheenToken > 0 && tier != .locked {
+                HoloCardInSurfaceSheen(tier: tier, token: sheenToken)
+            }
+        }
+        .clipShape(shape)
+        .overlay {
+            shape
+                .strokeBorder(
+                    AngularGradient(
+                        colors: tier.rimColors(isDark: isDark),
+                        center: .center,
+                        startAngle: .degrees(-90 + rimPhase + tiltY * 3.2),
+                        endAngle: .degrees(270 + rimPhase + tiltY * 3.2)
+                    ),
+                    lineWidth: (tier == .flagship || tier == .max) ? 1.3 : (tier == .team ? 1.18 : 1.05)
+                )
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// 完整原版高精度卡面视图（静态材质底板零重绘 + 预烘焙底纹位图 + 异步 Canvas 背面人物 + 隔离动态光影层）
 private struct HoloCardFullFidelityFaceView<FaceContent: View>: View {
     let brandID: String
     let tier: AIAccountCardTier
@@ -6740,21 +7030,11 @@ private struct HoloCardFullFidelityFaceView<FaceContent: View>: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        let cardSize = CGSize(width: 292, height: 202)
-        let time = shader.time
-        let unit = shader.unit
-        let hoverAmount = shader.hoverAmount
-        let tiltX = shader.tiltX
-        let tiltY = shader.tiltY
-        let parallax = shader.parallax
-        let heat = shader.heat
-        let rimPhase = shader.rimPhase
 
-        content(parallax)
-            .padding(16)
+        HoloCardParallaxContentLayer(shader: shader, content: content)
             .background {
                 ZStack {
-                    // 1. 档位奢华材质基底
+                    // 1. 档位奢华材质基底（静态，0 次逐帧重绘）
                     shape.fill(
                         LinearGradient(
                             stops: tier.surfaceStops(isDark: isDark, isBackFace: isBackFace),
@@ -6762,7 +7042,7 @@ private struct HoloCardFullFidelityFaceView<FaceContent: View>: View {
                             endPoint: isBackFace ? .bottomLeading : .bottom
                         )
                     )
-                    // 2. 克制拉丝金属光泽
+                    // 2. 克制拉丝金属光泽（静态）
                     LinearGradient(
                         stops: [
                             .init(color: Color.white.opacity(isDark ? 0.08 : 0.20), location: 0.0),
@@ -6772,37 +7052,11 @@ private struct HoloCardFullFidelityFaceView<FaceContent: View>: View {
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
-                    // 3. 各等级专属精密微雕底纹（Equatable + 静态离屏 Metal 纹理 + 悬停微视差）
+                    // 3. 预烘焙 Retina 位图微雕底纹（0 drawingGroup / 0 离屏重建）
                     if tier != .locked {
-                        Group {
-                            if isBackFace {
-                                HoloCardTierPattern(tier: tier, unit: CGPoint(x: 0.5, y: 0.5), hoverAmount: 0.5, isDark: isDark)
-                                    .equatable()
-                                    .mask {
-                                        LinearGradient(
-                                            stops: [
-                                                .init(color: .white, location: 0.0),
-                                                .init(color: .white.opacity(0.92), location: 0.44),
-                                                .init(color: .white.opacity(0.45), location: 0.66),
-                                                .init(color: .white.opacity(0.20), location: 0.85),
-                                                .init(color: .white.opacity(0.12), location: 1.0),
-                                            ],
-                                            startPoint: .leading,
-                                            endPoint: .trailing
-                                        )
-                                    }
-                                    .drawingGroup(opaque: false)
-                            } else {
-                                HoloCardTierPattern(tier: tier, unit: CGPoint(x: 0.5, y: 0.5), hoverAmount: 0.5, isDark: isDark)
-                                    .equatable()
-                                    .drawingGroup(opaque: false)
-                            }
-                        }
-                        .opacity(0.88 + 0.12 * hoverAmount)
-                        .offset(x: (unit.x - 0.5) * 4.0 * CGFloat(hoverAmount), y: (unit.y - 0.5) * 2.5 * CGFloat(hoverAmount))
-                        .allowsHitTesting(false)
+                        HoloCardTierPatternLayer(tier: tier, isDark: isDark, isBackFace: isBackFace, shader: shader)
                     }
-                    // 4. 整卡 1px CNC 金属内倒角高光与底边微阴影
+                    // 4. 整卡 1px CNC 金属内倒角高光与底边微阴影（静态）
                     shape
                         .inset(by: 0.8)
                         .strokeBorder(
@@ -6820,215 +7074,21 @@ private struct HoloCardFullFidelityFaceView<FaceContent: View>: View {
                         .allowsHitTesting(false)
                     // 5. 正面半隐 Token 活动热力图背景
                     if !isBackFace && !dailyActivity.isEmpty {
-                        HoloCardSubtleHeatmap(points: dailyActivity, isDark: isDark)
-                            .equatable()
-                            .frame(height: 82)
-                            .padding(.horizontal, 14)
-                            .offset(x: parallax.width * -0.35, y: 12 + parallax.height * -0.35)
-                            .allowsHitTesting(false)
+                        HoloCardParallaxHeatmapLayer(points: dailyActivity, isDark: isDark, shader: shader)
                     }
-                    // 6. 背面二创人物水印（完整保留原画点光源彩色唤醒 + 金属刻蚀凹影 + 镜面高光 + 人物视差）
-                    if isBackFace, let mascotMeta = CardMascotMetaStore.meta(for: brandID) {
-                        let mascotAsset = mascotMeta.assetName
-                        let colorAssetName = mascotMeta.colorAssetName
-                        let hasColorUnderlay = mascotMeta.hasColorUnderlay
-                        let mascotIsTemplate = mascotMeta.isTemplate
-                        let mascotW: CGFloat = 186
-                        let mascotH: CGFloat = 204
-                        let mascotOffsetX = 72.0 + parallax.width * -0.68
-                        let mascotOffsetY = 12.0 + parallax.height * -0.68
-                        let lightPxX = unit.x * cardSize.width
-                        let lightPxY = unit.y * cardSize.height
-                        let mascotMinX = cardSize.width * 0.5 + mascotOffsetX - mascotW * 0.5
-                        let mascotMinY = cardSize.height * 0.5 + mascotOffsetY - mascotH * 0.5
-                        let spotX = (lightPxX - mascotMinX) / mascotW
-                        let spotY = (lightPxY - mascotMinY) / mascotH
-                        let localSpot = UnitPoint(x: spotX, y: spotY)
-                        let shadowDx = max(-1.0, min(1.0, (0.5 - spotX) * 0.85))
-                        let shadowDy = max(-1.0, min(1.0, (0.5 - spotY) * 0.85 + 0.35))
-
-                        let baseMetallic: Color = switch tier {
-                        case .flagship: Color(red: 0.96, green: 0.82, blue: 0.46)
-                        case .max: Color(red: 0.98, green: 0.68, blue: 0.72)
-                        case .team: Color(red: 0.50, green: 0.90, blue: 0.74)
-                        case .pro: Color(red: 0.78, green: 0.93, blue: 0.97)
-                        case .plus: Color(red: 0.76, green: 0.80, blue: 1.0)
-                        case .api: Color(red: 0.54, green: 0.84, blue: 1.0)
-                        case .standard, .locked: isDark ? Color(red: 0.84, green: 0.87, blue: 0.92) : Color(red: 0.28, green: 0.32, blue: 0.40)
-                        }
-                        let specTint: Color = switch tier {
-                        case .flagship: Color(red: 1.0, green: 0.94, blue: 0.74)
-                        case .max: Color(red: 1.0, green: 0.88, blue: 0.90)
-                        case .team: Color(red: 0.86, green: 1.0, blue: 0.93)
-                        default: Color.white
-                        }
-                        let restBase = isDark ? 0.26 : 0.22
-                        let sheenPeak = isDark ? (0.62 + 0.26 * hoverAmount) : (0.52 + 0.22 * hoverAmount)
-                        let spotPeak = isDark ? (0.68 * hoverAmount) : (0.56 * hoverAmount)
-                        let softFalloff = isDark ? (0.30 * hoverAmount) : (0.24 * hoverAmount)
-                        let glintPos = max(0.14, min(0.86, 0.48 + (unit.x - 0.5) * 0.92 + tiltY * 0.022))
-                        let glintBand = 0.22
-
-                        Group {
-                            if mascotIsTemplate {
-                                ZStack {
-                                    if hasColorUnderlay {
-                                        Image(colorAssetName)
-                                            .resizable()
-                                            .scaledToFit()
-                                            .frame(width: mascotW, height: mascotH, alignment: .top)
-                                            .saturation(0.70)
-                                            .opacity(isDark ? 0.14 : 0.12)
-                                        if hoverAmount > 0.005 {
-                                            Image(colorAssetName)
-                                                .resizable()
-                                                .scaledToFit()
-                                                .frame(width: mascotW, height: mascotH, alignment: .top)
-                                                .saturation(0.92)
-                                                .opacity(isDark ? (0.22 * hoverAmount) : (0.18 * hoverAmount))
-                                                .mask(
-                                                    RadialGradient(
-                                                        colors: [.white, .white.opacity(0.45), .clear],
-                                                        center: localSpot,
-                                                        startRadius: 4,
-                                                        endRadius: 112
-                                                    )
-                                                )
-                                        }
-                                    }
-                                    Image(mascotAsset)
-                                        .renderingMode(.template)
-                                        .resizable()
-                                        .scaledToFit()
-                                        .frame(width: mascotW, height: mascotH, alignment: .top)
-                                        .foregroundStyle(Color.black.opacity(isDark ? 0.30 : 0.14))
-                                        .offset(x: shadowDx, y: shadowDy)
-                                    ZStack {
-                                        LinearGradient(
-                                            stops: [
-                                                .init(color: baseMetallic.opacity(restBase * 0.85), location: 0.0),
-                                                .init(color: baseMetallic.opacity(restBase), location: max(0.0, glintPos - glintBand)),
-                                                .init(color: specTint.opacity(sheenPeak), location: glintPos),
-                                                .init(color: baseMetallic.opacity(restBase * 1.18), location: min(1.0, glintPos + glintBand)),
-                                                .init(color: baseMetallic.opacity(restBase * 0.80), location: 1.0),
-                                            ],
-                                            startPoint: UnitPoint(x: 0.0, y: max(0.0, 0.16 - tiltX * 0.018)),
-                                            endPoint: UnitPoint(x: 1.0, y: min(1.0, 0.84 + tiltX * 0.018))
-                                        )
-                                        if hoverAmount > 0.005 {
-                                            RadialGradient(
-                                                stops: [
-                                                    .init(color: specTint.opacity(spotPeak), location: 0.0),
-                                                    .init(color: baseMetallic.opacity(softFalloff), location: 0.45),
-                                                    .init(color: .clear, location: 1.0),
-                                                ],
-                                                center: localSpot,
-                                                startRadius: 2,
-                                                endRadius: 118
-                                            )
-                                            .blendMode(.plusLighter)
-                                        }
-                                    }
-                                    .frame(width: mascotW, height: mascotH)
-                                    .mask(
-                                        Image(mascotAsset)
-                                            .renderingMode(.template)
-                                            .resizable()
-                                            .scaledToFit()
-                                            .frame(width: mascotW, height: mascotH, alignment: .top)
-                                    )
-                                }
-                            } else {
-                                ZStack {
-                                    Image(mascotAsset)
-                                        .resizable()
-                                        .scaledToFit()
-                                        .frame(width: mascotW, height: mascotH, alignment: .top)
-                                        .saturation(0.72)
-                                        .opacity(isDark ? 0.22 : 0.18)
-                                    RadialGradient(
-                                        colors: [specTint.opacity(0.28 * hoverAmount), .clear],
-                                        center: localSpot,
-                                        startRadius: 4,
-                                        endRadius: 112
-                                    )
-                                    .blendMode(.plusLighter)
-                                    .mask(
-                                        Image(mascotAsset)
-                                            .resizable()
-                                            .scaledToFit()
-                                            .frame(width: mascotW, height: mascotH, alignment: .top)
-                                    )
-                                }
-                            }
-                        }
-                        .mask(
-                            RadialGradient(
-                                colors: [.white, .white.opacity(0.88), .clear],
-                                center: UnitPoint(x: 0.54, y: 0.42),
-                                startRadius: 34,
-                                endRadius: 108
-                            )
-                        )
-                        .offset(x: mascotOffsetX, y: mascotOffsetY)
-                        .allowsHitTesting(false)
-                    } else {
-                        let isMonoDarkGlyph = isDark && ["codex", "openai", "gpt"].contains(brandID.lowercased())
-                        let isDeepSeek = brandID.lowercased() == "deepseek"
-                        QuotaBrandGlyph(
-                            id: brandID,
-                            size: isBackFace ? 112 : 126,
-                            tint: tier == .flagship
-                                ? Color(red: 1.0, green: 0.86, blue: 0.50)
-                                : tier == .max
-                                ? Color(red: 1.0, green: 0.70, blue: 0.74)
-                                : tier == .team
-                                ? Color(red: 0.54, green: 0.94, blue: 0.76)
-                                : (isDark ? Color.white : Color.black)
-                        )
-                        .modifier(ConditionalColorInvert(enabled: isMonoDarkGlyph && tier != .flagship && tier != .max && tier != .team))
-                        .saturation(isDeepSeek ? 0 : 1)
-                        .opacity(isBackFace ? (isDark ? 0.11 : 0.09) : (isDeepSeek ? (isDark ? 0.15 : 0.12) : (isDark ? 0.22 : 0.18)))
-                        .offset(
-                            x: (isBackFace ? 82 : 76) + parallax.width * -0.8,
-                            y: (isBackFace ? 30 : 22) + parallax.height * -0.8
-                        )
-                        .allowsHitTesting(false)
-                    }
+                    // 6. 背面二创人物水印 / 正面大号品牌徽标
+                    HoloCardBackMascotLayer(brandID: brandID, tier: tier, isBackFace: isBackFace, isDark: isDark, shader: shader)
                 }
-            }
-            .overlay {
-                ZStack {
-                    HoloExpandedFoil(unit: unit, hoverAmount: hoverAmount, strength: heat, isDark: isDark, tier: tier, time: time)
-                    HoloExpandedGlare(unit: unit, hoverAmount: hoverAmount, isDark: isDark)
-                    if tier != .locked {
-                        let baseParticleOpacity = tier == .standard ? 0.16 : 0.26
-                        let hoverParticleOpacity = tier == .standard ? 0.42 : 0.68
-                        let particleOpacity = isCeremonyActive
-                            ? 0.88
-                            : (baseParticleOpacity + (hoverParticleOpacity - baseParticleOpacity) * hoverAmount)
-                        HoloExpandedParticles(unit: unit, hoverAmount: isCeremonyActive ? 1.0 : hoverAmount, time: time)
-                            .opacity(particleOpacity)
-                    }
-                    if sheenToken > 0 && tier != .locked {
-                        HoloCardInSurfaceSheen(tier: tier, token: sheenToken)
-                    }
-                }
-                .allowsHitTesting(false)
             }
             .clipShape(shape)
             .overlay {
-                shape
-                    .strokeBorder(
-                        AngularGradient(
-                            colors: tier.rimColors(isDark: isDark),
-                            center: .center,
-                            startAngle: .degrees(-90 + rimPhase + tiltY * 3.2),
-                            endAngle: .degrees(270 + rimPhase + tiltY * 3.2)
-                        ),
-                        lineWidth: (tier == .flagship || tier == .max) ? 1.3 : (tier == .team ? 1.18 : 1.05)
-                    )
-                    .allowsHitTesting(false)
+                HoloCardDynamicOverlayLayer(
+                    tier: tier,
+                    sheenToken: sheenToken,
+                    isCeremonyActive: isCeremonyActive,
+                    isDark: isDark,
+                    shader: shader
+                )
             }
             .frame(width: 292, height: 202)
             .contentShape(shape)
@@ -7049,6 +7109,7 @@ private struct HarborHoloCardGPUStage<Front: View, Back: View>: NSViewRepresenta
     let ceremonyTiltX: Double
     let ceremonyTiltY: Double
     let isCeremonyActive: Bool
+    let contentSignature: String
     let colorScheme: ColorScheme
     let reduceMotion: Bool
     let frontContent: (CGSize) -> Front
@@ -7098,6 +7159,7 @@ private struct HarborHoloCardGPUStage<Front: View, Back: View>: NSViewRepresenta
         private var startTimestamp: TimeInterval = 0
         private var lastLayoutSize: CGSize = .zero
         private var warmupFrameCount: Int = 0
+        var lastContentKey: String = ""
 
         private final class DisplayLinkProxy: NSObject {
             weak var owner: StageView?
@@ -7230,10 +7292,65 @@ private struct HarborHoloCardGPUStage<Front: View, Back: View>: NSViewRepresenta
         }
 
         func toggleFlip() {
+            let willShowBack = physics.targetFlipAngle < 90.0
+            let ts = CACurrentMediaTime()
+            if startTimestamp == 0 { startTimestamp = ts }
+            let elapsed = ts - startTimestamp
+            let hoverAmount = physics.hover
+            let idleWeight = 1.0 - hoverAmount
+            let idleBreath = reduceMotion ? 0.5 : (0.5 + 0.5 * sin(elapsed * 1.35))
+            let ambientLightX = 0.5 + (reduceMotion ? 0 : 0.18 * sin(elapsed * 0.72)) * idleWeight
+            let ambientLightY = 0.48 + (reduceMotion ? 0 : 0.11 * cos(elapsed * 0.58)) * idleWeight
+            let unit = CGPoint(
+                x: physics.lightX * hoverAmount + ambientLightX * idleWeight,
+                y: physics.lightY * hoverAmount + ambientLightY * idleWeight
+            )
+            let idleHeat = 0.36 + 0.28 * idleBreath
+            let heat = isCeremonyActive ? 1.0 : (idleHeat * idleWeight + 1.0 * hoverAmount)
+            // 翻转启动前（目标面仍不可见时）预同步目标面光影，彻底消除过 90° 与翻转落地瞬间的卡顿
+            let destShader = willShowBack ? backShader : frontShader
+            writeShader(
+                destShader,
+                time: elapsed,
+                unit: unit,
+                hoverAmount: hoverAmount,
+                tiltX: physics.tiltX,
+                tiltY: physics.tiltY,
+                parallax: CGSize(width: CGFloat(physics.tiltY) * 0.44, height: CGFloat(-physics.tiltX) * 0.40),
+                heat: heat,
+                rimPhase: physics.rimPhase,
+                idleBreath: idleBreath
+            )
+
             physics.toggleFlip(reduceMotion: reduceMotion)
             if reduceMotion {
-                applyFrame(at: CACurrentMediaTime(), forceShaderSync: true)
+                applyFrame(at: ts, forceShaderSync: true)
             }
+        }
+
+        private func writeShader(
+            _ target: HoloCardFaceShaderState,
+            time: Double,
+            unit: CGPoint,
+            hoverAmount: Double,
+            tiltX: Double,
+            tiltY: Double,
+            parallax: CGSize,
+            heat: Double,
+            rimPhase: Double,
+            idleBreath: Double
+        ) {
+            if abs(target.time - time) > 0.012 { target.time = time }
+            if abs(target.unit.x - unit.x) > 0.001 || abs(target.unit.y - unit.y) > 0.001 { target.unit = unit }
+            if abs(target.hoverAmount - hoverAmount) > 0.002 { target.hoverAmount = hoverAmount }
+            if abs(target.tiltX - tiltX) > 0.02 { target.tiltX = tiltX }
+            if abs(target.tiltY - tiltY) > 0.02 { target.tiltY = tiltY }
+            if abs(target.parallax.width - parallax.width) > 0.05 || abs(target.parallax.height - parallax.height) > 0.05 {
+                target.parallax = parallax
+            }
+            if abs(target.heat - heat) > 0.003 { target.heat = heat }
+            if abs(target.rimPhase - rimPhase) > 0.15 { target.rimPhase = rimPhase }
+            if abs(target.idleBreath - idleBreath) > 0.003 { target.idleBreath = idleBreath }
         }
 
         override func viewDidMoveToWindow() {
@@ -7304,7 +7421,7 @@ private struct HarborHoloCardGPUStage<Front: View, Back: View>: NSViewRepresenta
 
             let clampedFlip = min(180.0, max(0.0, physics.flipAngle))
             let showingBack = clampedFlip >= 90.0
-            let isFlipping = abs(physics.flipAngle - physics.targetFlipAngle) > 0.35
+            let isFlipping = abs(physics.flipAngle - physics.targetFlipAngle) > 0.45 || abs(physics.vFlipAngle) > 2.0
             let rawFaceYaw = showingBack ? (clampedFlip - 180.0) : clampedFlip
             let safeFaceYaw: Double = {
                 if abs(abs(rawFaceYaw) - 90.0) < 0.35 {
@@ -7361,27 +7478,33 @@ private struct HarborHoloCardGPUStage<Front: View, Back: View>: NSViewRepresenta
             bScale = CATransform3DConcat(CATransform3DMakeTranslation(-bcx, -bcy, 0), bScale)
             let backdropTransform = CATransform3DConcat(bScale, CATransform3DMakeTranslation(bcx + shadowShiftX, bcy + shadowShiftY, 0))
 
-            let faceChanged = (pivotView.showingBack != showingBack)
             pivotView.showingBack = showingBack
             warmupFrameCount += 1
-            let backHiddenOpacity: Float = warmupFrameCount <= 2 ? 0.001 : 0.0
+            let prewarmHidden = warmupFrameCount <= 4 || (isFlipping && abs(clampedFlip - 90.0) < 88.0)
+            let hiddenOpacity: Float = prewarmHidden ? 0.002 : 0.0
 
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             pivotView.layer?.transform = cardTransform
             backdropHost.layer?.transform = backdropTransform
-            frontHost.layer?.opacity = showingBack ? 0 : 1
-            backHost.layer?.opacity = showingBack ? 1 : backHiddenOpacity
+            // 可见面始终 zPosition = 1，背面预热时置于 zPosition = -1 被 100% 不透明卡面完全遮挡，确保 Metal 显存热切换
+            frontHost.layer?.zPosition = showingBack ? -1 : 1
+            backHost.layer?.zPosition = showingBack ? 1 : -1
+            frontHost.layer?.opacity = showingBack ? hiddenOpacity : 1
+            backHost.layer?.opacity = showingBack ? 1 : hiddenOpacity
             CATransaction.commit()
 
-            // 翻转过程中完全暂停 SwiftUI 光影更新，确保 0°↔180° 全程纯 120Hz GPU 零卡顿
-            if isFlipping && !forceShaderSync && !faceChanged {
+            // 仅在 65°~115° 极窄侧立换面窗口跳过光影写入；其余角度（含落地阶段）以稳定节拍平滑推进，杜绝翻转后 700ms 突跳卡顿
+            let inEdgeSwapWindow = clampedFlip > 65.0 && clampedFlip < 115.0
+            if inEdgeSwapWindow && !forceShaderSync {
                 return
             }
 
-            let isActiveMotion = hoverAmount > 0.008 || isCeremonyActive
-            let shaderInterval: TimeInterval = isActiveMotion ? (1.0 / 60.0) : (showingBack ? (1.0 / 20.0) : (1.0 / 24.0))
-            if forceShaderSync || faceChanged || (ts - lastShaderSyncTime) >= shaderInterval {
+            let isActiveMotion = hoverAmount > 0.008 || isCeremonyActive || isFlipping
+            let shaderInterval: TimeInterval = isFlipping
+                ? (1.0 / 24.0)
+                : (isActiveMotion ? (1.0 / 36.0) : (1.0 / 18.0))
+            if forceShaderSync || (ts - lastShaderSyncTime) >= shaderInterval {
                 lastShaderSyncTime = ts
                 let ambientLightX = 0.5 + (reduceMotion ? 0 : 0.18 * sin(elapsed * 0.72)) * idleWeight
                 let ambientLightY = 0.48 + (reduceMotion ? 0 : 0.11 * cos(elapsed * 0.58)) * idleWeight
@@ -7397,22 +7520,43 @@ private struct HarborHoloCardGPUStage<Front: View, Back: View>: NSViewRepresenta
                 let heat = isCeremonyActive ? 1.0 : (idleHeat * idleWeight + 1.0 * hoverAmount)
 
                 let targetShader = showingBack ? backShader : frontShader
-                targetShader.time = elapsed
-                targetShader.unit = unit
-                targetShader.hoverAmount = hoverAmount
-                targetShader.tiltX = tiltX
-                targetShader.tiltY = tiltY
-                targetShader.parallax = parallax
-                targetShader.heat = heat
-                targetShader.rimPhase = physics.rimPhase
-                targetShader.idleBreath = idleBreath
+                writeShader(
+                    targetShader,
+                    time: elapsed,
+                    unit: unit,
+                    hoverAmount: hoverAmount,
+                    tiltX: tiltX,
+                    tiltY: tiltY,
+                    parallax: parallax,
+                    heat: heat,
+                    rimPhase: physics.rimPhase,
+                    idleBreath: idleBreath
+                )
 
-                if forceShaderSync || isActiveMotion || (ts - lastBackdropSyncTime) >= (1.0 / 20.0) {
+                // 首帧预热时同时将背面初始状态写入，保证正反两面管线一次性就绪
+                if warmupFrameCount <= 2 && !showingBack {
+                    writeShader(
+                        backShader,
+                        time: elapsed,
+                        unit: unit,
+                        hoverAmount: hoverAmount,
+                        tiltX: 0,
+                        tiltY: 0,
+                        parallax: .zero,
+                        heat: heat,
+                        rimPhase: physics.rimPhase,
+                        idleBreath: idleBreath
+                    )
+                }
+
+                if forceShaderSync || (ts - lastBackdropSyncTime) >= (isActiveMotion ? (1.0 / 30.0) : (1.0 / 16.0)) {
                     lastBackdropSyncTime = ts
-                    backdropShader.unit = unit
-                    backdropShader.hoverAmount = hoverAmount
-                    backdropShader.heat = heat
-                    backdropShader.idleBreath = idleBreath
+                    if abs(backdropShader.unit.x - unit.x) > 0.002 || abs(backdropShader.unit.y - unit.y) > 0.002 {
+                        backdropShader.unit = unit
+                    }
+                    if abs(backdropShader.hoverAmount - hoverAmount) > 0.003 { backdropShader.hoverAmount = hoverAmount }
+                    if abs(backdropShader.heat - heat) > 0.004 { backdropShader.heat = heat }
+                    if abs(backdropShader.idleBreath - idleBreath) > 0.004 { backdropShader.idleBreath = idleBreath }
                 }
             }
         }
@@ -7452,51 +7596,56 @@ private struct HarborHoloCardGPUStage<Front: View, Back: View>: NSViewRepresenta
         view.isCeremonyActive = isCeremonyActive
         view.reduceMotion = reduceMotion
 
-        let flipAction: () -> Void = { [weak view] in
-            view?.toggleFlip()
+        let lastPt = dailyActivity.last
+        let contentKey = "\(brandID)|\(tier.rawValue)|\(dailyActivity.count)|\(lastPt?.dayKey ?? "")|\(lastPt?.tokens ?? 0)|\(sheenToken)|\(isCeremonyActive)|\(isDark)|\(reduceMotion)|\(contentSignature)"
+        if view.lastContentKey != contentKey {
+            view.lastContentKey = contentKey
+            let flipAction: () -> Void = { [weak view] in
+                view?.toggleFlip()
+            }
+
+            view.backdropHost.rootView = AnyView(
+                HoloCardBackdropLayerView(
+                    tier: tier,
+                    isDark: isDark,
+                    isCeremonyActive: isCeremonyActive,
+                    shader: view.backdropShader
+                )
+                .environment(\.colorScheme, colorScheme)
+            )
+
+            view.frontHost.rootView = AnyView(
+                HoloCardFullFidelityFaceView(
+                    brandID: brandID,
+                    tier: tier,
+                    isBackFace: false,
+                    dailyActivity: dailyActivity,
+                    sheenToken: sheenToken,
+                    isCeremonyActive: isCeremonyActive,
+                    isDark: isDark,
+                    shader: view.frontShader,
+                    onFlip: flipAction,
+                    content: frontContent
+                )
+                .environment(\.colorScheme, colorScheme)
+            )
+
+            view.backHost.rootView = AnyView(
+                HoloCardFullFidelityFaceView(
+                    brandID: brandID,
+                    tier: tier,
+                    isBackFace: true,
+                    dailyActivity: [],
+                    sheenToken: sheenToken,
+                    isCeremonyActive: isCeremonyActive,
+                    isDark: isDark,
+                    shader: view.backShader,
+                    onFlip: flipAction,
+                    content: backContent
+                )
+                .environment(\.colorScheme, colorScheme)
+            )
         }
-
-        view.backdropHost.rootView = AnyView(
-            HoloCardBackdropLayerView(
-                tier: tier,
-                isDark: isDark,
-                isCeremonyActive: isCeremonyActive,
-                shader: view.backdropShader
-            )
-            .environment(\.colorScheme, colorScheme)
-        )
-
-        view.frontHost.rootView = AnyView(
-            HoloCardFullFidelityFaceView(
-                brandID: brandID,
-                tier: tier,
-                isBackFace: false,
-                dailyActivity: dailyActivity,
-                sheenToken: sheenToken,
-                isCeremonyActive: isCeremonyActive,
-                isDark: isDark,
-                shader: view.frontShader,
-                onFlip: flipAction,
-                content: frontContent
-            )
-            .environment(\.colorScheme, colorScheme)
-        )
-
-        view.backHost.rootView = AnyView(
-            HoloCardFullFidelityFaceView(
-                brandID: brandID,
-                tier: tier,
-                isBackFace: true,
-                dailyActivity: [],
-                sheenToken: sheenToken,
-                isCeremonyActive: isCeremonyActive,
-                isDark: isDark,
-                shader: view.backShader,
-                onFlip: flipAction,
-                content: backContent
-            )
-            .environment(\.colorScheme, colorScheme)
-        )
 
         if view.window != nil {
             view.ensureDisplayLinkForCurrentScreen()
@@ -7513,6 +7662,7 @@ private struct HoloFlippableAccountCard<Front: View, Back: View>: View {
     let ceremonyTiltX: Double
     let ceremonyTiltY: Double
     let isCeremonyActive: Bool
+    let contentSignature: String
     private let frontContent: (CGSize) -> Front
     private let backContent: (CGSize) -> Back
 
@@ -7527,6 +7677,7 @@ private struct HoloFlippableAccountCard<Front: View, Back: View>: View {
         ceremonyTiltX: Double = 0,
         ceremonyTiltY: Double = 0,
         isCeremonyActive: Bool = false,
+        contentSignature: String = "",
         @ViewBuilder frontContent: @escaping (CGSize) -> Front,
         @ViewBuilder backContent: @escaping (CGSize) -> Back
     ) {
@@ -7537,6 +7688,7 @@ private struct HoloFlippableAccountCard<Front: View, Back: View>: View {
         self.ceremonyTiltX = ceremonyTiltX
         self.ceremonyTiltY = ceremonyTiltY
         self.isCeremonyActive = isCeremonyActive
+        self.contentSignature = contentSignature
         self.frontContent = frontContent
         self.backContent = backContent
     }
@@ -7550,6 +7702,7 @@ private struct HoloFlippableAccountCard<Front: View, Back: View>: View {
             ceremonyTiltX: ceremonyTiltX,
             ceremonyTiltY: ceremonyTiltY,
             isCeremonyActive: isCeremonyActive,
+            contentSignature: contentSignature,
             colorScheme: colorScheme,
             reduceMotion: reduceMotion,
             frontContent: frontContent,
@@ -7559,16 +7712,78 @@ private struct HoloFlippableAccountCard<Front: View, Back: View>: View {
     }
 }
 
-/// 会员卡吉祥物资产元信息缓存（放在泛型类型外部，避免 generic 类型内静态存储属性）
+/// 预烘焙会员卡微雕底纹位图缓存（每档位/昼夜/正反仅离屏渲染一次，彻底移除 720 颗粒 Canvas 与 .drawingGroup 翻转卡顿）
+@MainActor
+private enum HoloCardTierPatternImageCache {
+    private static var cache: [String: NSImage] = [:]
+
+    static func image(tier: AIAccountCardTier, isDark: Bool, isBackFace: Bool) -> NSImage? {
+        let key = "\(tier.rawValue)|\(isDark)|\(isBackFace)"
+        if let hit = cache[key] { return hit }
+        let base = HoloCardTierPattern(tier: tier, unit: CGPoint(x: 0.5, y: 0.5), hoverAmount: 0.5, isDark: isDark)
+            .frame(width: 292, height: 202)
+        let renderedView: AnyView = isBackFace
+            ? AnyView(
+                base.mask {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .white, location: 0.0),
+                            .init(color: .white.opacity(0.92), location: 0.44),
+                            .init(color: .white.opacity(0.45), location: 0.66),
+                            .init(color: .white.opacity(0.20), location: 0.85),
+                            .init(color: .white.opacity(0.12), location: 1.0),
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                }
+            )
+            : AnyView(base)
+        let renderer = ImageRenderer(content: renderedView)
+        renderer.scale = 2.0
+        renderer.proposedSize = ProposedViewSize(width: 292, height: 202)
+        guard let cgImage = renderer.cgImage else { return nil }
+        let nsImage = NSImage(cgImage: cgImage, size: NSSize(width: 292, height: 202))
+        cache[key] = nsImage
+        return nsImage
+    }
+}
+
+/// 会员卡吉祥物资产元信息与预羽化位图常驻缓存（单次预渲染，翻转与悬停零离屏遮罩开销）
 private struct MascotAssetMeta {
     let assetName: String
     let colorAssetName: String
+    let image: NSImage
+    let colorImage: NSImage?
+    let featheredMaskImage: NSImage
+    let featheredDimColorImage: NSImage?
+    let featheredVividColorImage: NSImage?
     let isTemplate: Bool
     let hasColorUnderlay: Bool
 }
 
+@MainActor
 private enum CardMascotMetaStore {
     static var cache: [String: MascotAssetMeta?] = [:]
+
+    private static func bakeFeathered(_ view: some View) -> NSImage? {
+        let feathered = view
+            .frame(width: 186, height: 204, alignment: .top)
+            .mask(
+                RadialGradient(
+                    colors: [.white, .white.opacity(0.88), .clear],
+                    center: UnitPoint(x: 0.54, y: 0.42),
+                    startRadius: 34,
+                    endRadius: 108
+                )
+            )
+            .frame(width: 186, height: 204)
+        let renderer = ImageRenderer(content: feathered)
+        renderer.scale = 2.0
+        renderer.proposedSize = ProposedViewSize(width: 186, height: 204)
+        guard let cg = renderer.cgImage else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: 186, height: 204))
+    }
 
     static func meta(for brandID: String) -> MascotAssetMeta? {
         let key = brandID.lowercased()
@@ -7578,11 +7793,52 @@ private enum CardMascotMetaStore {
             return nil
         }
         let colorName = "\(assetName)Color"
+        let colorImg = NSImage(named: colorName)
+        let isTemplate = img.isTemplate
+        let maskImg: NSImage = {
+            if isTemplate {
+                return bakeFeathered(
+                    Image(nsImage: img)
+                        .renderingMode(.template)
+                        .resizable()
+                        .scaledToFit()
+                        .foregroundStyle(Color.white)
+                ) ?? img
+            } else {
+                return bakeFeathered(
+                    Image(nsImage: img)
+                        .resizable()
+                        .scaledToFit()
+                        .saturation(0.72)
+                ) ?? img
+            }
+        }()
+        let dimColor = colorImg.flatMap { cImg in
+            bakeFeathered(
+                Image(nsImage: cImg)
+                    .resizable()
+                    .scaledToFit()
+                    .saturation(0.70)
+            )
+        }
+        let vividColor = colorImg.flatMap { cImg in
+            bakeFeathered(
+                Image(nsImage: cImg)
+                    .resizable()
+                    .scaledToFit()
+                    .saturation(0.92)
+            )
+        }
         let meta = MascotAssetMeta(
             assetName: assetName,
             colorAssetName: colorName,
-            isTemplate: img.isTemplate,
-            hasColorUnderlay: NSImage(named: colorName) != nil
+            image: img,
+            colorImage: colorImg,
+            featheredMaskImage: maskImg,
+            featheredDimColorImage: dimColor,
+            featheredVividColorImage: vividColor,
+            isTemplate: isTemplate,
+            hasColorUnderlay: colorImg != nil
         )
         cache[key] = meta
         return meta
@@ -10075,12 +10331,20 @@ struct QuotaTokenAnalyticsView: View {
 // MARK: - Large Agent HUD Analytics Window (Expanded Detail View)
 
 @MainActor
+@Observable
+private final class QuotaHUDWindowState {
+    var initialFocusedID: String? = nil
+    var initialFocus: QuotaDetailKind = .tokens
+    var presentationToken: Int = 0
+}
+
+@MainActor
 private final class QuotaAnalyticsHUDWindowController: NSObject, NSWindowDelegate {
     static let shared = QuotaAnalyticsHUDWindowController()
 
+    private let hudState = QuotaHUDWindowState()
     private var window: NSWindow?
     private var hostingController: NSHostingController<QuotaAgentHUDWindowView>?
-    private var presentationToken: Int = 0
     private var isDismissing: Bool = false
     private var appearanceObserver: AnyCancellable?
 
@@ -10102,49 +10366,29 @@ private final class QuotaAnalyticsHUDWindowController: NSObject, NSWindowDelegat
             }
     }
 
-    func present(
-        focusedProviderID: String?,
-        initialFocus: QuotaDetailKind,
-        scheme: ColorScheme
-    ) {
-        isDismissing = false
-        presentationToken += 1
+    private func preferredFrame() -> NSRect? {
+        let screen = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }) ?? NSScreen.main
+        guard let visible = screen?.visibleFrame else { return nil }
+        let finalW: CGFloat = min(980, visible.width - 64)
+        let finalH: CGFloat = min(710, visible.height - 64)
+        let finalX = visible.midX - finalW * 0.5
+        let finalY = visible.midY - finalH * 0.5
+        return NSRect(x: finalX, y: finalY, width: finalW, height: finalH)
+    }
+
+    private func ensureWindowBuilt() -> NSWindow {
+        if let existing = window {
+            return existing
+        }
         let rootView = QuotaAgentHUDWindowView(
-            initialFocusedID: focusedProviderID,
-            initialFocus: initialFocus,
-            preferredScheme: scheme,
-            presentationToken: presentationToken
+            hudState: hudState
         ) { [weak self] in
             self?.dismiss()
         }
-
-        if let existing = window, let host = hostingController {
-            host.rootView = rootView
-            applyAppearance(to: existing)
-            bindAppearanceObserver()
-            let finalFrame = existing.frame
-            let startFrame = NSRect(
-                x: finalFrame.origin.x + 16,
-                y: finalFrame.origin.y + 12,
-                width: max(existing.minSize.width, finalFrame.width - 32),
-                height: max(existing.minSize.height, finalFrame.height - 24)
-            )
-            existing.setFrame(startFrame, display: false)
-            existing.alphaValue = 0
-            NSApp.activate(ignoringOtherApps: true)
-            existing.makeKeyAndOrderFront(nil)
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.30
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.3, 1.0)
-                existing.animator().setFrame(finalFrame, display: true)
-                existing.animator().alphaValue = 1.0
-            }
-            return
-        }
-
         let host = NSHostingController(rootView: rootView)
+        let initialFrame = preferredFrame() ?? NSRect(x: 0, y: 0, width: 960, height: 700)
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 960, height: 700),
+            contentRect: initialFrame,
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -10161,69 +10405,95 @@ private final class QuotaAnalyticsHUDWindowController: NSObject, NSWindowDelegat
         applyAppearance(to: win)
         win.contentViewController = host
         win.delegate = self
-
-        let screen = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }) ?? NSScreen.main
-        if let visible = screen?.visibleFrame {
-            let finalW: CGFloat = min(980, visible.width - 64)
-            let finalH: CGFloat = min(710, visible.height - 64)
-            let finalX = visible.midX - finalW * 0.5
-            let finalY = visible.midY - finalH * 0.5
-            let startFrame = NSRect(x: finalX + 26, y: finalY + 22, width: finalW - 52, height: finalH - 42)
-            let finalFrame = NSRect(x: finalX, y: finalY, width: finalW, height: finalH)
-            win.setFrame(startFrame, display: false)
-            win.alphaValue = 0
-            NSApp.activate(ignoringOtherApps: true)
-            win.makeKeyAndOrderFront(nil)
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.34
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.3, 1.0)
-                win.animator().setFrame(finalFrame, display: true)
-                win.animator().alphaValue = 1.0
-            }
-        } else {
+        if preferredFrame() == nil {
             win.center()
-            win.alphaValue = 0
-            NSApp.activate(ignoringOtherApps: true)
-            win.makeKeyAndOrderFront(nil)
+        } else {
+            win.setFrame(initialFrame, display: false)
+        }
+        self.window = win
+        self.hostingController = host
+        bindAppearanceObserver()
+        return win
+    }
+
+    /// 鼠标悬停在成本/Token 卡片上时提前在离屏预建液态玻璃窗口与图表快照，实现点击即刻 0ms 零卡顿展开。
+    func prewarmIfNeeded(focusedProviderID: String?) {
+        guard window == nil else { return }
+        hudState.initialFocusedID = focusedProviderID
+        let win = ensureWindowBuilt()
+        win.alphaValue = 0
+        win.layoutIfNeeded()
+    }
+
+    private func animateOpen(window win: NSWindow, token: Int) {
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        // 严禁对包含 macOS 26 .glassEffect() 的窗口做 NSWindow.setFrame 或 SwiftUI .scaleEffect 动画：
+        // 那会在每一帧触发 WindowServer 重算整窗 980×710 液态玻璃折射场并重跑全量 body。
+        // 保持几何恒定、0 次 body 重算，仅由 WindowServer GPU 合成纯 alpha 淡入，锁定 120fps。
+        win.alphaValue = reduceMotion ? 1.0 : 0.0
+        win.layoutIfNeeded()
+        NSApp.activate(ignoringOtherApps: true)
+        win.makeKeyAndOrderFront(nil)
+
+        guard !reduceMotion else { return }
+        DispatchQueue.main.async { [weak self, weak win] in
+            guard let self, let win, self.hudState.presentationToken == token, !self.isDismissing else { return }
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.28
+                ctx.duration = 0.20
                 ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.3, 1.0)
                 win.animator().alphaValue = 1.0
             }
         }
+    }
 
-        self.window = win
-        self.hostingController = host
+    func present(
+        focusedProviderID: String?,
+        initialFocus: QuotaDetailKind,
+        scheme: ColorScheme
+    ) {
+        _ = scheme
+        isDismissing = false
+        hudState.initialFocusedID = focusedProviderID
+        hudState.initialFocus = initialFocus
+        hudState.presentationToken += 1
+        let token = hudState.presentationToken
+
+        let win = ensureWindowBuilt()
+        applyAppearance(to: win)
         bindAppearanceObserver()
+        if !win.isVisible, let frame = preferredFrame() {
+            win.setFrame(frame, display: false)
+        }
+        if win.isVisible && win.alphaValue > 0.95 {
+            NSApp.activate(ignoringOtherApps: true)
+            win.makeKeyAndOrderFront(nil)
+        } else {
+            animateOpen(window: win, token: token)
+        }
     }
 
     func dismiss() {
         guard let win = window, !isDismissing else { return }
         isDismissing = true
-        appearanceObserver?.cancel()
-        appearanceObserver = nil
-        let dismissToken = presentationToken
-        let cur = win.frame
-        let endFrame = NSRect(
-            x: cur.origin.x + 18,
-            y: cur.origin.y + 14,
-            width: max(win.minSize.width, cur.width - 36),
-            height: max(win.minSize.height, cur.height - 28)
-        )
+        let dismissToken = hudState.presentationToken
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if reduceMotion {
+            win.orderOut(nil)
+            win.alphaValue = 1
+            isDismissing = false
+            return
+        }
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.22
+            ctx.duration = 0.15
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0.0, 1.0, 1.0)
-            win.animator().setFrame(endFrame, display: true)
             win.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
             Task { @MainActor in
-                guard let self, self.presentationToken == dismissToken, self.window === win else { return }
+                guard let self, self.hudState.presentationToken == dismissToken, self.window === win else { return }
+                // 保持窗口与液态玻璃管线温热复用，避免再次点击展开时冷启动卡顿
                 win.orderOut(nil)
-                win.setFrame(cur, display: false)
                 win.alphaValue = 1
                 self.isDismissing = false
-                self.window = nil
-                self.hostingController = nil
             }
         })
     }
@@ -10462,7 +10732,7 @@ private struct QuotaHUDInteractiveKPICard: View {
                 let values = points.map(\.value)
                 let maxVal = max(1, values.max() ?? 1)
                 ZStack {
-                    Canvas { ctx, size in
+                    Canvas(opaque: false, rendersAsynchronously: true) { ctx, size in
                         guard values.count >= 2 else { return }
                         var path = Path()
                         for (i, v) in values.enumerated() {
@@ -10568,10 +10838,7 @@ private struct QuotaAgentHUDWindowView: View {
     private var providers: [AgentProviderUsage] {
         QuotaAnalyticsStore.enabled(AgentQuotaPreferences.enabledIDs(from: enabledQuotaAgentsRaw), from: usage)
     }
-    let initialFocusedID: String?
-    let initialFocus: QuotaDetailKind
-    let preferredScheme: ColorScheme
-    let presentationToken: Int
+    let hudState: QuotaHUDWindowState
     let onClose: () -> Void
 
     @Default(.appAppearance) private var appAppearance
@@ -10587,8 +10854,7 @@ private struct QuotaAgentHUDWindowView: View {
     @State private var hoveredBarDayKey: String? = nil
     @State private var pinnedBarDayKey: String? = nil
     @State private var hoveredShareID: String? = nil
-    @State private var appeared = false
-    @State private var chartReveal: CGFloat = 0
+    @State private var chartReveal: CGFloat = 1.0
 
     private var resolvedScheme: ColorScheme { appAppearance.colorScheme ?? systemColorScheme }
     private var isDark: Bool { resolvedScheme == .dark }
@@ -10945,23 +11211,15 @@ private struct QuotaAgentHUDWindowView: View {
             }
             .scrollBounceBehavior(.basedOnSize)
             .onAppear {
-                focusedKind = initialFocus
-                if initialFocus == .cost {
-                    DispatchQueue.main.async {
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.86)) {
-                            scrollProxy.scrollTo("hud-section-cost", anchor: .center)
-                        }
-                    }
+                focusedKind = hudState.initialFocus
+                if hudState.initialFocus == .cost {
+                    scrollProxy.scrollTo("hud-section-cost", anchor: .center)
                 }
             }
-            .onChange(of: presentationToken) { _, _ in
-                focusedKind = initialFocus
-                let targetID = initialFocus == .cost ? "hud-section-cost" : "hud-section-tokens"
-                DispatchQueue.main.async {
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.86)) {
-                        scrollProxy.scrollTo(targetID, anchor: initialFocus == .cost ? .center : .top)
-                    }
-                }
+            .onChange(of: hudState.presentationToken) { _, _ in
+                focusedKind = hudState.initialFocus
+                let targetID = hudState.initialFocus == .cost ? "hud-section-cost" : "hud-section-tokens"
+                scrollProxy.scrollTo(targetID, anchor: hudState.initialFocus == .cost ? .center : .top)
             }
             }
         }
@@ -10971,31 +11229,22 @@ private struct QuotaAgentHUDWindowView: View {
         }
         .environment(\.colorScheme, resolvedScheme)
         .preferredColorScheme(appAppearance.colorScheme)
-        .scaleEffect(appeared ? 1.0 : 0.96)
-        .opacity(appeared ? 1.0 : 0.0)
         .onAppear {
-            focusedKind = initialFocus
-            selectedProviderID = initialFocusedID
-            if !appeared {
-                withAnimation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84)) {
-                    appeared = true
-                }
-            }
-            triggerDataTransition()
+            focusedKind = hudState.initialFocus
+            selectedProviderID = hudState.initialFocusedID
+            chartReveal = 1.0
         }
         .onReceive(UnifiedActivities.shared.$agentUsage) { latest in
             if latest != usage { usage = latest }
         }
-        .onChange(of: presentationToken) { _, _ in
-            focusedKind = initialFocus
-            selectedProviderID = initialFocusedID
+        .onChange(of: hudState.presentationToken) { _, _ in
+            focusedKind = hudState.initialFocus
+            selectedProviderID = hudState.initialFocusedID
             pinnedDayKey = nil
             pinnedBarDayKey = nil
-            appeared = false
-            withAnimation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84)) {
-                appeared = true
-            }
-            triggerDataTransition()
+            hoveredDayKey = nil
+            hoveredBarDayKey = nil
+            chartReveal = 1.0
         }
         .onExitCommand(perform: onClose)
     }
@@ -11070,7 +11319,7 @@ private struct QuotaAgentHUDWindowView: View {
                 let gap: CGFloat = 2.5
                 let cellW = max(6, (geo.size.width - gap * CGFloat(weeks - 1)) / CGFloat(weeks))
                 let cellH = min(cellW, 13)
-                Canvas { ctx, size in
+                Canvas(opaque: false, rendersAsynchronously: true) { ctx, size in
                     for col in 0..<weeks {
                         for row in 0..<rows {
                             let x = CGFloat(col) * (cellW + gap)
@@ -11151,53 +11400,65 @@ private struct QuotaAgentHUDWindowView: View {
             GeometryReader { geo in
                 let count = max(1, series.count)
                 let gap: CGFloat = count > 90 ? 0.8 : (count > 35 ? 1.6 : 3.5)
-                let barW = max(2.0, (geo.size.width - gap * CGFloat(count - 1)) / CGFloat(count))
+                let step = (geo.size.width + gap) / CGFloat(count)
+                let barW = max(1.8, step - gap)
                 let maxH = max(20, geo.size.height)
 
-                HStack(alignment: .bottom, spacing: gap) {
-                    ForEach(series) { day in
+                Canvas(opaque: false, rendersAsynchronously: true) { ctx, size in
+                    let emptyColor = palette.tertiary.opacity(0.26)
+                    for (idx, day) in series.enumerated() {
                         let isActive = activeBarKey == day.dayKey
                         let dimmed = activeBarKey != nil && !isActive
-                        let totalH: CGFloat = day.totalTokens > 0
-                            ? max(4, maxH * CGFloat(Double(day.totalTokens) / Double(maxTokens)) * chartReveal)
-                            : 2.5
+                        let x = CGFloat(idx) * step
+                        let drawW = isActive ? min(step, barW * 1.14) : barW
+                        let drawX = x - (drawW - barW) * 0.5
 
-                        VStack(spacing: 0) {
-                            if day.totalTokens <= 0 {
-                                RoundedRectangle(cornerRadius: 1, style: .continuous)
-                                    .fill(palette.tertiary.opacity(0.26))
-                                    .frame(width: barW, height: 2.5)
-                            } else {
-                                VStack(spacing: 0.8) {
-                                    ForEach(Array(day.byProvider.reversed().enumerated()), id: \.offset) { _, seg in
-                                        let segH = max(1.5, totalH * CGFloat(Double(seg.tokens) / Double(max(1, day.totalTokens))))
-                                        RoundedRectangle(cornerRadius: barW >= 5 ? 2.2 : 1.2, style: .continuous)
-                                            .fill(QuotaBrandInk.color(for: seg.id).opacity(dimmed ? 0.42 : 0.94))
-                                            .frame(width: barW, height: segH)
-                                    }
-                                }
-                                .shadow(color: isActive ? Color.white.opacity(isDark ? 0.35 : 0.0) : .clear, radius: 4)
-                            }
+                        if day.totalTokens <= 0 {
+                            let rect = CGRect(x: drawX, y: size.height - 2.5, width: drawW, height: 2.5)
+                            ctx.fill(Path(roundedRect: rect, cornerRadius: 1), with: .color(emptyColor))
+                            continue
                         }
-                        .frame(width: barW, height: maxH, alignment: .bottom)
-                        .scaleEffect(x: isActive ? 1.12 : 1.0, y: 1.0, anchor: .bottom)
-                        .contentShape(Rectangle())
-                        .onHover { hovering in
-                            if hovering {
-                                hoveredBarDayKey = day.dayKey
-                            } else if hoveredBarDayKey == day.dayKey {
-                                hoveredBarDayKey = nil
-                            }
+
+                        let totalH = max(4, maxH * CGFloat(Double(day.totalTokens) / Double(maxTokens)) * chartReveal)
+                        let radius: CGFloat = drawW >= 5 ? 2.2 : 1.2
+                        var cursorY = size.height
+                        let segGap: CGFloat = day.byProvider.count > 1 ? 0.8 : 0
+
+                        if isActive && isDark {
+                            let glowRect = CGRect(x: drawX - 1.2, y: max(0, size.height - totalH - 1.2), width: drawW + 2.4, height: totalH + 2.4)
+                            ctx.fill(Path(roundedRect: glowRect, cornerRadius: radius + 1), with: .color(Color.white.opacity(0.16)))
                         }
-                        .onTapGesture {
-                            withAnimation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.82)) {
-                                pinnedBarDayKey = (pinnedBarDayKey == day.dayKey) ? nil : day.dayKey
-                            }
+
+                        for seg in day.byProvider {
+                            let segH = max(1.5, totalH * CGFloat(Double(seg.tokens) / Double(max(1, day.totalTokens))) - segGap)
+                            let y = max(0, cursorY - segH)
+                            let rect = CGRect(x: drawX, y: y, width: drawW, height: max(1.2, cursorY - y))
+                            let color = QuotaBrandInk.color(for: seg.id).opacity(dimmed ? 0.42 : 0.94)
+                            ctx.fill(Path(roundedRect: rect, cornerRadius: radius), with: .color(color))
+                            cursorY = y - segGap
                         }
                     }
                 }
-                .animation(reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.82), value: chartReveal)
-                .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.84), value: activeBarKey)
+                .contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let pt):
+                        guard !series.isEmpty else { return }
+                        let idx = min(series.count - 1, max(0, Int(pt.x / max(1, step))))
+                        let key = series[idx].dayKey
+                        if hoveredBarDayKey != key { hoveredBarDayKey = key }
+                    case .ended:
+                        if hoveredBarDayKey != nil { hoveredBarDayKey = nil }
+                    }
+                }
+                .onTapGesture { location in
+                    guard !series.isEmpty else { return }
+                    let idx = min(series.count - 1, max(0, Int(location.x / max(1, step))))
+                    let key = series[idx].dayKey
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.82)) {
+                        pinnedBarDayKey = (pinnedBarDayKey == key) ? nil : key
+                    }
+                }
             }
             .frame(height: 138)
 

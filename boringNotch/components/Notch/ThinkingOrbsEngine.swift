@@ -22,6 +22,7 @@ struct OrbDot: Equatable, Sendable {
     /// Ink on paper, 0 (darkest) to 1 (white).
     var white: Double
     var a: Double = 1
+    var stableID: Int = 0
 }
 
 struct OrbLine: Equatable, Sendable {
@@ -37,6 +38,7 @@ struct OrbLine: Equatable, Sendable {
 struct OrbFrame: Sendable {
     var dots: [OrbDot]
     var lines: [OrbLine]
+    var rawDotCount: Int = 0
 }
 
 extension ThinkingOrbDesign {
@@ -110,7 +112,7 @@ private struct OrbCanvasRenderer: View {
     }
 }
 
-/// 静态时间驱动的点状球体视图（专供 WidgetKit Live Activity 使用）
+/// 静态时间驱动的点状球体视图（专供 WidgetKit 锁屏横幅等静态快照使用）
 struct ThinkingOrbStaticView: View {
     let design: ThinkingOrbDesign
     var size: ThinkingOrbSize = .small
@@ -131,6 +133,66 @@ struct ThinkingOrbStaticView: View {
             rendersAsynchronously: false
         )
         .frame(width: side, height: side)
+        .accessibilityLabel(design.accessibilityLabel)
+    }
+}
+
+/// 专供 macOS 27.3 原生灵动岛 Live Activity 使用的矢量可插值球体视图：
+/// 使用带稳定 stableID 的原生 SwiftUI Circle 矢量点阵（上限 32 点）替代不可插值的 Canvas，
+/// 让 RenderServer 在每 1.05s ActivityKit 推送间隙自动以 60/120fps 连续平滑插值粒子轨迹，
+/// 彻底消除灵动岛扩展被 MenuBarAgent 100ms 挂起后的动画冻结。
+struct ThinkingOrbLiveActivityView: View {
+    let design: ThinkingOrbDesign
+    var size: ThinkingOrbSize = .small
+    var phaseKey: Int = 0
+    var time: TimeInterval = 0.6
+    var animationDuration: TimeInterval = 1.02
+    var tint: Color = .white
+    var darkBackground: Bool = true
+    var diameter: CGFloat? = nil
+
+    var body: some View {
+        let resolved = OrbPresets.resolve(design, size)
+        let side = diameter ?? size.points
+        let baseLen = size.length
+        let scale = side / max(1.0, baseLen)
+        let frame = resolved.frame(size: baseLen, t: time * resolved.speed)
+        let rawCount = max(frame.rawDotCount, frame.dots.count)
+        let stride = max(1, (rawCount + 31) / 32)
+        let sampled = stride == 1 ? frame.dots : frame.dots.filter { $0.stableID % stride == 0 }
+        let radiusBoost: Double = stride > 1 ? 1.12 : 1.0
+
+        ZStack(alignment: .topLeading) {
+            if !frame.lines.isEmpty {
+                Path { path in
+                    for line in frame.lines {
+                        path.move(to: CGPoint(x: line.x1 * scale, y: line.y1 * scale))
+                        path.addLine(to: CGPoint(x: line.x2 * scale, y: line.y2 * scale))
+                    }
+                }
+                .stroke(tint.opacity(0.45), lineWidth: max(0.5, 0.7 * scale))
+            }
+
+            ForEach(sampled, id: \.stableID) { dot in
+                let rad = max(0.65, dot.r * scale * radiusBoost)
+                let brightness = darkBackground ? (1.0 - dot.white) : dot.white
+                let color: Color = {
+                    if darkBackground {
+                        return brightness > 0.70
+                            ? Color.white.opacity(dot.a * (0.74 + 0.26 * brightness))
+                            : tint.opacity(dot.a * (0.56 + 0.44 * brightness))
+                    }
+                    return tint.opacity(dot.a * max(0.30, 1.0 - dot.white))
+                }()
+                Circle()
+                    .fill(color)
+                    .frame(width: rad * 2, height: rad * 2)
+                    .position(x: dot.x * scale, y: dot.y * scale)
+            }
+        }
+        .frame(width: side, height: side)
+        .id(design)
+        .animation(.linear(duration: animationDuration), value: phaseKey)
         .accessibilityLabel(design.accessibilityLabel)
     }
 }
@@ -518,10 +580,15 @@ enum OrbEngine {
         visible.reserveCapacity(dots.count)
         for (i, var d) in dots.enumerated() where d.a >= 0.02 {
             d.r = max(rMin, d.r)
+            d.stableID = i
             visible.append((i, d))
         }
         visible.sort { $0.1.z != $1.1.z ? $0.1.z < $1.1.z : $0.0 < $1.0 }
-        return OrbFrame(dots: visible.map(\.1), lines: lines.filter { $0.a >= 0.02 })
+        return OrbFrame(
+            dots: visible.map(\.1),
+            lines: lines.filter { $0.a >= 0.02 },
+            rawDotCount: dots.count
+        )
     }
 
     /// A count option, kept as the raw number the web engine loops against,

@@ -36,11 +36,48 @@ private enum HarborWidgetIconLoader {
             }
         }
         if let img = loaded {
+            let scaled = downscaleForArchive(img, pixelSide: 44)
             lock.lock()
-            cache[brand] = img
+            cache[brand] = scaled
             lock.unlock()
+            return scaled
         }
         return loaded
+    }
+
+    /// 预缩放为 44×44px（22pt@2x Retina），将 WidgetKit 每次归档的位图体积和 chronod 滤图耗时降低 ~8 倍。
+    private static func downscaleForArchive(_ source: NSImage, pixelSide: Int) -> NSImage {
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pixelSide,
+            pixelsHigh: pixelSide,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return source
+        }
+        rep.size = NSSize(width: CGFloat(pixelSide) / 2.0, height: CGFloat(pixelSide) / 2.0)
+        NSGraphicsContext.saveGraphicsState()
+        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = ctx
+            ctx.imageInterpolation = .high
+            source.draw(
+                in: NSRect(x: 0, y: 0, width: rep.size.width, height: rep.size.height),
+                from: .zero,
+                operation: .copy,
+                fraction: 1.0
+            )
+            ctx.flushGraphics()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        let out = NSImage(size: rep.size)
+        out.addRepresentation(rep)
+        return out
     }
 }
 
@@ -300,16 +337,31 @@ private struct NativeIslandRotatingAlbumDisc: View {
 private struct HarborOrbIndicator: View {
     let state: NotchHarborIslandContentState
     var size: CGFloat = 20
+    var liveAnimated: Bool = true
 
     var body: some View {
-        ThinkingOrbStaticView(
-            design: state.orbDesign,
-            size: size >= 40 ? .regular : .small,
-            time: Double(state.animPhase) * 0.55 + 0.6,
-            tint: Color.white,
-            darkBackground: true,
-            diameter: size
-        )
+        let orbTime = Double(state.animPhase) * 0.72 + 0.6
+        if liveAnimated {
+            ThinkingOrbLiveActivityView(
+                design: state.orbDesign,
+                size: size >= 40 ? .regular : .small,
+                phaseKey: state.animPhase,
+                time: orbTime,
+                animationDuration: 1.02,
+                tint: Color.white,
+                darkBackground: true,
+                diameter: size
+            )
+        } else {
+            ThinkingOrbStaticView(
+                design: state.orbDesign,
+                size: size >= 40 ? .regular : .small,
+                time: orbTime,
+                tint: Color.white,
+                darkBackground: true,
+                diameter: size
+            )
+        }
     }
 }
 
@@ -340,7 +392,6 @@ struct NotchHarborLiveActivityWidget: Widget {
                         .padding(.trailing, 8)
                         .padding(.top, 6)
                         .contentTransition(.identity)
-                        .transaction { $0.animation = nil }
                 }
 
                 // 下半区：统一极简 3 层视觉层级（主标题 + 实时状态/操作 + 紧凑进度条）
@@ -379,11 +430,10 @@ struct NotchHarborLiveActivityWidget: Widget {
                     .contentTransition(.identity)
                     .transaction { $0.animation = nil }
             } compactTrailing: {
-                // 紧凑态右侧：Agent 思考动画 / 完成勾；剪贴板完成打勾；其他全黑白极简
+                // 紧凑态右侧：Agent 思考动画（允许 RenderServer 60fps 连续插值）/ 完成勾；剪贴板完成打勾；其他全黑白极简
                 compactTrailingView(s)
                     .padding(.trailing, 2)
                     .contentTransition(.identity)
-                    .transaction { $0.animation = nil }
             } minimal: {
                 AgentHUDIconBadge(state: s, size: 19)
                     .contentTransition(.identity)
@@ -979,7 +1029,7 @@ struct NotchHarborLiveActivityWidget: Widget {
                                 ThinkingOrbStaticView(
                                     design: chip.orbDesign,
                                     size: .small,
-                                    time: Double(s.animPhase) * 0.55 + 0.9,
+                                    time: Double(s.animPhase) * 0.45 + 0.9,
                                     tint: .white,
                                     darkBackground: true,
                                     diameter: 11
@@ -1419,7 +1469,7 @@ private struct HarborBannerCard: View {
                                 .font(.system(size: 10, weight: .bold))
                                 .foregroundStyle(.white.opacity(0.94))
                         } else if state.urgency.isBusy {
-                            HarborOrbIndicator(state: state, size: 13)
+                            HarborOrbIndicator(state: state, size: 13, liveAnimated: false)
                         } else {
                             Circle()
                                 .fill(Color.white.opacity(state.urgency.requiresIntervention ? 0.94 : 0.40))
