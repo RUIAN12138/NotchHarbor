@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/RUIAN12138/NotchHarbor/releases/download/v2.21.0/Notch-Harbor-2.21.0-arm64.dmg"><strong>下载 Mac 版 · Apple 芯片</strong></a>
+  <a href="https://github.com/RUIAN12138/NotchHarbor/releases/download/v2.21.1/Notch-Harbor-2.21.1-arm64.dmg"><strong>下载 Mac 版 · Apple 芯片</strong></a>
   　·　<a href="https://github.com/RUIAN12138/NotchHarbor/releases/latest">最新发布</a>
   　·　<a href="#从源码构建">从源码构建</a>
 </p>
@@ -31,7 +31,7 @@ https://github.com/user-attachments/assets/355fbeb6-4937-4914-a0c7-393474bbc27c
 
 ## 安装
 
-[v2.21.0 的安装包](https://github.com/RUIAN12138/NotchHarbor/releases/tag/v2.21.0) 适用于搭载 Apple 芯片、运行 macOS 14 或更高版本的 Mac。打开 DMG，将 **Notch Harbor** 拖入「应用程序」，或双击其中的 `Install Notch Harbor.pkg`。当前发布包未经 Apple 公证。
+[v2.21.1 的安装包](https://github.com/RUIAN12138/NotchHarbor/releases/tag/v2.21.1) 适用于搭载 Apple 芯片、运行 macOS 14 或更高版本的 Mac。打开 DMG，将 **Notch Harbor** 拖入「应用程序」，或双击其中的 `Install Notch Harbor.pkg`。当前发布包未经 Apple 公证。
 
 启动后点击菜单栏图标，在「总览」切换刘海和边缘浮窗。已经安装旧版的用户可以在「设置 → 关于 → 检查更新」升级。开启自动检查后，应用默认每 6 小时检查一次。
 
@@ -76,7 +76,7 @@ https://github.com/user-attachments/assets/355fbeb6-4937-4914-a0c7-393474bbc27c
 | Antigravity、豆包 CLI | 通过适配器或 MCP 上报状态。会话读取和回复取决于接入方式。 |
 | 其他 MCP 客户端 | 通过标准输入输出上报工作、待确认、完成或清除状态。 |
 
-MCP 状态上报不会自动获得聊天记录或审批权。支持的请求类型、安装与停用方法见 [Agent 接入说明](https://github.com/RUIAN12138/NotchHarbor/blob/v2.21.0/docs/ACTIVITY_SOURCES.md)。
+MCP 状态上报不会自动获得聊天记录或审批权。支持的请求类型、安装与停用方法见 [Agent 接入说明](https://github.com/RUIAN12138/NotchHarbor/blob/v2.21.1/docs/ACTIVITY_SOURCES.md)。
 
 </details>
 
@@ -113,10 +113,10 @@ MCP 状态上报不会自动获得聊天记录或审批权。支持的请求类�
 
 ## 从源码构建
 
-以下命令使用与发行包对应的 [v2.21.0 源码](https://github.com/RUIAN12138/NotchHarbor/tree/v2.21.0)。准备好 Xcode、Node.js 18 或更高版本和 npm，首次构建需要下载依赖。
+以下命令使用与发行包对应的 [v2.21.1 源码](https://github.com/RUIAN12138/NotchHarbor/tree/v2.21.1)。准备好 Xcode、Node.js 18 或更高版本和 npm，首次构建需要下载依赖。
 
 ```sh
-git clone --branch v2.21.0 --depth 1 https://github.com/RUIAN12138/NotchHarbor.git
+git clone --branch v2.21.1 --depth 1 https://github.com/RUIAN12138/NotchHarbor.git
 cd NotchHarbor
 ./scripts/build-local.sh
 open ".build/xcode/Build/Products/Release/Notch Harbor.app"
@@ -133,9 +133,9 @@ open ".build/xcode/Build/Products/Release/Notch Harbor.app"
 python3 scripts/install-activity-bridge.py
 ```
 
-如果已经单独安装过状态桥，应用内升级会保留原来的脚本。要使用 2.21.0 的长会话修复，请在原先注册状态桥的目录更新 [activity-bridge.py](https://github.com/RUIAN12138/NotchHarbor/blob/v2.21.0/scripts/activity-bridge.py) 和 [agent_progress.py](https://github.com/RUIAN12138/NotchHarbor/blob/v2.21.0/scripts/agent_progress.py)。
+如果已经单独安装过状态桥，应用内升级会保留原来的脚本。要使用 2.21.1 的长会话修复，请在原先注册状态桥的目录更新 [activity-bridge.py](https://github.com/RUIAN12138/NotchHarbor/blob/v2.21.1/scripts/activity-bridge.py) 和 [agent_progress.py](https://github.com/RUIAN12138/NotchHarbor/blob/v2.21.1/scripts/agent_progress.py)。
 
-在支持 stdio MCP 的客户端里，将命令设为 `/usr/bin/python3`，参数填入 `scripts/notch-harbor-mcp.py` 的绝对路径。用 `notch_harbor_status` 检查连接，`set_agent_activity` 上报状态，豆包 CLI 也可使用 `set_doubao_activity`。详见 [活动来源、钩子和回传条件](https://github.com/RUIAN12138/NotchHarbor/blob/v2.21.0/docs/ACTIVITY_SOURCES.md)。
+在支持 stdio MCP 的客户端里，将命令设为 `/usr/bin/python3`，参数填入 `scripts/notch-harbor-mcp.py` 的绝对路径。用 `notch_harbor_status` 检查连接，`set_agent_activity` 上报状态，豆包 CLI 也可使用 `set_doubao_activity`。详见 [活动来源、钩子和回传条件](https://github.com/RUIAN12138/NotchHarbor/blob/v2.21.1/docs/ACTIVITY_SOURCES.md)。
 
 </details>
 
@@ -160,4 +160,4 @@ python3 scripts/test-calendar-playback.py
 
 Notch Harbor 派生自 [The Bored Team 的 boring.notch](https://github.com/TheBoredTeam/boring.notch)，按 [GPL-3.0](LICENSE) 发布。
 
-感谢 [Folia](https://github.com/chthollyphile/folia-major)、[Lucide](https://github.com/lucide-icons/lucide)、MediaRemoteAdapter、Calendr、DynamicNotchKit、NotchDrop、Maccy、Shima、apple-ble、PowerFlow、AgentNotch、CodexBar 等项目。各组件的作者、使用方式和许可见 [第三方许可清单](https://github.com/RUIAN12138/NotchHarbor/blob/v2.21.0/THIRD_PARTY_LICENSES) 与 [第三方源码和声明](https://github.com/RUIAN12138/NotchHarbor/tree/v2.21.0/THIRD_PARTY)。
+感谢 [Folia](https://github.com/chthollyphile/folia-major)、[Lucide](https://github.com/lucide-icons/lucide)、MediaRemoteAdapter、Calendr、DynamicNotchKit、NotchDrop、Maccy、Shima、apple-ble、PowerFlow、AgentNotch、CodexBar 等项目。各组件的作者、使用方式和许可见 [第三方许可清单](https://github.com/RUIAN12138/NotchHarbor/blob/v2.21.1/THIRD_PARTY_LICENSES) 与 [第三方源码和声明](https://github.com/RUIAN12138/NotchHarbor/tree/v2.21.1/THIRD_PARTY)。
