@@ -858,6 +858,7 @@ private struct PowerPulseDot: View {
     var body: some View {
         if reduceMotion {
             dot
+                .frame(width: 10, height: 10)
         } else {
             ZStack {
                 Circle()

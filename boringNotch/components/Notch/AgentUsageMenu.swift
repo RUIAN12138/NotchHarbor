@@ -661,6 +661,26 @@ enum AgentUsageStatusLabel {
     }
 }
 
+@MainActor
+enum HarborMenuPopoverShortcut {
+    static let selectTabNotification = Notification.Name("harborMenuPopoverSelectTab")
+    static let stepTabNotification = Notification.Name("harborMenuPopoverStepTab")
+    static let refreshNotification = Notification.Name("harborMenuPopoverRefresh")
+    static var dismissOverlayIfNeeded: (() -> Bool)? = nil
+
+    static func postSelectTab(_ index: Int) {
+        NotificationCenter.default.post(name: selectTabNotification, object: index)
+    }
+
+    static func postStepTab(_ delta: Int) {
+        NotificationCenter.default.post(name: stepTabNotification, object: delta)
+    }
+
+    static func postRefresh() {
+        NotificationCenter.default.post(name: refreshNotification, object: nil)
+    }
+}
+
 struct AgentUsagePopover: View {
     @ObservedObject private var hub = UnifiedActivities.shared
     @ObservedObject private var nativeIsland = NativeDynamicIslandController.shared
@@ -778,11 +798,14 @@ struct AgentUsagePopover: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .zIndex(2)
-            .animation(reduceMotion ? nil : .spring(duration: 0.30, bounce: 0.08), value: page)
+            .animation(reduceMotion ? nil : HarborMotion.glide, value: page)
 
             footerBar
         }
         .padding(11)
+        .scaleEffect(expandedAccountProvider != nil ? 0.974 : 1.0, anchor: .center)
+        .opacity(expandedAccountProvider != nil ? 0.80 : 1.0)
+        .animation(reduceMotion ? nil : HarborMotion.glide, value: expandedAccountProvider != nil)
         .frame(width: 332, height: 632, alignment: .top)
         .background {
             let radius = CGFloat(Defaults[.liquidGlassCornerRadius])
@@ -796,6 +819,7 @@ struct AgentUsagePopover: View {
         }
         .contentShape(RoundedRectangle(cornerRadius: CGFloat(Defaults[.liquidGlassCornerRadius]), style: .continuous))
         .overlay { expandedAccountOverlay }
+        .clipShape(RoundedRectangle(cornerRadius: CGFloat(Defaults[.liquidGlassCornerRadius]), style: .continuous))
         .environment(\.colorScheme, resolvedScheme)
         .preferredColorScheme(appAppearance.colorScheme)
         .accessibilityIdentifier("agent-usage-details")
@@ -816,10 +840,60 @@ struct AgentUsagePopover: View {
             } else {
                 page = .overview
             }
+            HarborMenuPopoverShortcut.dismissOverlayIfNeeded = {
+                if expandedAccountProvider != nil {
+                    withAnimation(reduceMotion ? nil : HarborMotion.snappy) {
+                        expandedAccountProvider = nil
+                        activeCardCeremony = nil
+                    }
+                    return true
+                }
+                if quotaDetail != nil {
+                    withAnimation(reduceMotion ? nil : HarborMotion.glide) {
+                        quotaDetail = nil
+                    }
+                    return true
+                }
+                return false
+            }
+        }
+        .onDisappear {
+            HarborMenuPopoverShortcut.dismissOverlayIfNeeded = nil
+        }
+        .onReceive(NotificationCenter.default.publisher(for: HarborMenuPopoverShortcut.selectTabNotification)) { note in
+            guard let index = note.object as? Int, Page.allCases.indices.contains(index) else { return }
+            switchTo(Page.allCases[index])
+        }
+        .onReceive(NotificationCenter.default.publisher(for: HarborMenuPopoverShortcut.stepTabNotification)) { note in
+            guard let delta = note.object as? Int,
+                  let current = Page.allCases.firstIndex(of: page) else { return }
+            let count = Page.allCases.count
+            let next = (current + delta + count) % count
+            switchTo(Page.allCases[next])
+        }
+        .onReceive(NotificationCenter.default.publisher(for: HarborMenuPopoverShortcut.refreshNotification)) { _ in
+            guard !isRefreshingUsage else { return }
+            harborAnimate(HarborMotion.smooth) { isRefreshingUsage = true }
+            hub.reloadAgentUsage()
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(550))
+                harborAnimate(HarborMotion.micro) { isRefreshingUsage = false }
+            }
         }
         .onChange(of: inspectedTabID) { _, _ in
             selectedWindowIndex = 0
             expandedAccountProvider = nil
+        }
+        .task(id: "\(page.rawValue)|\(activeQuotaTabID)|\(resolvedScheme == .dark)") {
+            guard page == .quota || page == .overview else { return }
+            try? await Task.sleep(for: .milliseconds(240))
+            guard !Task.isCancelled else { return }
+            let targetID = activeQuotaTabID
+            guard !targetID.isEmpty, targetID != AgentUsageSelection.replyAPIID else { return }
+            let provider = hub.agentUsage.first(where: { AgentProviderUsage.matchesProviderID($0.id, query: targetID) })
+                ?? quotaAccounts.synthesizedProvider(for: targetID)
+            let tier = AIAccountCardTier.classify(provider: provider, tierTitle: accountTierTitle(for: provider))
+            prewarmHoloCardAssets(brandID: provider.id, tier: tier, isDark: resolvedScheme == .dark)
         }
         .task(id: page == .overview || page == .power) {
             guard page == .overview || page == .power else { return }
@@ -875,7 +949,7 @@ struct AgentUsagePopover: View {
            let to = order.firstIndex(of: destination) {
             pageStep = to > from ? 1 : -1
         }
-        withAnimation(reduceMotion ? nil : .spring(duration: 0.30, bounce: 0.08)) { page = destination }
+        withAnimation(reduceMotion ? nil : HarborMotion.glide) { page = destination }
         remember(destination)
     }
 
@@ -887,10 +961,11 @@ struct AgentUsagePopover: View {
         let step = CGFloat(pageStep)
         return .asymmetric(
             insertion: .opacity
-                .combined(with: .offset(x: step * 16))
+                .combined(with: .offset(x: step * 20))
                 .combined(with: .scale(scale: 0.985, anchor: .top)),
             removal: .opacity
-                .combined(with: .offset(x: -step * 10))
+                .combined(with: .offset(x: -step * 12))
+                .combined(with: .scale(scale: 0.992, anchor: .top))
         )
     }
 
@@ -986,8 +1061,8 @@ struct AgentUsagePopover: View {
 
             Spacer(minLength: 0)
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.86), value: presentationMode)
-        .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.86), value: floatingDockEdge)
+        .animation(reduceMotion ? nil : HarborMotion.glide, value: presentationMode)
+        .animation(reduceMotion ? nil : HarborMotion.glide, value: floatingDockEdge)
     }
 
     private var overviewNativeIslandCard: some View {
@@ -996,7 +1071,7 @@ struct AgentUsagePopover: View {
                 Circle()
                     .fill(nativeIsland.isActivityActive ? palette.emerald : palette.tertiary)
                     .frame(width: 6, height: 6)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: nativeIsland.isActivityActive)
+                    .animation(reduceMotion ? nil : HarborMotion.quick, value: nativeIsland.isActivityActive)
                 Text("双岛与形态")
                     .harborFont(11, weight: .semibold)
                     .foregroundStyle(palette.primary)
@@ -1372,12 +1447,15 @@ struct AgentUsagePopover: View {
         let detailTransition: AnyTransition = reduceMotion
             ? .opacity
             : .asymmetric(
-                insertion: .move(edge: .trailing).combined(with: .opacity).combined(with: .scale(scale: 0.97, anchor: .center)),
-                removal: .move(edge: .trailing).combined(with: .opacity).combined(with: .scale(scale: 0.97, anchor: .center))
+                insertion: .offset(x: 24).combined(with: .opacity).combined(with: .scale(scale: 0.985, anchor: .center)),
+                removal: .offset(x: 16).combined(with: .opacity).combined(with: .scale(scale: 0.988, anchor: .center))
             )
         let mainTransition: AnyTransition = reduceMotion
             ? .opacity
-            : .scale(scale: 0.96, anchor: .center).combined(with: .opacity)
+            : .asymmetric(
+                insertion: .offset(x: -14).combined(with: .opacity).combined(with: .scale(scale: 0.985, anchor: .center)),
+                removal: .offset(x: -10).combined(with: .opacity).combined(with: .scale(scale: 0.985, anchor: .center))
+            )
         let tabTransition: AnyTransition = reduceMotion
             ? .opacity
             : .opacity.combined(with: .scale(scale: 0.985, anchor: .top)).combined(with: .offset(y: 4))
@@ -2302,8 +2380,19 @@ struct AgentUsagePopover: View {
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
+        .onHover { hovering in
+            if hovering {
+                prewarmHoloCardAssets(brandID: provider.id, tier: cardTier, isDark: resolvedScheme == .dark)
+            }
+        }
         .accessibilityLabel(cardTier == .locked ? (isConnectedWithoutTier ? "选择或解锁会员方案" : "展开待解锁会员卡片") : "展开完整会员卡片")
         .zIndex(2)
+    }
+
+    private func prewarmHoloCardAssets(brandID: String, tier: AIAccountCardTier, isDark: Bool) {
+        _ = HoloCardTierPatternImageCache.image(tier: tier, isDark: isDark, isBackFace: false)
+        _ = HoloCardTierPatternImageCache.image(tier: tier, isDark: isDark, isBackFace: true)
+        _ = CardMascotMetaStore.meta(for: brandID)
     }
 
     private func triggerCardCeremony(_ ceremony: AIAccountCeremony) {
@@ -2347,19 +2436,20 @@ struct AgentUsagePopover: View {
             let isConnectedWithoutTier = cardTier == .locked && (!provider.windows.isEmpty || provider.accountEmail != nil || provider.accountName != nil)
             let tierLabel = cardTier == .locked ? (isConnectedWithoutTier ? "选择方案" : "待解锁") : (rawTier ?? "—")
             let showsManualSelector = provider.planName == nil && provider.id != "deepseek"
+            let overlayRadius = CGFloat(Defaults[.liquidGlassCornerRadius])
             ZStack {
                 Button {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                    withAnimation(reduceMotion ? nil : HarborMotion.snappy) {
                         expandedAccountProvider = nil
                         activeCardCeremony = nil
                     }
                 } label: {
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    RoundedRectangle(cornerRadius: overlayRadius, style: .continuous)
                         .fill(
                             RadialGradient(
                                 colors: resolvedScheme == .dark
                                     ? [Color.black.opacity(0.84), Color.black.opacity(0.68)]
-                                    : [Color.black.opacity(0.42), Color.black.opacity(0.28)],
+                                    : [Color.black.opacity(0.10), Color.black.opacity(0.05)],
                                 center: .center,
                                 startRadius: 30,
                                 endRadius: 340
@@ -3080,7 +3170,7 @@ struct AgentUsagePopover: View {
                     .contentShape(Circle())
             }
             .buttonStyle(HarborJellyButtonStyle())
-            .help("刷新用量与状态")
+            .help("刷新用量与状态（⌘R）")
             .accessibilityLabel("刷新")
 
             Button(action: openSettings) {
@@ -4297,9 +4387,9 @@ enum AIAccountCardTier: String, CaseIterable {
                     .init(color: Color(red: 0.07 + lift, green: 0.075 + lift, blue: 0.09 + lift).opacity(0.78), location: 1.0),
                 ]
                 : [
-                    .init(color: Color(red: 0.92, green: 0.93, blue: 0.95).opacity(0.92), location: 0.0),
-                    .init(color: Color(red: 0.87, green: 0.88, blue: 0.91).opacity(0.84), location: 0.52),
-                    .init(color: Color(red: 0.93, green: 0.94, blue: 0.96).opacity(0.78), location: 1.0),
+                    .init(color: Color(red: 0.93, green: 0.94, blue: 0.96).opacity(0.97), location: 0.0),
+                    .init(color: Color(red: 0.89, green: 0.90, blue: 0.93).opacity(0.95), location: 0.52),
+                    .init(color: Color(red: 0.94, green: 0.95, blue: 0.97).opacity(0.93), location: 1.0),
                 ]
         case .standard:
             return isDark
@@ -4309,9 +4399,9 @@ enum AIAccountCardTier: String, CaseIterable {
                     .init(color: Color(red: 0.08 + lift, green: 0.09 + lift, blue: 0.12 + lift).opacity(0.66), location: 1.0),
                 ]
                 : [
-                    .init(color: Color(red: 0.94, green: 0.95, blue: 0.97).opacity(0.90), location: 0.0),
-                    .init(color: Color(red: 0.88, green: 0.90, blue: 0.94).opacity(0.78), location: 0.52),
-                    .init(color: Color(red: 0.96, green: 0.97, blue: 0.99).opacity(0.68), location: 1.0),
+                    .init(color: Color(red: 0.94, green: 0.95, blue: 0.97).opacity(0.97), location: 0.0),
+                    .init(color: Color(red: 0.89, green: 0.91, blue: 0.95).opacity(0.95), location: 0.52),
+                    .init(color: Color(red: 0.96, green: 0.97, blue: 0.99).opacity(0.92), location: 1.0),
                 ]
         case .api:
             return isDark
@@ -4321,9 +4411,9 @@ enum AIAccountCardTier: String, CaseIterable {
                     .init(color: Color(red: 0.04 + lift, green: 0.08 + lift, blue: 0.16 + lift).opacity(0.66), location: 1.0),
                 ]
                 : [
-                    .init(color: Color(red: 0.90, green: 0.95, blue: 1.00).opacity(0.90), location: 0.0),
-                    .init(color: Color(red: 0.84, green: 0.91, blue: 0.99).opacity(0.78), location: 0.52),
-                    .init(color: Color(red: 0.94, green: 0.97, blue: 1.00).opacity(0.68), location: 1.0),
+                    .init(color: Color(red: 0.90, green: 0.95, blue: 1.00).opacity(0.97), location: 0.0),
+                    .init(color: Color(red: 0.85, green: 0.92, blue: 0.99).opacity(0.95), location: 0.52),
+                    .init(color: Color(red: 0.94, green: 0.97, blue: 1.00).opacity(0.92), location: 1.0),
                 ]
         case .plus:
             return isDark
@@ -4333,9 +4423,9 @@ enum AIAccountCardTier: String, CaseIterable {
                     .init(color: Color(red: 0.07 + lift, green: 0.07 + lift, blue: 0.14 + lift).opacity(0.64), location: 1.0),
                 ]
                 : [
-                    .init(color: Color(red: 0.94, green: 0.94, blue: 1.00).opacity(0.90), location: 0.0),
-                    .init(color: Color(red: 0.89, green: 0.89, blue: 0.98).opacity(0.78), location: 0.52),
-                    .init(color: Color(red: 0.96, green: 0.95, blue: 1.00).opacity(0.66), location: 1.0),
+                    .init(color: Color(red: 0.94, green: 0.94, blue: 1.00).opacity(0.97), location: 0.0),
+                    .init(color: Color(red: 0.89, green: 0.90, blue: 0.98).opacity(0.95), location: 0.52),
+                    .init(color: Color(red: 0.96, green: 0.95, blue: 1.00).opacity(0.92), location: 1.0),
                 ]
         case .pro:
             return isDark
@@ -4345,9 +4435,9 @@ enum AIAccountCardTier: String, CaseIterable {
                     .init(color: Color(red: 0.07 + lift, green: 0.10 + lift, blue: 0.16 + lift).opacity(0.64), location: 1.0),
                 ]
                 : [
-                    .init(color: Color(red: 0.92, green: 0.98, blue: 0.98).opacity(0.92), location: 0.0),
-                    .init(color: Color(red: 0.87, green: 0.94, blue: 0.97).opacity(0.80), location: 0.52),
-                    .init(color: Color(red: 0.95, green: 0.98, blue: 1.00).opacity(0.68), location: 1.0),
+                    .init(color: Color(red: 0.92, green: 0.98, blue: 0.98).opacity(0.97), location: 0.0),
+                    .init(color: Color(red: 0.87, green: 0.94, blue: 0.97).opacity(0.95), location: 0.52),
+                    .init(color: Color(red: 0.95, green: 0.98, blue: 1.00).opacity(0.92), location: 1.0),
                 ]
         case .team:
             return isDark
@@ -4357,9 +4447,9 @@ enum AIAccountCardTier: String, CaseIterable {
                     .init(color: Color(red: 0.03 + lift, green: 0.08 + lift, blue: 0.06 + lift).opacity(0.68), location: 1.0),
                 ]
                 : [
-                    .init(color: Color(red: 0.90, green: 0.98, blue: 0.94).opacity(0.92), location: 0.0),
-                    .init(color: Color(red: 0.84, green: 0.95, blue: 0.90).opacity(0.80), location: 0.52),
-                    .init(color: Color(red: 0.93, green: 0.99, blue: 0.96).opacity(0.68), location: 1.0),
+                    .init(color: Color(red: 0.90, green: 0.98, blue: 0.94).opacity(0.97), location: 0.0),
+                    .init(color: Color(red: 0.85, green: 0.95, blue: 0.91).opacity(0.95), location: 0.52),
+                    .init(color: Color(red: 0.93, green: 0.99, blue: 0.96).opacity(0.92), location: 1.0),
                 ]
         case .max:
             return isDark
@@ -4369,9 +4459,9 @@ enum AIAccountCardTier: String, CaseIterable {
                     .init(color: Color(red: 0.10 + lift, green: 0.04 + lift, blue: 0.06 + lift).opacity(0.70), location: 1.0),
                 ]
                 : [
-                    .init(color: Color(red: 0.99, green: 0.92, blue: 0.94).opacity(0.92), location: 0.0),
-                    .init(color: Color(red: 0.96, green: 0.86, blue: 0.89).opacity(0.80), location: 0.52),
-                    .init(color: Color(red: 1.00, green: 0.95, blue: 0.96).opacity(0.70), location: 1.0),
+                    .init(color: Color(red: 0.99, green: 0.92, blue: 0.94).opacity(0.97), location: 0.0),
+                    .init(color: Color(red: 0.96, green: 0.87, blue: 0.90).opacity(0.95), location: 0.52),
+                    .init(color: Color(red: 1.00, green: 0.95, blue: 0.96).opacity(0.93), location: 1.0),
                 ]
         case .flagship:
             return isDark
@@ -4381,9 +4471,9 @@ enum AIAccountCardTier: String, CaseIterable {
                     .init(color: Color(red: 0.07 + lift, green: 0.06 + lift, blue: 0.04 + lift).opacity(0.70), location: 1.0),
                 ]
                 : [
-                    .init(color: Color(red: 0.99, green: 0.96, blue: 0.89).opacity(0.92), location: 0.0),
-                    .init(color: Color(red: 0.96, green: 0.90, blue: 0.78).opacity(0.80), location: 0.52),
-                    .init(color: Color(red: 0.99, green: 0.97, blue: 0.92).opacity(0.70), location: 1.0),
+                    .init(color: Color(red: 0.99, green: 0.96, blue: 0.89).opacity(0.97), location: 0.0),
+                    .init(color: Color(red: 0.96, green: 0.91, blue: 0.80).opacity(0.95), location: 0.52),
+                    .init(color: Color(red: 0.99, green: 0.97, blue: 0.92).opacity(0.93), location: 1.0),
                 ]
         }
     }
@@ -5573,17 +5663,25 @@ private struct QuotaQueryPulseDots: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.22)) { timeline in
-            let tick = Int(timeline.date.timeIntervalSinceReferenceDate / 0.22) % 3
-            HStack(spacing: 4) {
-                ForEach(0..<3, id: \.self) { i in
-                    let active = reduceMotion ? true : (tick == i)
-                    Circle()
-                        .fill(tint.opacity(active ? 0.95 : 0.30))
-                        .frame(width: 5.5, height: 5.5)
-                        .scaleEffect(active ? 1.25 : 0.85)
-                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: tick)
-                }
+        if reduceMotion {
+            dots(tick: 0)
+        } else {
+            TimelineView(.periodic(from: .now, by: 0.22)) { timeline in
+                let tick = Int(timeline.date.timeIntervalSinceReferenceDate / 0.22) % 3
+                dots(tick: tick)
+            }
+        }
+    }
+
+    private func dots(tick: Int) -> some View {
+        HStack(spacing: 4) {
+            ForEach(0..<3, id: \.self) { i in
+                let active = reduceMotion ? true : (tick == i)
+                Circle()
+                    .fill(tint.opacity(active ? 0.95 : 0.30))
+                    .frame(width: 5.5, height: 5.5)
+                    .scaleEffect(active ? 1.25 : 0.85)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: tick)
             }
         }
     }
@@ -6708,11 +6806,11 @@ private struct HoloCardBackdropLayerView: View {
                     ],
                     center: spotlightCenter,
                     startRadius: 8,
-                    endRadius: 112
+                    endRadius: 92
                 )
                 .opacity(isCeremonyActive ? 0.85 : (hoverAmount > 0.002 ? (0.18 + 0.78 * hoverAmount) : 0))
             }
-            .frame(width: 468, height: 378)
+            .frame(width: 324, height: 344)
             .opacity((tier == .flagship ? 0.68 : 0.56) * heat * (0.72 + 0.28 * idleBreath) * (isCeremonyActive ? 1.22 : 1.0))
 
             // 2. 紧贴卡片后方：零高斯模糊开销的柔和接触阴影
@@ -6726,10 +6824,10 @@ private struct HoloCardBackdropLayerView: View {
                 startRadiusFraction: 0.04,
                 endRadiusFraction: 0.46
             )
-            .frame(width: 396, height: 306)
+            .frame(width: 308, height: 272)
             .offset(y: 14)
         }
-        .frame(width: 468, height: 378)
+        .frame(width: 324, height: 344)
         .allowsHitTesting(false)
     }
 }
@@ -7242,7 +7340,7 @@ private struct HarborHoloCardGPUStage<Front: View, Back: View>: NSViewRepresenta
             pivotView.layer?.transform = CATransform3DIdentity
             backdropHost.layer?.transform = CATransform3DIdentity
             let cardRect = NSRect(x: 0, y: 0, width: w, height: h)
-            let backdropRect = NSRect(x: (w - 468) * 0.5, y: (h - 378) * 0.5, width: 468, height: 378)
+            let backdropRect = NSRect(x: (w - 324) * 0.5, y: (h - 344) * 0.5, width: 324, height: 344)
             backdropContainer.frame = cardRect
             backdropHost.frame = backdropRect
             pivotView.frame = cardRect
@@ -7387,7 +7485,7 @@ private struct HarborHoloCardGPUStage<Front: View, Back: View>: NSViewRepresenta
                 }
                 return
             }
-            let currentScreen = window?.screen ?? NSScreen.main
+            let currentScreen = window?.screen ?? NSScreen.primaryDisplay
             if displayLink != nil && attachedScreen === currentScreen {
                 return
             }
@@ -7395,7 +7493,12 @@ private struct HarborHoloCardGPUStage<Front: View, Back: View>: NSViewRepresenta
             attachedScreen = currentScreen
             let proxy = DisplayLinkProxy(owner: self)
             let link = self.displayLink(target: proxy, selector: #selector(DisplayLinkProxy.onDisplayLink(_:)))
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            let screenMaxFPS = Float(max(60, min(120, currentScreen?.maximumFramesPerSecond ?? 60)))
+            link.preferredFrameRateRange = CAFrameRateRange(
+                minimum: min(60, screenMaxFPS),
+                maximum: screenMaxFPS,
+                preferred: screenMaxFPS
+            )
             link.add(to: .main, forMode: .common)
             displayLink = link
         }
@@ -7466,8 +7569,8 @@ private struct HarborHoloCardGPUStage<Front: View, Back: View>: NSViewRepresenta
             let cardTransform = CATransform3DConcat(CATransform3DConcat(toOrigin, rot), back)
 
             // 底层阴影与霓虹背光同步走 120Hz CALayer GPU 位移与呼吸缩放
-            let bw: CGFloat = 468
-            let bh: CGFloat = 378
+            let bw: CGFloat = 324
+            let bh: CGFloat = 344
             let bcx = bw * 0.5
             let bcy = bh * 0.5
             let glowScaleX = CGFloat((isCeremonyActive ? 1.07 : (1.0 + 0.03 * hoverAmount + 0.024 * idleWeight * idleBreath)) * (0.68 + 0.32 * cosFlip))
@@ -10267,24 +10370,15 @@ struct QuotaTokenAnalyticsView: View {
         var cal = Calendar(identifier: .gregorian)
         cal.firstWeekday = 2
         let today = Date()
-        let monthFormatter = DateFormatter()
-        monthFormatter.locale = Locale(identifier: "zh_CN")
-        monthFormatter.dateFormat = "M 月"
-        let numericMonth = DateFormatter()
-        numericMonth.locale = Locale(identifier: "en_US_POSIX")
-        numericMonth.dateFormat = "M"
-        let yearFormatter = DateFormatter()
-        yearFormatter.locale = Locale(identifier: "en_US_POSIX")
-        yearFormatter.dateFormat = "yy"
         let currentYear = cal.component(.year, from: today)
         return [12, 9, 6, 3, 0].map { offset in
             let date = cal.date(byAdding: .month, value: -offset, to: today) ?? today
-            let month = monthFormatter.string(from: date)
+            let month = cal.component(.month, from: date)
             let year = cal.component(.year, from: date)
             if year != currentYear {
-                return "\(yearFormatter.string(from: date))/\(numericMonth.string(from: date))"
+                return "\(String(format: "%02d", year % 100))/\(month)"
             }
-            return offset == 0 ? "本月" : month
+            return offset == 0 ? "本月" : "\(month) 月"
         }
     }
 
@@ -10347,6 +10441,7 @@ private final class QuotaAnalyticsHUDWindowController: NSObject, NSWindowDelegat
     private var hostingController: NSHostingController<QuotaAgentHUDWindowView>?
     private var isDismissing: Bool = false
     private var appearanceObserver: AnyCancellable?
+    private var screenObserver: NSObjectProtocol?
 
     private func applyAppearance(to win: NSWindow) {
         switch Defaults[.appAppearance] {
@@ -10367,13 +10462,49 @@ private final class QuotaAnalyticsHUDWindowController: NSObject, NSWindowDelegat
     }
 
     private func preferredFrame() -> NSRect? {
-        let screen = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }) ?? NSScreen.main
-        guard let visible = screen?.visibleFrame else { return nil }
-        let finalW: CGFloat = min(980, visible.width - 64)
-        let finalH: CGFloat = min(710, visible.height - 64)
+        let screen = NSScreen.screen(containing: NSEvent.mouseLocation) ?? NSScreen.primaryDisplay
+        guard let screen else { return nil }
+        var visible = screen.visibleFrame
+        let reportedMenuBar = max(0, screen.frame.maxY - screen.visibleFrame.maxY)
+        let unreservedMenuBar = max(0, screen.effectiveMenuBarHeight - reportedMenuBar)
+        visible.size.height = max(240, visible.size.height - unreservedMenuBar)
+        let finalW: CGFloat = min(980, max(780, visible.width - 64))
+        let finalH: CGFloat = min(710, max(540, visible.height - 64))
         let finalX = visible.midX - finalW * 0.5
         let finalY = visible.midY - finalH * 0.5
         return NSRect(x: finalX, y: finalY, width: finalW, height: finalH)
+    }
+
+    private func keepWindowOnConnectedScreen() {
+        guard let win = window, win.isVisible else { return }
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return }
+        let current = win.frame
+        let best = screens.max { lhs, rhs in
+            let li = lhs.visibleFrame.intersection(current)
+            let ri = rhs.visibleFrame.intersection(current)
+            return li.width * li.height < ri.width * ri.height
+        }
+        let target: NSScreen
+        if let best, best.visibleFrame.intersection(current).width >= 160,
+           best.visibleFrame.intersection(current).height >= 120 {
+            target = best
+        } else {
+            target = NSScreen.primaryDisplay ?? screens[0]
+        }
+        var safe = target.visibleFrame
+        let reportedMenuBar = max(0, target.frame.maxY - target.visibleFrame.maxY)
+        let unreservedMenuBar = max(0, target.effectiveMenuBarHeight - reportedMenuBar)
+        safe.size.height = max(240, safe.size.height - unreservedMenuBar)
+        let margin: CGFloat = 20
+        let width = min(current.width, max(win.minSize.width, safe.width - margin * 2))
+        let height = min(current.height, max(win.minSize.height, safe.height - margin * 2))
+        let x = min(max(current.minX, safe.minX + margin), max(safe.minX + margin, safe.maxX - width - margin))
+        let y = min(max(current.minY, safe.minY + margin), max(safe.minY + margin, safe.maxY - height - margin))
+        let clamped = NSRect(x: round(x), y: round(y), width: round(width), height: round(height))
+        if clamped != current {
+            win.setFrame(clamped, display: true)
+        }
     }
 
     private func ensureWindowBuilt() -> NSWindow {
@@ -10413,6 +10544,18 @@ private final class QuotaAnalyticsHUDWindowController: NSObject, NSWindowDelegat
         self.window = win
         self.hostingController = host
         bindAppearanceObserver()
+        if let existing = screenObserver {
+            NotificationCenter.default.removeObserver(existing)
+        }
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.keepWindowOnConnectedScreen()
+            }
+        }
         return win
     }
 
@@ -10427,21 +10570,52 @@ private final class QuotaAnalyticsHUDWindowController: NSObject, NSWindowDelegat
 
     private func animateOpen(window win: NSWindow, token: Int) {
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        // 严禁对包含 macOS 26 .glassEffect() 的窗口做 NSWindow.setFrame 或 SwiftUI .scaleEffect 动画：
-        // 那会在每一帧触发 WindowServer 重算整窗 980×710 液态玻璃折射场并重跑全量 body。
-        // 保持几何恒定、0 次 body 重算，仅由 WindowServer GPU 合成纯 alpha 淡入，锁定 120fps。
+        // 严禁对包含 macOS 26 .glassEffect() 的窗口做 NSWindow.setFrame 动画；
+        // 改用纯 GPU 合成的 alphaValue + CALayer 中心微缩放弹簧（0 次 SwiftUI body 重算，锁定 120fps）。
+        let layer = hostingController?.view.layer
+        layer?.removeAnimation(forKey: "harborQuotaHUDTransform")
+        let targetFrameSize = hostingController?.view.bounds.size ?? win.frame.size
+        let center = CGPoint(x: targetFrameSize.width * 0.5, y: targetFrameSize.height * 0.5)
+        func scaled(_ s: CGFloat) -> CATransform3D {
+            var t = CATransform3DIdentity
+            t = CATransform3DTranslate(t, center.x, center.y, 0)
+            t = CATransform3DScale(t, s, s, 1)
+            t = CATransform3DTranslate(t, -center.x, -center.y, 0)
+            return t
+        }
+
         win.alphaValue = reduceMotion ? 1.0 : 0.0
         win.layoutIfNeeded()
         NSApp.activate(ignoringOtherApps: true)
         win.makeKeyAndOrderFront(nil)
 
         guard !reduceMotion else { return }
+        if let layer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.transform = scaled(0.968)
+            CATransaction.commit()
+        }
         DispatchQueue.main.async { [weak self, weak win] in
             guard let self, let win, self.hudState.presentationToken == token, !self.isDismissing else { return }
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.20
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.3, 1.0)
+                ctx.duration = 0.24
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.18, 1.0, 0.32, 1.0)
                 win.animator().alphaValue = 1.0
+            }
+            if let layer = self.hostingController?.view.layer {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                layer.transform = CATransform3DIdentity
+                CATransaction.commit()
+                let spring = CASpringAnimation(keyPath: "transform")
+                spring.fromValue = NSValue(caTransform3D: scaled(0.968))
+                spring.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+                spring.mass = 1.0
+                spring.stiffness = 320
+                spring.damping = 28
+                spring.duration = spring.settlingDuration
+                layer.add(spring, forKey: "harborQuotaHUDTransform")
             }
         }
     }
@@ -10483,14 +10657,39 @@ private final class QuotaAnalyticsHUDWindowController: NSObject, NSWindowDelegat
             isDismissing = false
             return
         }
+        if let layer = hostingController?.view.layer {
+            let size = hostingController?.view.bounds.size ?? win.frame.size
+            let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
+            var t = CATransform3DIdentity
+            t = CATransform3DTranslate(t, center.x, center.y, 0)
+            t = CATransform3DScale(t, 0.976, 0.976, 1)
+            t = CATransform3DTranslate(t, -center.x, -center.y, 0)
+            let fromT = layer.presentation()?.transform ?? layer.transform
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.transform = t
+            CATransaction.commit()
+            let anim = CABasicAnimation(keyPath: "transform")
+            anim.fromValue = NSValue(caTransform3D: fromT)
+            anim.toValue = NSValue(caTransform3D: t)
+            anim.duration = 0.18
+            anim.timingFunction = CAMediaTimingFunction(controlPoints: 0.36, 0.0, 0.64, 1.0)
+            layer.add(anim, forKey: "harborQuotaHUDTransform")
+        }
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.15
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0.0, 1.0, 1.0)
+            ctx.duration = 0.17
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.36, 0.0, 0.64, 1.0)
             win.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
             Task { @MainActor in
                 guard let self, self.hudState.presentationToken == dismissToken, self.window === win else { return }
-                // 保持窗口与液态玻璃管线温热复用，避免再次点击展开时冷启动卡顿
+                if let layer = self.hostingController?.view.layer {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    layer.removeAnimation(forKey: "harborQuotaHUDTransform")
+                    layer.transform = CATransform3DIdentity
+                    CATransaction.commit()
+                }
                 win.orderOut(nil)
                 win.alphaValue = 1
                 self.isDismissing = false
@@ -10507,6 +10706,10 @@ private final class QuotaAnalyticsHUDWindowController: NSObject, NSWindowDelegat
     func windowWillClose(_ notification: Notification) {
         appearanceObserver?.cancel()
         appearanceObserver = nil
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+            self.screenObserver = nil
+        }
         window = nil
         hostingController = nil
         isDismissing = false
@@ -10565,9 +10768,9 @@ private struct HarborIOSOverlayScrollConfigurator: NSViewRepresentable {
     }
 }
 
-/// 详细额度页专用克制液态玻璃底板：
-/// 在原生 macOS 26 .regular 液态玻璃折射之上叠加适度烟熏/柔瓷滤层，
-/// 既保留一眼可辨的光学通透感与顶部高光边，又不过度透底影响图表与数字清晰度。
+/// 详细额度页专用克制磨砂玻璃底板：
+/// 固定采用原生 macOS 26 .regular 磨砂玻璃与烟熏/柔瓷滤层，不随全局通透度滑块变动，
+/// 确保图表、数字与热力图始终冷静清晰。
 private struct QuotaHUDLiquidGlassBackdrop: View {
     let isDark: Bool
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -10587,14 +10790,17 @@ private struct QuotaHUDLiquidGlassBackdrop: View {
                             )
                     } else {
                         Color.clear
-                            .glassEffect(.clear, in: shape)
+                            .glassEffect(
+                                .regular.tint(Color.white.opacity(0.38)),
+                                in: shape
+                            )
                     }
                 } else {
                     HarborVisualEffectBackdrop(material: isDark ? .hudWindow : .popover)
                         .clipShape(shape)
                 }
 
-                // 夜间模式保留暗色烟熏，日间模式保持晶莹通透同时保证图表数字清晰
+                // 夜间模式保留暗色烟熏，日间模式采用柔瓷磨砂浅底隔绝后方窗口文字穿帮
                 shape.fill(
                     LinearGradient(
                         stops: isDark
@@ -10604,9 +10810,9 @@ private struct QuotaHUDLiquidGlassBackdrop: View {
                                 .init(color: Color(red: 0.042, green: 0.050, blue: 0.066).opacity(0.56), location: 1.0),
                             ]
                             : [
-                                .init(color: Color(red: 0.96, green: 0.97, blue: 0.99).opacity(0.28), location: 0.0),
-                                .init(color: Color(red: 0.97, green: 0.98, blue: 0.995).opacity(0.18), location: 0.52),
-                                .init(color: Color(red: 0.96, green: 0.97, blue: 0.99).opacity(0.24), location: 1.0),
+                                .init(color: Color(red: 0.965, green: 0.972, blue: 0.985).opacity(0.68), location: 0.0),
+                                .init(color: Color(red: 0.972, green: 0.978, blue: 0.990).opacity(0.58), location: 0.52),
+                                .init(color: Color(red: 0.965, green: 0.972, blue: 0.985).opacity(0.64), location: 1.0),
                             ],
                         startPoint: .top,
                         endPoint: .bottom
@@ -10640,7 +10846,7 @@ private struct QuotaHUDLiquidGlassBackdrop: View {
                     )
                 )
 
-                // 精致 1px 液态玻璃边缘描边
+                // 精致 1px 边缘描边
                 shape.strokeBorder(
                     LinearGradient(
                         stops: [
@@ -10659,7 +10865,7 @@ private struct QuotaHUDLiquidGlassBackdrop: View {
     }
 }
 
-/// 详细额度页顶部时间分段胶囊：轻点缀液态玻璃材质，与大窗口底板形成克制的层次呼应
+/// 详细额度页顶部时间分段胶囊：固定使用克制 .regular 磨砂材质
 private struct QuotaHUDGlassCapsuleBackground: View {
     let isDark: Bool
     let fallbackFill: Color
@@ -10921,7 +11127,7 @@ private struct QuotaAgentHUDWindowView: View {
                     ForEach(QuotaHUDRange.allCases) { item in
                         let selected = range == item
                         Button {
-                            withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.82)) {
+                            withAnimation(reduceMotion ? nil : HarborMotion.glide) {
                                 range = item
                                 pinnedBarDayKey = nil
                             }
@@ -11056,11 +11262,11 @@ private struct QuotaAgentHUDWindowView: View {
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4)
                                 .background(palette.activeFill, in: Capsule())
-                                .overlay(Capsule().strokeBorder(Color.white.opacity(isDark ? 0.16 : 0.45), lineWidth: 0.7))
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(isDark ? 0.18 : 0.72), lineWidth: 0.7))
                                 .transition(.opacity.combined(with: .scale(scale: 0.94)))
                             }
                         }
-                        .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.84), value: inspectedDayKey)
+                        .animation(reduceMotion ? nil : HarborMotion.snappy, value: inspectedDayKey)
 
                         hudYearHeatmap(year: snapshot.year, activeKey: inspectedDayKey)
 

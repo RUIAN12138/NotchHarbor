@@ -23,6 +23,7 @@ struct Checks {
             shortLabel: "first", urgency: .runningTool, isFocused: true)]
         var next = agent
         next.animPhase = 3
+        next.orbTransitionSeconds = 1.8
         next.elapsedLabel = "0:21"
         precondition(IslandRefreshPolicy.sameContent(agent, next))
 
@@ -97,6 +98,12 @@ struct Checks {
         precondition(delay(music) == 1.05)
         let busyInterval = delay(agent, ticks: 0) ?? 0
         precondition(busyInterval == 1.05 && delay(agent, ticks: 5) == 1.05)
+        precondition(delay(agent, ticks: 6) == 1.8 && delay(agent, ticks: 60) == 1.8)
+        precondition(delay(music, ticks: 60) == 1.05)
+        // Existing activities have no duration field.
+        let previous = try! JSONEncoder().encode(agent)
+        let decoded = try! JSONDecoder().decode(NotchHarborIslandContentState.self, from: previous)
+        precondition(decoded.orbTransitionSeconds == nil)
         for urgency: NativeIslandUrgency in [.done, .approval, .attention, .idle] {
             agent.urgency = urgency
             precondition(delay(agent) == nil)

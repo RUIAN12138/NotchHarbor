@@ -83,9 +83,33 @@ enum NotchForecast {
 
         func matches(_ place: Place, office: String) -> Bool {
             let province = place.admin1.map(NotchForecast.provinceKey) ?? ""
-            let city = place.name.hasSuffix("市") ? String(place.name.dropLast()) : place.name
-            return city.count >= 2 && office.contains(city) &&
-                (province.isEmpty || office.hasPrefix(province) || office.hasPrefix(place.name + "气象台"))
+            let rawCity = place.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let bareCity = rawCity.replacingOccurrences(of: "(市|县|区)$", with: "", options: .regularExpression)
+            guard bareCity.count >= 2 else { return false }
+
+            // Strictly match only the bureau at the user's configured city/district level,
+            // preventing a prefecture city like "桂林" from matching all 12+ subordinate counties.
+            let bureaus = ["气象台", "气象局", "气象中心"]
+            guard let bureauSuffix = bureaus.first(where: { office.hasSuffix($0) }) else { return false }
+            let trimmedOffice = String(office.dropLast(bureauSuffix.count))
+            let tail: String
+            if !province.isEmpty, let range = trimmedOffice.range(of: province) {
+                // Handle "广西壮族自治区桂林市", "桂林市", and municipalities like "北京市".
+                let afterProvince = String(trimmedOffice[range.upperBound...])
+                    .replacingOccurrences(of: "^(壮族自治区|回族自治区|维吾尔自治区|特别行政区|自治区|省|市)", with: "", options: .regularExpression)
+                tail = (afterProvince.isEmpty && province == bareCity) ? bareCity : afterProvince
+            } else {
+                tail = trimmedOffice
+            }
+            if tail == rawCity || tail == bareCity || tail == bareCity + "市" {
+                return true
+            }
+            // Allow matching a subordinate district/county bureau ONLY when the user explicitly chose that county/district.
+            let isSubordinate = ["县", "区", "旗"].contains { rawCity.hasSuffix($0) }
+            if isSubordinate, tail.hasSuffix(rawCity) || tail.hasSuffix(bareCity) {
+                return true
+            }
+            return false
         }
 
         private static let issuedFormatters: [DateFormatter] = [
@@ -289,9 +313,14 @@ struct ContentView: View {
 
     @Default(.showNotHumanFace) var showNotHumanFace
     @Default(.enableShadow) private var enableShadow
+    @Default(.enableGestures) private var gesturesEnabled
+    @Default(.closeGestureEnabled) private var closeGestureEnabled
+    @Default(.boringShelf) private var shelfEnabled
     @Default(.appAppearance) private var appAppearance
     @Default(.notchGlassPreset) private var notchGlassPreset
     @Default(.notchGlassUserCustomized) private var notchGlassUserCustomized
+    @Default(.notchTopDarkness) private var notchTopDarkness
+    @Default(.notchBlackCoverage) private var notchBlackCoverage
     @Default(.siriGlassEnabled) private var siriGlassEnabled
     @Default(.siriGlassTransparency) private var siriGlassTransparency
     @Default(.siriGlassIntensity) private var siriGlassIntensity
@@ -302,6 +331,7 @@ struct ContentView: View {
     @Default(.expandNotchForAlerts) private var expandNotchForAlerts
     @Default(.showIslandSideActivities) private var showIslandSideActivities
     @Default(.notchWeatherCity) private var notchWeatherCity
+    @Default(.notchWeatherWarningPopups) private var weatherWarningPopups
     @State private var alertDetail: IslandActivity?
     @State private var compactAlertCountdown: CompactAlertCountdown?
     @State private var compactHeadphoneSnapshot: DeviceAlert?
@@ -338,7 +368,7 @@ struct ContentView: View {
     @AppStorage(AgentCompletionHaloSettings.durationKey) private var agentHaloDurationPreference = AgentCompletionHaloSettings.defaultDuration
     @State private var agentHaloAwaitingPopupID: String?
     @State private var agentHaloReadyAt: Date?
-    @State private var agentRimStartedAt: Date?
+    @State private var agentRim: AgentCompletionHaloSettings.Pulse?
     @State private var replyPullHint: CGFloat = 0
     @State private var seenAgentRequests: Set<String> = []
 
@@ -390,10 +420,14 @@ struct ContentView: View {
         .accessibilityIdentifier("agent-inline-approval")
     }
 
+    private var shouldExpandAgentAttention: Bool {
+        expandNotchForAlerts || !showIslandSideActivities
+    }
+
     private var pendingAgentPopup: IslandActivity? {
         activities.proactiveAlerts.first { alert in
             alert.agentAttentionKey.map {
-                (alert.hasPendingAgentApproval || expandNotchForAlerts || !showIslandSideActivities) && !seenAgentRequests.contains($0)
+                shouldExpandAgentAttention && !seenAgentRequests.contains($0)
             } ?? (alert.isCompletedAgentSession || (alert.kind == "agent-quota-reset" && seenAutoAlerts[alert.id] == nil))
         }
     }
@@ -413,7 +447,7 @@ struct ContentView: View {
     }
 
     private var canShowAgentHalo: Bool {
-        agentHaloDuration > 0 && vm.notchState == .closed && !vm.compactAlertPresented
+        (agentHaloDuration > 0 || agentRim?.preview == true) && vm.notchState == .closed && !vm.compactAlertPresented
             && !vm.systemIslandPresentationActive && !coordinator.isOnboardingActive
             && !spotlightGuide.isActive
     }
@@ -508,11 +542,11 @@ struct ContentView: View {
         appAppearance.colorScheme ?? systemColorScheme
     }
 
-    /// 仅在纯黑预设、关闭液态玻璃或用户手动定制了上黑下透时锁定深色外观；默认状态下跟随全局日/夜间模式。
+    /// 纯黑预设、关闭液态玻璃，或顶部压黑大面积覆盖内容区时锁定深色前景，避免日间出现黑底黑字。
     private var forcesDarkNotchGlass: Bool {
         !siriGlassEnabled
             || notchGlassPreset == .pureBlack
-            || (notchGlassUserCustomized && notchGlassPreset == .siriFade)
+            || (notchGlassUserCustomized && (notchGlassPreset == .siriFade || (notchTopDarkness >= 0.55 && notchBlackCoverage >= 0.28)))
     }
 
     private var glassHeaderScheme: ColorScheme {
@@ -539,6 +573,11 @@ struct ContentView: View {
             && vm.notchState == .open && !vm.systemIslandPresentationActive
             && usesSharedGlassShell && !reduceMotion && siriGlassIntensity > 0
             && !vm.openedForShelfDrag
+    }
+
+    private var needsMusicWingSpectrum: Bool {
+        musicLightEnabled && !reduceMotion && musicManager.isPlaying
+            && presentsSideWings && visibleWingActivity?.kind == "music"
     }
 
     private var monitorsMusicPageAudio: Bool {
@@ -707,7 +746,7 @@ struct ContentView: View {
     }
 
     private var canSwipePages: Bool {
-        Defaults[.enableGestures] && vm.notchState == .open && !vm.compactAlertPresented && !coordinator.isOnboardingActive
+        gesturesEnabled && vm.notchState == .open && !vm.compactAlertPresented && !coordinator.isOnboardingActive
             && !vm.systemIslandPresentationActive && !pageInteractionActive && !menuIsTracking
             && !vm.anyDropZoneTargeting && !ShelfSelectionModel.shared.isDragging
             && !SharingStateManager.shared.preventNotchClose
@@ -720,7 +759,7 @@ struct ContentView: View {
 
     private func swipePage(_ step: Int) -> Bool {
         guard canSwipePages,
-              let next = expandedPageRoute.neighbor(step: step, shelfEnabled: Defaults[.boringShelf]) else { return false }
+              let next = expandedPageRoute.neighbor(step: step, shelfEnabled: shelfEnabled) else { return false }
         next.activate(coordinator: coordinator, activities: activities)
         return true
     }
@@ -901,7 +940,7 @@ struct ContentView: View {
                         guard !vm.usesSystemIslandTrigger || vm.isMouseHovering(width: autoCloseHitWidth) else { return }
                         openCollapsedTrigger()
                     })
-                    .conditionalModifier(Defaults[.enableGestures]) { view in
+                    .conditionalModifier(gesturesEnabled) { view in
                         view
                             .panGesture(direction: .down, isEnabled: { canStartOpenGesture }) { translation, phase in
                                 handleDownGesture(translation: translation, phase: phase)
@@ -921,12 +960,15 @@ struct ContentView: View {
                         threshold: 4,
                         startsWithMomentum: false,
                         requiresEligibleStart: !vm.compactAlertPresented,
-                        isEnabled: {
-                            (vm.compactAlertPresented || (Defaults[.closeGestureEnabled] && Defaults[.enableGestures]))
-                                && canStartCloseGesture
-                        }
+                        isEnabled: { canStartCloseGesture }
                     ) { translation, phase in
                         handleUpGesture(translation: translation, phase: phase)
+                    }
+                    .onChange(of: closeGesturesAllowed) { _, allowed in
+                        if !allowed && vm.notchState == .open {
+                            gestureProgress = 0
+                            lateralDrag = 0
+                        }
                     }
                     .onReceive(NotificationCenter.default.publisher(for: .sharingDidFinish)) { _ in
                         if vm.notchState == .open {
@@ -1006,7 +1048,7 @@ struct ContentView: View {
                     .accessibilityLabel("展开 Notch Harbor")
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAction { openCollapsedTrigger() }
-                    .conditionalModifier(Defaults[.enableGestures]) { strip in
+                    .conditionalModifier(gesturesEnabled) { strip in
                         strip.panGesture(direction: .down, isEnabled: { canStartOpenGesture }) { translation, phase in
                             handleDownGesture(translation: translation, phase: phase)
                         }
@@ -1076,10 +1118,10 @@ struct ContentView: View {
                 )
                 .offset(x: presentsSideWings ? vm.runningAgentOffset : 0)
                 .transition(.opacity)
-            } else if let agentRimStartedAt, canShowAgentHalo {
-                AgentCompletionHalo(startedAt: agentRimStartedAt, duration: max(1, agentHaloDuration), mode: currentAgentHaloMode)
+            } else if let agentRim, canShowAgentHalo {
+                AgentCompletionHalo(startedAt: agentRim.start, duration: max(1, agentRim.duration(agentHaloDuration)), mode: currentAgentHaloMode)
                     .offset(x: presentsSideWings ? vm.runningAgentOffset : 0)
-                    .id(agentRimStartedAt)
+                    .id(agentRim.start)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .previewAgentCompletionHalo)) { _ in
@@ -1088,7 +1130,7 @@ struct ContentView: View {
             }
             agentHaloReadyAt = nil
             agentHaloAwaitingPopupID = nil
-            agentRimStartedAt = .now
+            agentRim = .init(preview: true)
         }
         .task(id: canShowAgentHalo && pendingAgentPopup == nil ? agentHaloReadyAt : nil) {
             guard let readyAt = agentHaloReadyAt, canShowAgentHalo, pendingAgentPopup == nil else { return }
@@ -1097,19 +1139,19 @@ struct ContentView: View {
             guard !Task.isCancelled, agentHaloReadyAt == readyAt, canShowAgentHalo,
                   pendingAgentPopup == nil else { return }
             agentHaloReadyAt = nil
-            agentRimStartedAt = .now
+            agentRim = .init()
         }
-        .task(id: agentRimStartedAt.map { $0.addingTimeInterval(agentHaloDuration) }) {
-            guard let start = agentRimStartedAt else { return }
-            let remaining = start.addingTimeInterval(agentHaloDuration).timeIntervalSinceNow
+        .task(id: agentRim?.end(agentHaloDuration)) {
+            guard let pulse = agentRim else { return }
+            let remaining = pulse.end(agentHaloDuration).timeIntervalSinceNow
             if remaining > 0 { try? await Task.sleep(for: .seconds(remaining)) }
-            if !Task.isCancelled, agentRimStartedAt == start { agentRimStartedAt = nil }
+            if !Task.isCancelled, agentRim == pulse { agentRim = nil }
         }
         .onChange(of: agentHaloDuration) { _, duration in
             if duration == 0 {
                 agentHaloReadyAt = nil
                 agentHaloAwaitingPopupID = nil
-                agentRimStartedAt = nil
+                agentRim = nil
             }
         }
     }
@@ -1207,10 +1249,25 @@ struct ContentView: View {
                 try? await Task.sleep(for: pointerOverInlineCompletion ? .milliseconds(80) : min(remaining, .milliseconds(80)))
             }
         }
+        .onChange(of: shelfEnabled) { _, enabled in
+            guard !enabled, !vm.isSettingsPreviewInstance, coordinator.currentView == .shelf else { return }
+            NotchPage.available(shelfEnabled: false).first?.activate(coordinator: coordinator, activities: activities)
+        }
+        .onChange(of: weatherWarningPopups) { _, enabled in
+            if !enabled, vm.compactAlertPresented, alertDetail?.kind == "weather-warning" {
+                withAnimation(shellAnimationForClose) { vm.close() }
+            }
+        }
         .onChange(of: activities.proactiveAlerts.map { $0.agentAttentionKey ?? $0.id }, initial: true) { _, ids in
             seenAgentRequests.formIntersection(Set(activities.proactiveAlerts.compactMap(\.agentAttentionKey)))
             if !activities.proactiveAlerts.contains(where: \.isCompletedAgentSession) {
                 wingHandoffUntil = nil
+            }
+            if vm.compactAlertPresented, let shown = alertDetail,
+               shown.kind == "calendar",
+               !ids.contains(shown.id) {
+                withAnimation(shellAnimationForClose) { vm.close() }
+                return
             }
             // Promote a visible original card over the earlier log-only notice.
             if vm.compactAlertPresented, let previous = activeAgentRequest,
@@ -1231,14 +1288,15 @@ struct ContentView: View {
             presentProactiveAlert()
         }
         .task(id: pendingAgentPopup.map { $0.agentAttentionKey ?? $0.id }) {
-            guard let pending = pendingAgentPopup,
-                  !Defaults[.showOnAllDisplays] || vm.screenUUID == NSScreen.screens.first?.displayUUID else { return }
+            guard let pending = pendingAgentPopup else { return }
             let key = pending.agentAttentionKey ?? pending.id
             while !Task.isCancelled, pendingAgentPopup.map({ $0.agentAttentionKey ?? $0.id }) == key,
                   Date().timeIntervalSince1970 < (pending.agentAttentionKey.flatMap {
                     activities.currentAgentAttention(for: $0)?.expires
                   } ?? pending.expires) {
-                presentProactiveAlert()
+                if isActiveAlertDisplay {
+                    presentProactiveAlert()
+                }
                 try? await Task.sleep(for: .milliseconds(500))
             }
         }
@@ -1270,7 +1328,7 @@ struct ContentView: View {
         .buttonStyle(NotchControlStyle())
         .task(id: activeCompletionPopupID) {
             replyPullHint = 0
-            guard activeCompletionPopupID != nil, Defaults[.enableGestures], !reduceMotion else { return }
+            guard activeCompletionPopupID != nil, gesturesEnabled, !reduceMotion else { return }
             try? await Task.sleep(for: .milliseconds(450))
             guard !Task.isCancelled, replyPullOffset == 0, NSEvent.pressedMouseButtons == 0 else { return }
             harborAnimate(HarborMotion.snappy) { replyPullHint = 5 }
@@ -1362,7 +1420,7 @@ struct ContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .notchPreviewRefreshWeather)) { _ in weatherRefreshRevision += 1 }
         .task(id: "\(notchWeatherCity)|\(weatherRefreshRevision)") {
-            guard !Defaults[.showOnAllDisplays] || vm.screenUUID == NSScreen.screens.first?.displayUUID else { return }
+            guard !Defaults[.showOnAllDisplays] || vm.screenUUID == NSScreen.primaryDisplay?.displayUUID else { return }
             await refreshNotchWeather(city: notchWeatherCity)
         }
         .onChange(of: vm.notchState == .closed && vm.usesSystemIslandTrigger
@@ -1397,7 +1455,9 @@ struct ContentView: View {
             guard musicLightSignal.audible && (!musicManager.hasPanelMedia || !musicManager.isPlaying) else { return }
             unidentifiedAudio = true
         }
-        .onChange(of: musicLightActive || monitorsMusicPageAudio || (presentsSideWings && visibleWingActivity?.kind == "music" && musicLightEnabled), initial: true) { _, active in musicLightSignal.setActive(active) }
+        .onChange(of: musicLightActive || monitorsMusicPageAudio || needsMusicWingSpectrum, initial: true) { _, active in
+            musicLightSignal.setActive(active)
+        }
         .onDisappear { musicLightSignal.setActive(false) }
         .onChange(of: vm.expandedNotchSize) { _, size in
             if vm.notchState == .open, vm.notchSize != size {
@@ -1498,7 +1558,7 @@ struct ContentView: View {
                     } else {
                         compactAlertCard(presentedAlert, includesTopInset: false)
                     }
-                    if Defaults[.enableGestures] {
+                    if gesturesEnabled {
                         Capsule()
                             .fill(.primary.opacity(0.27))
                             .frame(width: 21, height: 3)
@@ -1510,7 +1570,7 @@ struct ContentView: View {
                 }
                 .offset(y: replyPullOffset)
                 .contentShape(Rectangle())
-                .conditionalModifier(Defaults[.enableGestures]) { card in
+                .conditionalModifier(gesturesEnabled) { card in
                     card.panGesture(direction: .down, threshold: 8, startsWithMomentum: false,
                                     isEnabled: { activeCompletionPopupID == presentedAlert.id }) { distance, phase in
                         handleTextReplyPull(distance, phase: phase, for: presentedAlert)
@@ -1540,7 +1600,7 @@ struct ContentView: View {
                 topInset: expandedPageTopInset,
                 pageWidth: vm.expandedPageSize.width,
                 pageHeight: pageViewportHeight,
-                shelfEnabled: Defaults[.boringShelf]
+                shelfEnabled: shelfEnabled
             )
 
             VStack(alignment: .center, spacing: SpotlightGuideGeometry.coachBarTopSpacing) {
@@ -1557,7 +1617,7 @@ struct ContentView: View {
                     ZStack(alignment: .top) {
                         NotchPageContent(page: expandedPageRoute, albumArtNamespace: albumArtNamespace,
                                          viewportHeight: pageViewportHeight, previewColorScheme: systemColorScheme,
-                                         selectedID: Binding(get: { vm.selectedAgentID }, set: selectAgentSession),
+                                         selectedID: Binding(get: { vm.selectedAgentID }, set: { selectAgentSession($0) }),
                                          agentHeightChanged: updateAgentListHeight,
                                          refreshWeather: { weatherRefreshRevision += 1 },
                                          onClipboardCopy: announceClipboardCopyReceipt,
@@ -1617,12 +1677,12 @@ struct ContentView: View {
         if hidden.contains(page.rawValue) {
             hidden.removeAll { $0 == page.rawValue }
         } else {
-            let visible = NotchPage.available(shelfEnabled: Defaults[.boringShelf])
+            let visible = NotchPage.available(shelfEnabled: shelfEnabled)
             guard visible.count > 1 else { return }
             hidden.append(page.rawValue)
         }
         Defaults[.hiddenNotchPages] = hidden
-        let stillVisible = NotchPage.available(shelfEnabled: Defaults[.boringShelf])
+        let stillVisible = NotchPage.available(shelfEnabled: shelfEnabled)
         guard let current = stillVisible.first(where: {
             $0 == NotchPage.selection(coordinator: coordinator, activities: activities)
         }) else {
@@ -1757,7 +1817,7 @@ struct ContentView: View {
     private var shelfDropDelegate: GeneralDropTargetDelegate {
         GeneralDropTargetDelegate(
             isTargeted: $vm.generalDropTargeting,
-            enabled: Defaults[.boringShelf] && !ShelfSelectionModel.shared.isDragging,
+            enabled: shelfEnabled && !ShelfSelectionModel.shared.isDragging,
             receive: { providers in
                 guard !providers.isEmpty, !ShelfSelectionModel.shared.isDragging else { return false }
                 vm.dropEvent = true
@@ -1825,7 +1885,7 @@ struct ContentView: View {
     private func recentPage(at returnedAt: ContinuousClock.Instant) -> NotchPage? {
         guard let recentHoverPage, returnedAt <= recentHoverPage.until,
               recentHoverPage.screen == vm.screenUUID,
-              NotchPage.available(shelfEnabled: Defaults[.boringShelf]).contains(recentHoverPage.page) else {
+              NotchPage.available(shelfEnabled: shelfEnabled).contains(recentHoverPage.page) else {
             return nil
         }
         return recentHoverPage.page
@@ -1834,7 +1894,7 @@ struct ContentView: View {
     private var rememberedPage: NotchPage? {
         guard coordinator.openLastTabByDefault,
               let page = NotchPage(rawValue: coordinator.lastNotchPage),
-              NotchPage.available(shelfEnabled: Defaults[.boringShelf]).contains(page) else { return nil }
+              NotchPage.available(shelfEnabled: shelfEnabled).contains(page) else { return nil }
         return page
     }
 
@@ -1847,13 +1907,14 @@ struct ContentView: View {
 
         if spotlightGuide.isActive {
             NotchPage.music.activate(coordinator: coordinator, activities: activities)
-        } else if Defaults[.boringShelf] && (vm.anyDropZoneTargeting || vm.externalFileDragActive) {
+        } else if shelfEnabled && (vm.anyDropZoneTargeting || vm.externalFileDragActive) {
             coordinator.currentView = .shelf
         } else if activities.hasPendingAgentApprovals {
             NotchPage.agent.activate(coordinator: coordinator, activities: activities)
         } else if let restored = rememberedPage ?? resumed, restored != .shelf || !leaveEmptyShelf {
             restored.activate(coordinator: coordinator, activities: activities)
-        } else if Defaults[.boringShelf] && ShelfStateViewModel.shared.filePriorityActive {
+        } else if shelfEnabled && Defaults[.openShelfByDefault] && !ShelfStateViewModel.shared.isEmpty
+                    && NotchPage.available(shelfEnabled: true).contains(.shelf) {
             coordinator.currentView = .shelf
         } else if activities.runningAgent != nil,
                   vm.runningAgentVisible, vm.runningAgentWings.contains(NSEvent.mouseLocation) {
@@ -1864,7 +1925,7 @@ struct ContentView: View {
                   primary.priority >= 50 || !musicManager.isPlaying {
             coordinator.currentView = .home
             activities.showPanel = true
-        } else if Defaults[.boringShelf], activities.primary?.kind == "airdrop" {
+        } else if shelfEnabled, activities.primary?.kind == "airdrop" {
             coordinator.currentView = .shelf
         } else if musicManager.isPlaying {
             coordinator.currentView = .home
@@ -1934,10 +1995,16 @@ struct ContentView: View {
             && !ShelfStateViewModel.shared.isLoading && !SharingStateManager.shared.preventNotchClose
     }
 
+    private var isActiveAlertDisplay: Bool {
+        guard Defaults[.showOnAllDisplays] else { return true }
+        let targetUUID = (NSScreen.screen(containing: NSEvent.mouseLocation) ?? NSScreen.primaryDisplay)?.displayUUID
+        return vm.screenUUID == targetUUID
+    }
+
     private func presentProactiveAlert() {
         guard !vm.systemIslandPresentationActive, !coordinator.isOnboardingActive,
               Date() >= compactAlertMayPresentAt,
-              !Defaults[.showOnAllDisplays] || vm.screenUUID == NSScreen.screens.first?.displayUUID,
+              isActiveAlertDisplay,
               NSEvent.pressedMouseButtons == 0, !vm.externalFileDragActive else { return }
         let now = Date().timeIntervalSince1970
         seenAutoAlerts = seenAutoAlerts.filter { $0.value > now }
@@ -1946,7 +2013,7 @@ struct ContentView: View {
                 && $0.expires > now
                 && ($0.kind != "headphone-lid" || $0.id == readyHeadphoneLidID)
                 && canPresentAlert($0)
-                && ($0.hasPendingAgentApproval || $0.agentAttentionKey == nil || expandNotchForAlerts || !showIslandSideActivities)
+                && ($0.agentAttentionKey == nil || shouldExpandAgentAttention)
         }) else { return }
         openActivity(alert)
     }
@@ -2156,7 +2223,7 @@ struct ContentView: View {
     }
 
     private func showCompactAlert(_ alert: IslandActivity) {
-        agentRimStartedAt = nil
+        agentRim = nil
         hoverTask?.cancel()
         alertDetail = alert
         completionReply = AgentInteraction.shared.completionReply(for: alert)
@@ -2173,7 +2240,7 @@ struct ContentView: View {
             100
         }
         let height: CGFloat = alert.isCompactWeather ? 49 : isTestingAgentHeadMotion ? AgentReplyChoiceCard.practiceHeight
-            : alert.agentAttentionKey != nil ? approvalHeight : completionReply != nil ? 108 : alert.kind == "headphone-lid" ? 133 : isShowingClipboardReceipt ? 49 : alert.isCompletedAgentSession && Defaults[.enableGestures] ? 71 : 67
+            : alert.agentAttentionKey != nil ? approvalHeight : completionReply != nil ? 108 : alert.kind == "headphone-lid" ? 133 : isShowingClipboardReceipt ? 49 : alert.isCompletedAgentSession && gesturesEnabled ? 71 : 67
         let weatherClearance = alert.isCompactWeather
             ? getPhysicalNotchSize(screenUUID: vm.screenUUID).map { $0.height + 14 } ?? 0 : 0
         withAnimation(reduceMotion ? nil : NotchPanelMotion.presentation(compact: true)) {
@@ -2565,7 +2632,7 @@ struct ContentView: View {
                 guard !Task.isCancelled else { return }
                 
                 await MainActor.run {
-                    guard self.vm.notchState == .closed,
+                    guard self.vm.notchState == .closed, Defaults[.openNotchOnHover],
                           self.isHovering,
                           self.pointerWithinHoverArea,
                           NSEvent.pressedMouseButtons == 0 else { return }
@@ -2590,8 +2657,10 @@ struct ContentView: View {
             && vm.isMouseHovering(width: autoCloseHitWidth)
     }
 
+    private var closeGesturesAllowed: Bool { gesturesEnabled && closeGestureEnabled }
+
     private var canStartCloseGesture: Bool {
-        guard vm.notchState == .open, !vm.systemIslandPresentationActive,
+        guard closeGesturesAllowed, vm.notchState == .open, !vm.systemIslandPresentationActive,
               vm.isMouseHovering(width: autoCloseHitWidth),
               let screen = getScreenFrame(vm.screenUUID) else { return false }
         if vm.compactAlertPresented { return true }
@@ -2654,7 +2723,12 @@ struct ContentView: View {
             withAnimation(animationSpring) { lateralDrag = 0 }
             return
         }
-        guard translation > 0 else { return }
+        guard translation > 0 else {
+            if translation == 0, phase == .changed, lateralDrag * side > 0 {
+                trackFinger { lateralDrag = 0 }
+            }
+            return
+        }
         trackFinger { lateralDrag = side * min(16, translation * 0.45) }
         let required = max(30, Defaults[.gestureSensitivity] * 0.6)
         guard translation > required else { return }
@@ -2670,7 +2744,7 @@ struct ContentView: View {
     private var lateralCloseDrag: some Gesture {
         DragGesture(minimumDistance: 12)
             .onChanged { value in
-                guard Defaults[.enableGestures], canStartCloseGesture else { return }
+                guard canStartCloseGesture else { return }
                 let horizontal = value.translation.width
                 guard abs(horizontal) > abs(value.translation.height) * 1.4 else { return }
                 let side: CGFloat = horizontal < 0 ? -1 : 1
@@ -2678,7 +2752,7 @@ struct ContentView: View {
             }
             .onEnded { value in
                 defer { withAnimation(animationSpring) { lateralDrag = 0 } }
-                guard Defaults[.enableGestures], canStartCloseGesture,
+                guard canStartCloseGesture,
                       !SharingStateManager.shared.preventNotchClose else { return }
                 let horizontal = value.translation.width
                 guard abs(horizontal) > abs(value.translation.height) * 1.4,
@@ -2694,7 +2768,7 @@ struct ContentView: View {
     }
 
     private func handleUpGesture(translation: CGFloat, phase: NSEvent.Phase) {
-        if phase == .cancelled {
+        if phase == .cancelled || !closeGesturesAllowed {
             withAnimation(animationSpring) { gestureProgress = .zero }
             return
         }
@@ -2786,7 +2860,7 @@ private struct ShelfDropGlassCue: View {
                     .fixedSize(horizontal: true, vertical: false)
             }
             .padding(.horizontal, 12)
-            .frame(height: 30)
+            .frame(height: SystemIslandHoverGeometry.shelfCueHeight)
             .background(surface)
             .overlay {
                 shape.strokeBorder(
@@ -2883,21 +2957,21 @@ enum NotchPanelMotion {
     }
 
     static func spring(reduceMotion: Bool) -> Animation {
-        reduceMotion ? HarborMotion.snappy : .spring(response: openResponse, dampingFraction: 0.88, blendDuration: 0.08)
+        reduceMotion ? HarborMotion.snappy : .spring(response: openResponse, dampingFraction: 0.86, blendDuration: 0.10)
     }
 
-    /// 展开动画：严格按用户配置的展开速度缓慢柔和地展开
+    /// 展开动画：严格按用户配置的展开速度缓慢柔和地展开，iOS 阻尼自然无突兀反弹
     static func presentation(compact: Bool = false) -> Animation {
         let r = openResponse
-        return .spring(response: compact ? max(0.20, r * 0.90) : r,
-                       dampingFraction: 0.88, blendDuration: 0.08)
+        return .spring(response: compact ? max(0.22, r * 0.86) : r,
+                       dampingFraction: compact ? 0.84 : 0.86, blendDuration: 0.10)
     }
 
     /// 收起动画：按用户配置的收起速度自然平滑地收回，绝不生硬闪烁
     static func close(compact: Bool = false) -> Animation {
         let r = closeResponse
-        return .spring(response: compact ? max(0.18, r * 0.90) : r,
-                       dampingFraction: 0.92, blendDuration: 0.08)
+        return .spring(response: compact ? max(0.20, r * 0.84) : r,
+                       dampingFraction: 0.92, blendDuration: 0.10)
     }
 }
 

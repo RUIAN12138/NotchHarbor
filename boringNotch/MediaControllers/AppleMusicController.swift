@@ -9,6 +9,7 @@ import Foundation
 import Combine
 import SwiftUI
 
+@MainActor
 class AppleMusicController: MediaControllerProtocol {
     // MARK: - Properties
     @Published private var playbackState: PlaybackState = PlaybackState(
@@ -28,7 +29,7 @@ class AppleMusicController: MediaControllerProtocol {
         return true
     }
 
-    private var notificationTask: Task<Void, Never>?
+    nonisolated(unsafe) private var notificationTask: Task<Void, Never>?
     private var lastArtworkTrackKey: String?
     private var cachedArtworkData: Data?
     
@@ -170,7 +171,7 @@ class AppleMusicController: MediaControllerProtocol {
         end tell
         """
         guard let descriptor = try? await AppleScriptHelper.execute(script),
-              descriptor.numberOfItems >= 6 else { return }
+              descriptor.numberOfItems >= 6, isActive() else { return }
         let sampledAt = Date()
         let title = descriptor.atIndex(2)?.stringValue ?? "Unknown"
         let artist = descriptor.atIndex(3)?.stringValue ?? "Unknown"
@@ -192,8 +193,9 @@ class AppleMusicController: MediaControllerProtocol {
     }
 
     func updatePlaybackInfo() async {
+        guard isActive() else { return }
         guard let descriptor = try? await fetchPlaybackInfoAsync() else { return }
-        guard descriptor.numberOfItems >= 11 else { return }
+        guard descriptor.numberOfItems >= 11, isActive() else { return }
         let sampledAt = Date()
         var updatedState = self.playbackState
         

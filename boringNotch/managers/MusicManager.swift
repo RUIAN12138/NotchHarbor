@@ -29,6 +29,7 @@ class MusicManager: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var controllerCancellables = Set<AnyCancellable>()
     private var debounceIdleTask: Task<Void, Never>?
+    private var pausedAt: ContinuousClock.Instant?
     private var lyricsTask: Task<Void, Never>?
     private var timelineResyncTask: Task<Void, Never>?
     private var visibleMusicViewports: Set<UUID> = []
@@ -55,11 +56,29 @@ class MusicManager: ObservableObject {
     private var supplementalObservers: [MediaControllerType: AnyCancellable] = [:]
     private var pinnedSourceID: String?
     private var controllerGeneration = UUID()
+    private var configuredMediaSource: MediaControllerType?
+    private var applyNewMediaSource = false
     private var lastAppliedState: PlaybackState?
     /// Remembers the last actively playing music app so a brief interrupting audio
     /// (browser video, voice message, etc.) that stops does not strand the music page.
     private var lastPlayingMusicSource: (state: PlaybackState, observedAt: Date)?
     private var lastInterruptionRecoveryAt: Date = .distantPast
+
+    fileprivate struct VolumeRoute: Equatable {
+        let controllerID: ObjectIdentifier
+        let configuration: UUID
+        let selection: String?
+        let target: NowPlayingController.VolumeTarget?
+        let targetGeneration: UUID?
+    }
+
+    struct VolumeCommandToken: Equatable {
+        fileprivate let route: VolumeRoute
+        fileprivate let openingGeneration = UUID()
+    }
+
+    @MainActor @Published private(set) var volumeCommandToken: VolumeCommandToken?
+    @MainActor private var volumeCommandsEnded = false
 
     // Published properties for UI
     @Published var songTitle: String = "I'm Handsome"
@@ -143,18 +162,20 @@ class MusicManager: ObservableObject {
                 self.refreshSupplementalSources()
             }
             .store(in: &cancellables)
-        // Listen for changes to the default controller preference
-        NotificationCenter.default.publisher(for: Notification.Name.mediaControllerChanged)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.setActiveControllerBasedOnPreference()
-            }
-            .store(in: &cancellables)
-
         Defaults.publisher(.enableLyrics)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in self?.refreshLyrics() }
+            }
+            .store(in: &cancellables)
+
+        Defaults.publisher(.waitInterval, options: [])
+            .removeDuplicates(by: { $0.newValue == $1.newValue })
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, !self.isPlaying, self.pausedAt != nil else { return }
+                    self.updateIdleState(state: false)
+                }
             }
             .store(in: &cancellables)
 
@@ -168,16 +189,24 @@ class MusicManager: ObservableObject {
                 self.isNowPlayingDeprecated = false
             }
             
-            // Initialize the active controller after deprecation check
-            self.setActiveControllerBasedOnPreference()
+            // The key's default depends on the deprecation check and MusicManager.shared.
+            // Observe only after singleton initialization, never from a settings view.
+            self.observeMediaPreference()
         }
     }
 
     deinit {
-        destroy()
+        releaseResources()
     }
-    
+
+    @MainActor
     public func destroy() {
+        volumeCommandsEnded = true
+        if volumeCommandToken != nil { volumeCommandToken = nil }
+        releaseResources()
+    }
+
+    private func releaseResources() {
         debounceIdleTask?.cancel()
         lyricsTask?.cancel()
         timelineResyncTask?.cancel()
@@ -197,13 +226,26 @@ class MusicManager: ObservableObject {
 
     // MARK: - Setup Methods
     @MainActor
+    private func observeMediaPreference() {
+        Defaults.publisher(.mediaController, options: [])
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.setActiveControllerBasedOnPreference() }
+            .store(in: &cancellables)
+        setActiveControllerBasedOnPreference()
+    }
+
+    @MainActor
     private func setActiveControllerBasedOnPreference() {
+        let preference = Defaults[.mediaController]
+        guard preference != configuredMediaSource else { return }
+        applyNewMediaSource = configuredMediaSource != nil
+        configuredMediaSource = preference
+        if applyNewMediaSource { pinnedSourceID = nil }
         controllerCancellables.removeAll()
         controllerGeneration = UUID()
         if !isNowPlayingDeprecated && systemController == nil {
             systemController = NowPlayingController()
         }
-        let preference = Defaults[.mediaController]
         switch preference {
         case .nowPlaying:
             preferredController = systemController == nil ? AppleMusicController() : nil
@@ -214,6 +256,7 @@ class MusicManager: ObservableObject {
 
         preferredState = nil
         activeController = preferredController ?? systemController
+        refreshVolumeCommandToken()
         if let systemController { observe(systemController, system: true) }
         if let preferredController { observe(preferredController, system: false) }
         refreshSupplementalSources()
@@ -340,8 +383,18 @@ class MusicManager: ObservableObject {
         if summaries != sources { sources = summaries }
         if let pinnedSourceID, !available.contains(where: { $0.id == pinnedSourceID }) { self.pinnedSourceID = nil }
         let preferredID = preferredState.map { Candidate(state: $0, direct: true).id }
+        // A fresh preference outranks the previous track once, when its controller
+        // actually reports media. Never pull playback away from an active source
+        // simply because the newly selected player is paused or not running.
+        let explicitID = applyNewMediaSource
+            ? (preferredController == nil ? systemState.map { Candidate(state: $0, direct: false).id } : preferredID)
+            : nil
         let selected = MusicSourceRouting.selected(in: available, pinned: pinnedSourceID,
-                                                   previous: selectedSourceID, preferred: preferredID)
+                                                   previous: selectedSourceID, preferred: preferredID,
+                                                   explicit: explicitID)
+        if let explicitID, available.contains(where: { $0.id == explicitID }) {
+            applyNewMediaSource = false
+        }
         if selectedSourceID != selected?.id { selectedSourceID = selected?.id }
         let route = selected.flatMap { $0.direct ? routes[$0.id] : systemController }
         let previousController = activeController
@@ -352,11 +405,13 @@ class MusicManager: ObservableObject {
             updateFromPlaybackState(state)
             if previousController !== activeController { updateTimelineResyncSchedule() }
         }
+        refreshVolumeCommandToken()
     }
 
     @MainActor
     func selectSource(_ id: String) {
         guard sources.contains(where: { $0.id == id }) else { return }
+        applyNewMediaSource = false
         pinnedSourceID = id
         selectPlayback()
         Task { @MainActor [weak self] in await self?.refreshTimelinePosition() }
@@ -491,7 +546,7 @@ class MusicManager: ObservableObject {
         }
         
         self.timestampDate = state.lastUpdated
-        if kindChanged || titleChanged || artistChanged || albumChanged || bundleChanged || (durationChanged && state.duration > 0 && currentLyrics.isEmpty) {
+        if kindChanged || titleChanged || artistChanged || albumChanged || bundleChanged || (durationChanged && state.duration > 0 && currentLyrics.isEmpty && syncedLyrics.isEmpty) {
             fetchLyricsIfAvailable(bundleIdentifier: state.bundleIdentifier, title: state.title,
                                   artist: state.artist, album: state.album, duration: state.duration)
         }
@@ -542,9 +597,12 @@ class MusicManager: ObservableObject {
     }
 
     // MARK: - Lyrics
+    // The panel preference must not disable a separately opened desktop window.
+    private var needsLyrics: Bool { Defaults[.enableLyrics] || isDesktopLyricsVisible }
+
     @MainActor
     func refreshLyrics() {
-        guard Defaults[.enableLyrics] else { resetLyrics(); return }
+        guard needsLyrics else { resetLyrics(); return }
         guard isPlaying || (songDuration.isFinite && songDuration > 0)
                 || !(bundleIdentifier ?? "").isEmpty else { return }
         fetchLyricsIfAvailable(bundleIdentifier: bundleIdentifier, title: songTitle,
@@ -553,7 +611,9 @@ class MusicManager: ObservableObject {
 
     @MainActor
     private func resetLyrics() {
+        guard lyricsTrackKey != nil || isFetchingLyrics || !currentLyrics.isEmpty || !syncedLyrics.isEmpty else { return }
         lyricsTask?.cancel()
+        lyricsTask = nil
         lyricsRequestID = UUID()
         lyricsTrackKey = nil
         currentLyrics = ""
@@ -588,7 +648,7 @@ class MusicManager: ObservableObject {
                                         duration: TimeInterval, retry: Bool = false) {
         let seconds = duration.isFinite ? min(864_000, max(0, duration)) : 0
         let key = [bundleIdentifier ?? "", title, artist, album, String(Int(seconds))].joined(separator: "\u{1F}")
-        guard Defaults[.enableLyrics], isSong, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard needsLyrics, isSong, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             resetLyrics()
             return
         }
@@ -797,8 +857,8 @@ class MusicManager: ObservableObject {
     func setDesktopLyricsVisible(_ visible: Bool) {
         guard isDesktopLyricsVisible != visible else { return }
         isDesktopLyricsVisible = visible
+        if visible || !needsLyrics { refreshLyrics() }
         if visible {
-            refreshLyrics()
             Task { @MainActor [weak self] in await self?.refreshTimelinePosition() }
         }
         updateTimelineResyncSchedule()
@@ -878,37 +938,41 @@ class MusicManager: ObservableObject {
         }
     }
 
+    @MainActor
     private func updateIdleState(state: Bool) {
+        debounceIdleTask?.cancel()
+        debounceIdleTask = nil
         if state {
+            pausedAt = nil
             isPlayerIdle = false
             isMusicWingVisible = true
-            debounceIdleTask?.cancel()
-            debounceIdleTask = nil
-        } else {
-            debounceIdleTask?.cancel()
-            let lingerSeconds = max(0, Defaults[.waitInterval])
-            if lingerSeconds <= 0 {
-                isPlayerIdle = true
-                isMusicWingVisible = false
-                return
-            }
-            debounceIdleTask = Task { [weak self] in
-                guard let self = self else { return }
-                do {
-                    try await Task.sleep(for: .seconds(lingerSeconds))
-                } catch {
-                    return
-                }
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    guard !self.isPlaying else { return }
-                    harborAnimate(HarborMotion.smooth) {
-                        self.isPlayerIdle = true
-                        self.isMusicWingVisible = false
-                    }
-                }
-            }
+            return
         }
+
+        // Changing the timeout while paused adjusts the original deadline.
+        let now = ContinuousClock.now
+        let start = pausedAt ?? now
+        let limit = Defaults[.waitInterval]
+        let deadline = start.advanced(by: .seconds(limit.isFinite ? min(60, max(0, limit)) : 15))
+        guard deadline > now else {
+            finishMusicLinger()
+            return
+        }
+        pausedAt = start
+        debounceIdleTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) }
+            catch { return }
+            guard !Task.isCancelled, let self, !self.isPlaying else { return }
+            harborAnimate(HarborMotion.smooth) { self.finishMusicLinger() }
+        }
+    }
+
+    @MainActor
+    private func finishMusicLinger() {
+        pausedAt = nil
+        debounceIdleTask = nil
+        isPlayerIdle = true
+        isMusicWingVisible = false
     }
 
     private var workItem: DispatchWorkItem?
@@ -1037,8 +1101,47 @@ class MusicManager: ObservableObject {
         seek(to: newPos)
     }
     
+    @MainActor
+    private func liveVolumeRoute() -> VolumeRoute? {
+        guard !volumeCommandsEnded, let controller = commandController, controller.supportsVolumeControl else { return nil }
+        let system = controller as? NowPlayingController
+        return VolumeRoute(controllerID: ObjectIdentifier(controller), configuration: controllerGeneration,
+                           selection: selectedSourceID, target: system?.volumeTarget,
+                           targetGeneration: system?.volumeTargetGeneration)
+    }
+
+    @MainActor
+    private func refreshVolumeCommandToken() {
+        let route = liveVolumeRoute()
+        guard route != volumeCommandToken?.route else { return }
+        volumeCommandToken = route.map { VolumeCommandToken(route: $0) }
+    }
+
+    @MainActor
+    private func isCurrentVolumeToken(_ token: VolumeCommandToken) -> Bool {
+        volumeCommandToken == token && liveVolumeRoute() == token.route
+    }
+
+    @MainActor
+    func setVolume(to level: Double, expected token: VolumeCommandToken) {
+        guard level.isFinite, isCurrentVolumeToken(token), let controller = activeController else { return }
+        Task { @MainActor [weak self, weak controller] in
+            guard let self, let controller, self.activeController === controller, self.isCurrentVolumeToken(token) else { return }
+            if let system = controller as? NowPlayingController {
+                guard let target = token.route.target, let generation = token.route.targetGeneration else { return }
+                await system.setVolume(level, target: target, generation: generation) { [weak self] in
+                    self?.isCurrentVolumeToken(token) == true
+                }
+            } else {
+                await controller.setVolume(min(1, max(0, level)))
+            }
+        }
+    }
+
+    @MainActor
     func setVolume(to level: Double) {
-        sendMediaCommand { await $0.setVolume(level) }
+        guard let token = volumeCommandToken else { return }
+        setVolume(to: level, expected: token)
     }
     func openMusicApp() {
         guard let bundleID = bundleIdentifier else {
@@ -1228,7 +1331,22 @@ enum MusicLyricText {
         return lines.map { line in
             var bestIdx: Int?
             var bestDelta = 0.65
-            for (idx, cand) in translated.enumerated() where !used.contains(idx) {
+            // parse() returns sorted finite timestamps. Skip only candidates
+            // earlier than the line whose exact old distance cannot match.
+            // Keep the original scan order and tie/used-entry semantics.
+            var low = 0
+            var high = translated.count
+            while low < high {
+                let mid = low + (high - low) / 2
+                let time = translated[mid].time
+                if time < line.time && abs(time - line.time) > bestDelta {
+                    low = mid + 1
+                } else {
+                    high = mid
+                }
+            }
+            for idx in low..<translated.count where !used.contains(idx) {
+                let cand = translated[idx]
                 let delta = abs(cand.time - line.time)
                 if delta <= bestDelta {
                     bestDelta = delta
@@ -1397,9 +1515,16 @@ enum MusicLyricTimeline {
 
     static func frame(lines: [(time: Double, text: String)], plain: String, elapsed: Double) -> Frame {
         guard !lines.isEmpty else {
-            let text = plain.split(whereSeparator: \.isNewline)
-                .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-                .prefix(2).joined(separator: "\n")
+            var selected: [String] = []
+            var begin = plain.startIndex
+            while begin < plain.endIndex && selected.count < 2 {
+                let end = plain[begin...].firstIndex(where: \.isNewline) ?? plain.endIndex
+                let line = plain[begin..<end].trimmingCharacters(in: .whitespaces)
+                if !line.isEmpty { selected.append(line) }
+                guard end != plain.endIndex else { break }
+                begin = plain.index(after: end)
+            }
+            let text = selected.joined(separator: "\n")
             return Frame(current: text, next: nil, index: nil, isPrelude: false)
         }
         let time = elapsed.isFinite ? max(0, elapsed) : 0

@@ -29,6 +29,7 @@ import Dispatch
 @MainActor final class UnifiedActivities {
     static let shared = UnifiedActivities()
     func announceClipboard(kindLabel: String, detail: String) {}
+    func withdrawClipboardAnnouncement() {}
 }
 import Foundation
 import ImageIO
@@ -267,6 +268,7 @@ struct ClipboardPersistenceTests {
             let target = makePasteboard()
             let rebuilt = await restoredStore(directory: directory, pasteboard: target)
             check(rebuilt.items.count == 1, "persist text: one entry restored")
+            check(rebuilt.latestCopy == nil, "persist text: archive restore does not emit an island copy receipt")
             if let content = textContent(of: rebuilt.items.first) {
                 check(content.text == original, "persist text: full body restored exactly")
                 check(content.text.utf8.count > 420, "persist text: body is longer than a preview")

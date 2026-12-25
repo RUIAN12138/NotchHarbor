@@ -138,10 +138,10 @@ final class FaceGlanceModel {
         case .failed(let detail):
             reading = Reading(faces: 0, tooFar: false, score: nil, quality: nil, message: detail)
         case .face(let embedding, let quality):
-            let score = profile.map { Int(((FaceEmbedding.cosineSimilarity(embedding, $0.template) + 1) / 2) * 100) }
+            let similarity = profile.map { (FaceEmbedding.cosineSimilarity(embedding, $0.template) + 1) / 2 }
+            let score = similarity.map { Int($0 * 100) }
             let message: String
-            if let score {
-                let similarity = (FaceEmbedding.cosineSimilarity(embedding, profile!.template) + 1) / 2
+            if let similarity {
                 message = similarity >= matchThreshold ? "已认出你" : "不像已录入的人"
             } else {
                 message = "检测到人脸，未录入"

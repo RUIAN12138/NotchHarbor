@@ -219,6 +219,13 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.notchharbor.agentwatch.fsevents", qos: .utility)
     private let onUpdate: @Sendable ([AgentWatchSessionSnapshot]) -> Void
 
+    // Each watcher start creates a fresh engine. A stop request is terminal
+    // for this one; make it visible immediately, not only after the serial
+    // queue finishes a directory scan. No stream operations move off queue.
+    private let stopLock = NSLock()
+    private var stopped = false
+    private var isStopped: Bool { stopLock.withLock { stopped } }
+
     private var streamRef: FSEventStreamRef?
     private var fingerprints: [String: FileFingerprint] = [:]
     private var pendingPaths: Set<String> = []
@@ -277,7 +284,7 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
 
     func observe(brand: NativeIslandAgentBrand, id: String, knownPath: String?) {
         queue.async { [weak self] in
-            guard let self else { return }
+            guard let self, !self.isStopped else { return }
             if let knownPath, self.isWatchedLogFile(knownPath), FileManager.default.fileExists(atPath: knownPath) {
                 self.enqueueChangedPaths([knownPath])
                 return
@@ -291,6 +298,7 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
             if source == .antigravity {
                 let lower = identity.uuidString.lowercased()
                 for agRoot in self.antigravityRoots {
+                    guard !self.isStopped else { return }
                     let direct = "\(agRoot)/\(lower)/.system_generated/logs/transcript.jsonl"
                     if FileManager.default.fileExists(atPath: direct) {
                         self.enqueueChangedPaths([direct])
@@ -299,8 +307,10 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
                 }
                 return
             }
+            guard !self.isStopped else { return }
             let path = source == .codex ? self.codexRoot : (source == .claude ? self.claudeRoot : self.geminiRoot)
-            if let url = try? AgentConversationHistory.find(in: URL(fileURLWithPath: path), source: source, id: identity) {
+            if let url = try? AgentConversationHistory.find(in: URL(fileURLWithPath: path), source: source, id: identity,
+                                                            shouldStop: { self.isStopped }) {
                 self.enqueueChangedPaths([url.path])
             }
         }
@@ -308,12 +318,22 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
 
     func start() {
         queue.async { [weak self] in
-            self?.startStreamOnQueue()
-            self?.scanRecentFilesOnQueue()
+            guard let self, !self.isStopped else { return }
+            self.startStreamOnQueue()
+            guard !self.isStopped else { return }
+            self.scanRecentFilesOnQueue()
         }
     }
 
     func stop() {
+        let firstStop = stopLock.withLock {
+            guard !stopped else { return false }
+            stopped = true
+            return true
+        }
+        guard firstStop else { return }
+        // Keep retaining the engine until cleanup on its own queue: the
+        // FSEvents stream's client context is an unretained engine pointer.
         queue.async { [self] in
             self.debounceWorkItem?.cancel()
             self.debounceWorkItem = nil
@@ -328,10 +348,10 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
     }
 
     private func startStreamOnQueue() {
-        guard streamRef == nil else { return }
+        guard !isStopped, streamRef == nil else { return }
         let fm = FileManager.default
         let roots = ([claudeRoot, codexRoot, geminiRoot] + antigravityRoots).filter { fm.fileExists(atPath: $0) }
-        guard !roots.isEmpty else { return }
+        guard !isStopped, !roots.isEmpty else { return }
 
         var context = FSEventStreamContext(
             version: 0,
@@ -375,6 +395,7 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
     }
 
     private func enqueueChangedPaths(_ paths: [String]) {
+        guard !isStopped else { return }
         var accepted = false
         for path in paths {
             if isWatchedLogFile(path) {
@@ -382,7 +403,7 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
                 accepted = true
             }
         }
-        guard accepted else { return }
+        guard accepted, !isStopped else { return }
 
         // Coalesce bursts in a bounded window: continually arriving writes must not
         // postpone the next visible update indefinitely.
@@ -398,32 +419,36 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
         debounceWorkItem = nil
         let batch = pendingPaths
         pendingPaths.removeAll()
-        guard !batch.isEmpty else { return }
+        guard !isStopped, !batch.isEmpty else { return }
 
         var snapshots: [AgentWatchSessionSnapshot] = []
         for path in batch {
+            guard !isStopped else { return }
             if let snap = parseIfChanged(path: path) {
                 snapshots.append(snap)
             }
         }
-        if !snapshots.isEmpty {
+        if !isStopped, !snapshots.isEmpty {
             onUpdate(snapshots)
         }
     }
 
     private func scanRecentFilesOnQueue() {
+        guard !isStopped else { return }
         let fm = FileManager.default
         let cutoff = Date().timeIntervalSince1970 - Self.initialScanMaxAge
         var candidates: [(path: String, mtime: TimeInterval)] = []
 
-        for root in [claudeRoot, codexRoot, geminiRoot] where fm.fileExists(atPath: root) {
-            guard let enumerator = fm.enumerator(
+        for root in [claudeRoot, codexRoot, geminiRoot] {
+            guard !isStopped else { return }
+            guard fm.fileExists(atPath: root), let enumerator = fm.enumerator(
                 at: URL(fileURLWithPath: root),
                 includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
                 options: [.skipsHiddenFiles]
             ) else { continue }
 
             for case let fileURL as URL in enumerator {
+                guard !isStopped else { return }
                 let path = fileURL.path
                 guard isWatchedLogFile(path) else { continue }
                 guard let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey]),
@@ -435,7 +460,9 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
         }
         // Antigravity transcript lives inside hidden `.system_generated/logs/transcript.jsonl`,
         // so probe each conversation folder directly instead of descending hidden trees.
-        for agRoot in antigravityRoots where fm.fileExists(atPath: agRoot) {
+        for agRoot in antigravityRoots {
+            guard !isStopped else { return }
+            guard fm.fileExists(atPath: agRoot) else { continue }
             let rootURL = URL(fileURLWithPath: agRoot)
             guard let dirs = try? fm.contentsOfDirectory(
                 at: rootURL,
@@ -443,6 +470,7 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
                 options: [.skipsHiddenFiles]
             ) else { continue }
             for dirURL in dirs {
+                guard !isStopped else { return }
                 let transcriptURL = dirURL
                     .appendingPathComponent(".system_generated", isDirectory: true)
                     .appendingPathComponent("logs", isDirectory: true)
@@ -455,14 +483,16 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
             }
         }
 
+        guard !isStopped else { return }
         candidates.sort { $0.mtime > $1.mtime }
         var snapshots: [AgentWatchSessionSnapshot] = []
         for item in candidates.prefix(10) {
+            guard !isStopped else { return }
             if let snap = parseIfChanged(path: item.path) {
                 snapshots.append(snap)
             }
         }
-        if !snapshots.isEmpty {
+        if !isStopped, !snapshots.isEmpty {
             onUpdate(snapshots)
         }
     }
@@ -485,6 +515,7 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
     }
 
     private func parseIfChanged(path: String) -> AgentWatchSessionSnapshot? {
+        guard !isStopped else { return nil }
         var st = stat()
         guard lstat(path, &st) == 0 else { return nil }
         // 拒绝符号链接，防止路径穿越
@@ -493,10 +524,10 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
         let size = UInt64(max(0, st.st_size))
         let mtime = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1_000_000_000.0
         let fp = FileFingerprint(size: size, mtime: mtime, inode: st.st_ino)
-        if fingerprints[path] == fp {
+        let previous = fingerprints[path]
+        if previous == fp {
             return nil
         }
-        let previous = fingerprints[path]
         fingerprints[path] = fp
         if fingerprints.count > 64 {
             let recentKeys = fingerprints
@@ -518,6 +549,7 @@ private final class AgentWatchFSEventsEngine: @unchecked Sendable {
             $0.offset <= size && size - $0.offset <= UInt64(burstLimit) ? $0.offset : nil
         }
         let budget = path.hasSuffix(".json") || skip != nil ? burstLimit : Self.tailReadBytes
+        guard !isStopped else { return nil }
         guard let data = readTailData(path: path, maxBytes: budget, startingAt: skip, expectedSize: size, inode: fp.inode),
               !data.isEmpty else {
             fingerprints.removeValue(forKey: path)

@@ -22,7 +22,7 @@ enum IslandAgentProgress {
             .replacingOccurrences(of: #"\x60[^\x60]*\x60"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: "**", with: "")
             .trimmingCharacters(in: CharacterSet(charactersIn: "#* \t\n\r"))
-        guard let head = line.split(whereSeparator: { $0.isNewline || "。！？".contains($0) }).first else { return nil }
+        guard let head = line.split(maxSplits: 1, whereSeparator: { $0.isNewline || "。！？".contains($0) }).first else { return nil }
         line = head.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard !line.isEmpty, !placeholders.contains(line.lowercased()),
               line.range(of: #"(?i)^(?:git|bash|zsh|python3?|curl|cat|sudo|exec|node|ssh|npm|chmod|cp|mv|rm)\s|\b(?:pwd|pass|apikey|authorization|token|secret|user)\s*[:=]"#, options: .regularExpression) == nil,

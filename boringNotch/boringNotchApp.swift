@@ -73,6 +73,7 @@ private enum SystemIslandAccessibility {
                   (bounds["Height"]?.doubleValue ?? 0) > screen.safeAreaInsets.top + 8 else { return nil }
             return (row[kCGWindowNumber as String] as? NSNumber)?.intValue
         })
+        guard !hudIDs.isEmpty else { return Snapshot(reservedWidth: 0) }
         func nativeHit(_ point: NSPoint) -> Bool {
             var hit = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0)
             if hit == ownWindow { hit = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: ownWindow) }
@@ -151,7 +152,9 @@ struct DynamicNotchApp: App {
         if CommandLine.arguments.contains("--prepare-identity-migration") {
             exit(EXIT_SUCCESS)
         }
+        guard HarborLoginItem.acceptsLaunch() else { exit(EXIT_SUCCESS) }
         RetiredDefaults.purgeOnce()
+        HarborGlassTarget.separateLyricsOpticsIfNeeded()
         SettingsWindowController.shared.setUpdaterController(Self.updaterController)
     }
 
@@ -196,11 +199,25 @@ private final class HarborStatusPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+private final class HarborStatusPopoverContainerView: NSView {
+    weak var interactiveContentView: NSView?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let target = interactiveContentView else { return nil }
+        let local = convert(point, from: superview)
+        guard target.frame.contains(local) else { return nil }
+        return super.hitTest(point)
+    }
+}
+
 /// A borderless, transparent floating panel anchored to the status item so native
 /// Liquid Glass refracts the live desktop directly without `NSPopover`'s frosted chrome.
 @MainActor
 private final class HarborStatusPopover: NSObject {
     private var panel: HarborStatusPanel?
+    private var popoverHost: NSViewController?
+    private weak var popoverLayerView: NSView?
+    private weak var clipCanvasView: NSView?
     private var statusItem: NSStatusItem?
     private var itemVisibility: NSKeyValueObservation?
     private var localClickMonitor: Any?
@@ -209,17 +226,20 @@ private final class HarborStatusPopover: NSObject {
     private var resignKeyObserver: NSObjectProtocol?
     private var resignActiveObserver: NSObjectProtocol?
     private var appearanceObserver: AnyCancellable?
+    private var cornerRadiusObserver: AnyCancellable?
     private var openedAt: Date = .distantPast
     private var closedAt: Date = .distantPast
     private var presentationID: UUID?
+    private var activePivot: CGPoint = .zero
+    private var activeUpSign: CGFloat = -1
+    private var closeTeardownTask: Task<Void, Never>?
     private var isClosing = false
     private var cpuObservation: AnyCancellable?
     private var waveObservation: AnyCancellable?
-    private var waveSamplingHeld = false
-    private var displayedQuotaProvider: String?
+    private var quotaObservation: AnyCancellable?
     private var observers = Set<AnyCancellable>()
 
-    private var isShown: Bool { panel?.isVisible == true }
+    private var isShown: Bool { panel?.isVisible == true && !isClosing }
 
     override init() {
         super.init()
@@ -228,16 +248,18 @@ private final class HarborStatusPopover: NSObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] enabled in self?.setEnabled(enabled) }
             .store(in: &observers)
-        UnifiedActivities.shared.objectWillChange
-            .merge(with: AgentAPIUsageLedger.shared.objectWillChange,
-                   NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).map { _ in () })
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.updateLabel()
-            }
-            .store(in: &observers)
-        // The memory sampler starts when its card appears, not at launch: a
-        // 1 Hz publisher for a panel nobody is looking at was pure overhead.
+        // AppStorage and the right-click menu use the same raw preference keys.
+        // Avoid rebuilding a status icon for unrelated slider/clipboard writes.
+        Defaults.publisher(keys: [
+            Defaults.Key<String?>(HarborMenuMetric.key),
+            Defaults.Key<String?>(HarborWaveMetric.key),
+            Defaults.Key<String?>(AgentUsageSelection.key),
+            Defaults.Key<Bool?>(AgentSuggestionAPI.enabledKey),
+            Defaults.Key<Bool?>(AgentUsageStatusLabel.showsNameKey)
+        ], options: [])
+        .receive(on: RunLoop.main)
+        .sink { [weak self] _ in self?.updateLabel() }
+        .store(in: &observers)
         if UserDefaults.standard.string(forKey: HarborMenuMetric.key) == "memory" {
             UserDefaults.standard.set(HarborMenuMetric.cpu.rawValue, forKey: HarborMenuMetric.key)
         }
@@ -263,24 +285,31 @@ private final class HarborStatusPopover: NSObject {
             updateLabel()
         } else if let statusItem {
             closePanel()
-            MenuCPUMonitor.shared.stop()
-            cpuObservation = nil
-            waveObservation = nil
-            if waveSamplingHeld {
-                HarborWaveHistory.shared.deactivate()
-                waveSamplingHeld = false
-            }
+            releaseUnusedSources(keeping: nil)
             itemVisibility = nil
             NSStatusBar.system.removeStatusItem(statusItem)
             self.statusItem = nil
         }
     }
 
+    private func releaseUnusedSources(keeping mode: HarborMenuMetric?) {
+        if mode != .wave, waveObservation != nil {
+            waveObservation = nil
+            HarborWaveHistory.shared.deactivate()
+        }
+        if mode != .cpu, cpuObservation != nil {
+            cpuObservation = nil
+            MenuCPUMonitor.shared.stop()
+        }
+        if mode != .quota { quotaObservation = nil }
+    }
+
     private func updateLabel() {
         guard let button = statusItem?.button else { return }
         let preferences = UserDefaults.standard
-        if preferences.string(forKey: HarborMenuMetric.key) == HarborMenuMetric.cpu.rawValue {
-            displayedQuotaProvider = nil
+        let mode = HarborMenuMetric(rawValue: preferences.string(forKey: HarborMenuMetric.key) ?? "") ?? .quota
+        releaseUnusedSources(keeping: mode)
+        if mode == .cpu {
             let monitor = MenuCPUMonitor.shared
             monitor.start()
             HarborMenuMetric.applyCPU(to: button, load: monitor.points.last?.load)
@@ -293,16 +322,9 @@ private final class HarborStatusPopover: NSObject {
             }
             return
         }
-        MenuCPUMonitor.shared.stop()
-        cpuObservation = nil
-
-        if preferences.string(forKey: HarborMenuMetric.key) == HarborMenuMetric.wave.rawValue {
-            displayedQuotaProvider = nil
+        if mode == .wave {
             let history = HarborWaveHistory.shared
-            if !waveSamplingHeld {
-                history.activate()
-                waveSamplingHeld = true
-            }
+            if waveObservation == nil { history.activate() }
             let metric = HarborWaveMetric(
                 rawValue: preferences.string(forKey: HarborWaveMetric.key) ?? ""
             ) ?? .cpu
@@ -317,23 +339,30 @@ private final class HarborStatusPopover: NSObject {
             }
             return
         }
-        waveObservation = nil
-        if waveSamplingHeld {
-            HarborWaveHistory.shared.deactivate()
-            waveSamplingHeld = false
-        }
-
         let activity = UnifiedActivities.shared
+        if quotaObservation == nil {
+            let activeSource = activity.$activities
+                .receive(on: RunLoop.main)
+                .map { _ in UnifiedActivities.shared.effectiveAutoQuotaSource }
+                .removeDuplicates()
+                .dropFirst()
+                .map { _ in () }
+            quotaObservation = Publishers.MergeMany([
+                activity.$agentUsage.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+                activity.$autoQuotaProviderID.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+                activeSource.eraseToAnyPublisher(),
+                AgentAPIUsageLedger.shared.objectWillChange.eraseToAnyPublisher(),
+                NotificationCenter.default.publisher(for: .NSCalendarDayChanged).map { _ in () }.eraseToAnyPublisher()
+            ])
+            .receive(on: RunLoop.main)
+            .throttle(for: .milliseconds(80), scheduler: RunLoop.main, latest: true)
+            .sink { [weak self] _ in self?.updateLabel() }
+        }
         let selection = AgentUsageSelection.resolve(
             activity.agentUsage, preferred: preferences.string(forKey: AgentUsageSelection.key) ?? "",
             active: activity.effectiveAutoQuotaSource, apiEnabled: preferences.bool(forKey: AgentSuggestionAPI.enabledKey),
             today: AgentAPIUsageLedger.shared.today
         )
-        if case .provider(let provider) = selection, provider.id == "deepseek" {
-            displayedQuotaProvider = provider.id
-        } else {
-            displayedQuotaProvider = nil
-        }
         AgentUsageStatusLabel.apply(to: button, selection: selection)
     }
 
@@ -457,78 +486,23 @@ private final class HarborStatusPopover: NSObject {
     @objc private func setShowAgentName(_ sender: NSMenuItem) {
         guard let show = sender.representedObject as? Bool else { return }
         UserDefaults.standard.set(show, forKey: AgentUsageStatusLabel.showsNameKey)
-        updateLabel()
     }
 
     private static let fixedPopoverSize = CGSize(width: 332, height: 632)
+    private static let springSideMargin: CGFloat = 34
+    private static let springBottomMargin: CGFloat = 40
+    private static let springTopHeadroom: CGFloat = 26
 
-    private func showPopover(from button: NSStatusBarButton?, provider: String?) {
-        if isShown {
-            closePanel()
-            return
-        }
-        guard let button, let anchorWindow = button.window else { return }
-        let id = UUID()
-        presentationID = id
+    private static func popoverTransform(scale: CGFloat, offsetY: CGFloat, pivot: CGPoint) -> CATransform3D {
+        var t = CATransform3DIdentity
+        t = CATransform3DTranslate(t, pivot.x, pivot.y + offsetY, 0)
+        t = CATransform3DScale(t, scale, scale, 1)
+        t = CATransform3DTranslate(t, -pivot.x, -pivot.y, 0)
+        return t
+    }
 
-        let content = AgentUsagePopover(initialProvider: provider,
-                                        readMemoryApps: { await XPCHelperClient.shared.appMemoryRanking() },
-                                        readPowerApps: { await XPCHelperClient.shared.appPowerRanking() }) { [weak self] in
-            self?.closePanel()
-            SettingsWindowController.shared.showWindow()
-        }
-        .buttonStyle(HarborJellyButtonStyle())
-
-        let host = NSHostingController(rootView: content)
-        host.sizingOptions = []
-        host.view.wantsLayer = true
-        host.view.layer?.backgroundColor = NSColor.clear.cgColor
-
-        let size = Self.fixedPopoverSize
-        let buttonFrame = anchorWindow.convertToScreen(button.convert(button.bounds, to: nil))
-        let screen = anchorWindow.screen ?? NSScreen.main ?? NSScreen.screens.first
-        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let margin: CGFloat = 8
-        let rawX = buttonFrame.midX - size.width / 2
-        let x = min(max(visible.minX + margin, rawX), visible.maxX - size.width - margin)
-        let y = max(visible.minY + margin, buttonFrame.minY - size.height - 6)
-
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let targetFrame = NSRect(origin: NSPoint(x: x, y: y), size: size)
-        let startFrame = reduceMotion ? targetFrame : NSRect(origin: NSPoint(x: x, y: y + 10), size: size)
-        let panel = HarborStatusPanel(
-            contentRect: startFrame,
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.ignoresMouseEvents = false
-        // 透明边框窗口开启 WindowServer 系统阴影会在每帧动画时触发整窗 Alpha 通道回读与重算，导致悬浮动效掉到个位数帧率
-        panel.hasShadow = false
-        panel.level = .popUpMenu
-        panel.hidesOnDeactivate = false
-        panel.isMovable = false
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        applyPanelAppearance(to: panel)
-        panel.contentViewController = host
-        panel.setContentSize(size)
-        panel.alphaValue = reduceMotion ? 1.0 : 0.0
-        openedAt = Date()
-        isClosing = false
-        self.panel = panel
-        panel.orderFrontRegardless()
-        panel.makeKey()
-        if !reduceMotion {
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.22
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.3, 1.0)
-                panel.animator().alphaValue = 1.0
-                panel.animator().setFrame(targetFrame, display: true)
-            }
-        }
-
+    private func installActiveObservers(for panel: NSPanel) {
+        removeActiveObservers()
         appearanceObserver = Defaults.publisher(.appAppearance)
             .map(\.newValue)
             .removeDuplicates()
@@ -536,6 +510,23 @@ private final class HarborStatusPopover: NSObject {
             .sink { [weak self] _ in
                 guard let self, let panel = self.panel else { return }
                 self.applyPanelAppearance(to: panel)
+                self.updateShadowAppearance(for: panel)
+            }
+
+        cornerRadiusObserver = Defaults.publisher(.liquidGlassCornerRadius)
+            .map(\.newValue)
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] radius in
+                guard let self else { return }
+                let r = CGFloat(radius)
+                self.clipCanvasView?.layer?.cornerRadius = r
+                self.popoverLayerView?.layer?.shadowPath = CGPath(
+                    roundedRect: CGRect(origin: .zero, size: Self.fixedPopoverSize),
+                    cornerWidth: r,
+                    cornerHeight: r,
+                    transform: nil
+                )
             }
 
         resignKeyObserver = NotificationCenter.default.addObserver(
@@ -568,7 +559,6 @@ private final class HarborStatusPopover: NSObject {
         localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: clicks) { [weak self] event in
             guard let self, self.isShown,
                   Date().timeIntervalSince(self.openedAt) > 0.14,
-                  event.window !== self.panel,
                   !self.isInsidePanel(NSEvent.mouseLocation),
                   !self.isOverStatusButton(NSEvent.mouseLocation) else { return event }
             self.closePanel()
@@ -582,11 +572,248 @@ private final class HarborStatusPopover: NSObject {
             self.closePanel()
         }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            if event.keyCode == 53, self?.isShown == true {
-                self?.closePanel()
+            guard let self, self.isShown else { return event }
+            if event.keyCode == 53 {
+                if HarborMenuPopoverShortcut.dismissOverlayIfNeeded?() == true {
+                    return nil
+                }
+                self.closePanel()
                 return nil
             }
-            return event
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            guard flags == .command else { return event }
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case ",":
+                self.closePanel()
+                SettingsWindowController.shared.showWindow()
+                return nil
+            case "r":
+                HarborMenuPopoverShortcut.postRefresh()
+                return nil
+            case "1":
+                HarborMenuPopoverShortcut.postSelectTab(0)
+                return nil
+            case "2":
+                HarborMenuPopoverShortcut.postSelectTab(1)
+                return nil
+            case "3":
+                HarborMenuPopoverShortcut.postSelectTab(2)
+                return nil
+            case "4":
+                HarborMenuPopoverShortcut.postSelectTab(3)
+                return nil
+            case "[":
+                HarborMenuPopoverShortcut.postStepTab(-1)
+                return nil
+            case "]":
+                HarborMenuPopoverShortcut.postStepTab(1)
+                return nil
+            default:
+                return event
+            }
+        }
+    }
+
+    private func removeActiveObservers() {
+        appearanceObserver = nil
+        cornerRadiusObserver = nil
+        if let resignKeyObserver { NotificationCenter.default.removeObserver(resignKeyObserver) }
+        if let resignActiveObserver { NotificationCenter.default.removeObserver(resignActiveObserver) }
+        resignKeyObserver = nil
+        resignActiveObserver = nil
+        if let localClickMonitor { NSEvent.removeMonitor(localClickMonitor) }
+        if let globalClickMonitor { NSEvent.removeMonitor(globalClickMonitor) }
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        localClickMonitor = nil
+        globalClickMonitor = nil
+        keyMonitor = nil
+    }
+
+    private func runOpenSpring(on layer: CALayer, fromPresentation: Bool) {
+        let fromTransform = fromPresentation
+            ? (layer.presentation()?.transform ?? Self.popoverTransform(scale: 0.90, offsetY: activeUpSign * 11, pivot: activePivot))
+            : Self.popoverTransform(scale: 0.90, offsetY: activeUpSign * 11, pivot: activePivot)
+        let fromOpacity = fromPresentation ? (layer.presentation()?.opacity ?? 0.0) : 0.0
+
+        layer.removeAnimation(forKey: "harborPopoverTransform")
+        layer.removeAnimation(forKey: "harborPopoverOpacity")
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.transform = CATransform3DIdentity
+        layer.opacity = 1.0
+        CATransaction.commit()
+
+        let spring = CASpringAnimation(keyPath: "transform")
+        spring.fromValue = NSValue(caTransform3D: fromTransform)
+        spring.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+        spring.mass = 1.0
+        spring.stiffness = 340
+        spring.damping = 30
+        spring.initialVelocity = 0
+        spring.duration = spring.settlingDuration
+        spring.fillMode = .backwards
+        layer.add(spring, forKey: "harborPopoverTransform")
+
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = fromOpacity
+        fade.toValue = 1.0
+        fade.duration = 0.20
+        fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.20, 1.0, 0.34, 1.0)
+        layer.add(fade, forKey: "harborPopoverOpacity")
+    }
+
+    private func showPopover(from button: NSStatusBarButton?, provider: String?) {
+        // Interruptible mid-close reversal: clicking while closing springs cleanly right back open.
+        if isClosing, let panel, let layer = popoverLayerView?.layer {
+            closeTeardownTask?.cancel()
+            closeTeardownTask = nil
+            isClosing = false
+            presentationID = UUID()
+            openedAt = Date()
+            panel.orderFrontRegardless()
+            panel.makeKey()
+            installActiveObservers(for: panel)
+            runOpenSpring(on: layer, fromPresentation: true)
+            return
+        }
+        if isShown {
+            closePanel()
+            return
+        }
+        guard let button, let anchorWindow = button.window else { return }
+        closeTeardownTask?.cancel()
+        closeTeardownTask = nil
+        let id = UUID()
+        presentationID = id
+
+        let content = AgentUsagePopover(initialProvider: provider,
+                                        readMemoryApps: { await XPCHelperClient.shared.appMemoryRanking() },
+                                        readPowerApps: { await XPCHelperClient.shared.appPowerRanking() }) { [weak self] in
+            self?.closePanel()
+            SettingsWindowController.shared.showWindow()
+        }
+        .buttonStyle(HarborJellyButtonStyle())
+
+        let host = NSHostingController(rootView: content)
+        host.sizingOptions = []
+        host.view.wantsLayer = true
+        host.view.layer?.backgroundColor = NSColor.clear.cgColor
+
+        let size = Self.fixedPopoverSize
+        let buttonFrame = anchorWindow.convertToScreen(button.convert(button.bounds, to: nil))
+        let screen = anchorWindow.screen ?? NSScreen.screen(containing: NSEvent.mouseLocation) ?? NSScreen.primaryDisplay
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let margin: CGFloat = 8
+        let rawX = buttonFrame.midX - size.width / 2
+        let x = min(max(visible.minX + margin, rawX), visible.maxX - size.width - margin)
+        let y = max(visible.minY + margin, buttonFrame.minY - size.height - 6)
+
+        // Static NSPanel frame with transparent breathing margins so the 120Hz CoreAnimation spring
+        // never triggers WindowServer setFrame recalculation on macOS 26 .glassEffect().
+        let containerSize = CGSize(
+            width: size.width + Self.springSideMargin * 2,
+            height: size.height + Self.springBottomMargin + Self.springTopHeadroom
+        )
+        let containerFrame = NSRect(
+            x: x - Self.springSideMargin,
+            y: y - Self.springBottomMargin,
+            width: containerSize.width,
+            height: containerSize.height
+        )
+        let container = HarborStatusPopoverContainerView(frame: NSRect(origin: .zero, size: containerSize))
+        container.wantsLayer = true
+        container.layer?.backgroundColor = NSColor.clear.cgColor
+        container.layer?.masksToBounds = false
+
+        let cornerRadius = CGFloat(Defaults[.liquidGlassCornerRadius])
+        let isDarkShadow = Self.isDarkAppearance(in: screen)
+        // Outer wrapper keeps GPU shadowPath unclipped while inner canvas clips rounded content.
+        let shadowWrapper = NSView(frame: NSRect(x: Self.springSideMargin, y: Self.springBottomMargin, width: size.width, height: size.height))
+        shadowWrapper.wantsLayer = true
+        shadowWrapper.layer?.backgroundColor = NSColor.clear.cgColor
+        shadowWrapper.layer?.masksToBounds = false
+        shadowWrapper.layer?.shadowColor = NSColor.black.cgColor
+        shadowWrapper.layer?.shadowOpacity = isDarkShadow ? 0.28 : 0.13
+        shadowWrapper.layer?.shadowRadius = 15
+        shadowWrapper.layer?.shadowOffset = CGSize(width: 0, height: -5)
+        shadowWrapper.layer?.shadowPath = CGPath(
+            roundedRect: CGRect(origin: .zero, size: size),
+            cornerWidth: cornerRadius,
+            cornerHeight: cornerRadius,
+            transform: nil
+        )
+
+        // Non-flipped wrapper guarantees consistent bottom-left coordinates (y = height is top edge, +offsetY moves up).
+        let canvas = NSView(frame: NSRect(origin: .zero, size: size))
+        canvas.wantsLayer = true
+        canvas.layer?.backgroundColor = NSColor.clear.cgColor
+        canvas.layer?.masksToBounds = true
+        canvas.layer?.cornerCurve = .continuous
+        canvas.layer?.cornerRadius = cornerRadius
+        host.view.frame = NSRect(origin: .zero, size: size)
+        host.view.autoresizingMask = [.width, .height]
+        canvas.addSubview(host.view)
+        shadowWrapper.addSubview(canvas)
+        container.addSubview(shadowWrapper)
+        container.interactiveContentView = shadowWrapper
+
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let panel = HarborStatusPanel(
+            contentRect: containerFrame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.ignoresMouseEvents = false
+        panel.hasShadow = false
+        panel.level = .popUpMenu
+        panel.hidesOnDeactivate = false
+        panel.isMovable = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        applyPanelAppearance(to: panel)
+        panel.contentView = container
+        panel.alphaValue = 1.0
+
+        let pivotX = min(max(24, buttonFrame.midX - x), size.width - 24)
+        activePivot = CGPoint(x: pivotX, y: size.height)
+        activeUpSign = 1
+        popoverHost = host
+        popoverLayerView = shadowWrapper
+        clipCanvasView = canvas
+
+        openedAt = Date()
+        isClosing = false
+        self.panel = panel
+        canvas.layoutSubtreeIfNeeded()
+        if !reduceMotion, let layer = shadowWrapper.layer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.opacity = 0.0
+            layer.transform = Self.popoverTransform(scale: 0.90, offsetY: activeUpSign * 11, pivot: activePivot)
+            CATransaction.commit()
+        }
+
+        panel.orderFrontRegardless()
+        panel.makeKey()
+        if !reduceMotion {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.presentationID == id, !self.isClosing, let layer = self.popoverLayerView?.layer else { return }
+                self.runOpenSpring(on: layer, fromPresentation: false)
+            }
+        }
+        installActiveObservers(for: panel)
+    }
+
+    private static func isDarkAppearance(in screen: NSScreen? = nil) -> Bool {
+        switch Defaults[.appAppearance] {
+        case .dark: return true
+        case .light: return false
+        case .system:
+            let app = screen.flatMap { _ in NSApp.effectiveAppearance } ?? NSApp.effectiveAppearance
+            return app.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         }
     }
 
@@ -600,7 +827,18 @@ private final class HarborStatusPopover: NSObject {
 
     private func isInsidePanel(_ point: NSPoint) -> Bool {
         guard let panel else { return false }
-        return panel.frame.contains(point)
+        let f = panel.frame
+        let popoverRect = NSRect(
+            x: f.minX + Self.springSideMargin,
+            y: f.minY + Self.springBottomMargin,
+            width: Self.fixedPopoverSize.width,
+            height: Self.fixedPopoverSize.height
+        )
+        return popoverRect.contains(point)
+    }
+
+    private func updateShadowAppearance(for panel: NSPanel) {
+        popoverLayerView?.layer?.shadowOpacity = Self.isDarkAppearance(in: panel.screen) ? 0.28 : 0.13
     }
 
     private func isOverStatusButton(_ point: NSPoint) -> Bool {
@@ -610,55 +848,75 @@ private final class HarborStatusPopover: NSObject {
 
     private func closePanel() {
         guard !isClosing, let closingPanel = panel else {
-            panel?.orderOut(nil)
-            panel = nil
+            if !isClosing {
+                panel?.orderOut(nil)
+                panel = nil
+            }
             return
         }
         isClosing = true
         closedAt = Date()
         let closingToken = presentationID
         presentationID = nil
-        appearanceObserver = nil
-        if let resignKeyObserver { NotificationCenter.default.removeObserver(resignKeyObserver) }
-        if let resignActiveObserver { NotificationCenter.default.removeObserver(resignActiveObserver) }
-        resignKeyObserver = nil
-        resignActiveObserver = nil
-        if let localClickMonitor { NSEvent.removeMonitor(localClickMonitor) }
-        if let globalClickMonitor { NSEvent.removeMonitor(globalClickMonitor) }
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
-        localClickMonitor = nil
-        globalClickMonitor = nil
-        keyMonitor = nil
+        removeActiveObservers()
+        closeTeardownTask?.cancel()
 
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if reduceMotion {
+        guard !reduceMotion, let layer = popoverLayerView?.layer else {
             closingPanel.orderOut(nil)
-            closingPanel.contentViewController = nil
+            closingPanel.contentView = nil
+            popoverHost = nil
+            popoverLayerView = nil
+            clipCanvasView = nil
             if self.panel === closingPanel { self.panel = nil }
             isClosing = false
             return
         }
 
-        var endFrame = closingPanel.frame
-        endFrame.origin.y += 8
-        NSAnimationContext.runAnimationGroup({
-            $0.duration = 0.16
-            $0.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0.0, 0.2, 1.0)
-            closingPanel.animator().alphaValue = 0.0
-            closingPanel.animator().setFrame(endFrame, display: true)
-        }, completionHandler: { [weak self] in
-            Task { @MainActor [weak self] in
-                closingPanel.orderOut(nil)
-                closingPanel.contentViewController = nil
-                guard let self else { return }
-                if self.panel === closingPanel {
-                    self.panel = nil
-                }
-                if self.presentationID == nil || self.presentationID == closingToken {
-                    self.isClosing = false
-                }
+        let fromTransform = layer.presentation()?.transform ?? layer.transform
+        let fromOpacity = layer.presentation()?.opacity ?? layer.opacity
+        let targetTransform = Self.popoverTransform(scale: 0.925, offsetY: activeUpSign * 9, pivot: activePivot)
+
+        layer.removeAnimation(forKey: "harborPopoverTransform")
+        layer.removeAnimation(forKey: "harborPopoverOpacity")
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.transform = targetTransform
+        layer.opacity = 0.0
+        CATransaction.commit()
+
+        let spring = CASpringAnimation(keyPath: "transform")
+        spring.fromValue = NSValue(caTransform3D: fromTransform)
+        spring.toValue = NSValue(caTransform3D: targetTransform)
+        spring.mass = 1.0
+        spring.stiffness = 460
+        spring.damping = 38
+        spring.initialVelocity = 0
+        spring.duration = spring.settlingDuration
+        layer.add(spring, forKey: "harborPopoverTransform")
+
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = fromOpacity
+        fade.toValue = 0.0
+        fade.duration = 0.16
+        fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.36, 0.0, 0.62, 1.0)
+        layer.add(fade, forKey: "harborPopoverOpacity")
+
+        closeTeardownTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(240))
+            guard !Task.isCancelled, let self, self.isClosing, self.panel === closingPanel else { return }
+            self.closeTeardownTask = nil
+            closingPanel.orderOut(nil)
+            closingPanel.contentView = nil
+            self.popoverHost = nil
+            self.popoverLayerView = nil
+            self.clipCanvasView = nil
+            self.panel = nil
+            if self.presentationID == nil || self.presentationID == closingToken {
+                self.isClosing = false
             }
-        })
+        }
     }
 }
 
@@ -673,6 +931,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         && (ProcessInfo.processInfo.arguments.contains("--system-island-companion")
             || Defaults[.systemIslandCompanionEnabled])
     private var companionTrackingTimer: Timer?
+    private var companionTrackingSession: UUID?
+    // In the original lifecycle, a created timer also recorded that the
+    // click-monitor registration had been attempted (even if denied).
+    // Pausing just the timer on lock must not reset that registration state.
+    private var companionTrackingLifecycleActive = false
+    private var companionTrackingTerminated = false
     private var companionClickMonitor: Any?
     private var companionCheckInFlight = false
     private var lastCompanionBackgroundCheck = Date.distantPast
@@ -693,16 +957,39 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var whatsNewWindow: NSWindow?
     var timer: Timer?
     var closeNotchTask: Task<Void, Never>?
-    private var previousScreens: [NSScreen]?
+    private struct DisplaySnapshot: Equatable {
+        let uuid: String?
+        let frame: CGRect
+        let visibleFrame: CGRect
+        let topInset: CGFloat
+        let leftInset: CGFloat
+        let bottomInset: CGFloat
+        let rightInset: CGFloat
+        let backingScaleFactor: CGFloat
+
+        init(_ screen: NSScreen) {
+            self.uuid = screen.displayUUID
+            self.frame = screen.frame
+            self.visibleFrame = screen.visibleFrame
+            self.topInset = screen.safeAreaInsets.top
+            self.leftInset = screen.safeAreaInsets.left
+            self.bottomInset = screen.safeAreaInsets.bottom
+            self.rightInset = screen.safeAreaInsets.right
+            self.backingScaleFactor = screen.backingScaleFactor
+        }
+    }
+
+    private var previousDisplaySnapshots: [DisplaySnapshot]?
     private var onboardingWindowController: NSWindowController?
     private var screenLockedObserver: Any?
     private var screenUnlockedObserver: Any?
     @Published private var isScreenLocked = false
-    private var windowScreenDidChangeObserver: Any?
-    private var dragDetectors: [String: DragDetector] = [:] // UUID -> DragDetector
+    private var fileDragDetector: DragDetector?
     private var clipboardRecordingCancellable: AnyCancellable?
     private var appearanceCancellable: AnyCancellable?
+    private var weatherPopupPreference: AnyCancellable?
     private var presentationModeCancellable: AnyCancellable?
+    private var displayPreferences = Set<AnyCancellable>()
     private var islandOfferCancellable: AnyCancellable?
 
     private var isFloatingDockMode: Bool {
@@ -723,10 +1010,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        HarborModuleCatalogStore.shared.shutdown()
         NativeDynamicIslandController.shared.stopSync()
         HarborFloatingDockController.shared.stop(animated: false)
-        companionTrackingTimer?.invalidate()
-        if let companionClickMonitor { NSEvent.removeMonitor(companionClickMonitor) }
+        companionTrackingTerminated = true
+        stopCompanionTracking()
         NotificationCenter.default.removeObserver(self)
         if let observer = screenLockedObserver {
             DistributedNotificationCenter.default().removeObserver(observer)
@@ -747,8 +1035,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor
     func onScreenLocked(_ notification: Notification) {
         isScreenLocked = true
+        // trackSystemIsland rejects every tick while locked; stop scheduling
+        // those no-op callbacks rather than waking the main actor.
+        pauseCompanionTrackingTimer()
         ClipboardHistoryStore.shared.pauseForScreenLock()
         if !Defaults[.showOnLockScreen] {
+            cleanupDragDetectors()
             cleanupWindows()
         } else {
             enableSkyLightOnAllWindows()
@@ -762,9 +1054,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         guard !isFloatingDockMode else { return }
         if !Defaults[.showOnLockScreen] {
             adjustWindowPosition(changeAlpha: true)
+            setupDragDetectors()
         } else {
             disableSkyLightOnAllWindows()
         }
+        resumeCompanionTrackingTimerIfNeeded()
     }
     
     @MainActor
@@ -816,88 +1110,85 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         } else if let window = window {
             window.close()
             NotchSpaceManager.shared.notchSpace.windows.remove(window)
-            if let obs = windowScreenDidChangeObserver {
-                NotificationCenter.default.removeObserver(obs)
-                windowScreenDidChangeObserver = nil
-            }
             self.window = nil
         }
     }
 
-    private func cleanupDragDetectors() {
-        dragDetectors.values.forEach { detector in
-            detector.stopMonitoring()
+    private func observeNotchGeometry() {
+        // Capture writes from Settings, onboarding and restored preferences.
+        // Use the final value in each frame without rebuilding global monitors.
+        Defaults.publisher(keys: [
+            Defaults.Keys.notchHeightMode, Defaults.Keys.notchHeight,
+            Defaults.Keys.nonNotchHeightMode, Defaults.Keys.nonNotchHeight,
+            Defaults.Keys.largerPanel, Defaults.Keys.musicPageExtraHeight
+        ], options: [])
+        .throttle(for: .milliseconds(16), scheduler: DispatchQueue.main, latest: true)
+        .sink { [weak self] _ in
+            guard let self else { return }
+            if !self.isFloatingDockMode { self.adjustWindowPosition() }
+            NotificationCenter.default.post(name: .notchHeightChanged, object: nil)
         }
-        dragDetectors.removeAll()
+        .store(in: &displayPreferences)
+    }
+
+    private func cleanupDragDetectors() {
+        fileDragDetector?.stopMonitoring()
+        fileDragDetector = nil
     }
 
     private func setupDragDetectors() {
-        cleanupDragDetectors()
-        guard !isFloatingDockMode else { return }
-
-        if Defaults[.showOnAllDisplays] {
-            for screen in NSScreen.screens {
-                setupDragDetectorForScreen(screen)
-            }
-        } else {
-            let preferredScreen: NSScreen? = window?.screen
-                ?? NSScreen.screen(withUUID: coordinator.selectedScreenUUID)
-                ?? NSScreen.main
-
-            if let screen = preferredScreen {
-                setupDragDetectorForScreen(screen)
-            }
+        let allDisplays = Defaults[.showOnAllDisplays]
+        let hasTarget = allDisplays ? !windows.isEmpty : window != nil && (
+            Defaults[.automaticallySwitchDisplay] || NSScreen.screen(withUUID: coordinator.preferredScreenUUID ?? "") != nil)
+        guard !isFloatingDockMode, Defaults[.boringShelf], hasTarget,
+              !isScreenLocked || Defaults[.showOnLockScreen] else {
+            cleanupDragDetectors()
+            return
         }
-    }
-
-    private func setupDragDetectorForScreen(_ screen: NSScreen) {
-        guard let uuid = screen.displayUUID else { return }
-        
-        let screenFrame = screen.frame
-        let notchHeight = openNotchSize.height
-        let notchWidth = (viewModels[uuid] ?? vm).requiredWindowWidth
-        
-        // Create notch region at the top-center of the screen where an open notch would occupy
-        let notchRegion = CGRect(
-            x: screenFrame.midX - notchWidth / 2,
-            y: screenFrame.maxY - notchHeight,
-            width: notchWidth,
-            height: max(0, notchHeight - (isSystemIslandCompanion && screen.safeAreaInsets.top > 0
-                ? screen.safeAreaInsets.top + SystemIslandHoverGeometry.gap : 0))
-        )
-        
-        let detector = DragDetector(notchRegion: notchRegion)
-        
-        detector.onDragMove = { [weak self] point in
-            Task { @MainActor in self?.handleDragEntersNotchRegion(onScreen: screen, at: point) }
+        // Global NSEvent monitors already cover every display. Keep the same
+        // monitor across resizes and route state changes to the current windows.
+        if let detector = fileDragDetector {
+            if detector.fileDragActive { routeFileDrag(true) }
+            return
         }
-
+        let detector = DragDetector()
         detector.onFileDragChanged = { [weak self] dragging in
-            Task { @MainActor in
-                guard let self else { return }
-                let target = Defaults[.showOnAllDisplays] ? self.windows[uuid] : self.window
-                (target as? BoringNotchSkyLightWindow)?.setExternalFileDragActive(dragging)
+            Task { @MainActor [weak self] in
+                guard let self, dragging == (self.fileDragDetector?.fileDragActive ?? false) else { return }
+                self.routeFileDrag(dragging)
             }
         }
-
-        dragDetectors[uuid] = detector
+        fileDragDetector = detector
         detector.startMonitoring()
     }
 
-    @MainActor
-    private func handleDragEntersNotchRegion(onScreen screen: NSScreen, at point: NSPoint) {
-        // 拖拽文件经过刘海区域时仅展示「拖入暂存区」提示动画，不自动展开完整文件页
+    private func routeFileDrag(_ active: Bool) {
+        if Defaults[.showOnAllDisplays] {
+            for window in windows.values {
+                (window as? BoringNotchSkyLightWindow)?.setExternalFileDragActive(active)
+            }
+        } else {
+            (window as? BoringNotchSkyLightWindow)?.setExternalFileDragActive(active)
+        }
+    }
+
+    private var hasSystemIslandHost: Bool {
+        !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MenuBarAgent").isEmpty
+    }
+
+    private var effectiveSystemIslandCompanion: Bool {
+        isSystemIslandCompanion && hasSystemIslandHost
     }
 
     private func createBoringNotchWindow(for screen: NSScreen, with viewModel: BoringViewModel) -> NSWindow {
-        viewModel.usesSystemIslandTrigger = isSystemIslandCompanion && screen.safeAreaInsets.top > 0
+        viewModel.usesSystemIslandTrigger = effectiveSystemIslandCompanion && screen.safeAreaInsets.top > 0
         let rect = NSRect(x: 0, y: 0, width: viewModel.requiredWindowWidth, height: viewModel.requiredWindowHeight)
         let styleMask: NSWindow.StyleMask = [.borderless, .nonactivatingPanel]
         
         let window = BoringNotchSkyLightWindow(contentRect: rect, styleMask: styleMask, backing: .buffered, defer: false)
         window.isOpaque = false
         window.backgroundColor = .clear
-        if isSystemIslandCompanion && screen.safeAreaInsets.top > 0 {
+        if effectiveSystemIslandCompanion && screen.safeAreaInsets.top > 0 {
             window.keepsPhysicalNotchAnchor = true
             window.level = .mainMenu + 1
         }
@@ -927,29 +1218,26 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         window.orderFrontRegardless()
         NotchSpaceManager.shared.notchSpace.windows.insert(window)
 
-        // Observe when the window's screen changes so we can update drag detectors
-        windowScreenDidChangeObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.didChangeScreenNotification,
-            object: window,
-            queue: .main) { [weak self] _ in
-                Task { @MainActor in
-                    self?.setupDragDetectors()
-                }
-        }
         return window
     }
 
     @MainActor
     private func positionWindow(_ window: NSWindow, on screen: NSScreen, changeAlpha: Bool = false) {
         (window as? BoringNotchSkyLightWindow)?.shelfViewModel?.usesSystemIslandTrigger =
-            isSystemIslandCompanion && screen.safeAreaInsets.top > 0
+            effectiveSystemIslandCompanion && screen.safeAreaInsets.top > 0
         if let model = (window as? BoringNotchSkyLightWindow)?.shelfViewModel {
             window.setContentSize(CGSize(width: model.requiredWindowWidth, height: model.requiredWindowHeight))
             if !model.usesSystemIslandTrigger { model.systemIslandPresentationActive = false }
         }
-        if isSystemIslandCompanion {
+        if effectiveSystemIslandCompanion {
             (window as? BoringNotchSkyLightWindow)?.keepsPhysicalNotchAnchor = screen.safeAreaInsets.top > 0
             window.level = screen.safeAreaInsets.top > 0 ? .mainMenu + 1 : .mainMenu + 3
+        } else {
+            // Keep explicit top-of-screen anchoring on notched or menu-bar displays so AppKit
+            // never pushes the panel downward below the menu bar during setFrameOrigin.
+            (window as? BoringNotchSkyLightWindow)?.keepsPhysicalNotchAnchor =
+                screen.safeAreaInsets.top > 0 || screen.frame.maxY > screen.visibleFrame.maxY
+            window.level = .mainMenu + 3
         }
         if changeAlpha {
             window.alphaValue = 0
@@ -1017,8 +1305,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     return
 
                 case "clipboard":
-                    if query("action") == "copy-latest", let first = ClipboardHistoryStore.shared.items.first {
-                        _ = ClipboardHistoryStore.shared.copy(first)
+                    if query("action") == "copy-latest" {
+                        ClipboardHistoryStore.shared.copyLatest(expectedID: query("entry"))
                         return
                     }
 
@@ -1098,14 +1386,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         #endif
-        let managedLogin = CommandLine.arguments.contains("--background-login")
-        if managedLogin && !HarborLoginItem.managedEnabled {
-            NSApp.terminate(nil)
-            return
-        }
         SettingsWindowController.shared.previewModel = { [weak self] screen in
             guard let self else { return nil }
-            if Defaults[.showOnAllDisplays], let uuid = (screen ?? NSScreen.main)?.displayUUID,
+            if Defaults[.showOnAllDisplays], let uuid = (screen ?? NSScreen.primaryDisplay)?.displayUUID,
                let model = self.viewModels[uuid] {
                 return model
             }
@@ -1113,6 +1396,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 ?? self.viewModels.values.first ?? self.vm
         }
         SettingsWindowController.applyAppearancePreference()
+        UnifiedActivities.shared.setWeatherWarningPopupsEnabled(Defaults[.notchWeatherWarningPopups])
+        weatherPopupPreference = Defaults.publisher(.notchWeatherWarningPopups, options: [])
+            .map(\.newValue)
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { UnifiedActivities.shared.setWeatherWarningPopupsEnabled($0) }
         harborStatusPopover = HarborStatusPopover()
         appearanceCancellable = Defaults.publisher(.appAppearance)
             .map(\.newValue)
@@ -1150,42 +1439,51 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        NotificationCenter.default.addObserver(
-            forName: Notification.Name.notchHeightChanged, object: nil, queue: nil
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.adjustWindowPosition()
-                self?.setupDragDetectors()
-            }
-        }
+        observeNotchGeometry()
 
-        NotificationCenter.default.addObserver(
-            forName: Notification.Name.automaticallySwitchDisplayChanged, object: nil, queue: nil
-        ) { [weak self] _ in
-            guard let self = self, let window = self.window else { return }
-            Task { @MainActor in
-                window.alphaValue = self.coordinator.selectedScreenUUID == self.coordinator.preferredScreenUUID ? 1 : 0
+        // Re-resolve the screen, rather than hiding a fallback window by comparing
+        // two IDs. The original preference survives a disconnect/reconnect.
+        Defaults.publisher(.automaticallySwitchDisplay, options: [])
+            .receive(on: RunLoop.main)
+            .sink { [weak self] change in
+                guard let self, change.oldValue != change.newValue, !self.isFloatingDockMode,
+                      !Defaults[.showOnAllDisplays] else { return }
+                self.adjustWindowPosition()
+                self.setupDragDetectors()
             }
-        }
+            .store(in: &displayPreferences)
 
-        NotificationCenter.default.addObserver(
-            forName: Notification.Name.showOnAllDisplaysChanged, object: nil, queue: nil
-        ) { [weak self] _ in
-            Task { @MainActor in
-                guard let self = self else { return }
+        Defaults.publisher(.showOnAllDisplays, options: [])
+            .receive(on: RunLoop.main)
+            .sink { [weak self] change in
+                guard let self, change.oldValue != change.newValue, !self.isFloatingDockMode else { return }
                 self.cleanupWindows(shouldInvert: true)
                 self.adjustWindowPosition(changeAlpha: true)
                 self.setupDragDetectors()
             }
-        }
+            .store(in: &displayPreferences)
 
-        NotificationCenter.default.addObserver(
-            forName: Notification.Name.expandedDragDetectionChanged, object: nil, queue: nil
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.setupDragDetectors()
+        Defaults.publisher(.boringShelf, options: [])
+            .receive(on: RunLoop.main)
+            .sink { [weak self] change in
+                guard let self, change.oldValue != change.newValue else { return }
+                if !change.newValue {
+                    (self.window as? BoringNotchSkyLightWindow)?.setExternalFileDragActive(false)
+                    for window in self.windows.values {
+                        (window as? BoringNotchSkyLightWindow)?.setExternalFileDragActive(false)
+                    }
+                }
+                self.setupDragDetectors()
             }
-        }
+            .store(in: &displayPreferences)
+
+        Defaults.publisher(.expandedDragDetection, options: [])
+            .receive(on: RunLoop.main)
+            .sink { [weak self] change in
+                guard let self, change.oldValue != change.newValue, self.fileDragDetector?.fileDragActive == true else { return }
+                self.routeFileDrag(true)
+            }
+            .store(in: &displayPreferences)
 
         // Use closure-based observers for DistributedNotificationCenter and keep tokens for removal
         screenLockedObserver = DistributedNotificationCenter.default().addObserver(
@@ -1227,7 +1525,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     return
                 }
                 let editing = self.viewModels.values.first(where: \.isAgentReplyEditing)
-                let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
+                let screen = NSScreen.screen(containing: NSEvent.mouseLocation)
                 let underPointer = screen?.displayUUID.flatMap { self.viewModels[$0] }
                 let active = editing ?? underPointer ?? self.vm
                 self.closeNotchTask?.cancel()
@@ -1247,13 +1545,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 var viewModel = self.vm
 
                 if Defaults[.showOnAllDisplays] {
-                    for screen in NSScreen.screens {
-                        if screen.frame.contains(mouseLocation) {
-                            if let uuid = screen.displayUUID, let screenViewModel = self.viewModels[uuid] {
-                                viewModel = screenViewModel
-                                break
-                            }
-                        }
+                    if let screen = NSScreen.screen(containing: mouseLocation),
+                       let uuid = screen.displayUUID,
+                       let screenViewModel = self.viewModels[uuid] {
+                        viewModel = screenViewModel
                     }
                 }
 
@@ -1271,6 +1566,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                             try await Task.sleep(for: .seconds(3))
                             await MainActor.run {
                                 guard let viewModel, !viewModel.isMouseHovering(),
+                                      !viewModel.isPanelPinned,
                                       !viewModel.anyDropZoneTargeting,
                                       !ShelfSelectionModel.shared.isDragging,
                                       !ShelfStateViewModel.shared.isLoading else { return }
@@ -1289,11 +1585,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         if !isFloatingDockMode {
             if !Defaults[.showOnAllDisplays] {
-                let viewModel = self.vm
-                let window = createBoringNotchWindow(
-                    for: NSScreen.main ?? NSScreen.screens.first!, with: viewModel)
-                self.window = window
-                adjustWindowPosition(changeAlpha: true)
+                if let initialScreen = NSScreen.primaryDisplay ?? NSScreen.screens.first {
+                    let viewModel = self.vm
+                    let window = createBoringNotchWindow(for: initialScreen, with: viewModel)
+                    self.window = window
+                    adjustWindowPosition(changeAlpha: true)
+                }
             } else {
                 adjustWindowPosition(changeAlpha: true)
             }
@@ -1304,7 +1601,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             HarborFloatingDockController.shared.start()
         }
 
-        presentationModeCancellable = Defaults.publisher(.harborPresentationMode)
+        presentationModeCancellable = Defaults.publisher(.harborPresentationMode, options: [])
             .map(\.newValue)
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
@@ -1389,7 +1686,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 self.showOnboardingWindow(step: .musicPermission)
             }
         }
-        previousScreens = NSScreen.screens
+        previousDisplaySnapshots = NSScreen.screens.map(DisplaySnapshot.init)
 
         if isSystemIslandCompanion && !isFloatingDockMode {
             startCompanionTracking()
@@ -1421,12 +1718,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor
     private func applyPresentationMode() {
         if isFloatingDockMode {
-            companionTrackingTimer?.invalidate()
-            companionTrackingTimer = nil
-            if let companionClickMonitor {
-                NSEvent.removeMonitor(companionClickMonitor)
-                self.companionClickMonitor = nil
-            }
+            stopCompanionTracking()
             cleanupDragDetectors()
 
             let isDetaching = HarborFloatingDockController.shared.isDetachingFromNotch
@@ -1470,7 +1762,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 w.layoutIfNeeded()
             }
             self.setupDragDetectors()
-            if self.isSystemIslandCompanion && self.companionTrackingTimer == nil {
+            if self.isSystemIslandCompanion && !self.companionTrackingLifecycleActive {
                 self.startCompanionTracking()
             }
 
@@ -1515,19 +1807,25 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func screenConfigurationDidChange() {
-        let currentScreens = NSScreen.screens
+        let currentSnapshots = NSScreen.screens.map(DisplaySnapshot.init)
+        let previous = previousDisplaySnapshots ?? []
+        let topologyChanged =
+            currentSnapshots.count != previous.count
+            || Set(currentSnapshots.compactMap(\.uuid)) != Set(previous.compactMap(\.uuid))
+        let geometryChanged = currentSnapshots != previous
 
-        let screensChanged =
-            currentScreens.count != previousScreens?.count
-            || Set(currentScreens.compactMap { $0.displayUUID })
-                != Set(previousScreens?.compactMap { $0.displayUUID } ?? [])
-            || Set(currentScreens.map { $0.frame }) != Set(previousScreens?.map { $0.frame } ?? [])
+        previousDisplaySnapshots = currentSnapshots
 
-        previousScreens = currentScreens
-
-        if screensChanged {
+        if topologyChanged {
             DispatchQueue.main.async { [weak self] in
                 self?.cleanupWindows()
+                self?.adjustWindowPosition()
+                self?.setupDragDetectors()
+            }
+        } else if geometryChanged {
+            // Re-anchor and resize in place when only visibleFrame (Dock/menu bar/Spaces),
+            // safeAreaInsets, or backingScaleFactor changes, preserving open notch state.
+            DispatchQueue.main.async { [weak self] in
                 self?.adjustWindowPosition()
                 self?.setupDragDetectors()
             }
@@ -1535,6 +1833,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func adjustWindowPosition(changeAlpha: Bool = false) {
+        guard !isScreenLocked || Defaults[.showOnLockScreen] else { return }
         if isFloatingDockMode {
             cleanupWindows()
             cleanupDragDetectors()
@@ -1602,14 +1901,51 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor
     private func startCompanionTracking() {
+        guard !companionTrackingTerminated, !companionTrackingLifecycleActive,
+              isSystemIslandCompanion, !isFloatingDockMode else { return }
+        companionTrackingLifecycleActive = true
+        resumeCompanionTrackingTimerIfNeeded()
+        companionClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            Task { @MainActor in self?.yieldAfterSystemIslandClick() }
+        }
+    }
+
+    @MainActor
+    private func resumeCompanionTrackingTimerIfNeeded() {
+        // Unlock only resumes the timer. Keep the click-monitor lifecycle
+        // unchanged, even if the original monitor registration failed.
+        guard !companionTrackingTerminated, companionTrackingLifecycleActive,
+              isSystemIslandCompanion, !isFloatingDockMode, !isScreenLocked,
+              companionTrackingTimer == nil else { return }
+        let session = UUID()
+        companionTrackingSession = session
         let timer = Timer(timeInterval: 0.15, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.trackSystemIsland() }
+            Task { @MainActor in
+                guard let self, self.companionTrackingSession == session else { return }
+                self.trackSystemIsland()
+            }
         }
         timer.tolerance = 0.05
         companionTrackingTimer = timer
         RunLoop.main.add(timer, forMode: .common)
-        companionClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            Task { @MainActor in self?.yieldAfterSystemIslandClick() }
+    }
+
+    @MainActor
+    private func pauseCompanionTrackingTimer() {
+        // A tick may have queued its MainActor Task before invalidation.
+        // A later unlock cannot make that old tick current again.
+        companionTrackingSession = nil
+        companionTrackingTimer?.invalidate()
+        companionTrackingTimer = nil
+    }
+
+    @MainActor
+    private func stopCompanionTracking() {
+        companionTrackingLifecycleActive = false
+        pauseCompanionTrackingTimer()
+        if let companionClickMonitor {
+            NSEvent.removeMonitor(companionClickMonitor)
+            self.companionClickMonitor = nil
         }
     }
 
@@ -1758,7 +2094,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if let (screen, _, model) = notchOnBuiltInScreen() {
             return (screen, model)
         }
-        let screen = window?.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let screen = window?.screen ?? NSScreen.primaryDisplay ?? NSScreen.screens.first
         guard let screen else { return nil }
         if Defaults[.showOnAllDisplays], let uuid = screen.displayUUID, let model = viewModels[uuid] {
             return (screen, model)
@@ -1854,9 +2190,6 @@ extension Notification.Name {
     static let showOnboardingTutorial = Notification.Name("ShowOnboardingTutorial")
     static let selectedScreenChanged = Notification.Name("SelectedScreenChanged")
     static let notchHeightChanged = Notification.Name("NotchHeightChanged")
-    static let showOnAllDisplaysChanged = Notification.Name("showOnAllDisplaysChanged")
-    static let automaticallySwitchDisplayChanged = Notification.Name("automaticallySwitchDisplayChanged")
-    static let expandedDragDetectionChanged = Notification.Name("expandedDragDetectionChanged")
 }
 
 extension CGRect: @retroactive Hashable {

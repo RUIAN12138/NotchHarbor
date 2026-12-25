@@ -64,11 +64,6 @@ enum HarborFloatingDockEdge: String, Defaults.Serializable, CaseIterable {
     }
 }
 
-// Define notification names at file scope
-extension Notification.Name {
-    static let mediaControllerChanged = Notification.Name("mediaControllerChanged")
-}
-
 // Media controller types for selection in settings
 enum MediaControllerType: String, CaseIterable, Identifiable, Defaults.Serializable {
     case nowPlaying = "Now Playing"
@@ -102,6 +97,27 @@ enum HarborGlassTarget: String, CaseIterable, Identifiable {
     case notch
     case floatingDock
     case desktopLyrics
+
+    // Older builds saved a third picker tag for the dock. Both panel types now
+    // share one picker entry, but the controls must reflect the surface in use.
+    static func active(_ raw: String, mode: HarborPresentationMode) -> Self {
+        if raw == Self.desktopLyrics.rawValue { return .desktopLyrics }
+        return mode == .floatingDock ? .floatingDock : .notch
+    }
+
+    var pickerTarget: Self { self == .desktopLyrics ? .desktopLyrics : .notch }
+
+    /// Inherit the previous appearance once, before any surface or slider reads it.
+    static func separateLyricsOpticsIfNeeded() {
+        guard !Defaults[.didSeparateLyricsOptics] else { return }
+        Defaults[.lyricsGlassFrost] = Defaults[.liquidGlassFrost]
+        Defaults[.lyricsGlassReadability] = Defaults[.liquidGlassReadability]
+        // Pure black turns off the panel's rim even for a separate, clear lyrics window.
+        if Defaults[.notchGlassPreset] != .pureBlack {
+            Defaults[.lyricsGlassEdgeHighlight] = Defaults[.notchEdgeHighlight]
+        }
+        Defaults[.didSeparateLyricsOptics] = true
+    }
 
     var id: String { rawValue }
 
@@ -192,9 +208,10 @@ extension Defaults.Keys {
     
     // MARK: Behavior
     static let minimumHoverDuration = Key<TimeInterval>("minimumHoverDuration", default: 0.10)
-    static let showIslandSideActivities = Key<Bool>("showIslandSideActivities", default: false)
+    static let showIslandSideActivities = Key<Bool>("showIslandSideActivities", default: true)
     static let expandNotchForAlerts = Key<Bool>("expandNotchForAlerts", default: false)
     static let notchWeatherCity = Key<String>("notchWeatherCity", default: "")
+    static let notchWeatherWarningPopups = Key<Bool>("notchWeatherWarningPopups", default: true)
     static let notchCalendarAlerts = Key<Bool>("notchCalendarAlerts", default: true)
     static let notchCalendarAlertLeadMinutes = Key<[Int]>("notchCalendarAlertLeadMinutes", default: [10])
     /// Pages the user removed from the rail; raw values of NotchPage.
@@ -237,6 +254,7 @@ extension Defaults.Keys {
     static let nativeDynamicIslandAgentAlerts = Key<Bool>("nativeDynamicIslandAgentAlerts", default: true)
     static let nativeDynamicIslandKeepAliveIdle = Key<Bool>("nativeDynamicIslandKeepAliveIdle", default: false)
     static let lyricLineCount = Key<Int>("lyricLineCount", default: 2)
+    static let musicPageExtraHeight = Key<Double>("musicPageExtraHeight", default: 0)
     static let largerPanel = Key<Bool>("largerPanel", default: false)
     static let appAppearance = Key<HarborAppearance>("notchHarborAppearance", default: .system)
     static let settingsLanguage = Key<String>("notchHarborSettingsLanguage", default: "zh-Hans")
@@ -248,17 +266,19 @@ extension Defaults.Keys {
     static let notchGlassBorderless = Key<Bool>("harborNotchGlassBorderless", default: false)
     static let liquidGlassCornerRadius = Key<Double>("harborLiquidGlassCornerRadius", default: 24)
     static let liquidGlassThickness = Key<Double>("harborLiquidGlassThickness", default: 0.65)
+    static let liquidGlassFrost = Key<Double>("harborLiquidGlassFrost", default: 0.24)
+    static let liquidGlassReadability = Key<Double>("harborLiquidGlassReadability", default: 0.55)
     static let liquidGlassIOR = Key<Double>("harborLiquidGlassIOR", default: 1.52)
     static let liquidGlassDispersion = Key<Double>("harborLiquidGlassDispersion", default: 0.62)
     static let liquidGlassLightAngle = Key<Double>("harborLiquidGlassLightAngle", default: 315)
     static let siriGlassEnabled = Key<Bool>("siriGlassEnabled", default: true)
     static let siriGlassIntensity = Key<Double>("siriGlassIntensity", default: 0.45)
-    static let siriGlassTransparency = Key<Double>("siriGlassTransparency", default: 0.78)
+    static let siriGlassTransparency = Key<Double>("siriGlassTransparency", default: 0.82)
     static let notchGlassUserCustomized = Key<Bool>("harborNotchGlassUserCustomized", default: false)
 
     // MARK: Floating Dock Independent Liquid Glass
     static let dockGlassPreset = Key<NotchGlassPreset>("harborDockGlassPreset", default: .clearFlow)
-    static let dockGlassTransparency = Key<Double>("harborDockGlassTransparency", default: 0.78)
+    static let dockGlassTransparency = Key<Double>("harborDockGlassTransparency", default: 0.82)
     static let dockGlassBorderless = Key<Bool>("harborDockGlassBorderless", default: false)
     static let dockGlassCornerRadius = Key<Double>("harborDockGlassCornerRadius", default: 22)
     static let dockGlassUserCustomized = Key<Bool>("harborDockGlassUserCustomized", default: false)
@@ -266,6 +286,10 @@ extension Defaults.Keys {
     // MARK: Desktop Lyrics Independent Liquid Glass & Album Disc
     static let lyricsGlassPreset = Key<NotchGlassPreset>("harborLyricsGlassPreset", default: .clearFlow)
     static let lyricsGlassTransparency = Key<Double>("harborLyricsGlassTransparency", default: 0.78)
+    static let lyricsGlassFrost = Key<Double>("harborLyricsGlassFrost", default: 0.24)
+    static let lyricsGlassReadability = Key<Double>("harborLyricsGlassReadability", default: 0.55)
+    static let lyricsGlassEdgeHighlight = Key<Double>("harborLyricsGlassEdgeHighlight", default: 0.85)
+    static let didSeparateLyricsOptics = Key<Bool>("harborDidSeparateLyricsOptics", default: false)
     static let lyricsGlassBorderless = Key<Bool>("harborLyricsGlassBorderless", default: false)
     static let lyricsGlassCornerRadius = Key<Double>("harborLyricsGlassCornerRadius", default: 22)
     static let lyricsGlassUserCustomized = Key<Bool>("harborLyricsGlassUserCustomized", default: false)
@@ -302,7 +326,7 @@ extension Defaults.Keys {
     static let sneakPeekStyles = Key<SneakPeekStyle>("sneakPeekStyles", default: .standard)
     static let waitInterval = Key<Double>("waitInterval", default: 15)
     static let showShuffleAndRepeat = Key<Bool>("showShuffleAndRepeat", default: false)
-    static let enableLyrics = Key<Bool>("enableLyrics", default: false)
+    static let enableLyrics = Key<Bool>("enableLyrics", default: true)
     static let musicControlSlots = Key<[MusicControlButton]>(
         "musicControlSlots",
         default: MusicControlButton.defaultLayout

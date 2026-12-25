@@ -10,8 +10,9 @@ import Combine
 import Foundation
 import OSLog
 
+@MainActor
 final class NowPlayingController: ObservableObject, MediaControllerProtocol {
-    private static let commandLog = Logger(subsystem: "app.notchharbor", category: "MediaCommands")
+    nonisolated private static let commandLog = Logger(subsystem: "app.notchharbor", category: "MediaCommands")
     @MainActor
     func updatePlaybackInfo() async {
         guard !refreshing else { return }
@@ -67,15 +68,39 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
     }
 
     // MARK: - Properties
-    @Published private(set) var playbackState = PlaybackState(bundleIdentifier: "", title: "", artist: "", album: "")
+    @Published private(set) var playbackState = PlaybackState(bundleIdentifier: "", title: "", artist: "", album: "") {
+        didSet {
+            // Catch a system A → B → A even before queued manager deliveries arrive.
+            if oldValue.bundleIdentifier != playbackState.bundleIdentifier,
+               VolumeTarget(rawValue: oldValue.bundleIdentifier) != volumeTarget {
+                volumeTargetGeneration = UUID()
+            }
+        }
+    }
+    private(set) var volumeTargetGeneration = UUID()
+
+    enum VolumeTarget: String, Equatable {
+        case music = "com.apple.Music"
+        case spotify = "com.spotify.client"
+
+        func script(percentage: Int) -> String {
+            switch self {
+            case .music: return "tell application \"Music\" to set sound volume to \(percentage)"
+            case .spotify: return "tell application \"Spotify\" to set sound volume to \(percentage)"
+            }
+        }
+    }
+
+    var volumeTarget: VolumeTarget? {
+        VolumeTarget(rawValue: playbackState.bundleIdentifier)
+    }
 
     var playbackStatePublisher: AnyPublisher<PlaybackState, Never> {
         $playbackState.eraseToAnyPublisher()
     }
 
     var supportsVolumeControl: Bool {
-        let bundleID = playbackState.bundleIdentifier
-        return bundleID == "com.apple.Music" || bundleID == "com.spotify.client"
+        volumeTarget != nil
     }
 
     var supportsFavorite: Bool {
@@ -101,9 +126,7 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
             end tell
             """
             try? await AppleScriptHelper.executeVoid(script)
-            await MainActor.run {
-                self.playbackState.isFavorite = favorite
-            }
+            self.playbackState.isFavorite = favorite
         } else if ThirdPartyMusicFavoriteHelper.supports(bundleIdentifier: bundleID) {
             let handled = await ThirdPartyMusicFavoriteHelper.toggleFavorite(
                 bundleIdentifier: bundleID,
@@ -113,14 +136,10 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
                 // MediaRemote fallback: kMRLikeTrack (21) / kMRDislikeTrack (22)
                 await command("send", favorite ? "21" : "22")
             }
-            await MainActor.run {
-                self.playbackState.isFavorite = favorite
-            }
+            self.playbackState.isFavorite = favorite
         } else {
             await command("send", favorite ? "21" : "22")
-            await MainActor.run {
-                self.playbackState.isFavorite = favorite
-            }
+            self.playbackState.isFavorite = favorite
         }
 
         // Fetch updated info
@@ -135,9 +154,9 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
     private let adapterScript: URL
     private let adapterFramework: String
 
-    private var process: Process?
-    private var pipeHandler: JSONLinesPipeHandler?
-    private var streamTask: Task<Void, Never>?
+    nonisolated(unsafe) private var process: Process?
+    nonisolated(unsafe) private var pipeHandler: JSONLinesPipeHandler?
+    nonisolated(unsafe) private var streamTask: Task<Void, Never>?
 
     // MARK: - Initialization
     init?() {
@@ -191,9 +210,7 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
 
     func setShuffle(_ enabled: Bool) async {
         await command("shuffle", enabled ? "3" : "1")
-        await MainActor.run {
-            self.playbackState.isShuffled = enabled
-        }
+        self.playbackState.isShuffled = enabled
     }
 
     func toggleRepeat() async {
@@ -207,9 +224,7 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
 
     func setRepeatMode(_ mode: RepeatMode) async {
         await command("repeat", String(mode.rawValue))
-        await MainActor.run {
-            self.playbackState.repeatMode = mode
-        }
+        self.playbackState.repeatMode = mode
     }
 
     private func command(_ function: String, _ argument: String) async {
@@ -239,25 +254,23 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
     }
 
     func setVolume(_ level: Double) async {
-        // MediaRemote framework doesn't provide direct volume control for the active audio session
-        // As a workaround, try to control the currently active music app directly
-        let clampedLevel = max(0.0, min(1.0, level))
-        let volumePercentage = Int(clampedLevel * 100)
-        
-        let bundleID = playbackState.bundleIdentifier
-        if !bundleID.isEmpty {
-            if bundleID == "com.apple.Music" {
-                let script = "tell application \"Music\" to set sound volume to \(volumePercentage)"
-                try? await AppleScriptHelper.executeVoid(script)
-            } else if bundleID == "com.spotify.client" {
-                let script = "tell application \"Spotify\" to set sound volume to \(volumePercentage)"
-                try? await AppleScriptHelper.executeVoid(script)
-            }
-        }
-        
-        playbackState.volume = clampedLevel
+        guard let target = volumeTarget else { return }
+        await setVolume(level, target: target, generation: volumeTargetGeneration, isCurrent: { true })
     }
-    
+
+    /// The script cannot retarget itself after suspension. Only acknowledge a successful
+    /// write if the same system source and manager route are still current.
+    func setVolume(_ level: Double, target: VolumeTarget, generation: UUID,
+                   isCurrent: @MainActor () -> Bool) async {
+        guard level.isFinite, target == volumeTarget, generation == volumeTargetGeneration, isCurrent() else { return }
+        let clamped = min(1, max(0, level))
+        do {
+            try await AppleScriptHelper.executeVoid(target.script(percentage: Int(clamped * 100)))
+        } catch { return }
+        guard target == volumeTarget, generation == volumeTargetGeneration, isCurrent() else { return }
+        playbackState.volume = clamped
+    }
+
     // MARK: - Setup Methods
     private func setupNowPlayingObserver() async {
         let process = adapterProcess("stream")
@@ -427,10 +440,13 @@ actor JSONLinesPipeHandler {
             let data = try await readData()
             guard !data.isEmpty else { break }
             
+            // Bytes retained from the previous read have already been checked for LF.
+            var searchStart = buffer.endIndex
             buffer.append(data)
-            while let newline = buffer.firstIndex(of: 0x0A) {
+            while let newline = buffer[searchStart...].firstIndex(of: 0x0A) {
                 let line = Data(buffer[..<newline])
                 buffer.removeSubrange(...newline)
+                searchStart = buffer.startIndex
                 if !line.isEmpty { await processJSONLine(line, as: type, onLine: onLine) }
             }
         }

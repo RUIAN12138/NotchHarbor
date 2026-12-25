@@ -89,6 +89,17 @@
 		11A45C792E34E63100CEB175 /* MediaChecker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11A45C782E34E63100CEB175 /* MediaChecker.swift */; };
 		11C5E3132DFE85970065821E /* SettingsWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11C5E3112DFE85970065821E /* SettingsWindowController.swift */; };
 		11C5E3162DFE88510065821E /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11C5E3152DFE88510065821E /* SettingsView.swift */; };
+		A1B2C3D42F0091020065821E /* HarborModuleCatalogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42F0091010065821E /* HarborModuleCatalogView.swift */; };
+		A1B2C3D42F0091040065821E /* HarborModules.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42F0091030065821E /* HarborModules.swift */; };
+		A1B2C3D42F0091820065821E /* HarborColorConverter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42F0091810065821E /* HarborColorConverter.swift */; };
+		A1B2C3D42F0091A20065821E /* HarborModuleSelectionPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42F0091A10065821E /* HarborModuleSelectionPreferences.swift */; };
+		A1B2C3D42F0091B20065821E /* HarborRadixConverter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42F0091B10065821E /* HarborRadixConverter.swift */; };
+		A1B2C3D42F0092B20065821E /* HarborTimestampConverter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42F0092B10065821E /* HarborTimestampConverter.swift */; };
+		A1B2C3D42F0091C20065821E /* HarborRadixCatalogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42F0091C10065821E /* HarborRadixCatalogView.swift */; };
+		A1B2C3D42F0092C20065821E /* HarborTimestampCatalogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42F0092C10065821E /* HarborTimestampCatalogView.swift */; };
+		A1B2C3D42F0091920065821E /* HarborColorCatalogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42F0091910065821E /* HarborColorCatalogView.swift */; };
+		A1B2C3D42F0091620065821E /* HarborUnitConverter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42F0091610065821E /* HarborUnitConverter.swift */; };
+		A1B2C3D42F0091720065821E /* HarborConverterCatalogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D42F0091710065821E /* HarborConverterCatalogView.swift */; };
 		11CC44A22CEE614100C7244B /* BoringViewCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11CC44A12CEE614100C7244B /* BoringViewCoordinator.swift */; };
 		11CFC65B2E097E9D00748C80 /* WelcomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11CFC65A2E097E9D00748C80 /* WelcomeView.swift */; };
 		11CFC65F2E097F2F00748C80 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11CFC65E2E097F2100748C80 /* OnboardingView.swift */; };
@@ -279,6 +290,17 @@
 		11A45C782E34E63100CEB175 /* MediaChecker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaChecker.swift; sourceTree = "<group>"; };
 		11C5E3112DFE85970065821E /* SettingsWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsWindowController.swift; sourceTree = "<group>"; };
 		11C5E3152DFE88510065821E /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		A1B2C3D42F0091010065821E /* HarborModuleCatalogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarborModuleCatalogView.swift; sourceTree = "<group>"; };
+		A1B2C3D42F0091030065821E /* HarborModules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarborModules.swift; sourceTree = "<group>"; };
+		A1B2C3D42F0091810065821E /* HarborColorConverter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarborColorConverter.swift; sourceTree = "<group>"; };
+		A1B2C3D42F0091A10065821E /* HarborModuleSelectionPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarborModuleSelectionPreferences.swift; sourceTree = "<group>"; };
+		A1B2C3D42F0091B10065821E /* HarborRadixConverter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarborRadixConverter.swift; sourceTree = "<group>"; };
+		A1B2C3D42F0092B10065821E /* HarborTimestampConverter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarborTimestampConverter.swift; sourceTree = "<group>"; };
+		A1B2C3D42F0091C10065821E /* HarborRadixCatalogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarborRadixCatalogView.swift; sourceTree = "<group>"; };
+		A1B2C3D42F0092C10065821E /* HarborTimestampCatalogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarborTimestampCatalogView.swift; sourceTree = "<group>"; };
+		A1B2C3D42F0091910065821E /* HarborColorCatalogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarborColorCatalogView.swift; sourceTree = "<group>"; };
+		A1B2C3D42F0091610065821E /* HarborUnitConverter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarborUnitConverter.swift; sourceTree = "<group>"; };
+		A1B2C3D42F0091710065821E /* HarborConverterCatalogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarborConverterCatalogView.swift; sourceTree = "<group>"; };
 		11CC44A12CEE614100C7244B /* BoringViewCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoringViewCoordinator.swift; sourceTree = "<group>"; };
 		11CFC65A2E097E9D00748C80 /* WelcomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WelcomeView.swift; sourceTree = "<group>"; };
 		11CFC65E2E097F2100748C80 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
@@ -789,6 +811,17 @@
 			children = (
 				11F748832ECB27DC00F841DB /* MusicSlotConfigurationView.swift */,
 				11C5E3152DFE88510065821E /* SettingsView.swift */,
+				A1B2C3D42F0091010065821E /* HarborModuleCatalogView.swift */,
+				A1B2C3D42F0091030065821E /* HarborModules.swift */,
+				A1B2C3D42F0091810065821E /* HarborColorConverter.swift */,
+				A1B2C3D42F0091A10065821E /* HarborModuleSelectionPreferences.swift */,
+				A1B2C3D42F0091B10065821E /* HarborRadixConverter.swift */,
+				A1B2C3D42F0092B10065821E /* HarborTimestampConverter.swift */,
+				A1B2C3D42F0091C10065821E /* HarborRadixCatalogView.swift */,
+				A1B2C3D42F0092C10065821E /* HarborTimestampCatalogView.swift */,
+				A1B2C3D42F0091910065821E /* HarborColorCatalogView.swift */,
+				A1B2C3D42F0091610065821E /* HarborUnitConverter.swift */,
+				A1B2C3D42F0091710065821E /* HarborConverterCatalogView.swift */,
 				11C5E3112DFE85970065821E /* SettingsWindowController.swift */,
 				B1D6FD422C6603730015F173 /* SoftwareUpdater.swift */,
 				B1B112902C6A572100093D8F /* EditPanelView.swift */,
@@ -1074,6 +1107,17 @@
 				B10F84A32C6C9596009F3026 /* TestView.swift in Sources */,
 				1443E7F32C609DCE0027C1FC /* matters.swift in Sources */,
 				11C5E3162DFE88510065821E /* SettingsView.swift in Sources */,
+				A1B2C3D42F0091020065821E /* HarborModuleCatalogView.swift in Sources */,
+				A1B2C3D42F0091040065821E /* HarborModules.swift in Sources */,
+				A1B2C3D42F0091820065821E /* HarborColorConverter.swift in Sources */,
+				A1B2C3D42F0091A20065821E /* HarborModuleSelectionPreferences.swift in Sources */,
+				A1B2C3D42F0091B20065821E /* HarborRadixConverter.swift in Sources */,
+				A1B2C3D42F0092B20065821E /* HarborTimestampConverter.swift in Sources */,
+				A1B2C3D42F0091C20065821E /* HarborRadixCatalogView.swift in Sources */,
+				A1B2C3D42F0092C20065821E /* HarborTimestampCatalogView.swift in Sources */,
+				A1B2C3D42F0091920065821E /* HarborColorCatalogView.swift in Sources */,
+				A1B2C3D42F0091620065821E /* HarborUnitConverter.swift in Sources */,
+				A1B2C3D42F0091720065821E /* HarborConverterCatalogView.swift in Sources */,
 				14D570D52C5F710B0011E668 /* constants.swift in Sources */,
 				1153BD932D986E4300979FB0 /* AppleMusicController.swift in Sources */,
 				11C5E3132DFE85970065821E /* SettingsWindowController.swift in Sources */,

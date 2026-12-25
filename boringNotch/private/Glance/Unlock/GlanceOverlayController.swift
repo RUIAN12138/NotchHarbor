@@ -206,7 +206,7 @@ final class GlanceOverlayController {
     /// On the very first show, `present()`/`presentOnboarding()` would otherwise render
     /// already-expanded with no prior "closed" frame for SwiftUI to animate away from.
     /// This runs one real closed-state show+render pass first, only on that first call.
-    private func primeWindowIfNeeded(_ completion: @escaping () -> Void) {
+    private func primeWindowIfNeeded(_ completion: @escaping @MainActor () -> Void) {
         guard !hasPrimedWindow else {
             completion()
             return
@@ -216,7 +216,9 @@ final class GlanceOverlayController {
         phase = .closed
         windowController.show()
         windowController.displaySynchronously()
-        DispatchQueue.main.async(execute: completion)
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated(completion)
+        }
     }
 
     // MARK: - One-shot mode (onboarding, Face Lab preview)

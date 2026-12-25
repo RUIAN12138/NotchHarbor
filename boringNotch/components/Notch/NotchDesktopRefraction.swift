@@ -155,6 +155,7 @@ final class RefractionHost: NSView {
     private var output: RefractionStreamOutput?
     private var stream: SCStream?
     private var startup: Task<Void, Never>?
+    private var captureDebounceWork: DispatchWorkItem?
     private var generation = 0
     private var location: Location?
     private var captureRect: CGRect?
@@ -228,7 +229,7 @@ final class RefractionHost: NSView {
                 )
             }
         }
-        updateCapture()
+        scheduleUpdateCapture()
     }
 
     override func layout() {
@@ -243,25 +244,45 @@ final class RefractionHost: NSView {
     @objc private func didUnlock() { screenLocked = false; updateCapture() }
     @objc private func displaysSleep() { displayAsleep = true; updateCapture() }
     @objc private func displaysWake() { displayAsleep = false; updateCapture() }
-    @objc private func windowChanged() { updateCapture() }
+    @objc private func windowChanged() { scheduleUpdateCapture() }
 
-    func disconnect() {
-        location = nil
-        stopCapture()
+    private func scheduleUpdateCapture(delay: TimeInterval = 0.17) {
+        if previewCaptureSize != nil {
+            captureDebounceWork?.cancel()
+            captureDebounceWork = nil
+            updateCapture()
+            return
+        }
+        captureDebounceWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.captureDebounceWork = nil
+            self?.updateCapture()
+        }
+        captureDebounceWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    private func stopCapture() {
+    func disconnect() {
+        captureDebounceWork?.cancel()
+        captureDebounceWork = nil
+        location = nil
+        stopCapture(clearSurface: true)
+    }
+
+    private func stopCapture(clearSurface: Bool = true) {
         generation += 1
         startup?.cancel()
         startup = nil
-        latestFrame = nil
         dirty = false
         captureRect = nil
-        surface.layer?.opacity = 0
-        if brightBackdrop != nil {
-            brightBackdrop = nil
-            let notify = textContrastChanged
-            DispatchQueue.main.async { notify?(nil) }
+        if clearSurface {
+            latestFrame = nil
+            surface.layer?.opacity = 0
+            if brightBackdrop != nil {
+                brightBackdrop = nil
+                let notify = textContrastChanged
+                DispatchQueue.main.async { notify?(nil) }
+            }
         }
         if let stream { stream.stopCapture { _ in } }
         stream = nil
@@ -277,7 +298,7 @@ final class RefractionHost: NSView {
             return
         }
         guard self.location != location else { return }
-        stopCapture()
+        stopCapture(clearSurface: latestFrame == nil)
         self.location = location
         guard pipeline != nil, let cache, CGPreflightScreenCaptureAccess() else { return }
 

@@ -178,6 +178,7 @@ open class MMCQ {
                         for k in bRange {
                             let index = MMCQ.makeColorIndexOf(red: i, green: j, blue: k)
                             let hval = histogram[index]
+                            if hval == 0 { continue; }
                             ntot += hval
                             rSum += Int(Double(hval) * (Double(i) + 0.5) * Double(MMCQ.multiplier))
                             gSum += Int(Double(hval) * (Double(j) + 0.5) * Double(MMCQ.multiplier))

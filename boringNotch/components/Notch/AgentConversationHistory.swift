@@ -162,39 +162,60 @@ enum AgentConversationHistory {
         throw AccessError.noSession
     }
 
-    static func find(in root: URL, source: AgentConversationSource, id: UUID) throws -> URL? {
+    static func find(in root: URL, source: AgentConversationSource, id: UUID,
+                     shouldStop: (() -> Bool)? = nil) throws -> URL? {
+        // The native watcher runs on a serial DispatchQueue, not a Swift
+        // Task, so Task.checkCancellation alone cannot stop its directory walk.
+        // Keep ordinary history callers on their existing cancellation path.
+        func checkStop() throws {
+            if shouldStop?() == true { throw CancellationError() }
+        }
+
+        try checkStop()
         let resolved = root.resolvingSymlinksInPath().standardizedFileURL
+        try checkStop()
         do {
             let attributes = try FileManager.default.attributesOfItem(atPath: resolved.path)
             guard attributes[.type] as? FileAttributeType == .typeDirectory else { throw AccessError.noAccess }
         } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            try checkStop()
             return nil
         } catch {
+            try checkStop()
             throw AccessError.noAccess
         }
+        try checkStop()
         if source == .antigravity {
             let file = resolved.appendingPathComponent(id.uuidString.lowercased())
                 .appendingPathComponent(".system_generated/logs/transcript.jsonl")
-            return matches(file, within: resolved, source: source, id: id) ? file : nil
+            let found = matches(file, within: resolved, source: source, id: id, shouldStop: shouldStop)
+            try checkStop()
+            return found ? file : nil
         }
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey]
         guard let walk = FileManager.default.enumerator(at: resolved, includingPropertiesForKeys: Array(keys),
                                                          options: [.skipsHiddenFiles, .skipsPackageDescendants]) else {
+            try checkStop()
             throw AccessError.noAccess
         }
         var newest: (file: URL, modified: Date)?
         for case let file as URL in walk {
+            try checkStop()
             try Task.checkCancellation()
-            guard matches(file, within: resolved, source: source, id: id),
-                  let info = try? file.resourceValues(forKeys: keys) else { continue }
+            let matched = matches(file, within: resolved, source: source, id: id, shouldStop: shouldStop)
+            try checkStop()
+            guard matched, let info = try? file.resourceValues(forKeys: keys) else { continue }
             let modified = info.contentModificationDate ?? .distantPast
             if let newest, modified <= newest.modified { continue }
             newest = (file, modified)
         }
+        try checkStop()
         return newest?.file
     }
 
-    private static func matches(_ file: URL, within root: URL, source: AgentConversationSource, id: UUID) -> Bool {
+    private static func matches(_ file: URL, within root: URL, source: AgentConversationSource, id: UUID,
+                                shouldStop: (() -> Bool)? = nil) -> Bool {
+        guard shouldStop?() != true else { return false }
         if source == .antigravity {
             let expected = root.appendingPathComponent(id.uuidString.lowercased())
                 .appendingPathComponent(".system_generated/logs/transcript.jsonl")
@@ -202,19 +223,27 @@ enum AgentConversationHistory {
         } else if !source.matchesFile(file.lastPathComponent, id: id) {
             return false
         }
-        guard let info = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+        guard shouldStop?() != true,
+              let info = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
               info.isRegularFile == true, info.isSymbolicLink != true,
-              file.resolvingSymlinksInPath().path.hasPrefix(root.path + "/") else { return false }
+              shouldStop?() != true,
+              file.resolvingSymlinksInPath().path.hasPrefix(root.path + "/"),
+              shouldStop?() != true else { return false }
         if source == .gemini {
-            return file.deletingLastPathComponent().lastPathComponent == "chats" && matchesGeminiMetadata(file, id: id)
+            return file.deletingLastPathComponent().lastPathComponent == "chats"
+                && matchesGeminiMetadata(file, id: id, shouldStop: shouldStop)
         }
-        return source != .codex || matchesCodexMetadata(file, id: id)
+        return source != .codex || matchesCodexMetadata(file, id: id, shouldStop: shouldStop)
     }
 
-    private static func matchesCodexMetadata(_ file: URL, id: UUID) -> Bool {
-        guard let handle = try? FileHandle(forReadingFrom: file) else { return false }
+    private static func matchesCodexMetadata(_ file: URL, id: UUID,
+                                             shouldStop: (() -> Bool)? = nil) -> Bool {
+        guard shouldStop?() != true,
+              let handle = try? FileHandle(forReadingFrom: file) else { return false }
         defer { try? handle.close() }
-        guard let header = try? handle.read(upToCount: 131_072) else { return false }
+        guard shouldStop?() != true,
+              let header = try? handle.read(upToCount: 131_072),
+              shouldStop?() != true else { return false }
         for line in AgentJSONRecords(header).prefix(16) {
             guard let row = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
                   row["type"] as? String == "session_meta",
@@ -225,10 +254,14 @@ enum AgentConversationHistory {
         return false
     }
 
-    private static func matchesGeminiMetadata(_ file: URL, id: UUID) -> Bool {
-        guard let handle = try? FileHandle(forReadingFrom: file) else { return false }
+    private static func matchesGeminiMetadata(_ file: URL, id: UUID,
+                                              shouldStop: (() -> Bool)? = nil) -> Bool {
+        guard shouldStop?() != true,
+              let handle = try? FileHandle(forReadingFrom: file) else { return false }
         defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: 131_072) else { return false }
+        guard shouldStop?() != true,
+              let data = try? handle.read(upToCount: 131_072),
+              shouldStop?() != true else { return false }
         if file.pathExtension == "jsonl",
            let first = AgentJSONRecords(data).first(where: { _ in true }),
            let row = (try? JSONSerialization.jsonObject(with: first)) as? [String: Any] {

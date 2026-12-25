@@ -100,8 +100,9 @@ class TemporaryFileStorageService {
             let dirURL = tempDir.appendingPathComponent(uuid, isDirectory: true)
             let fileURL = dirURL.appendingPathComponent(filename)
             
-            let weblocContent = createWeblocContent(for: url)
-            guard let data = weblocContent.data(using: String.Encoding.utf8) else {
+            guard let data = try? PropertyListSerialization.data(
+                fromPropertyList: ["URL": url.absoluteString], format: .xml, options: 0
+            ) else {
                 print("❌ Failed to create webloc data")
                 return nil
             }
@@ -224,21 +225,5 @@ class TemporaryFileStorageService {
         } else {
             return nil
         }
-    }
-    
-    // MARK: - Content Creation Helpers
-    
-    
-    private func createWeblocContent(for url: URL) -> String {
-        return """
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-            <key>URL</key>
-            <string>\(url.absoluteString)</string>
-        </dict>
-        </plist>
-        """
     }
 }

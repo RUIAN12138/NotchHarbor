@@ -13,27 +13,33 @@ import QuickLook
 
 struct ShelfItemView: View {
     let item: ShelfItem
+    let fillsColumn: Bool
+    let tileWidth: CGFloat
     @ObservedObject var selection = ShelfSelectionModel.shared
     @StateObject private var viewModel: ShelfItemViewModel
     @EnvironmentObject private var quickLookService: QuickLookService
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var cachedPreviewImage: NSImage?
     @State private var debouncedDropTarget = false
     @State private var dropTargetDebounceTask: Task<Void, Never>?
     @State private var isHovering = false
 
     private var isSelected: Bool { viewModel.isSelected }
+    private var isSweepAnchor: Bool { selection.isSweepSelecting && selection.sweepAnchorID == item.id }
     private var shouldHideDuringDrag: Bool { selection.isDragging && selection.isSelected(item.id) && false }
     
-    init(item: ShelfItem) {
+    init(item: ShelfItem, fillsColumn: Bool = false, tileWidth: CGFloat = 94) {
         self.item = item
+        self.fillsColumn = fillsColumn
+        self.tileWidth = tileWidth
         _viewModel = StateObject(wrappedValue: ShelfItemViewModel(item: item))
     }
 
     var body: some View {
         ZStack {
             if !shouldHideDuringDrag {
-                VStack(alignment: .center, spacing: 2) {
+                VStack(alignment: .center, spacing: 5) {
                     if viewModel.isRenaming {
                         renameEditor
                     } else {
@@ -41,14 +47,35 @@ struct ShelfItemView: View {
                         textView
                     }
                 }
-                .frame(width: 105)
-                .padding(.vertical, 4)
-                .padding(.horizontal, 5)
+                .padding(.vertical, 7)
+                .padding(.horizontal, 6)
+                .frame(maxWidth: fillsColumn ? .infinity : tileWidth)
+                .frame(width: fillsColumn ? nil : tileWidth)
                 .background(backgroundView)
-                .scaleEffect(isHovering && !reduceMotion && !viewModel.isRenaming ? 1.03 : 1.0)
-                .contentShape(Rectangle())
+                .overlay(alignment: .topTrailing) {
+                    if isSelected && !viewModel.isRenaming {
+                        ZStack {
+                            Circle()
+                                .fill(Color.primary)
+                                .frame(width: 15, height: 15)
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
+                        }
+                        .padding(5)
+                        .transition(.scale(scale: 0.35).combined(with: .opacity))
+                        .allowsHitTesting(false)
+                    }
+                }
+                .scaleEffect(
+                    reduceMotion || viewModel.isRenaming
+                    ? 1.0
+                    : (isSweepAnchor ? 1.04 : (isHovering ? 1.025 : 1.0))
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                 .harborAnimation(HarborMotion.quick, value: debouncedDropTarget)
                 .harborAnimation(HarborMotion.quick, value: isSelected)
+                .harborAnimation(HarborMotion.quick, value: isSweepAnchor)
                 .harborAnimation(HarborMotion.quick, value: isHovering)
 
                 if !viewModel.isRenaming {
@@ -67,9 +94,9 @@ struct ShelfItemView: View {
                 }
             } else {
                 Color.clear
-                    .frame(width: 105)
-                    .padding(.vertical, 4)
-                    .padding(.horizontal, 5)
+                    .frame(maxWidth: fillsColumn ? .infinity : tileWidth)
+                    .frame(width: fillsColumn ? nil : tileWidth)
+                    .padding(.vertical, 7)
             }
         }
         .onHover { hovering in
@@ -146,26 +173,30 @@ struct ShelfItemView: View {
         Image(nsImage: viewModel.thumbnail ?? item.icon)
             .resizable()
             .aspectRatio(contentMode: .fit)
-            .frame(width: 40, height: 40)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .shadow(color: .black.opacity(0.15), radius: 3, x: 0, y: 2)
+            .frame(width: 42, height: 42)
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+            }
+            .shadow(color: .black.opacity(0.16), radius: 3, x: 0, y: 1.5)
     }
 
     private var textView: some View {
         Text(item.displayName)
-            .harborFont(12, weight: .medium)
-            .foregroundStyle(.primary)
+            .harborFont(11, weight: .medium)
+            .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.88))
             .lineLimit(2)
             .truncationMode(.middle)
             .multilineTextAlignment(.center)
-            .frame(height: 26, alignment: .top)
+            .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28, alignment: .top)
     }
 
     private var backgroundView: some View {
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
+        RoundedRectangle(cornerRadius: 11, style: .continuous)
             .fill(backgroundColor)
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .strokeBorder(
                         strokeColor,
                         lineWidth: strokeWidth
@@ -175,11 +206,11 @@ struct ShelfItemView: View {
 
     private var backgroundColor: Color {
         if debouncedDropTarget {
-            return Color.accentColor.opacity(0.25)
+            return Color.primary.opacity(0.20)
         } else if isSelected {
-            return Color.accentColor.opacity(0.16)
+            return Color.primary.opacity(0.13)
         } else if isHovering {
-            return Color.white.opacity(0.08)
+            return Color.primary.opacity(0.065)
         } else {
             return Color.clear
         }
@@ -187,11 +218,11 @@ struct ShelfItemView: View {
 
     private var strokeColor: Color {
         if debouncedDropTarget {
-            return Color.accentColor.opacity(0.9)
+            return Color.primary.opacity(0.78)
         } else if isSelected {
-            return Color.accentColor.opacity(0.8)
+            return Color.primary.opacity(0.54)
         } else if isHovering {
-            return Color.white.opacity(0.18)
+            return Color.primary.opacity(0.16)
         } else {
             return Color.clear
         }
@@ -199,13 +230,13 @@ struct ShelfItemView: View {
 
     private var strokeWidth: CGFloat {
         if debouncedDropTarget {
-            return 2.5
-        } else if isSelected {
             return 1.75
+        } else if isSelected {
+            return 1.25
         } else if isHovering {
-            return 0.8
+            return 0.75
         } else {
-            return 1
+            return 0.5
         }
     }
     
@@ -325,14 +356,28 @@ private struct DraggableClickHandler<Content: View>: NSViewRepresentable {
     }
     
     func updateNSView(_ nsView: DraggableClickView, context: Context) {
+        let oldID = nsView.registeredItemID
         nsView.item = item
         nsView.viewModel = viewModel
+        if oldID != item.id {
+            if let oldID {
+                ShelfSelectionModel.shared.unregisterItemView(nsView, for: oldID)
+            }
+            nsView.registeredItemID = item.id
+            if nsView.window != nil {
+                ShelfSelectionModel.shared.registerItemView(nsView, for: item.id)
+            }
+        }
         // Only update preview if cached version is available
         if let cached = cachedPreviewImage {
             nsView.dragPreviewImage = cached
         }
         nsView.onRightClick = onRightClick
         nsView.onClick = onClick
+    }
+
+    static func dismantleNSView(_ nsView: DraggableClickView, coordinator: ()) {
+        nsView.teardown()
     }
     
     private func renderDragPreview() -> NSImage {
@@ -350,26 +395,102 @@ private struct DraggableClickHandler<Content: View>: NSViewRepresentable {
     
     final class DraggableClickView: NSView, NSDraggingSource {
         var item: ShelfItem!
+        var registeredItemID: UUID?
         weak var viewModel: ShelfItemViewModel?
         var dragPreviewImage: NSImage?
         var onRightClick: ((NSEvent, NSView) -> Void)?
         var onClick: ((NSEvent, NSView) -> Void)?
 
         private var mouseDownEvent: NSEvent?
-        private let dragThreshold: CGFloat = 3.0
+        private var lastSweepPoint: NSPoint = .zero
+        private var initialWasSelected: Bool = false
+        private var mouseDownAdditive: Bool = false
+        private var didEnterSweep: Bool = false
+        private var longPressWorkItem: DispatchWorkItem?
+        private let dragThreshold: CGFloat = 4.0
+        private let longPressDuration: TimeInterval = 0.28
         private var draggedURLs: [URL] = []
         private var draggedItems: [ShelfItem] = []
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let id = item?.id else { return }
+            registeredItemID = id
+            if window != nil {
+                ShelfSelectionModel.shared.registerItemView(self, for: id)
+            } else {
+                ShelfSelectionModel.shared.unregisterItemView(self, for: id)
+            }
+        }
+
+        func teardown() {
+            longPressWorkItem?.cancel()
+            longPressWorkItem = nil
+            if didEnterSweep {
+                didEnterSweep = false
+                ShelfSelectionModel.shared.endSweepSelection()
+            }
+            if let id = registeredItemID {
+                ShelfSelectionModel.shared.unregisterItemView(self, for: id)
+                registeredItemID = nil
+            }
+        }
+
+        deinit {
+            longPressWorkItem?.cancel()
+        }
         
         override func rightMouseDown(with event: NSEvent) {
+            longPressWorkItem?.cancel()
+            longPressWorkItem = nil
             onRightClick?(event, self)
         }
         
         override func mouseDown(with event: NSEvent) {
+            longPressWorkItem?.cancel()
+            longPressWorkItem = nil
+            didEnterSweep = false
             mouseDownEvent = event
+            lastSweepPoint = event.locationInWindow
+            initialWasSelected = ShelfSelectionModel.shared.isSelected(item.id)
+            mouseDownAdditive = event.modifierFlags.contains(.command)
+
             onClick?(event, self)
+
+            // 长按 0.28s 未拖出文件 → 进入滑动多选模式（与立即拖拽文件外出零冲突）
+            if event.clickCount == 1 && !event.modifierFlags.contains(.control) {
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self,
+                          self.mouseDownEvent != nil,
+                          !self.didEnterSweep,
+                          !ShelfSelectionModel.shared.isDragging,
+                          (NSEvent.pressedMouseButtons & 1) != 0 else { return }
+                    self.didEnterSweep = true
+                    if Defaults[.enableHaptics] {
+                        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+                    }
+                    ShelfSelectionModel.shared.beginSweepSelection(
+                        anchor: self.item,
+                        additive: self.mouseDownAdditive,
+                        initialSelected: self.initialWasSelected
+                    )
+                }
+                longPressWorkItem = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + longPressDuration, execute: work)
+            }
         }
         
         override func mouseDragged(with event: NSEvent) {
+            if didEnterSweep {
+                if let window {
+                    let current = event.locationInWindow
+                    ShelfSelectionModel.shared.updateSweepSelection(from: lastSweepPoint, to: current, in: window)
+                    lastSweepPoint = current
+                    autoScrollEnclosingScrollViewIfNeeded(at: current)
+                }
+                return
+            }
+
             guard let mouseDownEvent = mouseDownEvent else {
                 super.mouseDragged(with: event)
                 return
@@ -381,10 +502,59 @@ private struct DraggableClickHandler<Content: View>: NSViewRepresentable {
             )
             
             if dragDistance > dragThreshold {
+                longPressWorkItem?.cancel()
+                longPressWorkItem = nil
                 startDragSession(with: event)
                 self.mouseDownEvent = nil
             } else {
                 super.mouseDragged(with: event)
+            }
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            longPressWorkItem?.cancel()
+            longPressWorkItem = nil
+            mouseDownEvent = nil
+            if didEnterSweep {
+                didEnterSweep = false
+                ShelfSelectionModel.shared.endSweepSelection()
+                return
+            }
+            super.mouseUp(with: event)
+        }
+
+        private func autoScrollEnclosingScrollViewIfNeeded(at windowPoint: NSPoint) {
+            guard let scrollView = enclosingScrollView,
+                  let docView = scrollView.documentView else { return }
+            let clipBounds = scrollView.contentView.bounds
+            let pointInScroll = scrollView.convert(windowPoint, from: nil)
+            let scrollIsFlipped = scrollView.isFlipped
+            let clipIsFlipped = scrollView.contentView.isFlipped
+            let edgeBand: CGFloat = 24
+            let step: CGFloat = 10
+            var nextOrigin = clipBounds.origin
+
+            if docView.bounds.height > clipBounds.height + 1 {
+                let nearTop = scrollIsFlipped ? (pointInScroll.y < edgeBand) : (pointInScroll.y > scrollView.bounds.height - edgeBand)
+                let nearBottom = scrollIsFlipped ? (pointInScroll.y > scrollView.bounds.height - edgeBand) : (pointInScroll.y < edgeBand)
+                let maxY = max(0, docView.bounds.height - clipBounds.height)
+                if nearTop {
+                    nextOrigin.y = clipIsFlipped ? max(0, clipBounds.origin.y - step) : min(maxY, clipBounds.origin.y + step)
+                } else if nearBottom {
+                    nextOrigin.y = clipIsFlipped ? min(maxY, clipBounds.origin.y + step) : max(0, clipBounds.origin.y - step)
+                }
+            }
+            if docView.bounds.width > clipBounds.width + 1 {
+                let maxX = max(0, docView.bounds.width - clipBounds.width)
+                if pointInScroll.x < edgeBand {
+                    nextOrigin.x = max(0, clipBounds.origin.x - step)
+                } else if pointInScroll.x > scrollView.bounds.width - edgeBand {
+                    nextOrigin.x = min(maxX, clipBounds.origin.x + step)
+                }
+            }
+            if nextOrigin != clipBounds.origin {
+                scrollView.contentView.scroll(to: nextOrigin)
+                scrollView.reflectScrolledClipView(scrollView.contentView)
             }
         }
         

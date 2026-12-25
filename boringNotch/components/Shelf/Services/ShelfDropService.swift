@@ -27,6 +27,10 @@ struct ShelfDropService {
             if let bookmark = createBookmark(for: actualFileURL) {
                 return await ShelfItem(kind: .file(bookmark: bookmark), isTemporary: false)
             }
+            if let promisedCopy = await provider.loadPromisedFileCopy(),
+               let bookmark = createBookmark(for: promisedCopy) {
+                return await ShelfItem(kind: .file(bookmark: bookmark), isTemporary: true)
+            }
             return nil
         }
         
@@ -34,6 +38,10 @@ struct ShelfDropService {
             if url.isFileURL {
                 if let bookmark = createBookmark(for: url) {
                     return await ShelfItem(kind: .file(bookmark: bookmark), isTemporary: false)
+                }
+                if let promisedCopy = await provider.loadPromisedFileCopy(),
+                   let bookmark = createBookmark(for: promisedCopy) {
+                    return await ShelfItem(kind: .file(bookmark: bookmark), isTemporary: true)
                 }
             } else {
                 return await ShelfItem(kind: .link(url: url), isTemporary: false)

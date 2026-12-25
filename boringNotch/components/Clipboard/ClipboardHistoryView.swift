@@ -82,8 +82,8 @@ private enum ClipboardSemanticClassifier {
 
     static func classify(_ entry: ClipboardHistoryEntry) -> ClipboardSemanticKind {
         if let cached = cache[entry.fingerprint] {
-            if case .files = entry.kind {
-                let count = max(1, entry.fileDisplayNames.count)
+            if case .files(let urls) = entry.kind {
+                let count = max(1, max(entry.fileDisplayNames.count, urls.count))
                 return .files(count: count)
             }
             return cached
@@ -426,6 +426,7 @@ struct ClipboardHistoryView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 
+    @Namespace private var filterPillNS
     @State private var filter: ClipboardFilter
     private let cardWidth: CGFloat = 168
     private let cardSpacing: CGFloat = 8
@@ -533,6 +534,9 @@ struct ClipboardHistoryView: View {
             Text("\(store.items.count)")
                 .harborFont(10, weight: .semibold, design: .rounded)
                 .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .contentTransition(.numericText())
+                .animation(reduceMotion ? nil : HarborMotion.quick, value: store.items.count)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1)
                 .background(Capsule().fill(Color.primary.opacity(0.07)))
@@ -568,147 +572,140 @@ struct ClipboardHistoryView: View {
         return store.items.filter { entry in
             guard filter.matches(entry) else { return false }
             guard !query.isEmpty else { return true }
-            let title = entry.title.lowercased()
-            let extra = (entry.selectableText ?? "").lowercased()
-            let kind = entry.kindLabel.lowercased()
-            return title.contains(query) || extra.contains(query) || kind.contains(query)
+            return entry.title.lowercased().contains(query)
+                || (entry.selectableText ?? "").lowercased().contains(query)
+                || entry.kindLabel.lowercased().contains(query)
         }
     }
 
     private var inPlaceExpandedBrowser: some View {
         let items = expandedFilteredItems
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    HarborIcon(systemName: "magnifyingglass")
-                        .harborFont(11.5, weight: .medium)
-                        .foregroundStyle(.secondary)
-                    TextField("搜索剪贴板历史、文本或文件名…", text: $expandedSearchText)
-                        .textFieldStyle(.plain)
-                        .harborFont(12)
-                    if !expandedSearchText.isEmpty {
-                        Button { expandedSearchText = "" } label: {
-                            HarborIcon(systemName: "xmark.circle.fill")
-                                .harborFont(11)
-                                .foregroundStyle(.secondary)
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                HarborIcon(systemName: "magnifyingglass")
+                    .harborFont(11.5, weight: .medium)
+                    .foregroundStyle(.secondary)
+                TextField("搜索剪贴板历史、文本或文件名…", text: $expandedSearchText)
+                    .textFieldStyle(.plain)
+                    .harborFont(12)
+                if !expandedSearchText.isEmpty {
+                    Button {
+                        withAnimation(reduceMotion ? nil : HarborMotion.snappy) {
+                            expandedSearchText = ""
+                        }
+                    } label: {
+                        HarborIcon(systemName: "xmark.circle.fill")
+                            .harborFont(11)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("清除搜索")
+                    .accessibilityLabel("清除搜索")
+                    .transition(.scale(scale: 0.72).combined(with: .opacity))
+                }
+                Text("\(items.count) 条")
+                    .harborFont(10, weight: .medium)
+                    .foregroundStyle(.tertiary)
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .animation(reduceMotion ? nil : HarborMotion.quick, value: items.count)
+                    .fixedSize()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5.5)
+            .background(Color.primary.opacity(0.075), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.11), lineWidth: 0.6)
+            )
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    ForEach(ClipboardFilter.allCases) { option in
+                        let selected = filter == option
+                        Button {
+                            withAnimation(reduceMotion ? nil : HarborMotion.glide) {
+                                filter = option
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                HarborIcon(systemName: option.systemImage)
+                                    .harborFont(9.5, weight: .semibold)
+                                Text(option.title)
+                                    .harborFont(10.5, weight: selected ? .semibold : .medium)
+                                    .lineLimit(1)
+                            }
+                            .fixedSize(horizontal: true, vertical: false)
+                            .foregroundStyle(selected ? Color.primary : Color.secondary)
+                            .padding(.horizontal, 8.5)
+                            .frame(height: 24)
+                            .background {
+                                if selected {
+                                    Capsule(style: .continuous)
+                                        .fill(Color.primary.opacity(0.16))
+                                        .overlay(
+                                            Capsule(style: .continuous)
+                                                .strokeBorder(Color.primary.opacity(0.28), lineWidth: 0.65)
+                                        )
+                                        .matchedGeometryEffect(id: "clipboardFilterPill", in: filterPillNS)
+                                } else {
+                                    Capsule(style: .continuous)
+                                        .fill(Color.primary.opacity(0.055))
+                                        .overlay(
+                                            Capsule(style: .continuous)
+                                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6)
+                                        )
+                                }
+                            }
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
-                )
-
-                Text("\(items.count) 条")
-                    .harborFont(10.5, weight: .medium)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
+                .padding(.horizontal, 1)
+                .padding(.vertical, 1)
+                .background(HarborHideNativeScrollbars())
             }
-
-            HStack(spacing: 5) {
-                ForEach(ClipboardFilter.allCases) { option in
-                    let selected = filter == option
-                    Button {
-                        withAnimation(reduceMotion ? nil : HarborMotion.quick) {
-                            filter = option
-                        }
-                    } label: {
-                        HStack(spacing: 3.5) {
-                            HarborIcon(systemName: option.systemImage).harborFont(10, weight: .semibold)
-                            Text(option.title).harborFont(10.5, weight: selected ? .semibold : .medium)
-                        }
-                        .foregroundStyle(selected ? Color.primary : Color.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3.5)
-                        .background(
-                            Capsule().fill(selected ? Color.primary.opacity(0.16) : Color.primary.opacity(0.06))
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-                Spacer(minLength: 0)
-            }
+            .background(ShelfHorizontalWheelBridge())
+            .scrollIndicators(.never)
+            .frame(height: 26)
 
             if items.isEmpty {
+                let hasActiveFilter = !expandedSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || filter != .all
                 VStack(spacing: 7) {
-                    HarborIcon(systemName: "doc.on.clipboard")
+                    HarborIcon(systemName: hasActiveFilter ? "magnifyingglass" : "doc.on.clipboard")
                         .harborFont(22, weight: .light)
                         .foregroundStyle(.secondary)
-                    Text(expandedSearchText.isEmpty ? "暂无剪贴板记录" : "未找到匹配的剪贴板条目")
+                    Text(!expandedSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                         ? "未找到匹配的剪贴板条目"
+                         : (filter != .all ? "当前分类暂无记录" : "暂无剪贴板记录"))
                         .harborFont(12, weight: .medium)
                         .foregroundStyle(.secondary)
+                    if hasActiveFilter {
+                        Button("重置筛选") {
+                            withAnimation(reduceMotion ? nil : HarborMotion.glide) {
+                                expandedSearchText = ""
+                                filter = .all
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .harborFont(11, weight: .semibold)
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.primary.opacity(0.09), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.6))
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
-                    LazyVStack(spacing: 5.5) {
+                    LazyVStack(spacing: 6) {
                         ForEach(items) { entry in
-                            Button {
-                                _ = copy(entry)
-                            } label: {
-                                HStack(alignment: .center, spacing: 9) {
-                                    if case .image(let img) = entry.kind,
-                                       let thumb = img.thumbnailData, let nsImage = NSImage(data: thumb) {
-                                        Image(nsImage: nsImage)
-                                            .resizable()
-                                            .scaledToFill()
-                                            .frame(width: 44, height: 32)
-                                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
-                                            )
-                                    }
-                                    VStack(alignment: .leading, spacing: 2.5) {
-                                        Text(entry.title)
-                                            .harborFont(12, weight: .medium)
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(2)
-                                            .multilineTextAlignment(.leading)
-                                        HStack(spacing: 5) {
-                                            if entry.isPinned {
-                                                HarborIcon(systemName: "pin.fill")
-                                                    .harborFont(8.5)
-                                                    .foregroundStyle(Color.accentColor)
-                                            }
-                                            Text(entry.kindLabel)
-                                                .harborFont(10)
-                                                .foregroundStyle(.secondary)
-                                            Text(entry.capturedAt, style: .relative)
-                                                .harborFont(10)
-                                                .foregroundStyle(.tertiary)
-                                        }
-                                    }
-                                    Spacer(minLength: 6)
-                                    if copiedEntryID == entry.id {
-                                        Label("已复制", systemImage: "checkmark")
-                                            .harborFont(10, weight: .semibold)
-                                            .foregroundStyle(.primary)
-                                            .transition(.opacity)
-                                    } else {
-                                        HarborIcon(systemName: "doc.on.doc")
-                                            .harborFont(10.5, weight: .medium)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 7)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(
-                                    Color.primary.opacity(copiedEntryID == entry.id ? 0.12 : 0.055),
-                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                        .strokeBorder(Color.primary.opacity(copiedEntryID == entry.id ? 0.22 : 0.08), lineWidth: 0.6)
-                                )
-                                .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
+                            ExpandedClipboardHistoryRow(
+                                entry: entry,
+                                isCopied: copiedEntryID == entry.id,
+                                onCopy: { _ = copy(entry) }
+                            )
                             .contextMenu {
                                 Button { store.togglePin(entry) } label: {
                                     Label(entry.isPinned ? "取消固定" : "固定此条", systemImage: entry.isPinned ? "pin.slash" : "pin")
@@ -720,11 +717,14 @@ struct ClipboardHistoryView: View {
                             }
                         }
                     }
-                    .padding(.vertical, 1)
+                    .padding(.top, 2)
+                    .padding(.bottom, 6)
+                    .padding(.horizontal, 1)
                     .background(HarborHideNativeScrollbars())
                 }
                 .scrollIndicators(.never)
                 .modifier(HarborTransientScrollbarModifier(axis: .vertical))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .frame(maxHeight: .infinity)
             }
         }
@@ -1808,12 +1808,38 @@ private struct ClipboardExpandedPreview: View {
     /// handed back so the text view can scroll normally.
     private func tuneSplit(_ deltaY: CGFloat, precise: Bool) -> Bool {
         guard canTuneSplit, deltaY.isFinite, deltaY != 0 else { return false }
-        let minimum: CGFloat = 0.24
-        let maximum = max(2.2, splitCeiling / max(1, layout.imageHeight))
-        if deltaY < 0, imageShare <= minimum { return false }
-        if deltaY > 0, imageShare >= maximum { return false }
+        let base = layout.imageHeight
+        let ceiling = splitCeiling
+        guard base.isFinite, base > 0, ceiling.isFinite, ceiling > 20, imageShare.isFinite, imageShare >= 0.24 else {
+            return false
+        }
+        let minHeight = min(ceiling, max(20, base * 0.24))
+        let maxHeight = ceiling
+        guard minHeight.isFinite, maxHeight > minHeight else { return false }
+        let minShare = max(0.24, minHeight / base)
+        let maxShare = maxHeight / base
+        guard minShare.isFinite, maxShare.isFinite, maxShare > minShare else { return false }
+
+        let currentHeight = min(ceiling, max(20, base * imageShare))
+        guard currentHeight.isFinite else { return false }
+        let floorTolerance = max(currentHeight.ulp, minHeight.ulp) * 4
+        guard currentHeight + floorTolerance >= minHeight else { return false }
+
+        let startShare = min(maxShare, max(minShare, imageShare))
         let step = deltaY * (precise ? 0.0055 : 0.028)
-        imageShare = min(maximum, max(minimum, imageShare + step))
+        guard step.isFinite, step != 0 else { return false }
+        let candidate = startShare + step
+        guard candidate.isFinite else { return false }
+
+        let nextShare = min(maxShare, max(minShare, candidate))
+        let nextHeight = min(ceiling, max(20, base * nextShare))
+        guard nextHeight.isFinite else { return false }
+
+        let directionalChange = deltaY > 0 ? (nextHeight - currentHeight) : (currentHeight - nextHeight)
+        let epsilon = max(currentHeight.ulp, nextHeight.ulp) * 4
+        guard directionalChange > epsilon else { return false }
+
+        imageShare = nextShare
         return true
     }
 
@@ -2377,7 +2403,7 @@ private struct ClipboardWheelScrollBridge: NSViewRepresentable {
 }
 
 /// 彻底隐藏宿主 NSScrollView 的原生滚动条（避免与自定义浮层细滚动条重复出现）。
-private struct HarborHideNativeScrollbars: NSViewRepresentable {
+struct HarborHideNativeScrollbars: NSViewRepresentable {
     func makeNSView(context: Context) -> ScrollerSuppressorView { ScrollerSuppressorView() }
     func updateNSView(_ nsView: ScrollerSuppressorView, context: Context) {
         nsView.suppress()
@@ -2405,7 +2431,7 @@ private struct HarborHideNativeScrollbars: NSViewRepresentable {
 }
 
 /// 仅在滚动时短暂显现、停止滚动后缓缓隐去的浮层细滚动条，不占用内容排版空间。
-private struct HarborTransientScrollbarModifier: ViewModifier {
+struct HarborTransientScrollbarModifier: ViewModifier {
     enum Axis { case horizontal, vertical }
 
     private struct Metrics: Equatable {
@@ -2505,5 +2531,111 @@ private struct HarborTransientScrollbarModifier: ViewModifier {
                 }
             }
         }
+    }
+}
+
+private struct ExpandedClipboardHistoryRow: View {
+    let entry: ClipboardHistoryEntry
+    let isCopied: Bool
+    let onCopy: () -> Void
+    @State private var isHovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let semantic = ClipboardSemanticClassifier.classify(entry)
+        Button(action: onCopy) {
+            HStack(alignment: .center, spacing: 10) {
+                if case .image(let img) = entry.kind,
+                   let thumb = img.thumbnailData, let nsImage = NSImage(data: thumb) {
+                    Image(nsImage: nsImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 44, height: 32)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+                        )
+                } else if case .color(let swatch, _) = semantic {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(swatch)
+                        .frame(width: 28, height: 28)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.22), lineWidth: 0.6)
+                        )
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(entry.title)
+                        .harborFont(12, weight: .medium)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+
+                    HStack(spacing: 6) {
+                        if entry.isPinned {
+                            HarborIcon(systemName: "pin.fill")
+                                .harborFont(8.5, weight: .semibold)
+                                .foregroundStyle(Color.primary.opacity(0.76))
+                        }
+                        Text(semantic.badgeTitle)
+                            .harborFont(10, weight: .medium)
+                            .foregroundStyle(.secondary)
+                        Text("·")
+                            .harborFont(10)
+                            .foregroundStyle(.quaternary)
+                        Text(entry.capturedAt, style: .relative)
+                            .harborFont(10)
+                            .foregroundStyle(.tertiary)
+                            .monospacedDigit()
+                    }
+                }
+
+                Spacer(minLength: 6)
+
+                if isCopied {
+                    HStack(spacing: 3.5) {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 9.5, weight: .bold))
+                        Text("已复制")
+                            .harborFont(10, weight: .semibold)
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.primary.opacity(0.12)))
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                } else {
+                    HarborIcon(systemName: "doc.on.doc")
+                        .harborFont(10.5, weight: .medium)
+                        .foregroundStyle(isHovering ? .primary : .secondary)
+                        .frame(width: 24, height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Color.primary.opacity(isHovering ? 0.08 : 0.0))
+                        )
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7.5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                Color.primary.opacity(isCopied ? 0.12 : (isHovering ? 0.085 : 0.05)),
+                in: RoundedRectangle(cornerRadius: 9.5, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9.5, style: .continuous)
+                    .strokeBorder(
+                        Color.primary.opacity(isCopied ? 0.24 : (isHovering ? 0.16 : 0.08)),
+                        lineWidth: 0.6
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 9.5, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .animation(reduceMotion ? nil : HarborMotion.quick, value: isHovering)
+        .animation(reduceMotion ? nil : HarborMotion.quick, value: isCopied)
     }
 }

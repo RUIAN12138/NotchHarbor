@@ -70,15 +70,15 @@ final class HelperEnergyReader {
         let now = ContinuousClock.now
         let last = previous
         previous = (next, now)
-        guard let (sample, date) = last,
-              let delta = createDelta(sample, next, nil)?.takeRetainedValue(),
-              let entries = (delta as NSDictionary)["IOReportChannels"] as? [NSDictionary] else {
-            return HelperComponentPower()
-        }
-
+        guard let (sample, date) = last else { return HelperComponentPower() }
         let elapsed = date.duration(to: now).components
         let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
         guard (0.2...8).contains(seconds) else { return HelperComponentPower() }
+
+        guard let delta = createDelta(sample, next, nil)?.takeRetainedValue(),
+              let entries = (delta as NSDictionary)["IOReportChannels"] as? [NSDictionary] else {
+            return HelperComponentPower()
+        }
 
         var power = HelperComponentPower()
         var clusterCPU = 0.0

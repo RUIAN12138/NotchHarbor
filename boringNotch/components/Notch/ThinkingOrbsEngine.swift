@@ -139,7 +139,7 @@ struct ThinkingOrbStaticView: View {
 
 /// 专供 macOS 27.3 原生灵动岛 Live Activity 使用的矢量可插值球体视图：
 /// 使用带稳定 stableID 的原生 SwiftUI Circle 矢量点阵（上限 32 点）替代不可插值的 Canvas，
-/// 让 RenderServer 在每 1.05s ActivityKit 推送间隙自动以 60/120fps 连续平滑插值粒子轨迹，
+/// 让系统在相邻关键帧间插值，工作步骤稳定时延长间隔以减少扩展重绘，
 /// 彻底消除灵动岛扩展被 MenuBarAgent 100ms 挂起后的动画冻结。
 struct ThinkingOrbLiveActivityView: View {
     let design: ThinkingOrbDesign
@@ -223,7 +223,7 @@ struct ThinkingOrbLiveView: View {
                     rendersAsynchronously: false
                 )
             } else {
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
                     let elapsed = timeline.date.timeIntervalSinceReferenceDate
                     OrbCanvasRenderer(
                         resolved: resolved,

@@ -640,7 +640,7 @@ struct HarborSelectionTrack<Item: Hashable, Indicator: View, ItemView: View>: Vi
                     indicator()
                         .frame(width: width, height: height)
                         .offset(x: CGFloat(index) * (width + spacing))
-                        .animation(reduceMotion ? nil : HarborMotion.snappy, value: selection)
+                        .animation(reduceMotion ? nil : HarborMotion.glide, value: selection)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }

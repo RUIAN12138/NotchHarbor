@@ -24,6 +24,7 @@ extension EnvironmentValues {
     }
 }
 
+
 private final class LyricsDragSurface: NSView {
     var onDragBegin: (() -> Void)?
     override func mouseDown(with event: NSEvent) {
@@ -203,6 +204,7 @@ final class DesktopLyricsController: NSObject, ObservableObject, NSWindowDelegat
     private var appearanceObservers: Set<AnyCancellable> = []
     private var dragTracking: Task<Void, Never>?
     private var hoverHideTask: Task<Void, Never>?
+    private var hideTask: Task<Void, Never>?
     private let audioSpectrum = MusicSpectrumSignal()
     private var audioPushTask: Task<Void, Never>?
 
@@ -228,9 +230,11 @@ final class DesktopLyricsController: NSObject, ObservableObject, NSWindowDelegat
             audioSpectrum.setActive(true)
             guard audioPushTask == nil else { return }
             audioPushTask = Task { @MainActor [weak self] in
+                var wasAudible = false
                 while !Task.isCancelled {
                     guard let self else { return }
                     if self.audioSpectrum.audible {
+                        wasAudible = true
                         let bands = self.audioSpectrum.lightResponse()
                         var bass: Float = 0
                         for i in 0..<5 { bass += bands[i] }
@@ -238,6 +242,9 @@ final class DesktopLyricsController: NSObject, ObservableObject, NSWindowDelegat
                         for i in 5..<11 { mid += bands[i] }
                         let energy = min(1.0, max(0.0, Double((bass / 5.0) * 0.65 + (mid / 6.0) * 0.35)))
                         FoliaWebViewHost.desktop.pushAudioPower(energy)
+                    } else if wasAudible {
+                        wasAudible = false
+                        FoliaWebViewHost.desktop.pushAudioPower(0)
                     }
                     try? await Task.sleep(for: .milliseconds(50))
                 }
@@ -317,7 +324,16 @@ final class DesktopLyricsController: NSObject, ObservableObject, NSWindowDelegat
             }
         displayObserver = NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in Task { @MainActor in self?.keepOnScreen() } }
+            .sink { [weak self] _ in
+                Task { @MainActor in
+                    self?.updateHeightForSettings(animated: false)
+                    self?.keepOnScreen(animated: false)
+                }
+            }
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.reconcileAudioReactive() }
+            .store(in: &appearanceObservers)
         Defaults.publisher(.appAppearance)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.applyAppearance() }
@@ -342,11 +358,30 @@ final class DesktopLyricsController: NSObject, ObservableObject, NSWindowDelegat
             dragTracking = nil
             hoverHideTask?.cancel()
             hoverHideTask = nil
+            hideTask?.cancel()
             setEditing(false)
-            panel?.orderOut(nil)
             isVisible = false
             reconcileAudioReactive()
             MusicManager.shared.setDesktopLyricsVisible(false)
+            guard let activePanel = panel else { return }
+            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            if reduceMotion {
+                activePanel.orderOut(nil)
+                activePanel.alphaValue = 1.0
+                return
+            }
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.18
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.36, 0.0, 0.64, 1.0)
+                activePanel.animator().alphaValue = 0.0
+            })
+            hideTask = Task { @MainActor [weak self, weak activePanel] in
+                try? await Task.sleep(for: .milliseconds(190))
+                guard !Task.isCancelled, let self, !self.isVisible else { return }
+                self.hideTask = nil
+                activePanel?.orderOut(nil)
+                activePanel?.alphaValue = 1.0
+            }
             return
         }
         show()
@@ -358,7 +393,11 @@ final class DesktopLyricsController: NSObject, ObservableObject, NSWindowDelegat
     }
 
     private static func availableFrame(_ screen: NSScreen) -> NSRect {
-        var frame = screen.visibleFrame.insetBy(dx: 12, dy: 12)
+        var usable = screen.visibleFrame
+        let reportedMenuBar = max(0, screen.frame.maxY - screen.visibleFrame.maxY)
+        let unreservedMenuBar = max(0, screen.effectiveMenuBarHeight - reportedMenuBar)
+        usable.size.height = max(200, usable.size.height - unreservedMenuBar)
+        var frame = usable.insetBy(dx: 12, dy: 12)
         if (CFPreferencesCopyAppValue("autohide" as CFString, "com.apple.dock" as CFString) as? Bool) == true {
             let position = CFPreferencesCopyAppValue("orientation" as CFString, "com.apple.dock" as CFString) as? String ?? "bottom"
             let tile = (CFPreferencesCopyAppValue("tilesize" as CFString, "com.apple.dock" as CFString) as? NSNumber)?.doubleValue ?? 48
@@ -444,33 +483,33 @@ final class DesktopLyricsController: NSObject, ObservableObject, NSWindowDelegat
     }
 
     static func recommendedPanelSize(style: DesktopLyricsStyle, font: Int, lineCount: Int, available: NSRect) -> NSSize {
-        let f = CGFloat(max(14, min(56, font)))
+        let f = CGFloat(max(12, min(60, font)))
         let showArt = Defaults[.desktopLyricsShowAlbumDisc]
         switch style {
         case .stage3d:
-            let baseW = min(780, max(500, available.width * 0.54))
+            let baseW = min(888, max(528, available.width * 0.56 + 28))
             let width = min(available.width - 48, baseW + (showArt ? 96 : 0))
-            let height = min(max(244, f * 5.2 + 112), max(244, min(344, available.height * 0.37)))
+            let height = min(max(244, f * 5.2 + 116), max(244, min(392, available.height * 0.42)))
             return NSSize(width: width, height: height)
         case .kinetic:
-            let width = min(760, max(460, available.width * 0.52))
-            let height = min(max(226, f * 4.4 + 108), max(226, min(320, available.height * 0.34)))
+            let width = min(available.width - 48, min(888, max(508, available.width * 0.55 + 28)))
+            let height = min(max(228, f * 4.4 + 112), max(228, min(368, available.height * 0.39)))
             return NSSize(width: width, height: height)
         case .vertical:
-            let width = min(286, max(206, f * 4.6 + 96))
-            let height = min(540, max(360, available.height * 0.54))
+            let width = min(338, max(238, f * 4.6 + 126))
+            let height = min(560, max(360, available.height * 0.56))
             return NSSize(width: width, height: height)
         case .minimal:
-            let width = min(660, max(380, available.width * 0.44))
-            let height = min(max(168, f * 2.5 + 98), 220)
+            let width = min(available.width - 48, min(928, max(468, available.width * 0.56 + 28)))
+            let height = min(max(176, f * 2.40 + 116), max(176, min(290, available.height * 0.34)))
             return NSSize(width: width, height: height)
         case .karaoke, .duet:
-            let width = min(760, max(440, available.width * 0.52))
+            let width = min(available.width - 48, min(888, max(488, available.width * 0.55 + 28)))
             let lyricTray: CGFloat = (style == .karaoke && lineCount >= 2)
-                ? max(132, f * 4.0 + 48)
-                : max(124, f * 3.4 + 44)
-            let maxCap = max(226, min(330, available.height * 0.35))
-            let height = min(max(210, lyricTray + 96), maxCap)
+                ? max(136, f * 4.0 + 52)
+                : max(128, f * 3.4 + 48)
+            let maxCap = max(232, min(376, available.height * 0.40))
+            let height = min(max(214, lyricTray + 98), maxCap)
             return NSSize(width: width, height: height)
         }
     }
@@ -480,7 +519,7 @@ final class DesktopLyricsController: NSObject, ObservableObject, NSWindowDelegat
         let screen = NSScreen.screens.max { left, right in
             let l = left.frame.intersection(panel.frame), r = right.frame.intersection(panel.frame)
             return max(0, l.width) * max(0, l.height) < max(0, r.width) * max(0, r.height)
-        } ?? NSScreen.main
+        } ?? NSScreen.primaryDisplay
         guard let screen else { return }
         let defaults = UserDefaults.standard
         let font = defaults.object(forKey: "desktopLyricsFont") as? Int ?? 27
@@ -514,7 +553,7 @@ final class DesktopLyricsController: NSObject, ObservableObject, NSWindowDelegat
 
     private func show() {
         guard !isVisible else { return }
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
+        guard let screen = NSScreen.screen(containing: NSEvent.mouseLocation) ?? NSScreen.primaryDisplay else { return }
         let frame = Self.availableFrame(screen)
         let defaults = UserDefaults.standard
         let font = defaults.object(forKey: "desktopLyricsFont") as? Int ?? 27
@@ -561,12 +600,27 @@ final class DesktopLyricsController: NSObject, ObservableObject, NSWindowDelegat
             window.contentView = hosting
             panel = window
         }
+        hideTask?.cancel()
+        hideTask = nil
         applyAppearance()
         MusicManager.shared.setDesktopLyricsVisible(true)
         isVisible = true
         setEditing(true)
         reconcileAudioReactive()
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if !window.isVisible {
+            window.alphaValue = reduceMotion ? 1.0 : 0.0
+        }
         window.orderFrontRegardless()
+        if !reduceMotion {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.24
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.20, 1.0, 0.34, 1.0)
+                window.animator().alphaValue = 1.0
+            }
+        } else {
+            window.alphaValue = 1.0
+        }
     }
 
     func setPinned(_ pinned: Bool) { panel?.level = pinned ? .floating : Self.desktopLevel }
@@ -595,6 +649,37 @@ final class DesktopLyricsController: NSObject, ObservableObject, NSWindowDelegat
     }
 }
 
+struct DesktopLyricsGlassSurface: View {
+    var scheme: ColorScheme
+    var isPreview = false
+    @Default(.lyricsGlassPreset) private var lyricsGlassPreset
+    @Default(.lyricsGlassTransparency) private var lyricsGlassTransparency
+    @Default(.lyricsGlassFrost) private var glassFrost
+    @Default(.lyricsGlassReadability) private var glassReadability
+    @Default(.lyricsGlassEdgeHighlight) private var edgeHighlight
+    @Default(.lyricsGlassBorderless) private var lyricsGlassBorderless
+    @Default(.lyricsGlassCornerRadius) private var lyricsGlassCornerRadius
+    @Default(.lyricsGlassUserCustomized) private var lyricsUserCustomized
+
+    var body: some View {
+        let radius = CGFloat(min(32, max(12, lyricsGlassCornerRadius)))
+        HarborLiquidGlassSurface(
+            shape: RoundedRectangle(cornerRadius: radius, style: .continuous),
+            cornerRadius: radius,
+            scheme: scheme,
+            preset: lyricsGlassPreset,
+            transparency: lyricsGlassTransparency,
+            frost: glassFrost,
+            readability: glassReadability,
+            edgeHighlight: edgeHighlight,
+            borderless: lyricsGlassBorderless,
+            userCustomized: lyricsUserCustomized,
+            controlsNativeRim: !isPreview,
+            rimIntensity: scheme == .dark ? 0.90 : 1.08
+        )
+    }
+}
+
 private struct DesktopLyricsView: View {
     @ObservedObject private var controller = DesktopLyricsController.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -617,9 +702,7 @@ private struct DesktopLyricsView: View {
     @Default(.desktopLyricsShowAlbumDisc) private var showAlbumDisc
     @Default(.appAppearance) private var appAppearance
     @Default(.lyricsGlassPreset) private var lyricsGlassPreset
-    @Default(.lyricsGlassTransparency) private var lyricsGlassTransparency
     @Default(.lyricsGlassBorderless) private var lyricsGlassBorderless
-    @Default(.lyricsGlassCornerRadius) private var lyricsGlassCornerRadius
     @Default(.lyricsGlassUserCustomized) private var lyricsUserCustomized
 
     private var resolvedScheme: ColorScheme {
@@ -748,125 +831,35 @@ private struct DesktopLyricsView: View {
     }
 
     @ViewBuilder
-    private var lyricGlassPill: some View {
-        let radius = CGFloat(min(32, max(12, lyricsGlassCornerRadius)))
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        let isDark = isDarkAppearance
-        let clearness = min(1.0, max(0.0, lyricsGlassTransparency))
-        let density = 1.0 - clearness
-        let borderless = lyricsGlassBorderless || lyricsGlassPreset == .borderless
-        let autoThemeGlass = !lyricsUserCustomized && lyricsGlassPreset != .pureBlack && lyricsGlassPreset != .siriFade
-        if lyricsGlassPreset == .pureBlack {
-            shape.fill(Color.black.opacity(0.90))
-        } else if #available(macOS 26.0, *) {
-            if autoThemeGlass {
-                Color.clear
-                    .glassEffect(isDark ? .clear.tint(.black.opacity(0.16)) : .clear, in: shape)
-                    .background { HarborGlassRimController(borderless: borderless) }
-                    .overlay {
-                        if isDark && !borderless {
-                            shape.fill(
-                                LinearGradient(
-                                    colors: [.black.opacity(0.28), .black.opacity(0.12)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                        }
-                    }
-                    .overlay {
-                        if !borderless {
-                            shape.strokeBorder(
-                                LinearGradient(
-                                    colors: isDark
-                                        ? [.white.opacity(0.32), .white.opacity(0.08), .white.opacity(0.16)]
-                                        : [.white.opacity(0.75), .white.opacity(0.24), .white.opacity(0.45)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                lineWidth: 0.8
-                            )
-                        }
-                    }
-            } else {
-                let glassTint = min(0.22, max(0.02, 0.02 + 0.20 * pow(density, 1.25)))
-                let topA = borderless ? 0.0 : (lyricsGlassPreset == .siriFade ? 0.78 : min(0.46, 0.02 + 0.42 * pow(density, 1.15)))
-                let bottomA = borderless ? 0.0 : (lyricsGlassPreset == .siriFade ? 0.0 : min(0.26, 0.0 + 0.24 * pow(density, 1.25)))
-                Color.clear
-                    .glassEffect((clearness >= 0.88 || borderless) ? .clear : .clear.tint(isDark ? .black.opacity(glassTint) : .white.opacity(glassTint * 0.7)), in: shape)
-                    .background { HarborGlassRimController(borderless: borderless) }
-                    .overlay {
-                        if topA > 0.005 || bottomA > 0.005 {
-                            let tintColor = (isDark || lyricsGlassPreset == .siriFade) ? Color.black : Color.white
-                            let scale = (isDark || lyricsGlassPreset == .siriFade) ? 1.0 : 0.45
-                            shape.fill(
-                                LinearGradient(
-                                    colors: [tintColor.opacity(topA * scale), tintColor.opacity(bottomA * scale)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                        }
-                    }
-                    .overlay {
-                        if !borderless {
-                            shape.strokeBorder(
-                                LinearGradient(
-                                    colors: [.white.opacity(0.32), .white.opacity(0.08), .white.opacity(0.16)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                lineWidth: 0.8
-                            )
-                        }
-                    }
-            }
-        } else {
-            shape.fill(isDark ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.regularMaterial))
-                .overlay {
-                    if isDark { shape.fill(.black.opacity(0.22)) }
-                }
-                .overlay {
-                    if !borderless {
-                        shape.strokeBorder(.white.opacity(isDark ? 0.18 : 0.45), lineWidth: 0.75)
-                    }
-                }
-        }
-    }
-
-    @ViewBuilder
     private var toolbarGlassSurface: some View {
         let shape = Capsule()
         let isDark = isDarkAppearance
+        let f = min(1.0, max(0.0, Defaults[.liquidGlassFrost]))
+        let r = min(1.0, max(0.0, Defaults[.liquidGlassReadability]))
         if #available(macOS 26.0, *) {
+            let base: Glass = f >= 0.48 ? .regular : .clear
+            let pearlTint = Color(red: 0.96, green: 0.978, blue: 1.0)
             Color.clear
-                .glassEffect(isDark ? .clear.tint(.black.opacity(0.24)) : .clear, in: shape)
+                .glassEffect(
+                    base.tint(isDark
+                        ? Color(red: 0.025, green: 0.036, blue: 0.062).opacity(min(0.34, 0.12 + r * 0.12))
+                        : pearlTint.opacity(min(0.36, 0.12 + r * 0.14))),
+                    in: shape
+                )
                 .overlay {
-                    shape.fill(
-                        LinearGradient(
-                            colors: isDark
-                                ? [.black.opacity(0.24), .black.opacity(0.08)]
-                                : [.white.opacity(0.12), .white.opacity(0.03)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                }
-                .overlay {
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: isDark
-                                ? [.white.opacity(0.36), .white.opacity(0.10)]
-                                : [.white.opacity(0.80), .white.opacity(0.28)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.75
+                    HarborLiquidRim(
+                        shape: shape,
+                        spec: HarborGlassSpec(dark: isDark),
+                        lineWidth: 0.78,
+                        sheenBand: 6,
+                        contour: true,
+                        dualSpecular: true,
+                        intensity: isDark ? 0.94 : 1.12
                     )
                 }
         } else {
             shape.fill(isDark ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(.ultraThinMaterial))
-                .overlay { shape.strokeBorder(.white.opacity(isDark ? 0.16 : 0.45), lineWidth: 0.6) }
+                .overlay { shape.strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.6) }
         }
     }
 
@@ -951,21 +944,22 @@ private struct DesktopLyricsView: View {
                 }
                 Group {
                     if musicManager.syncedLyrics.isEmpty {
+                        let usesLightTrayInk = showsGlassTray && !isDarkAppearance
                         VStack(alignment: (useMonetArtCard && showsArt) ? .leading : .center, spacing: 5) {
                             Text(!musicManager.songTitle.isEmpty ? musicManager.songTitle : "Folia 悬浮歌词 · \(currentStyle.title)")
                                 .font(fontFamily == "system" ? .system(size: CGFloat(min(font, 28)), weight: .bold)
                                       : .custom(fontFamily == "noto-sans" ? "PingFang SC" : "Songti SC", size: CGFloat(min(font, 28))).weight(.bold))
-                                .foregroundStyle(.white.opacity(0.94))
+                                .foregroundStyle(usesLightTrayInk ? Color.black.opacity(0.88) : Color.white.opacity(0.94))
                                 .lineLimit(1)
-                                .shadow(color: .black.opacity(0.65), radius: 3, y: 1.5)
-                                .shadow(color: auraColor.opacity(0.38), radius: 12, y: 0)
+                                .shadow(color: usesLightTrayInk ? .white.opacity(0.55) : .black.opacity(0.65), radius: usesLightTrayInk ? 1.5 : 3, y: usesLightTrayInk ? 0.5 : 1.5)
+                                .shadow(color: auraColor.opacity(usesLightTrayInk ? 0.18 : 0.38), radius: 12, y: 0)
                             Text(musicManager.isFetchingLyrics
                                  ? "正在匹配逐字时间轴…"
                                  : (!musicManager.artistName.isEmpty ? musicManager.artistName : "播放音乐即可自动同步逐字歌词"))
                                 .harborFont(12.5, weight: .medium)
-                                .foregroundStyle(.white.opacity(0.64))
+                                .foregroundStyle(usesLightTrayInk ? Color.black.opacity(0.58) : Color.white.opacity(0.64))
                                 .lineLimit(1)
-                                .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
+                                .shadow(color: usesLightTrayInk ? .white.opacity(0.45) : .black.opacity(0.55), radius: usesLightTrayInk ? 1 : 2, y: usesLightTrayInk ? 0.5 : 1)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: (useMonetArtCard && showsArt) ? .leading : .center)
                     } else {
@@ -973,14 +967,14 @@ private struct DesktopLyricsView: View {
                     }
                 }
             }
-                .padding(.horizontal, useMonetArtCard ? 22 : 20)
-                .padding(.vertical, showsGlassTray ? 10 : 0)
+                .padding(.horizontal, useMonetArtCard ? 34 : 32)
+                .padding(.vertical, 6)
                 .frame(width: geometry.size.width, height: lyricHeight)
                 .background {
                     if showsGlassTray {
-                        lyricGlassPill
-                            .padding(.horizontal, 10)
-                            .shadow(color: isBorderless ? .clear : .black.opacity(0.22), radius: isBorderless ? 0 : 14, y: isBorderless ? 0 : 5)
+                        DesktopLyricsGlassSurface(scheme: resolvedScheme)
+                            .padding(.horizontal, 24)
+                            .shadow(color: isBorderless ? .clear : .black.opacity(0.20), radius: isBorderless ? 0 : 11, y: isBorderless ? 0 : 4)
                             .transition(.opacity.combined(with: .scale(scale: 0.98)))
                     }
                 }
@@ -1057,8 +1051,8 @@ private struct DesktopLyricsView: View {
                         .help("下一个形态").accessibilityLabel("下一个形态")
                     }
                     .padding(.horizontal, 5)
-                    .background(Color.white.opacity(0.09), in: Capsule())
-                    .overlay { Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6) }
+                    .background(Color.primary.opacity(0.085), in: Capsule())
+                    .overlay { Capsule().strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.6) }
                     if !compactBar {
                         Divider().frame(height: 14)
                         HStack(spacing: 3) {
@@ -1066,7 +1060,7 @@ private struct DesktopLyricsView: View {
                                 HarborIcon(systemName: "minus")
                                     .harborFont(11, weight: .semibold)
                                     .frame(width: 22, height: 22)
-                                    .background(Color.white.opacity(font > 12 ? 0.08 : 0.03), in: Circle())
+                                    .background(Color.primary.opacity(font > 12 ? 0.085 : 0.03), in: Circle())
                                     .contentShape(Circle())
                             }
                             .disabled(font <= 12)
@@ -1079,7 +1073,7 @@ private struct DesktopLyricsView: View {
                                 HarborIcon(systemName: "plus")
                                     .harborFont(11, weight: .semibold)
                                     .frame(width: 22, height: 22)
-                                    .background(Color.white.opacity(font < 60 ? 0.08 : 0.03), in: Circle())
+                                    .background(Color.primary.opacity(font < 60 ? 0.085 : 0.03), in: Circle())
                                     .contentShape(Circle())
                             }
                             .disabled(font >= 60)
@@ -1189,9 +1183,11 @@ struct MusicPlayerView: View {
     @ObservedObject private var music = MusicManager.shared
     @ObservedObject private var desktopLyrics = DesktopLyricsController.shared
     @Default(.playerColorTinting) private var playerColorTinting
+    @Default(.useMusicVisualizer) private var useMusicVisualizer
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.musicPageSignal) private var musicSignal
     @Environment(\.notchTextContrast) private var contrast
     @State private var musicViewportID = UUID()
     let albumArtNamespace: Namespace.ID
@@ -1215,8 +1211,8 @@ struct MusicPlayerView: View {
             HStack(spacing: 3) {
                 Button(action: { desktopLyrics.subtitleButtonPressed() }) {
                     HarborIcon(systemName: "captions.bubble.fill")
-                        .harborFont(11.5, weight: .semibold)
-                        .foregroundStyle(desktopLyrics.isVisible ? .white : (isLight ? Color.primary.opacity(0.84) : .white.opacity(0.84)))
+                        .harborFont(11.5, weight: isLight ? .regular : .semibold)
+                        .foregroundStyle(desktopLyrics.isVisible ? .white : (isLight ? Color.black.opacity(0.80) : .white.opacity(0.84)))
                         .frame(width: 26, height: 26)
                         .background {
                             Circle()
@@ -1224,7 +1220,7 @@ struct MusicPlayerView: View {
                                     LinearGradient(
                                         colors: desktopLyrics.isVisible
                                             ? [Color.accentColor.opacity(0.85), Color.accentColor.opacity(0.62)]
-                                            : (isLight ? [.black.opacity(0.10), .black.opacity(0.05)] : [.white.opacity(0.14), .white.opacity(0.05)]),
+                                            : (isLight ? [.black.opacity(0.08), .black.opacity(0.04)] : [.white.opacity(0.14), .white.opacity(0.05)]),
                                         startPoint: .top,
                                         endPoint: .bottom
                                     )
@@ -1233,7 +1229,7 @@ struct MusicPlayerView: View {
                                     Circle().strokeBorder(
                                         LinearGradient(
                                             colors: isLight
-                                                ? [.black.opacity(desktopLyrics.isVisible ? 0.16 : 0.14), .black.opacity(0.04)]
+                                                ? [.black.opacity(desktopLyrics.isVisible ? 0.16 : 0.12), .black.opacity(0.04)]
                                                 : [.white.opacity(desktopLyrics.isVisible ? 0.45 : 0.24), .white.opacity(0.06)],
                                             startPoint: .top,
                                             endPoint: .bottom
@@ -1251,59 +1247,101 @@ struct MusicPlayerView: View {
             }
             }
         }
-        .environment(\.notchTextContrast, contrast == .bright ? .bright : .translucent)
+        .environment(\.notchTextContrast, isLight ? .standard : (contrast == .bright ? .bright : .translucent))
         .animation(reduceMotion ? nil : HarborMotion.snappy, value: music.hasPanelMedia)
         .animation(reduceMotion ? nil : HarborMotion.snappy, value: hasUnidentifiedAudio)
         .onAppear {
-            if !vm.isSettingsPreviewInstance && !UserDefaults.standard.bool(forKey: "lyricsFocusedMusicConfigured") {
-                Defaults[.enableLyrics] = true
-                UserDefaults.standard.set(true, forKey: "lyricsFocusedMusicConfigured")
-            }
+            guard !vm.isSettingsPreviewInstance else { return }
             MusicManager.shared.setMusicViewportVisible(true, id: musicViewportID)
             MusicManager.shared.refreshLyrics()
         }
         .onDisappear {
+            guard !vm.isSettingsPreviewInstance else { return }
             MusicManager.shared.setMusicViewportVisible(false, id: musicViewportID)
         }
     }
 
     private var albumAtmosphere: some View {
-        GeometryReader { geometry in
-            let tint = Color(nsColor: music.avgColor)
-            RadialGradient(stops: [
-                .init(color: tint.opacity(0.18), location: 0),
-                .init(color: tint.opacity(0.07), location: 0.45),
-                .init(color: .clear, location: 1),
-            ], center: UnitPoint(x: min(0.24, 52 / max(1, geometry.size.width)), y: 0.34),
-               startRadius: 0, endRadius: min(135, max(geometry.size.height * 0.65, 88)))
-            .opacity(!playerColorTinting || music.isPlayerIdle || reduceTransparency || music.usingAppIconForArtwork ? 0 : 1)
-            .animation(reduceMotion ? nil : HarborMotion.smooth, value: music.avgColor)
+        let tint = Color(nsColor: music.avgColor)
+        let isVisible = playerColorTinting && !music.isPlayerIdle && !reduceTransparency && !music.usingAppIconForArtwork
+        return Group {
+            if let musicSignal {
+                MusicReactiveAtmosphere(
+                    tint: tint,
+                    isVisible: isVisible,
+                    isPlaying: music.isPlaying && useMusicVisualizer,
+                    signal: musicSignal
+                )
+            } else {
+                GeometryReader { geometry in
+                    RadialGradient(stops: [
+                        .init(color: tint.opacity(0.18), location: 0),
+                        .init(color: tint.opacity(0.07), location: 0.45),
+                        .init(color: .clear, location: 1),
+                    ], center: UnitPoint(x: min(0.24, 52 / max(1, geometry.size.width)), y: 0.34),
+                       startRadius: 0, endRadius: min(135, max(geometry.size.height * 0.65, 88)))
+                }
+                .opacity(isVisible ? 1 : 0)
+            }
         }
+        .animation(reduceMotion ? nil : HarborMotion.smooth, value: music.avgColor)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 }
 
-private struct MusicStandbyView: View {
-    let hasUnidentifiedAudio: Bool
+private struct MusicReactiveAtmosphere: View {
+    let tint: Color
+    let isVisible: Bool
+    let isPlaying: Bool
+    @ObservedObject var signal: MusicSpectrumSignal
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let shouldPulse = isVisible && isPlaying && signal.audible && !reduceMotion
+        GeometryReader { geometry in
+            let center = UnitPoint(x: min(0.24, 52 / max(1, geometry.size.width)), y: 0.34)
+            let baseRadius = min(135, max(geometry.size.height * 0.65, 88))
+            TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 30), paused: !shouldPulse)) { _ in
+                let bass: Double = {
+                    guard shouldPulse else { return 0 }
+                    let bands = signal.lightResponse()
+                    return min(1, max(0, pow(Double(max(bands[0], bands[1])), 0.8)))
+                }()
+                RadialGradient(stops: [
+                    .init(color: tint.opacity(0.18 + 0.14 * bass), location: 0),
+                    .init(color: tint.opacity(0.07 + 0.06 * bass), location: 0.45),
+                    .init(color: .clear, location: 1),
+                ], center: center, startRadius: 0, endRadius: baseRadius + CGFloat(bass) * 28)
+            }
+        }
+        .opacity(isVisible ? 1 : 0)
+    }
+}
+
+private struct MusicStandbyView: View {
+    let hasUnidentifiedAudio: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let isLight = colorScheme == .light
         HStack(spacing: 10) {
             HarborIcon(systemName: hasUnidentifiedAudio ? "waveform" : "music.note")
-                .harborFont(15, weight: .medium)
+                .harborFont(15, weight: isLight ? .regular : .medium)
+                .foregroundStyle(isLight ? Color.black.opacity(0.84) : Color.primary)
                 .frame(width: 31, height: 31)
                 .background {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .fill(
                             LinearGradient(
-                                colors: [.white.opacity(0.14), .white.opacity(0.05)],
+                                colors: isLight ? [.black.opacity(0.07), .black.opacity(0.03)] : [.white.opacity(0.14), .white.opacity(0.05)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
                         )
                         .overlay {
                             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .strokeBorder(.white.opacity(0.18), lineWidth: 0.65)
+                                .strokeBorder(isLight ? .black.opacity(0.10) : .white.opacity(0.18), lineWidth: 0.65)
                         }
                 }
                 .accessibilityHidden(true)
@@ -1311,15 +1349,15 @@ private struct MusicStandbyView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(hasUnidentifiedAudio ? LocalizedStringKey("未知播放器") : "尚未播放")
                     .notchReadableText()
-                    .harborFont(13, weight: .semibold)
+                    .harborFont(13, weight: isLight ? .medium : .semibold)
+                    .foregroundStyle(isLight ? Color.black.opacity(0.90) : Color.primary)
                 Text(hasUnidentifiedAudio ? LocalizedStringKey("正在播放系统音频") : "在播放器或浏览器中开始播放")
                     .notchReadableText()
-                    .harborFont(11)
-                    .foregroundStyle(.secondary)
+                    .harborFont(11, weight: .regular)
+                    .foregroundStyle(isLight ? Color.black.opacity(0.62) : Color.secondary)
             }
             .lineLimit(1)
         }
-        .foregroundStyle(.primary)
         .accessibilityElement(children: .combine)
     }
 }
@@ -1409,6 +1447,7 @@ struct RotatingAlbumDisc: View {
 }
 
 struct AlbumArtView: View {
+    @Default(.lightingEffect) private var lightingEffect
     @ObservedObject var musicManager = MusicManager.shared
     @ObservedObject var vm: BoringViewModel
     let albumArtNamespace: Namespace.ID
@@ -1456,7 +1495,7 @@ struct AlbumArtView: View {
 
     private var glowOverlay: some View {
         Group {
-            if Defaults[.lightingEffect] {
+            if lightingEffect {
                 Circle()
                     .fill(
                         RadialGradient(
@@ -1566,20 +1605,35 @@ private struct MusicSourcePicker: View {
 private struct MusicLiveMark: View {
     @ObservedObject var signal: MusicSpectrumSignal
     let playing: Bool
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private static let barCount = 7
+    private static let barWidth: CGFloat = 1.5
+    private static let barSpacing: CGFloat = 1.9
+    private static let envelope: [CGFloat] = [0.46, 0.72, 0.92, 1.0, 0.92, 0.72, 0.46]
+
     var body: some View {
+        let isLight = colorScheme == .light
+        let baseInk = isLight ? Color.black : Color.white
+        let totalWidth = CGFloat(Self.barCount) * Self.barWidth + CGFloat(Self.barCount - 1) * Self.barSpacing
         Group {
           if playing && signal.audible {
             TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 30), paused: !signal.audible || reduceMotion)) { _ in
                 let levels = signal.lightResponse()
                 Canvas { context, size in
-                    let count = 7
-                    for index in 0..<count {
-                        let level = reduceMotion || !signal.audible ? Float(0.22) : levels[1 + index * 2]
-                        let height = 2 + min(1, max(0, CGFloat(level))) * (size.height - 2)
-                        let rect = CGRect(x: CGFloat(index) * 3, y: (size.height - height) / 2, width: 1.65, height: height)
-                        context.fill(Path(roundedRect: rect, cornerRadius: 0.83), with: .color(.white.opacity(0.78)))
+                    for index in 0..<Self.barCount {
+                        let env = Self.envelope[index]
+                        let raw = reduceMotion || !signal.audible ? CGFloat(0.32) : CGFloat(min(1, max(0, levels[1 + index * 2])))
+                        let height = 2.0 + pow(raw, 0.85) * env * (size.height - 2.0)
+                        let rect = CGRect(
+                            x: CGFloat(index) * (Self.barWidth + Self.barSpacing),
+                            y: (size.height - height) * 0.5,
+                            width: Self.barWidth,
+                            height: height
+                        )
+                        let alpha = isLight ? (0.38 + 0.44 * Double(env)) : (0.42 + 0.44 * Double(env))
+                        context.fill(Path(roundedRect: rect, cornerRadius: Self.barWidth * 0.5), with: .color(baseInk.opacity(alpha)))
                     }
                 }
             }
@@ -1587,10 +1641,10 @@ private struct MusicLiveMark: View {
             Image("HarborMusicDisc")
                 .resizable().scaledToFit()
                 .frame(width: 14, height: 14)
-                .foregroundStyle(.white.opacity(0.67))
+                .foregroundStyle(isLight ? Color.black.opacity(0.56) : Color.white.opacity(0.67))
           }
         }
-        .frame(width: 20, height: 14)
+        .frame(width: totalWidth, height: 13)
         .animation(reduceMotion ? nil : HarborMotion.snappy, value: playing && signal.audible)
         .notchReadableText()
         .allowsHitTesting(false)
@@ -1603,6 +1657,7 @@ struct MusicControlsView: View {
     let viewportHeight: CGFloat
     @ObservedObject var musicManager = MusicManager.shared
     @EnvironmentObject private var vm: BoringViewModel
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.usesSharedGlassShell) private var usesSharedGlassShell
     @Environment(\.musicPageSignal) private var musicSignal
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1681,13 +1736,14 @@ struct MusicControlsView: View {
     }
 
     private var nonLyricTrackStage: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let isLight = colorScheme == .light
+        return VStack(alignment: .leading, spacing: 4) {
             Spacer(minLength: 0)
             if !trimmedTitle.isEmpty {
                 Text(trimmedTitle)
                     .notchReadableText()
-                    .harborFont(16, weight: .bold)
-                    .foregroundStyle(.primary)
+                    .harborFont(isLight ? 15.5 : 16, weight: isLight ? .medium : .bold)
+                    .foregroundStyle(isLight ? Color.black.opacity(0.92) : Color.primary)
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
                     // A new track used to overwrite the two lines in place.
@@ -1698,16 +1754,16 @@ struct MusicControlsView: View {
             if !albumText.isEmpty && albumText != "Self Love" && albumText != "Unknown" {
                 Text(albumText)
                     .notchReadableText()
-                    .harborFont(12, weight: .medium)
-                    .foregroundStyle(.secondary)
+                    .harborFont(isLight ? 11.5 : 12, weight: isLight ? .regular : .medium)
+                    .foregroundStyle(isLight ? Color.black.opacity(0.66) : Color.secondary)
                     .lineLimit(2)
                     .contentTransition(.opacity)
                     .animation(reduceMotion ? nil : HarborMotion.smooth, value: albumText)
             } else if !sourceSubtitle.isEmpty {
                 Text(sourceSubtitle)
                     .notchReadableText()
-                    .harborFont(12, weight: .medium)
-                    .foregroundStyle(.secondary)
+                    .harborFont(isLight ? 11.5 : 12, weight: isLight ? .regular : .medium)
+                    .foregroundStyle(isLight ? Color.black.opacity(0.66) : Color.secondary)
                     .lineLimit(2)
             }
             Spacer(minLength: 0)
@@ -1725,29 +1781,31 @@ struct MusicControlsView: View {
     }
 
     private var songInfo: some View {
-        HStack(spacing: 7) {
+        let isLight = colorScheme == .light
+        return HStack(spacing: 7) {
             if trimmedTitle.isEmpty {
                 Text(musicManager.isPlaying ? "正在播放" : "已暂停")
                     .notchReadableText()
-                    .harborFont(13, weight: .semibold)
+                    .harborFont(13, weight: isLight ? .medium : .semibold)
+                    .foregroundStyle(isLight ? Color.black.opacity(0.92) : Color.primary)
             } else {
                 Text(trimmedTitle).notchReadableText()
-                    .harborFont(14, weight: .semibold)
+                    .harborFont(isLight ? 13.5 : 14, weight: isLight ? .medium : .semibold)
+                    .foregroundStyle(isLight ? Color.black.opacity(0.92) : Color.primary)
                     .contentTransition(.opacity)
                     .animation(reduceMotion ? nil : HarborMotion.smooth, value: trimmedTitle)
                     .layoutPriority(1)
             }
             if !sourceSubtitle.isEmpty {
                 Text(sourceSubtitle).notchReadableText()
-                    .harborFont(11, weight: .medium)
-                    .foregroundStyle(.secondary)
+                    .harborFont(11, weight: isLight ? .regular : .medium)
+                    .foregroundStyle(isLight ? Color.black.opacity(0.64) : Color.secondary)
                     .contentTransition(.opacity)
                     .animation(reduceMotion ? nil : HarborMotion.smooth, value: sourceSubtitle)
             }
             Spacer(minLength: 3)
 
         }
-        .foregroundStyle(.primary)
         .lineLimit(1)
         .truncationMode(.tail)
     }
@@ -2011,14 +2069,23 @@ private struct MusicDeckButton: View {
     var prominent = false
     var active = false
     let action: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
 
     var body: some View {
+        let isLight = colorScheme == .light
         Button(action: action) {
             HarborIcon(systemName: icon, hovered: hovering)
-                .harborFont(prominent ? 12 : 10.5, weight: prominent ? .bold : .semibold)
-                .foregroundStyle(.primary.opacity(prominent || active || hovering ? 1 : 0.76))
+                .harborFont(
+                    prominent ? 12 : 10.5,
+                    weight: isLight ? (prominent ? .medium : .regular) : (prominent ? .bold : .semibold)
+                )
+                .foregroundStyle(
+                    isLight
+                        ? Color.black.opacity(prominent || active || hovering ? 0.88 : 0.70)
+                        : Color.primary.opacity(prominent || active || hovering ? 1 : 0.76)
+                )
                 .notchReadableText()
                 .contentTransition(reduceMotion ? .identity : .symbolEffect)
                 .offset(x: icon == "play.fill" ? 0.65 : 0)
@@ -2037,7 +2104,7 @@ private struct MusicDeckButton: View {
         }
         .buttonStyle(NotchControlStyle())
         .scaleEffect(hovering ? (prominent ? 1.06 : 1.04) : 1.0)
-        .changeEffect(.pulse(shape: Capsule(), style: Color.white.opacity(0.20), drawingMode: .stroke),
+        .changeEffect(.pulse(shape: Capsule(), style: colorScheme == .dark ? Color.white.opacity(0.20) : Color.black.opacity(0.18), drawingMode: .stroke),
                       value: icon, isEnabled: prominent && !reduceMotion)
         .animation(reduceMotion ? nil : HarborMotion.snappy, value: active)
         .onHover { value in
@@ -2070,23 +2137,59 @@ struct FavoriteControlButton: View {
 // MARK: - Volume Control View
 
 struct VolumeControlView: View {
+    private struct Opening: Identifiable, Equatable {
+        let id: UUID
+        let token: MusicManager.VolumeCommandToken
+
+        init(id: UUID = UUID(), token: MusicManager.VolumeCommandToken) {
+            self.id = id
+            self.token = token
+        }
+    }
+
     @ObservedObject var musicManager = MusicManager.shared
     @State private var volumeSliderValue: Double = 0.5
     @State private var dragging: Bool = false
-    @State private var showVolumeSlider: Bool = false
-    @State private var lastVolumeUpdateTime: Date = Date.distantPast
+    @State private var activeOpening: Opening? = nil
     @State private var volumeUpdateTask: Task<Void, Never>?
+    @State private var volumeUpdateTaskID: UUID? = nil
     private let volumeUpdateThrottle: Duration = .milliseconds(200)
     
     @EnvironmentObject private var vm: BoringViewModel
 
+    private var isPopoverShown: Bool {
+        activeOpening != nil
+    }
+
+    private var canOpen: Bool {
+        musicManager.volumeControlSupported && musicManager.volumeCommandToken != nil
+    }
+
+    private func popoverBinding(for captured: Opening?) -> Binding<Opening?> {
+        Binding(
+            get: {
+                guard let captured, activeOpening == captured else { return nil }
+                return captured
+            },
+            set: { next in
+                guard let captured, next == nil else { return }
+                closePopover(for: captured)
+            }
+        )
+    }
+
     var body: some View {
-        MusicDeckButton(icon: volumeIcon, label: "播放器音量", active: showVolumeSlider) {
-            showVolumeSlider.toggle()
+        let currentOpening = activeOpening
+        MusicDeckButton(icon: volumeIcon, label: "播放器音量", active: isPopoverShown) {
+            if let current = activeOpening {
+                closePopover(for: current)
+            } else {
+                openPopover()
+            }
         }
-        .disabled(!musicManager.volumeControlSupported)
-        .opacity(musicManager.volumeControlSupported ? 1 : 0.35)
-        .popover(isPresented: $showVolumeSlider, arrowEdge: .bottom) {
+        .disabled(!canOpen)
+        .opacity(canOpen ? 1 : 0.35)
+        .popover(item: popoverBinding(for: currentOpening), arrowEdge: .bottom) { opening in
             VStack(spacing: 6) {
                 HStack {
                     HarborLabel("播放器音量", systemImage: volumeIcon)
@@ -2096,19 +2199,17 @@ struct VolumeControlView: View {
                 }
                 .font(.caption.weight(.medium))
                 CustomSlider(
-                    value: $volumeSliderValue, range: 0...1, color: .primary,
-                    dragging: $dragging, lastDragged: .constant(.distantPast),
+                    value: sliderValueBinding(for: opening), range: 0...1, color: .primary,
+                    dragging: sliderDraggingBinding(for: opening), lastDragged: .constant(.distantPast),
                     effectiveHeight: 22, accessibilityName: "播放器音量",
                     onValueChange: { newValue in
-                        volumeUpdateTask?.cancel()
-                        MusicManager.shared.setVolume(to: newValue)
+                        handleCommit(newValue, for: opening)
                     },
                     onDragChange: { newValue in
-                        volumeUpdateTask?.cancel()
-                        volumeUpdateTask = Task {
-                            try? await Task.sleep(for: volumeUpdateThrottle)
-                            if !Task.isCancelled { MusicManager.shared.setVolume(to: newValue) }
-                        }
+                        handleDragChange(newValue, for: opening)
+                    },
+                    onDragCancelled: {
+                        handleDragCancelled(for: opening)
                     }
                 )
                 .frame(height: 22)
@@ -2116,18 +2217,130 @@ struct VolumeControlView: View {
             .padding(12)
             .frame(width: 174)
             .harborPopoverChrome(fillsSurface: true)
+            .onDisappear {
+                closePopover(for: opening)
+            }
         }
-        .onChange(of: showVolumeSlider) { _, shown in vm.isMusicVolumePopoverActive = shown }
+        .onChange(of: musicManager.volumeCommandToken) { _, _ in
+            guard let current = activeOpening else { return }
+            if !musicManager.volumeControlSupported || musicManager.volumeCommandToken != current.token {
+                closePopover(for: current)
+            }
+        }
         .onReceive(musicManager.$volume) { volume in
-            if !dragging { volumeSliderValue = volume.isFinite ? min(1, max(0, volume)) : 0 }
+            if !dragging { volumeSliderValue = Self.clampedVolume(volume) }
         }
-        .onReceive(musicManager.$volumeControlSupported) { supported in
-            if !supported { showVolumeSlider = false }
+        .onChange(of: musicManager.volumeControlSupported) { _, _ in
+            guard !musicManager.volumeControlSupported, let current = activeOpening else { return }
+            closePopover(for: current)
         }
         .onDisappear {
-            volumeUpdateTask?.cancel()
+            cancelAllPendingWork()
+            dragging = false
+            activeOpening = nil
             vm.isMusicVolumePopoverActive = false
         }
+    }
+
+    private static func clampedVolume(_ volume: Double) -> Double {
+        volume.isFinite ? min(1, max(0, volume)) : 0
+    }
+
+    private func isValid(_ opening: Opening) -> Bool {
+        activeOpening == opening
+            && musicManager.volumeControlSupported
+            && musicManager.volumeCommandToken == opening.token
+    }
+
+    private func openPopover() {
+        guard musicManager.volumeControlSupported,
+              let token = musicManager.volumeCommandToken
+        else { return }
+        cancelAllPendingWork()
+        dragging = false
+        volumeSliderValue = Self.clampedVolume(musicManager.volume)
+        activeOpening = Opening(token: token)
+        vm.isMusicVolumePopoverActive = true
+    }
+
+    private func closePopover(for opening: Opening) {
+        guard activeOpening == opening else { return }
+        cancelAllPendingWork()
+        dragging = false
+        activeOpening = nil
+        vm.isMusicVolumePopoverActive = false
+    }
+
+    private func cancelAllPendingWork() {
+        volumeUpdateTask?.cancel()
+        volumeUpdateTask = nil
+        volumeUpdateTaskID = nil
+    }
+
+    private func cancelPendingVolumeUpdate(for opening: Opening) {
+        guard activeOpening == opening else { return }
+        cancelAllPendingWork()
+    }
+
+    private func sliderValueBinding(for opening: Opening) -> Binding<Double> {
+        let fallbackValue = volumeSliderValue
+        return Binding(
+            get: {
+                guard isValid(opening) else { return fallbackValue }
+                return volumeSliderValue
+            },
+            set: { newValue in
+                guard isValid(opening) else { return }
+                volumeSliderValue = newValue
+            }
+        )
+    }
+
+    private func sliderDraggingBinding(for opening: Opening) -> Binding<Bool> {
+        Binding(
+            get: {
+                guard isValid(opening) else { return false }
+                return dragging
+            },
+            set: { newDragging in
+                guard isValid(opening) else { return }
+                dragging = newDragging
+            }
+        )
+    }
+
+    private func handleCommit(_ newValue: Double, for opening: Opening) {
+        guard isValid(opening) else { return }
+        cancelPendingVolumeUpdate(for: opening)
+        musicManager.setVolume(to: newValue, expected: opening.token)
+    }
+
+    private func handleDragChange(_ newValue: Double, for opening: Opening) {
+        guard isValid(opening) else { return }
+        cancelPendingVolumeUpdate(for: opening)
+        let taskID = UUID()
+        volumeUpdateTaskID = taskID
+        volumeUpdateTask = Task { @MainActor in
+            do {
+                try await Task.sleep(for: volumeUpdateThrottle)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled,
+                  volumeUpdateTaskID == taskID,
+                  isValid(opening)
+            else { return }
+            volumeUpdateTask = nil
+            volumeUpdateTaskID = nil
+            musicManager.setVolume(to: newValue, expected: opening.token)
+        }
+    }
+
+    private func handleDragCancelled(for opening: Opening) {
+        guard isValid(opening) else { return }
+        cancelPendingVolumeUpdate(for: opening)
+        dragging = false
+        volumeSliderValue = Self.clampedVolume(musicManager.volume)
     }
 
     private var volumeIcon: String {
@@ -2148,6 +2361,7 @@ struct VolumeControlView: View {
 // MARK: - Main View
 
 struct NotchHomeView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject var vm: BoringViewModel
     @ObservedObject var coordinator = BoringViewCoordinator.shared
     @ObservedObject private var activities = UnifiedActivities.shared
@@ -2253,13 +2467,16 @@ struct NotchHomeView: View {
         .frame(maxWidth: .infinity, minHeight: 64, alignment: .topLeading)
         .padding(6)
         .background {
+            let isDark = colorScheme == .dark
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.black.opacity(0.18))
+                .fill(isDark ? Color.black.opacity(0.18) : Color.white.opacity(0.38))
                 .overlay {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(
                             LinearGradient(
-                                colors: [.white.opacity(0.10), .white.opacity(0.03)],
+                                colors: isDark
+                                    ? [.white.opacity(0.10), .white.opacity(0.03)]
+                                    : [.white.opacity(0.45), .white.opacity(0.12)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
@@ -2269,7 +2486,9 @@ struct NotchHomeView: View {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .strokeBorder(
                             LinearGradient(
-                                colors: [.white.opacity(0.24), .white.opacity(0.08)],
+                                colors: isDark
+                                    ? [.white.opacity(0.24), .white.opacity(0.08)]
+                                    : [.white.opacity(0.75), .black.opacity(0.08)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             ),
@@ -2414,6 +2633,7 @@ private struct MusicLyricsFocusView: View {
                     .notchReadableText()
                     .harborFont(13, weight: .medium)
                     .foregroundStyle(usesLightInkSurface ? Color.primary.opacity(0.72) : .white.opacity(0.78))
+                    .shadow(color: colorScheme == .light ? Color.black.opacity(0.32) : .clear, radius: 1.5, y: 0.6)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             } else if !plainLyricLines.isEmpty {
                 ScrollView(.vertical, showsIndicators: false) {
@@ -2423,6 +2643,7 @@ private struct MusicLyricsFocusView: View {
                                 .notchReadableText()
                                 .harborFont(desktop ? CGFloat(desktopFont) : 14.5, weight: .semibold)
                                 .foregroundStyle(usesLightInkSurface ? Color.primary.opacity(0.88) : .white.opacity(0.88))
+                                .shadow(color: colorScheme == .light ? Color.black.opacity(0.38) : .clear, radius: 1.6, y: 0.7)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -2444,6 +2665,7 @@ private struct MusicLyricsFocusView: View {
                     .notchReadableText()
                     .harborFont(13, weight: .medium)
                     .foregroundStyle(usesLightInkSurface ? Color.primary.opacity(0.66) : .white.opacity(0.72))
+                    .shadow(color: colorScheme == .light ? Color.black.opacity(0.32) : .clear, radius: 1.5, y: 0.6)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
         } else {
@@ -2461,13 +2683,25 @@ private struct MusicLyricsFocusView: View {
                         lightSurface: false,
                         syncTrigger: syncTrigger
                     ) { rendered in
-                        foliaRendered = rendered
-                        foliaFailed = !rendered
+                        if foliaRendered != rendered || foliaFailed != !rendered {
+                            foliaRendered = rendered
+                            foliaFailed = !rendered
+                        }
                     }
                     .opacity(foliaRendered ? 1 : 0.001)
                     .allowsHitTesting(foliaRendered)
                     .accessibilityHidden(!foliaRendered)
                 }
+            }
+            .onChange(of: [music.selectedSourceID ?? "", music.songTitle, music.artistName]) { _, _ in
+                lineHeights.removeAll()
+            }
+            .onChange(of: music.lyricsTimingRevision) { _, _ in
+                lineHeights.removeAll()
+            }
+            .onDisappear {
+                foliaRendered = false
+                foliaFailed = false
             }
             .modifier(DesktopUnclippedModifier(unclipped: desktop))
         }
@@ -2641,6 +2875,10 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
     private(set) var hasRenderedOnce = false
     private var inFlight = false
     private var pendingSync = false
+    private var pendingForce = false
+    private var syncEpoch: UInt64 = 0
+    private var activeOwnerID: UUID?
+    private weak var activeContainer: NSView?
     private var timeout: Task<Void, Never>?
     private var reportRender: ((Bool) -> Void)?
 
@@ -2702,6 +2940,7 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
 
     private func teardownWebView() {
         timeout?.cancel()
+        syncEpoch &+= 1
         if let webView {
             webView.configuration.userContentController.removeScriptMessageHandler(forName: "foliaReady")
             webView.configuration.userContentController.removeScriptMessageHandler(forName: "foliaSeek")
@@ -2710,28 +2949,79 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
         }
         webView = nil
         loadedFileURL = nil
+        activeOwnerID = nil
+        activeContainer = nil
         ready = false
         hasRenderedOnce = false
         inFlight = false
         pendingSync = false
+        pendingForce = false
         lastKey = nil
         renderedTrackKey = nil
     }
 
-    func update(lineCount: Int, reduced: Bool, strongContrast: Bool, lightSurface: Bool, reportRender: @escaping (Bool) -> Void) {
+    private func emitRenderStatus(_ rendered: Bool, ownerID: UUID?) {
+        Task { @MainActor [weak self] in
+            guard let self, ownerID == nil || self.activeOwnerID == ownerID else { return }
+            self.reportRender?(rendered)
+        }
+    }
+
+    func attach(owner: UUID, container: NSView, file: URL) -> WKWebView {
+        let web = ensureWebView(for: file)
+        activeOwnerID = owner
+        activeContainer = container
+        if web.superview !== container {
+            web.removeFromSuperview()
+            web.frame = container.bounds
+            web.autoresizingMask = [.width, .height]
+            container.addSubview(web)
+        }
+        return web
+    }
+
+    func detach(owner: UUID, container: NSView) {
+        if activeOwnerID == owner {
+            activeOwnerID = nil
+            reportRender = nil
+        }
+        if activeContainer === container {
+            activeContainer = nil
+        }
+        for subview in container.subviews {
+            subview.removeFromSuperview()
+        }
+    }
+
+    func handleContainerLayout(owner: UUID, size: CGSize) {
+        guard activeOwnerID == owner, size.width >= 40, size.height >= 12, let web = webView, web.window != nil else { return }
+        if ready {
+            web.evaluateJavaScript("window.kickFoliaLayout&&window.kickFoliaLayout()", completionHandler: nil)
+            sync(force: false)
+            if hasRenderedOnce {
+                emitRenderStatus(true, ownerID: owner)
+            }
+        }
+    }
+
+    func update(owner: UUID, lineCount: Int, reduced: Bool, strongContrast: Bool, lightSurface: Bool, reportRender: @escaping (Bool) -> Void) {
+        guard activeOwnerID == owner else { return }
         self.lineCount = lineCount
         self.reduced = reduced
         self.strongContrast = strongContrast
         self.lightSurface = lightSurface
         self.reportRender = reportRender
-        if hasRenderedOnce {
-            reportRender(true)
+        if hasRenderedOnce, let web = webView, web.window != nil, web.bounds.width >= 40, web.bounds.height >= 12 {
+            web.evaluateJavaScript("window.kickFoliaLayout&&window.kickFoliaLayout()", completionHandler: nil)
+            emitRenderStatus(true, ownerID: owner)
         }
         sync(force: false)
     }
 
     func forceSyncOnAttach() {
+        syncEpoch &+= 1
         lastRawElapsed = nil
+        lastKey = nil
         sync(force: true)
     }
 
@@ -2753,7 +3043,9 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
         if message.name == "foliaRendered" {
             timeout?.cancel()
             hasRenderedOnce = true
-            reportRender?(true)
+            if let web = webView, web.window != nil, web.bounds.width >= 40, web.bounds.height >= 12 {
+                emitRenderStatus(true, ownerID: activeOwnerID)
+            }
         } else if message.name == "foliaReady" {
             ready = true
             lastKey = nil
@@ -2775,6 +3067,7 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
         guard ready, let web = webView else { return }
         if inFlight {
             pendingSync = true
+            if force { pendingForce = true }
             return
         }
         let music = MusicManager.shared
@@ -2906,14 +3199,17 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
 
         inFlight = true
         pendingSync = false
+        pendingForce = false
         let sentTrackKey = trackKey
         let sentLines = changed
+        let sentEpoch = syncEpoch
+        let sentOwner = activeOwnerID
         self.selectedSourceID = music.selectedSourceID
         web.callAsyncJavaScript("window.updateFolia(snapshot)", arguments: ["snapshot": payload],
                                 in: nil, in: .page) { [weak self] result in
             guard let self else { return }
             self.inFlight = false
-            if case .success = result {
+            if case .success = result, sentEpoch == self.syncEpoch {
                 self.lastKey = key
                 self.lastRawElapsed = rawElapsed
                 self.lastTimestampDate = timestampDate
@@ -2925,10 +3221,15 @@ private final class FoliaWebViewHost: NSObject, WKScriptMessageHandler, WKNaviga
                 self.lastStrongContrast = sentContrast
                 self.lastLightSurface = sentLightSurface
                 if sentLines { self.renderedTrackKey = sentTrackKey }
+                if self.hasRenderedOnce, let web = self.webView, web.window != nil, web.bounds.width >= 40, web.bounds.height >= 12 {
+                    self.emitRenderStatus(true, ownerID: sentOwner)
+                }
             }
             if self.pendingSync {
+                let nextForce = self.pendingForce
                 self.pendingSync = false
-                self.sync(force: false)
+                self.pendingForce = false
+                self.sync(force: nextForce)
             }
         }
     }
@@ -2955,46 +3256,71 @@ private struct FoliaLyricsRail: NSViewRepresentable {
     let syncTrigger: String
     let reportRender: (Bool) -> Void
 
+    final class Coordinator {
+        let ownerID = UUID()
+        var host: FoliaWebViewHost?
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
     final class ContainerView: NSView {
+        var onLayoutChange: ((CGSize) -> Void)?
+        private var lastReportedSize: CGSize = .zero
+
         override func layout() {
             super.layout()
             for subview in subviews {
                 subview.frame = bounds
             }
+            if bounds.size != lastReportedSize {
+                lastReportedSize = bounds.size
+                onLayoutChange?(bounds.size)
+            }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil, bounds.width >= 40, bounds.height >= 12 {
+                onLayoutChange?(bounds.size)
+            }
         }
     }
 
     func makeNSView(context: Context) -> ContainerView {
+        let ownerID = context.coordinator.ownerID
+        context.coordinator.host = host
         let container = ContainerView(frame: .zero)
-        let web = host.ensureWebView(for: file)
-        web.removeFromSuperview()
-        web.frame = container.bounds
-        web.autoresizingMask = [.width, .height]
-        container.addSubview(web)
-        host.update(lineCount: lineCount, reduced: reduceMotion, strongContrast: strongContrast, lightSurface: lightSurface, reportRender: reportRender)
+        container.onLayoutChange = { [weak host] size in
+            host?.handleContainerLayout(owner: ownerID, size: size)
+        }
+        _ = host.attach(owner: ownerID, container: container, file: file)
+        host.update(owner: ownerID, lineCount: lineCount, reduced: reduceMotion, strongContrast: strongContrast, lightSurface: lightSurface, reportRender: reportRender)
         host.forceSyncOnAttach()
         return container
     }
 
     func updateNSView(_ container: ContainerView, context: Context) {
-        let web = host.ensureWebView(for: file)
-        if web.superview !== container {
-            web.removeFromSuperview()
-            web.frame = container.bounds
-            container.addSubview(web)
+        let ownerID = context.coordinator.ownerID
+        context.coordinator.host = host
+        container.onLayoutChange = { [weak host] size in
+            host?.handleContainerLayout(owner: ownerID, size: size)
         }
+        _ = host.attach(owner: ownerID, container: container, file: file)
         _ = syncTrigger
-        host.update(lineCount: lineCount, reduced: reduceMotion, strongContrast: strongContrast, lightSurface: lightSurface, reportRender: reportRender)
+        host.update(owner: ownerID, lineCount: lineCount, reduced: reduceMotion, strongContrast: strongContrast, lightSurface: lightSurface, reportRender: reportRender)
     }
 
-    static func dismantleNSView(_ container: ContainerView, coordinator: ()) {
-        for subview in container.subviews {
-            subview.removeFromSuperview()
-        }
+    static func dismantleNSView(_ container: ContainerView, coordinator: Coordinator) {
+        container.onLayoutChange = nil
+        coordinator.host?.detach(owner: coordinator.ownerID, container: container)
     }
 }
 
 struct MusicSliderView: View {
+    @HarborAccent private var harborAccent
+    @Default(.sliderColor) private var sliderColor
     let duration: Double
     var color: NSColor
     @Binding var dragging: Bool
@@ -3005,6 +3331,7 @@ struct MusicSliderView: View {
     let repeatOne: Bool
     var onValueChange: (Double) -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var scrubValue: Double = 0
     @State private var lastDragged: Date = .distantPast
     @State private var hoverTime: Double?
@@ -3013,8 +3340,29 @@ struct MusicSliderView: View {
         duration.isFinite && duration > 0 ? duration : 0
     }
 
+    private var resolvedSliderColor: Color {
+        switch sliderColor {
+        case .albumArt:
+            if colorScheme == .dark {
+                return Color(nsColor: color).ensureMinimumBrightness(factor: 0.86)
+            } else {
+                let rgb = color.usingColorSpace(.sRGB) ?? color
+                var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+                rgb.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+                if s < 0.16 {
+                    return Color.black.opacity(0.70)
+                }
+                return Color(nsColor: NSColor(hue: h, saturation: min(1.0, max(s, 0.45)), brightness: min(b, 0.52), alpha: 1.0))
+            }
+        case .accent:
+            return harborAccent
+        case .white:
+            return colorScheme == .dark ? .white : Color.black.opacity(0.72)
+        }
+    }
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.25, paused: !isPlaying || dragging)) { timeline in
+        TimelineView(.animation(minimumInterval: 0.1, paused: !isPlaying || dragging)) { timeline in
             let currentValue = displayedValue(at: timeline.date)
             HStack(spacing: 9) {
                 timeLabel(dragging ? currentValue : hoverTime ?? currentValue)
@@ -3025,9 +3373,7 @@ struct MusicSliderView: View {
                         set: { scrubValue = $0 }
                     ),
                     range: 0...safeDuration,
-                    color: Defaults[.sliderColor] == SliderColorEnum.albumArt
-                        ? Color(nsColor: color).ensureMinimumBrightness(factor: 0.86)
-                        : Defaults[.sliderColor] == SliderColorEnum.accent ? .effectiveAccent : .white,
+                    color: resolvedSliderColor,
                     dragging: $dragging,
                     lastDragged: $lastDragged,
                     effectiveHeight: 16,
@@ -3075,9 +3421,10 @@ struct MusicSliderView: View {
     }
 
     private func timeLabel(_ seconds: Double) -> some View {
-        Text(timeString(from: seconds)).notchReadableText()
-            .foregroundStyle(Color.primary.opacity(0.86))
-            .harborFont(10, weight: .semibold).monospacedDigit()
+        let isLight = colorScheme == .light
+        return Text(timeString(from: seconds)).notchReadableText()
+            .foregroundStyle(isLight ? Color.black.opacity(0.80) : Color.primary.opacity(0.86))
+            .harborFont(10, weight: isLight ? .regular : .semibold).monospacedDigit()
             .contentTransition(.numericText())
             .lineLimit(1)
             .fixedSize()
@@ -3112,8 +3459,10 @@ struct CustomSlider: View {
     var onValueChange: ((Double) -> Void)?
     var onDragChange: ((Double) -> Void)?
     var onPreviewChange: ((Double?) -> Void)?
+    var onDragCancelled: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var hovering = false
     @State private var hoverFraction: CGFloat?
     @GestureState private var trackingDrag = false
@@ -3128,10 +3477,11 @@ struct CustomSlider: View {
             let trackHeight = baseTrackHeight + (engaging ? 2 : 0)
             let marker = max(9, baseTrackHeight + 5)
             let fill = width * progress
+            let isDark = colorScheme == .dark
 
             ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(engaging ? 0.22 : 0.14))
-                    .overlay { Capsule().strokeBorder(.white.opacity(engaging ? 0.18 : 0.08), lineWidth: 0.5) }
+                Capsule().fill(isDark ? .white.opacity(engaging ? 0.22 : 0.14) : .black.opacity(engaging ? 0.18 : 0.12))
+                    .overlay { Capsule().strokeBorder(isDark ? .white.opacity(engaging ? 0.18 : 0.08) : .black.opacity(engaging ? 0.12 : 0.07), lineWidth: 0.5) }
                     .frame(height: trackHeight)
                 Capsule().fill(
                     LinearGradient(
@@ -3143,7 +3493,7 @@ struct CustomSlider: View {
                     .shadow(color: color.opacity(engaging ? 0.55 : 0.25), radius: engaging ? 5 : 2)
                     .frame(width: fill, height: trackHeight)
                 if let hoverFraction, !dragging, onPreviewChange != nil {
-                    Capsule().fill(.white.opacity(0.75))
+                    Capsule().fill(isDark ? .white.opacity(0.75) : .black.opacity(0.55))
                         .frame(width: 1.5, height: 9)
                         .offset(x: min(max(width - 1.5, 0), width * hoverFraction))
                         .allowsHitTesting(false)
@@ -3199,6 +3549,7 @@ struct CustomSlider: View {
                 if !tracking && dragging {
                     lastDragged = .distantPast
                     dragging = false
+                    onDragCancelled?()
                 }
             }
             .animation(reduceMotion ? nil : HarborMotion.snappy, value: engaging)

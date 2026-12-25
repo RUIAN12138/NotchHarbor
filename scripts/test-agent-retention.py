@@ -78,7 +78,13 @@ extension UnifiedActivities {
         underlying.sessionID = request.sessionID.uuidString
         underlying.expires = now + 50
         try approvalHub.receiveTestAgents([underlying])
+        var approvalEvents = 0
+        var listEvents = 0
+        let approvalWatch = approvalHub.agentAlertChanges.sink { approvalEvents += 1 }
+        let listWatch = approvalHub.$activities.dropFirst().sink { _ in listEvents += 1 }
         await approvalHub.refreshTestCodexApprovals()
+        await approvalHub.refreshTestCodexApprovals()
+        precondition(approvalEvents == 1 && listEvents == 0, "notify on approval, not each poll")
         let popup = approvalHub.proactiveAlerts.first!
         precondition(approvalHub.hasPendingAgentApprovals && popup.hasPendingAgentApproval)
         precondition(approvalHub.agentSessions.count == 1 && approvalHub.agentSessions.first?.id == popup.id)
@@ -94,6 +100,10 @@ extension UnifiedActivities {
         await approvalHub.refreshTestCodexApprovals()
         precondition(approvalHub.currentAgentAttention(for: popup.agentAttentionKey!) == nil)
         precondition(approvalHub.agentSessions == [underlying])
+        precondition(approvalEvents == 2 && listEvents == 0, "resolution must refresh a stationary session")
+        approvalWatch.cancel()
+        listWatch.cancel()
+        print("PASS: isolated approval and resolution both invalidate the native island without a task-list update")
         print("PASS: live Codex request reaches both popup and session detail, single choice, fallback to working")
         XPCHelperClient.shared.desktopApprovals = [CodexApprovalPacket(id: UUID(), sessionID: request.sessionID,
             tool: "permissionRequest", cwd: "", reason: "", command: nil, createdAt: now + 1,
@@ -145,7 +155,10 @@ extension UnifiedActivities {
         try hub.receiveTestAgents([recentlyFinished, waiting, tool])
         precondition(hub.agentSessions.map(\.id) == ["recent", "tool", "waiting", "one"])
         precondition(hub.wingActivity?.id == waiting.id)
+        var completionEvents = 0
+        let completionWatch = hub.agentAlertChanges.sink { completionEvents += 1 }
         hub.announceAgentCompletion(newer, hasReplies: true)
+        precondition(completionEvents == 1)
         let notice = hub.proactiveAlerts.first { $0.isCompletedAgentSession }!
         precondition(notice.detail.contains("任务已完成"))
         precondition(hub.wingActivity?.id == waiting.id)
@@ -175,6 +188,8 @@ extension UnifiedActivities {
         precondition(hub.consumeAgentCompletionPopup(notice.id))
         precondition(!hub.consumeAgentCompletionPopup(notice.id))
         hub.announceAgentCompletion(newer, hasReplies: false)
+        precondition(completionEvents == 2, "only the initial receipt and its consumption change the island")
+        completionWatch.cancel()
         precondition(!hub.proactiveAlerts.contains { $0.id == notice.id })
         precondition(hub.agentSessions.contains(newer))
         try hub.receiveTestAgents([])
@@ -202,6 +217,13 @@ extension UnifiedActivities {
         try hub.receiveTestAgents([])
         precondition(hub.agentSessions.contains { $0.id == failed.id })
         let alertHub = UnifiedActivities(observeSystem: false, storageURL: folder.appendingPathComponent("alerts"))
+        let pulseStart = Date(timeIntervalSince1970: 1000)
+        let real = AgentCompletionHaloSettings.Pulse(start: pulseStart)
+        let preview = AgentCompletionHaloSettings.Pulse(start: pulseStart, preview: true)
+        precondition(real.duration(0) == 0 && preview.duration(0) == 6)
+        precondition(preview.end(9) == real.end(9))
+        precondition(real.end(4).timeIntervalSince(pulseStart) == 4)
+        precondition(real.end(99).timeIntervalSince(pulseStart) == 20)
         precondition(AgentCompletionHaloSettings.normalizedDuration(.nan) == 8)
         precondition(AgentCompletionHaloSettings.normalizedDuration(-1) == 0)
         precondition(AgentCompletionHaloSettings.normalizedDuration(9) == 9)

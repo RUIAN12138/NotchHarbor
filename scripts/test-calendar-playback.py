@@ -4,6 +4,8 @@ import tempfile, subprocess
 root=Path(__file__).resolve().parents[1]
 calendar=(root/'boringNotch/managers/CalendarManager.swift').read_text()
 calendar=calendar[calendar.index('// === AGENDA_DATE_RANGE_BEGIN ==='):calendar.index('// === AGENDA_DATE_RANGE_END ===')]
+wheel=(root/'boringNotch/components/Calendar/BoringCalendar.swift').read_text()
+wheel=wheel[wheel.index('// === CALENDAR_WHEEL_MATH_BEGIN ==='):wheel.index('// === CALENDAR_WHEEL_MATH_END ===')]
 playback=(root/'boringNotch/models/PlaybackState.swift').read_text()
 checks=r'''
 var calendar = Calendar(identifier: .gregorian)
@@ -46,6 +48,15 @@ func delivery(_ lead: AgendaAlertLead) -> String {
     lead.deliveryID(calendarID: "test", eventID: "recurring", start: alarmStart)
 }
 assert(Set(AgendaAlertLead.allCases.map(delivery)).count == 4)
+let display = nearMidnight..<nearMidnight.addingTimeInterval(3600)
+let alerts = AgendaAlertLead.queryWindow(now: nearMidnight, calendar: calendar)
+assert(AgendaDateRange.queryWindows(visible: display, alerts: nil) == [display])
+assert(AgendaDateRange.queryWindows(visible: display, alerts: alerts) == [alerts])
+let farDay = date(2027,2,12)..<date(2027,2,13)
+assert(AgendaDateRange.queryWindows(visible: farDay, alerts: alerts) == [farDay,alerts])
+assert(AgendaDateRange.intersects(start: nearMidnight, end: nearMidnight, window: display))
+assert(!AgendaDateRange.intersects(start: display.upperBound, end: display.upperBound, window: display))
+assert(AgendaDateRange.intersects(start: display.lowerBound.addingTimeInterval(-5), end: display.upperBound, window: display))
 let now=Date(timeIntervalSince1970:1000)
 func estimate(_ elapsed:Double=10,_ anchor:Date=Date(timeIntervalSince1970:990),_ rate:Double=1,_ playing:Bool=true,_ duration:Double=100) -> Double {
  PlaybackPositionClock.position(elapsed:elapsed,anchor:anchor,rate:rate,playing:playing,duration:duration,now:now)
@@ -138,6 +149,11 @@ let onePaused = MusicSourceRouting.available([Source(state: pausedBrowser, direc
 assert(MusicSourceRouting.selected(in: onePaused, pinned: nil, previous: browserSource.id, preferred: nil)?.id == musicSource.id)
 assert(MusicSourceRouting.selected(in: onePaused, pinned: browserSource.id, previous: musicSource.id, preferred: nil)?.id == browserSource.id)
 assert(MusicSourceRouting.selected(in: [musicSource], pinned: browserSource.id, previous: browserSource.id, preferred: nil)?.id == musicSource.id)
+// A change in Settings overrides the old source once, never an explicit user pin.
+assert(MusicSourceRouting.selected(in: sources, pinned: nil, previous: browserSource.id, preferred: nil, explicit: musicSource.id)?.id == musicSource.id)
+assert(MusicSourceRouting.selected(in: sources, pinned: musicSource.id, previous: musicSource.id, preferred: nil, explicit: browserSource.id)?.id == musicSource.id)
+assert(MusicSourceRouting.selected(in: onePaused, pinned: nil, previous: musicSource.id, preferred: nil, explicit: browserSource.id)?.id == musicSource.id)
+assert(MusicSourceRouting.selected(in: sources, pinned: nil, previous: browserSource.id, preferred: nil, explicit: "absent")?.id == browserSource.id)
 var samePaused = song
 samePaused.isPlaying = false
 assert(MusicSourceRouting.available([duplicateSource, Source(state: samePaused, direct: true)]).first?.direct == false)
@@ -168,8 +184,36 @@ assert(MusicScrubPosition.shouldFollowPlayback(target: 120, observedPosition: 34
 print("PASS: scrub bounds, target confirmation, old-position rejection and confirmation timeout")
 print("PASS: today/tomorrow, exclusive midnight, overlaps, DST 23h/25h, selected day and time zones")
 print("PASS: pause, unknown duration, repeat anchors, rate, timestamp correction and fractional ISO dates")
+let wheelCfg = Config()
+let wheelToday = date(2026, 12, 20, 19)
+let todayIdx = CalendarWheelMath.index(for: wheelToday, config: wheelCfg, today: wheelToday, calendar: calendar)
+assert(todayIdx == wheelCfg.offset + wheelCfg.past)
+assert(CalendarWheelMath.totalDateItems(config: wheelCfg) == 22)
+assert(CalendarWheelMath.date(for: 0, config: wheelCfg, today: wheelToday, calendar: calendar) == nil)
+assert(CalendarWheelMath.date(for: wheelCfg.offset - 1, config: wheelCfg, today: wheelToday, calendar: calendar) == nil)
+assert(CalendarWheelMath.date(for: wheelCfg.offset + 22, config: wheelCfg, today: wheelToday, calendar: calendar) == nil)
+let plus3 = date(2026, 12, 23, 8)
+let plus3Idx = CalendarWheelMath.index(for: plus3, config: wheelCfg, today: wheelToday, calendar: calendar)
+assert(plus3Idx == todayIdx + 3)
+assert(calendar.isDate(CalendarWheelMath.date(for: plus3Idx, config: wheelCfg, today: wheelToday, calendar: calendar)!, inSameDayAs: plus3))
+assert(CalendarWheelMath.index(for: date(2026, 12, 1), config: wheelCfg, today: wheelToday, calendar: calendar) == wheelCfg.offset)
+assert(CalendarWheelMath.index(for: date(2027, 2, 1), config: wheelCfg, today: wheelToday, calendar: calendar) == wheelCfg.offset + 21)
+var sync = CalendarWheelMath.ScrollSync()
+assert(sync.beginProgrammatic(to: plus3Idx, current: todayIdx))
+assert(!sync.shouldAnimateParentUpdate(to: plus3Idx, currentScrollPosition: todayIdx))
+assert(sync.resolveScrollChange(todayIdx + 1) == nil)
+assert(sync.resolveScrollChange(todayIdx + 2) == nil)
+assert(sync.programmaticTarget == plus3Idx)
+assert(sync.resolveScrollChange(plus3Idx) == nil)
+assert(sync.programmaticTarget == nil)
+assert(sync.resolveScrollChange(todayIdx + 2) == todayIdx + 2)
+assert(!sync.beginProgrammatic(to: todayIdx, current: todayIdx))
+assert(sync.shouldAnimateParentUpdate(to: todayIdx, currentScrollPosition: plus3Idx))
+sync.cancelProgrammatic()
+assert(sync.resolveScrollChange(todayIdx + 1) == todayIdx + 1)
+print("PASS: calendar wheel math, spacer bounds, and programmatic scroll lock")
 '''
 with tempfile.TemporaryDirectory(prefix='notch-calendar-playback-') as folder:
- p=Path(folder);(p/'main.swift').write_text(playback+'\n'+calendar+'\n'+checks)
+ p=Path(folder);(p/'main.swift').write_text('import CoreGraphics\n'+playback+'\n'+calendar+'\n'+wheel+'\n'+checks)
  subprocess.run(['xcrun','swiftc',str(p/'main.swift'),'-o',str(p/'test')],check=True)
  subprocess.run([str(p/'test')],check=True)

@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {
     AnimatePresence,
@@ -93,6 +93,7 @@ type SweepToken = {
 
 let update: (data: Snapshot) => void = () => {};
 let pushAudioPower: (level: number) => void = () => {};
+let kickLayout: () => void = () => {};
 
 const STILL_CLOCK = motionValue(0);
 const STILL_POWER = motionValue(0);
@@ -299,7 +300,7 @@ const FoliaSweepToken: React.FC<{
     const sweepMask = useTransform(activeClock, t => {
         if (!isActive) return 'none';
         if (t <= token.startTime) return 'linear-gradient(90deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0) 100%)';
-        if (t >= token.endTime) return 'linear-gradient(90deg, rgba(0,0,0,1) 0%, rgba(0,0,0,1) 100%)';
+        if (t >= token.endTime) return 'none';
         const p = (t - token.startTime) / span;
         const feather = 28;
         const head = p * (100 + feather);
@@ -355,7 +356,8 @@ const FoliaSweepToken: React.FC<{
         return `0 0 ${r1}px ${hexToRgba(accentColor, 0.92)}, 0 0 ${r2}px ${hexToRgba(accentColor, 0.56)}`;
     }, [accentColor, fontPx, kinetic]);
 
-    const crispShadow = '0 1px 2.5px rgba(0,0,0,0.62), 0 4px 16px rgba(0,0,0,0.34)';
+    const glowPad = Math.max(24, Math.ceil(fontPx * 0.96));
+    const crispShadow = '0 1px 3px rgba(0,0,0,0.72), 0 3px 14px rgba(0,0,0,0.38)';
     const litTextColor = useMemo(() => mixHex(litColor, accentColor, kinetic ? 0.22 : 0.12), [litColor, accentColor, kinetic]);
     const rendered = token.text.replace(/ /g, '\u00A0');
     const padY = Math.round(fontPx * 0.35);
@@ -392,12 +394,15 @@ const FoliaSweepToken: React.FC<{
                     aria-hidden
                     style={{
                         position: 'absolute',
-                        inset: 0,
+                        left: -glowPad,
+                        right: -glowPad,
+                        top: -glowPad,
+                        bottom: -glowPad,
+                        padding: glowPad,
                         color: 'transparent',
                         textShadow: glowHalo,
                         opacity: glowOpacity,
                         pointerEvents: 'none',
-                        willChange: 'opacity',
                     }}
                 >
                     {rendered}
@@ -425,7 +430,7 @@ const FoliaSweepToken: React.FC<{
                     paddingTop: padY,
                     paddingBottom: padY,
                     color: litTextColor,
-                    textShadow: crispShadow,
+                    textShadow: 'none',
                     WebkitMaskImage: sweepMask,
                     maskImage: sweepMask,
                     WebkitMaskRepeat: 'no-repeat',
@@ -535,6 +540,8 @@ const FoliaAmbientMist: React.FC<{
                 pointerEvents: 'none',
                 overflow: 'hidden',
                 zIndex: 0,
+                WebkitMaskImage: 'radial-gradient(ellipse 48% 46% at 50% 50%, black 36%, rgba(0,0,0,0.42) 72%, transparent 98%)',
+                maskImage: 'radial-gradient(ellipse 48% 46% at 50% 50%, black 36%, rgba(0,0,0,0.42) 72%, transparent 98%)',
             }}
         >
             {/* Primary Luminous Lobe */}
@@ -789,8 +796,7 @@ const FoliaMonetStage: React.FC<{
                             const isPassed = idx < currentIndex;
                             const targetScale = isFocal ? 1 : (offset < 0 ? 0.80 : 0.84);
                             const targetOpacity = isFocal ? 1 : (offset < 0 ? 0.32 : 0.54);
-                            const targetBlur = reduced ? 0 : (isFocal ? 0 : (offset < 0 ? 1.35 : 0.75));
-                            const subSize = Math.max(12, Math.round(fontPx * 0.54));
+                            const subSize = Math.min(24, Math.max(12, Math.round(fontPx * 0.46)));
 
                             return (
                                 <motion.div
@@ -813,19 +819,16 @@ const FoliaMonetStage: React.FC<{
                                         opacity: 0,
                                         y: offset >= 0 ? 22 : -22,
                                         scale: targetScale * 0.96,
-                                        filter: 'blur(4px)',
                                     }}
                                     animate={{
                                         opacity: targetOpacity,
                                         y: 0,
                                         scale: targetScale,
-                                        filter: `blur(${targetBlur}px)`,
                                     }}
                                     exit={reduced ? {opacity: 0} : {
                                         opacity: 0,
                                         y: offset <= 0 ? -24 : 24,
                                         scale: targetScale * 0.94,
-                                        filter: 'blur(5px)',
                                         transition: {duration: 0.22, ease: FOLIA_EASE},
                                     }}
                                     transition={{
@@ -833,7 +836,6 @@ const FoliaMonetStage: React.FC<{
                                         y: FOLIA_SPRING,
                                         scale: FOLIA_SPRING,
                                         opacity: {duration: 0.30, ease: FOLIA_EASE},
-                                        filter: {duration: 0.32, ease: FOLIA_EASE},
                                     }}
                                     style={{
                                         width: '100%',
@@ -934,7 +936,7 @@ const FoliaKineticStage: React.FC<{
     const nextLine = lines[Math.max(0, currentIndex + 1)] ?? null;
     const isInterlude = !activeLine || activeLine.isInterlude;
     const mult = intensityScale(intensity);
-    const pvFont = Math.max(22, Math.round(fontPx * 1.16));
+    const pvFont = Math.min(62, Math.max(20, Math.round(fontPx * 1.08)));
     const subText = (showTranslation && activeLine?.translation)
         ? activeLine.translation
         : (!nextLine?.isInterlude ? nextLine?.fullText : undefined);
@@ -992,21 +994,18 @@ const FoliaKineticStage: React.FC<{
                                 y: 18,
                                 scale: 0.94,
                                 rotateX: 12 * mult,
-                                filter: 'blur(4px)',
                             }}
                             animate={{
                                 opacity: 1,
                                 y: 0,
                                 scale: 1,
                                 rotateX: 0,
-                                filter: 'blur(0px)',
                             }}
                             exit={reduced ? {opacity: 0} : {
                                 opacity: 0,
                                 y: -14,
                                 scale: 0.96,
                                 rotateX: -8 * mult,
-                                filter: 'blur(3.5px)',
                             }}
                             transition={{duration: 0.30, ease: FOLIA_EASE}}
                             style={{
@@ -1049,8 +1048,8 @@ const FoliaKineticStage: React.FC<{
                                     animate={{opacity: showTranslation && activeLine.translation ? 0.78 : 0.48, y: 0}}
                                     transition={{duration: 0.28, delay: 0.05, ease: FOLIA_EASE}}
                                     style={{
-                                        marginTop: Math.max(6, Math.round(pvFont * 0.22)),
-                                        fontSize: Math.max(12, Math.round(pvFont * 0.44)),
+                                        marginTop: Math.max(6, Math.round(pvFont * 0.20)),
+                                        fontSize: Math.min(24, Math.max(12, Math.round(pvFont * 0.42))),
                                         fontWeight: 600,
                                         color: 'rgba(244, 248, 255, 0.88)',
                                         textShadow: '0 1px 8px rgba(0,0,0,0.58)',
@@ -1073,6 +1072,218 @@ const FoliaKineticStage: React.FC<{
 };
 
 // MARK: - Stage 3 & 6: 浮名流光 (Dual-Line Karaoke) & 极简灵动 (Minimal Single-Line)
+
+const FoliaSingleLineTrack: React.FC<{
+    line: NormalizedLine;
+    clock: MotionValue<number>;
+    fontPx: number;
+    fontStack: string;
+    reduced: boolean;
+    children: React.ReactNode;
+}> = ({line, clock, fontPx, fontStack, reduced, children}) => {
+    const viewportRef = useRef<HTMLDivElement>(null);
+    const trackRef = useRef<HTMLDivElement>(null);
+    const [layout, setLayout] = useState<{overflow: number; usableW: number; contentW: number}>({
+        overflow: 0,
+        usableW: 0,
+        contentW: 0,
+    });
+    const x = useMotionValue(0);
+    const edgeMask = useMotionValue('none');
+    const inset = Math.max(18, Math.round(fontPx * 0.42));
+    const padY = Math.max(28, Math.round(fontPx * 0.82));
+
+    const wordTimeline = useMemo(() => {
+        if (!line.words || line.words.length < 2) return null;
+        const weights = line.words.map(w => {
+            let sum = 0;
+            for (const ch of w.text) {
+                if (CJK_CHAR_RE.test(ch)) sum += 1.85;
+                else if (/\s/.test(ch)) sum += 0.55;
+                else sum += 1.0;
+            }
+            return Math.max(0.4, sum);
+        });
+        const total = weights.reduce((a, b) => a + b, 0);
+        if (total <= 0) return null;
+        const firstStart = line.words[0].startTime;
+        const lastEnd = line.words[line.words.length - 1].endTime;
+        if (lastEnd <= firstStart + 0.05) return null;
+        let acc = 0;
+        return line.words.map((w, i) => {
+            const cumStart = acc / total;
+            acc += weights[i];
+            const cumEnd = acc / total;
+            return {
+                startTime: w.startTime,
+                endTime: Math.max(w.startTime + 0.02, w.endTime),
+                cumStart,
+                cumEnd,
+            };
+        });
+    }, [line]);
+
+    useLayoutEffect(() => {
+        const measure = () => {
+            const vp = viewportRef.current;
+            const tr = trackRef.current;
+            if (!vp || !tr) return;
+            const usableW = Math.max(1, vp.clientWidth - inset * 2);
+            const contentW = Math.ceil(tr.scrollWidth);
+            const overflow = contentW > usableW + 4 ? Math.ceil(contentW - usableW) : 0;
+            setLayout(prev =>
+                prev.overflow === overflow && prev.usableW === usableW && prev.contentW === contentW
+                    ? prev
+                    : {overflow, usableW, contentW}
+            );
+        };
+        measure();
+        let ro: ResizeObserver | null = null;
+        if (typeof ResizeObserver !== 'undefined') {
+            ro = new ResizeObserver(measure);
+            if (viewportRef.current) ro.observe(viewportRef.current);
+            if (trackRef.current) ro.observe(trackRef.current);
+        }
+        let cancelled = false;
+        (document as any).fonts?.ready?.then(() => {
+            if (!cancelled) measure();
+        });
+        return () => {
+            cancelled = true;
+            ro?.disconnect();
+        };
+    }, [line.fullText, fontPx, fontStack]);
+
+    useLayoutEffect(() => {
+        const {overflow, usableW, contentW} = layout;
+        if (overflow <= 0 || contentW <= 0) {
+            x.set(0);
+            edgeMask.set('none');
+            return;
+        }
+        const visibleRatio = clamp(usableW / contentW, 0.15, 0.95);
+        const leadIn = clamp(visibleRatio * 0.42, 0.08, 0.36);
+        const leadOut = 1 - leadIn;
+        const span = Math.max(0.08, leadOut - leadIn);
+        const lineDur = Math.max(0.25, line.endTime - line.startTime);
+
+        let lastMask = '';
+        let lastX = Number.NaN;
+        let lastT = Number.NEGATIVE_INFINITY;
+        let maxRawP = 0;
+
+        const setMask = (nextMask: string) => {
+            if (nextMask !== lastMask) {
+                lastMask = nextMask;
+                edgeMask.set(nextMask);
+            }
+        };
+
+        const sync = (t: number) => {
+            if (t < lastT - 0.1) {
+                maxRawP = 0;
+            }
+            lastT = t;
+
+            let rawP: number;
+            if (wordTimeline && wordTimeline.length > 0) {
+                const first = wordTimeline[0];
+                const last = wordTimeline[wordTimeline.length - 1];
+                if (t <= first.startTime) {
+                    rawP = 0;
+                } else if (t >= last.endTime) {
+                    rawP = 1;
+                } else {
+                    rawP = 0;
+                    for (let i = 0; i < wordTimeline.length; i++) {
+                        const seg = wordTimeline[i];
+                        if (t < seg.startTime) {
+                            rawP = seg.cumStart;
+                            break;
+                        }
+                        if (t <= seg.endTime) {
+                            const frac = clamp((t - seg.startTime) / Math.max(0.02, seg.endTime - seg.startTime), 0, 1);
+                            rawP = seg.cumStart + (seg.cumEnd - seg.cumStart) * frac;
+                            break;
+                        }
+                        rawP = seg.cumEnd;
+                    }
+                }
+            } else {
+                rawP = clamp((t - line.startTime) / lineDur, 0, 1);
+            }
+
+            if (rawP > maxRawP) {
+                maxRawP = rawP;
+            } else {
+                rawP = maxRawP;
+            }
+
+            let curX: number;
+            if (reduced) {
+                curX = rawP < 0.5 ? 0 : -overflow;
+            } else {
+                const u = clamp((rawP - leadIn) / span, 0, 1);
+                curX = -overflow * smoothstep(u);
+            }
+
+            if (curX !== lastX) {
+                lastX = curX;
+                x.set(curX);
+            }
+
+            const leftFade = Math.round(clamp(-curX * 0.85, 0, 36));
+            const rightFade = Math.round(clamp((overflow + curX) * 0.85, 0, 36));
+            if (leftFade === 0 && rightFade === 0) {
+                setMask('none');
+            } else {
+                const leftStop = leftFade > 0 ? `transparent 0px, black ${leftFade}px` : 'black 0px';
+                const rightStop = rightFade > 0 ? `black calc(100% - ${rightFade}px), transparent 100%` : 'black 100%';
+                setMask(`linear-gradient(90deg, ${leftStop}, ${rightStop})`);
+            }
+        };
+
+        sync(clock.get());
+        return clock.on('change', sync);
+    }, [layout, line, wordTimeline, clock, reduced, x, edgeMask]);
+
+    const isOverflowing = layout.overflow > 0;
+    return (
+        <motion.div
+            ref={viewportRef}
+            style={{
+                position: 'relative',
+                width: '100%',
+                overflow: 'hidden',
+                paddingTop: padY,
+                paddingBottom: padY,
+                marginTop: -padY,
+                marginBottom: -padY,
+                paddingLeft: inset,
+                paddingRight: inset,
+                boxSizing: 'border-box',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: isOverflowing ? 'flex-start' : 'center',
+                WebkitMaskImage: edgeMask,
+                maskImage: edgeMask,
+            }}
+        >
+            <motion.div
+                ref={trackRef}
+                style={{
+                    display: 'inline-flex',
+                    alignItems: 'baseline',
+                    whiteSpace: 'nowrap',
+                    x,
+                    willChange: isOverflowing && !reduced ? 'transform' : 'auto',
+                }}
+            >
+                {children}
+            </motion.div>
+        </motion.div>
+    );
+};
 
 const FoliaFlowStage: React.FC<{
     lines: NormalizedLine[];
@@ -1113,7 +1324,7 @@ const FoliaFlowStage: React.FC<{
     const mult = intensityScale(intensity);
 
     return (
-        <div className="folia-desk-stage" style={{fontFamily: fontStack, padding: '8px 24px'}}>
+        <div className="folia-desk-stage" style={{fontFamily: fontStack, padding: singleLine ? '6px 18px' : '8px 24px'}}>
             {!singleLine && (
                 <FoliaAmbientMist
                     accentColor={accentColor}
@@ -1155,9 +1366,9 @@ const FoliaFlowStage: React.FC<{
                             tabIndex={0}
                             onClick={() => onSeek(activeLine.startTime)}
                             onKeyDown={e => { if (e.key === 'Enter') onSeek(activeLine.startTime); }}
-                            initial={reduced ? {opacity: 1} : {opacity: 0, y: 12, filter: 'blur(3px)'}}
-                            animate={{opacity: 1, y: 0, filter: 'blur(0px)'}}
-                            exit={reduced ? {opacity: 0} : {opacity: 0, y: -10, filter: 'blur(3px)'}}
+                            initial={reduced ? {opacity: 1} : {opacity: 0, y: 12}}
+                            animate={{opacity: 1, y: 0}}
+                            exit={reduced ? {opacity: 0} : {opacity: 0, y: -10}}
                             transition={{duration: 0.26, ease: FOLIA_EASE}}
                             style={{
                                 width: '100%',
@@ -1167,37 +1378,76 @@ const FoliaFlowStage: React.FC<{
                                 WebkitUserSelect: 'none',
                             }}
                         >
-                            <div
-                                style={{
-                                    fontSize: fontPx,
-                                    fontWeight: 800,
-                                    lineHeight: 1.24,
-                                    textWrap: 'balance',
-                                    wordBreak: 'break-word',
-                                }}
-                            >
-                                <FoliaSweepLine
-                                    line={activeLine}
-                                    isActive
-                                    clock={clock}
-                                    audioPower={audioPower}
-                                    litColor={litColor}
-                                    accentColor={accentColor}
-                                    baseColor="rgba(255, 255, 255, 0.36)"
-                                    fontPx={fontPx}
-                                    mult={mult}
-                                    reduced={reduced}
-                                />
-                            </div>
+                            {singleLine ? (
+                                <div
+                                    style={{
+                                        fontSize: fontPx,
+                                        fontWeight: 800,
+                                        lineHeight: 1.22,
+                                    }}
+                                >
+                                    <FoliaSingleLineTrack
+                                        line={activeLine}
+                                        clock={clock}
+                                        fontPx={fontPx}
+                                        fontStack={fontStack}
+                                        reduced={reduced}
+                                    >
+                                        <FoliaSweepLine
+                                            line={activeLine}
+                                            isActive
+                                            clock={clock}
+                                            audioPower={audioPower}
+                                            litColor={litColor}
+                                            accentColor={accentColor}
+                                            baseColor="rgba(255, 255, 255, 0.36)"
+                                            fontPx={fontPx}
+                                            mult={mult}
+                                            reduced={reduced}
+                                        />
+                                    </FoliaSingleLineTrack>
+                                </div>
+                            ) : (
+                                <div
+                                    style={{
+                                        fontSize: fontPx,
+                                        fontWeight: 800,
+                                        lineHeight: 1.24,
+                                        textWrap: 'balance',
+                                        wordBreak: 'break-word',
+                                    }}
+                                >
+                                    <FoliaSweepLine
+                                        line={activeLine}
+                                        isActive
+                                        clock={clock}
+                                        audioPower={audioPower}
+                                        litColor={litColor}
+                                        accentColor={accentColor}
+                                        baseColor="rgba(255, 255, 255, 0.36)"
+                                        fontPx={fontPx}
+                                        mult={mult}
+                                        reduced={reduced}
+                                    />
+                                </div>
+                            )}
                             {showTranslation && activeLine.translation ? (
                                 <div
                                     style={{
                                         marginTop: Math.max(4, Math.round(fontPx * 0.14)),
-                                        fontSize: Math.max(12, Math.round(fontPx * 0.54)),
+                                        fontSize: Math.min(24, Math.max(13, Math.round(fontPx * 0.44))),
                                         fontWeight: 500,
                                         color: 'rgba(244, 248, 255, 0.78)',
                                         textShadow: '0 1px 6px rgba(0,0,0,0.58)',
-                                        textWrap: 'balance',
+                                        ...(singleLine ? {
+                                            whiteSpace: 'nowrap' as const,
+                                            overflow: 'hidden' as const,
+                                            textOverflow: 'ellipsis' as const,
+                                            maxWidth: '94%',
+                                            marginInline: 'auto',
+                                        } : {
+                                            textWrap: 'balance' as const,
+                                        }),
                                     }}
                                 >
                                     {activeLine.translation}
@@ -1221,7 +1471,6 @@ const FoliaFlowStage: React.FC<{
                             fontSize: Math.max(14, Math.round(fontPx * 0.72)),
                             fontWeight: 600,
                             color: 'rgba(255,255,255,0.88)',
-                            filter: reduced ? undefined : 'blur(0.45px)',
                             textShadow: '0 1px 6px rgba(0,0,0,0.52)',
                             textAlign: 'center',
                             maxWidth: '92%',
@@ -1306,13 +1555,11 @@ const FoliaDuetStage: React.FC<{
                 initial={reduced ? {opacity: isActive ? 1 : 0.56} : {
                     opacity: 0,
                     x: align === 'left' ? -14 : 14,
-                    filter: 'blur(3px)',
                 }}
                 animate={{
                     opacity: isActive ? 1 : (isPassed ? 0.52 : 0.62),
                     x: 0,
                     scale: isActive ? 1 : 0.94,
-                    filter: reduced ? 'blur(0px)' : (isActive ? 'blur(0px)' : 'blur(0.45px)'),
                 }}
                 transition={{duration: 0.30, ease: FOLIA_EASE}}
                 style={{
@@ -1351,7 +1598,7 @@ const FoliaDuetStage: React.FC<{
                     <div
                         style={{
                             marginTop: 4,
-                            fontSize: Math.max(12, Math.round(fontPx * 0.52)),
+                            fontSize: Math.min(24, Math.max(12, Math.round(fontPx * 0.46))),
                             fontWeight: 500,
                             color: 'rgba(244,248,255,0.76)',
                             textShadow: '0 1px 6px rgba(0,0,0,0.56)',
@@ -1407,7 +1654,7 @@ const FoliaVerticalStage: React.FC<{
     const nextLine = lines[Math.max(0, currentIndex + 1)] ?? null;
     const isInterlude = !activeLine || activeLine.isInterlude;
     const mult = intensityScale(intensity);
-    const mainSize = clamp(fontPx, 18, 36);
+    const mainSize = clamp(fontPx, 18, 40);
     const subSize = Math.max(13, Math.round(mainSize * 0.68));
     const cleanTitle = (songTitle ?? '').trim();
 
@@ -1438,9 +1685,9 @@ const FoliaVerticalStage: React.FC<{
                     className="folia-vertical-col"
                     onClick={() => onSeek(activeLine.startTime)}
                     onKeyDown={e => { if (e.key === 'Enter') onSeek(activeLine.startTime); }}
-                    initial={reduced ? {opacity: 1} : {opacity: 0, y: 14, filter: 'blur(3px)'}}
-                    animate={{opacity: 1, y: 0, filter: 'blur(0px)'}}
-                    exit={reduced ? {opacity: 0} : {opacity: 0, y: -12, filter: 'blur(3px)'}}
+                    initial={reduced ? {opacity: 1} : {opacity: 0, y: 14}}
+                    animate={{opacity: 1, y: 0}}
+                    exit={reduced ? {opacity: 0} : {opacity: 0, y: -12}}
                     transition={{duration: 0.30, ease: FOLIA_EASE}}
                     style={{
                         fontSize: mainSize,
@@ -1495,7 +1742,6 @@ const FoliaVerticalStage: React.FC<{
                         fontWeight: 600,
                         color: 'rgba(255, 255, 255, 0.82)',
                         opacity: 0.44,
-                        filter: reduced ? undefined : 'blur(0.55px)',
                         textShadow: '0 2px 8px rgba(0,0,0,0.55)',
                         marginTop: 24,
                         userSelect: 'none',
@@ -1588,6 +1834,9 @@ function Rail() {
 
         update = data => {
             document.documentElement.classList.toggle('desktop-lyrics', Boolean(data.desktop));
+            if (window.innerWidth >= 40 && window.innerHeight >= 12) {
+                setViewport(prev => (prev[0] === window.innerWidth && prev[1] === window.innerHeight ? prev : [window.innerWidth, window.innerHeight]));
+            }
             const nowPerf = performance.now();
             const validWallMs = typeof data.anchorWallMs === 'number' && Number.isFinite(data.anchorWallMs) && data.anchorWallMs > 0
                 ? data.anchorWallMs
@@ -1615,6 +1864,7 @@ function Rail() {
                 audioPower.set(0);
             }
             setSnapshot(previous => previous?.key === data.key
+                && previous.lines.length === data.lines.length
                 && previous.reduced === data.reduced
                 && previous.playing === data.playing
                 && previous.desktopFont === data.desktopFont
@@ -1642,10 +1892,27 @@ function Rail() {
             }
         };
 
+        kickLayout = () => {
+            if (window.innerWidth >= 40 && window.innerHeight >= 12) {
+                setViewport(prev => (prev[0] === window.innerWidth && prev[1] === window.innerHeight ? prev : [window.innerWidth, window.innerHeight]));
+            }
+            const anchor = anchorRef.current;
+            if (anchor) {
+                const nowElapsed = estimateElapsed(anchor, performance.now());
+                clock.set(nowElapsed);
+                const nextIndex = findLineIndex(anchor.lines, nowElapsed);
+                setCurrent(prev => (prev === nextIndex ? prev : nextIndex));
+                if (anchor.playing && anchor.rate > 0 && !document.hidden && rafRef.current === null) {
+                    rafRef.current = requestAnimationFrame(step);
+                }
+            }
+        };
+
         (window as any).webkit.messageHandlers.foliaReady.postMessage(null);
         return () => {
             stopLoop();
             document.removeEventListener('visibilitychange', handleVisibility);
+            kickLayout = () => {};
         };
     }, [clock, audioPower]);
 
@@ -1701,42 +1968,56 @@ function Rail() {
 
     const [viewport, setViewport] = useState(() => [window.innerWidth, window.innerHeight]);
     useEffect(() => {
-        const resize = () => setViewport([window.innerWidth, window.innerHeight]);
+        const resize = () => {
+            if (window.innerWidth >= 40 && window.innerHeight >= 12) {
+                setViewport(prev => (prev[0] === window.innerWidth && prev[1] === window.innerHeight ? prev : [window.innerWidth, window.innerHeight]));
+            }
+        };
         window.addEventListener('resize', resize);
-        return () => window.removeEventListener('resize', resize);
+        let observer: ResizeObserver | null = null;
+        const root = document.getElementById('rail');
+        if (root && typeof ResizeObserver !== 'undefined') {
+            observer = new ResizeObserver(entries => {
+                const rect = entries[0]?.contentRect;
+                if (rect && rect.width >= 40 && rect.height >= 12) {
+                    const w = Math.round(rect.width);
+                    const h = Math.round(rect.height);
+                    setViewport(prev => (prev[0] === w && prev[1] === h ? prev : [w, h]));
+                }
+            });
+            observer.observe(root);
+        }
+        return () => {
+            window.removeEventListener('resize', resize);
+            observer?.disconnect();
+        };
     }, []);
 
-    const desktopFont = useMemo(() => {
+    // Desktop floating lyrics strictly lock the user-chosen font size across the entire song
+    // (matching Folia / Apple Music AMLL / LyricsX / NetEase): never resize per lyric line.
+    const desktopOnlyFont = useMemo(() => {
+        if (!snapshot?.desktop) return 27;
+        const requested = clamp(snapshot.desktopFont ?? 27, 12, 60);
+        if (resolvedStyle === 'vertical') {
+            return clamp(requested, 18, 40);
+        }
+        const heightFactor = resolvedStyle === 'minimal' ? 0.54
+            : resolvedStyle === 'kinetic' ? 0.42
+            : resolvedStyle === 'karaoke' ? 0.38
+            : resolvedStyle === 'duet' ? 0.36
+            : 0.28;
+        const maxForH = Math.max(16, Math.floor(viewport[1] * heightFactor));
+        return Math.min(requested, maxForH);
+    }, [snapshot?.desktop, snapshot?.desktopFont, resolvedStyle, viewport[1]]);
+
+    const compactNotchFont = useMemo(() => {
         if (!snapshot) return 16;
-        const requested = clamp(snapshot.desktopFont ?? 27, 14, 56);
+        if (snapshot.desktop) return 15;
         const canvas = document.createElement('canvas');
         const ctx = canvas.getContext('2d');
-        if (snapshot.desktop) {
-            if (resolvedStyle === 'vertical') {
-                return clamp(requested, 18, 36);
-            }
-            const activeText = lines[Math.max(0, current)]?.fullText ?? '';
-            const heightFactor = resolvedStyle === 'stage3d' ? 0.24
-                : resolvedStyle === 'kinetic' ? 0.34
-                : resolvedStyle === 'minimal' ? 0.56
-                : resolvedStyle === 'duet' ? 0.30
-                : 0.34;
-            const maxForH = Math.max(18, Math.floor(viewport[1] * heightFactor));
-            const upper = Math.min(requested, maxForH);
-            if (!ctx || !activeText) return upper;
-            const availW = Math.max(200, viewport[0] * 0.88);
-            const maxLines = resolvedStyle === 'minimal' ? 1 : 2;
-            const scaleBonus = resolvedStyle === 'kinetic' ? 1.16 : 1.0;
-            for (let font = upper; font >= 15; font -= 1) {
-                ctx.font = `800 ${Math.round(font * scaleBonus)}px ${fonts}`;
-                const wraps = Math.max(1, Math.ceil(ctx.measureText(activeText).width / availW));
-                if (wraps <= maxLines) return font;
-            }
-            return Math.max(15, Math.min(upper, 18));
-        }
-
         // Notch compact rail font measurement (preserved intact)
         if (!ctx) return 15;
+        if (viewport[0] < 40 || viewport[1] < 12) return singleLine ? 15 : 14;
         const start = snapshot.horizontal ? 2 * Math.floor(Math.max(0, current) / 2) : Math.max(0, current);
         const candidates = [lines[start]?.fullText ?? '',
             ...(singleLine ? [] : [lines[start + 1]?.fullText ?? ''])];
@@ -1754,7 +2035,9 @@ function Rail() {
             if (used <= height) return font;
         }
         return 0;
-    }, [snapshot?.desktop, snapshot?.desktopFont, snapshot?.horizontal, resolvedStyle, lines, current, singleLine, viewport, fonts]);
+    }, [snapshot?.desktop, snapshot?.horizontal, lines, current, singleLine, viewport, fonts]);
+
+    const desktopFont = snapshot?.desktop ? desktopOnlyFont : compactNotchFont;
 
     const entries = useMemo(() => buildMonetVisibleLineEntries({
         lines,
@@ -1972,11 +2255,21 @@ function Rail() {
 }
 
 let cachedLines: SnapshotLine[] = [];
+let cachedTrackKey: string | undefined;
 (window as any).updateFolia = (data: Snapshot) => {
-    if (data.lines) cachedLines = data.lines;
+    if (data.lines) {
+        cachedLines = data.lines;
+        cachedTrackKey = data.trackKey;
+    } else if (data.trackKey && cachedTrackKey && data.trackKey !== cachedTrackKey) {
+        cachedLines = [];
+        cachedTrackKey = data.trackKey;
+    }
     update({...data, lines: cachedLines});
 };
 (window as any).setFoliaAudioPower = (level: number) => {
     pushAudioPower(level);
+};
+(window as any).kickFoliaLayout = () => {
+    kickLayout();
 };
 createRoot(document.getElementById('rail')!).render(<Rail />);

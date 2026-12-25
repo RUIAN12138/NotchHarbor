@@ -77,7 +77,11 @@ final class QuotaAnalyticsStore {
         let activePoints: [Point]
     }
 
-    private let yearCache = QuotaDayCache<Input, Year>()
+    private struct YearProvider: Equatable {
+        let id: String
+        let activity: [AgentDailyUsagePoint]
+    }
+    private let yearCache = QuotaDayCache<[YearProvider], Year>()
     private struct RangeKey: Equatable { let input: Input; let days: Int }
     private let rangeCache = QuotaDayCache<RangeKey, Snapshot>()
 
@@ -86,11 +90,13 @@ final class QuotaAnalyticsStore {
         let input = Input(providers: providers, selection: selection)
         let days = min(365, max(1, days))
         return rangeCache.resolve(RangeKey(input: input, days: days), at: now, timeZone: timeZone) { _, _ in
-            let year = yearCache.resolve(input, at: now, timeZone: timeZone) { calendar, today in
-                let focused = selection.map { id in
-                    providers.filter { AgentProviderUsage.matchesProviderID($0.id, query: id) }
-                } ?? []
-                return Self.makeYear(providers: focused.isEmpty ? providers : focused, calendar: calendar, today: today)
+            let focused = selection.map { id in
+                providers.filter { AgentProviderUsage.matchesProviderID($0.id, query: id) }
+            } ?? []
+            let yearProviders = focused.isEmpty ? providers : focused
+            let yearKey = yearProviders.map { YearProvider(id: $0.id, activity: $0.dailyActivity ?? []) }
+            let year = yearCache.resolve(yearKey, at: now, timeZone: timeZone) { calendar, today in
+                Self.makeYear(providers: yearProviders, calendar: calendar, today: today)
             }
             let series = Array(year.series.suffix(days))
             // The provider breakdown always compares the same range across all providers.

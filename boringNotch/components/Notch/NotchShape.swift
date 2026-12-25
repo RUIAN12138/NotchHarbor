@@ -10,10 +10,11 @@ import AppKit
 import Defaults
 import SwiftUI
 
-struct NotchShape: Shape {
+struct NotchShape: InsettableShape {
     private var topCornerRadius: CGFloat
     private var bottomCornerRadius: CGFloat
-    private var topCornerIsConvex: Bool
+    var topCornerIsConvex: Bool
+    private var insetAmount: CGFloat = 0
 
     var panelCornerRadius: CGFloat { bottomCornerRadius }
 
@@ -59,7 +60,26 @@ struct NotchShape: Shape {
     }
 
     func path(in rect: CGRect) -> Path {
-        Path(surfaceGeometry(in: rect).makePath())
+        guard insetAmount != 0 else {
+            return Path(surfaceGeometry(in: rect).makePath())
+        }
+        let insetRect = rect.insetBy(dx: insetAmount, dy: insetAmount)
+        guard insetRect.width > 0, insetRect.height > 0 else { return Path() }
+        let adjustedTop = topCornerIsConvex ? max(0, topCornerRadius - insetAmount) : max(0, topCornerRadius)
+        let adjustedBottom = max(0, bottomCornerRadius - insetAmount)
+        let geometry = NotchSurfaceGeometry(
+            rect: insetRect,
+            topCornerRadius: adjustedTop,
+            bottomCornerRadius: adjustedBottom,
+            topCornerIsConvex: topCornerIsConvex
+        )
+        return Path(geometry.makePath())
+    }
+
+    func inset(by amount: CGFloat) -> NotchShape {
+        var copy = self
+        copy.insetAmount += amount
+        return copy
     }
 }
 
@@ -149,6 +169,8 @@ struct NotchGlassBackground: View, Animatable {
     @Default(.notchBottomCaustics) private var bottomCausticsStrength
     @Default(.notchGlassBorderless) private var glassBorderless
     @Default(.notchGlassUserCustomized) private var glassUserCustomized
+    @Default(.liquidGlassFrost) private var glassFrost
+    @Default(.liquidGlassReadability) private var glassReadability
     var shape: NotchShape
     var isExpanded: Bool
     var reduceTransparency: Bool
@@ -294,6 +316,8 @@ struct NotchGlassBackground: View, Animatable {
                         conversation: conversation,
                         reduceTransparency: reduceTransparency,
                         transparency: transmission,
+                        frost: glassFrost,
+                        readability: glassReadability,
                         topDarkness: topDarkness,
                         blackCoverage: blackCoverage,
                         bottomCaustics: bottomCausticsStrength,
@@ -356,26 +380,38 @@ struct NotchGlassBackground: View, Animatable {
         .accessibilityHidden(true)
     }
 
-    /// Exact Floating-Dock-matched Liquid Glass specular rim (hidden in borderless mode).
+    /// Apple iOS 26 style diagonal dual-lobe specular meniscus rim (hidden in borderless mode).
     @ViewBuilder
     private var liquidGlassRimOverlay: some View {
-        if !glassBorderless && edgeHighlightStrength > 0.01 {
+        if !glassBorderless && glassPreset != .borderless && edgeHighlightStrength > 0.01 {
             let rim = min(1, max(0, edgeHighlightStrength)) * Double(clampedReveal)
-            let glassShape = RoundedRectangle(cornerRadius: shape.panelCornerRadius, style: .continuous)
-            glassShape
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(0.36 * rim),
-                            Color.white.opacity(0.11 * rim),
-                            Color.white.opacity(0.20 * rim),
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.85
+            let isDark = usesDarkGlassAppearance
+            if shape.topCornerIsConvex {
+                let glassShape = RoundedRectangle(cornerRadius: shape.panelCornerRadius, style: .continuous)
+                HarborLiquidRim(
+                    shape: glassShape,
+                    spec: HarborGlassSpec(dark: isDark),
+                    lineWidth: isDark ? 0.85 : 0.95,
+                    sheenBand: 11,
+                    sheenOpacity: (isDark ? 0.14 : 0.28) * rim,
+                    contour: true,
+                    dualSpecular: true,
+                    intensity: (isDark ? 0.90 : 1.15) * rim
                 )
                 .allowsHitTesting(false)
+            } else {
+                HarborLiquidRim(
+                    shape: shape,
+                    spec: HarborGlassSpec(dark: isDark),
+                    lineWidth: isDark ? 0.85 : 0.95,
+                    sheenBand: 11,
+                    sheenOpacity: (isDark ? 0.14 : 0.28) * rim,
+                    contour: true,
+                    dualSpecular: true,
+                    intensity: (isDark ? 0.90 : 1.15) * rim
+                )
+                .allowsHitTesting(false)
+            }
         }
     }
 
@@ -583,119 +619,196 @@ struct NotchGlassBackground: View, Animatable {
         let glassShape = RoundedRectangle(cornerRadius: max(12, shape.panelCornerRadius), style: .continuous)
         let isBorderless = glassBorderless || glassPreset == .borderless
         let autoThemeGlass = !glassUserCustomized && glassPreset != .pureBlack && glassPreset != .siriFade
+        let f = min(1.0, max(0.0, glassFrost))
+        let r = min(1.0, max(0.0, glassReadability))
+        let usesRegular = f >= 0.48
         if !effectiveGlassEnabled {
             shape.fill(.black)
         } else if reduceTransparency {
             shape.fill(Color(nsColor: .windowBackgroundColor))
         } else if #available(macOS 26.0, *) {
-            // 使用原生 SwiftUI .glassEffect(.clear, in: RoundedRectangle) 获取真正的光学折射液态玻璃，
-            // 配合窗口层完整活跃外观覆写，在非激活或置顶失焦时也不会退化为灰底。
-            // 默认日间保持晶莹通透，夜间自动叠加暗色；用户手动调节后按自定义参数响应。
-            Group {
-                if autoThemeGlass {
-                    if usesDarkGlassAppearance && !isBorderless {
-                        Color.clear
-                            .glassEffect(.clear.tint(Color.black.opacity(0.18)), in: glassShape)
-                    } else {
-                        Color.clear
-                            .glassEffect(.clear, in: glassShape)
-                    }
-                } else if transmission >= 0.94 || isBorderless {
-                    Color.clear
-                        .glassEffect(.clear, in: glassShape)
+            // Single-pass native macOS 26 Liquid Glass: switches smoothly between .clear crystal
+            // lensing and .regular frosted diffusion via `frost`, zero double-stacked legacy blur.
+            let pearlTint = Color(red: 0.96, green: 0.978, blue: 1.0)
+            let obsidianTint = Color(red: 0.025, green: 0.036, blue: 0.062)
+            let glassTintAlpha: Double = {
+                if usesDarkGlassAppearance {
+                    let base = autoThemeGlass ? 0.10 : (0.03 + 0.20 * pow(1.0 - transmission, 1.15))
+                    return min(0.36, base + 0.08 * r + 0.08 * f)
                 } else {
-                    let effectiveTint = min(0.32, max(0.04, 0.05 + 0.27 * pow(1.0 - transmission, 1.20)))
-                    let tintColor = usesDarkGlassAppearance
-                        ? Color.black.opacity(effectiveTint)
-                        : Color.white.opacity(effectiveTint * 0.55)
+                    let base = autoThemeGlass ? 0.10 : (0.04 + 0.22 * pow(1.0 - transmission, 1.15))
+                    return min(0.42, base + 0.08 * r + 0.12 * f)
+                }
+            }()
+            let glass: Glass = {
+                let base: Glass = usesRegular ? .regular : .clear
+                if glassTintAlpha < 0.015 { return base }
+                return base.tint(usesDarkGlassAppearance
+                    ? obsidianTint.opacity(glassTintAlpha)
+                    : pearlTint.opacity(glassTintAlpha))
+            }()
+            ZStack {
+                if shape.topCornerIsConvex {
                     Color.clear
-                        .glassEffect(.clear.tint(tintColor), in: glassShape)
+                        .glassEffect(glass, in: glassShape)
+                    if f > 0.14 {
+                        let frostedAlpha = isDarkOrDarkOverride ? min(0.22, (f - 0.14) * 0.20) : min(0.30, (f - 0.14) * 0.28)
+                        glassShape.fill(isDarkOrDarkOverride
+                            ? Color(red: 0.055, green: 0.068, blue: 0.102).opacity(frostedAlpha)
+                            : pearlTint.opacity(frostedAlpha))
+                    }
+                } else {
+                    Color.clear
+                        .glassEffect(glass, in: shape)
+                    if f > 0.14 {
+                        let frostedAlpha = isDarkOrDarkOverride ? min(0.22, (f - 0.14) * 0.20) : min(0.30, (f - 0.14) * 0.28)
+                        shape.fill(isDarkOrDarkOverride
+                            ? Color(red: 0.055, green: 0.068, blue: 0.102).opacity(frostedAlpha)
+                            : pearlTint.opacity(frostedAlpha))
+                    }
                 }
             }
-            .background(HarborGlassRimController(borderless: isBorderless))
+            .background(
+                HarborGlassRimController(
+                    borderless: isBorderless,
+                    highlightAmount: isBorderless ? 0.0 : edgeHighlightStrength * 0.62
+                )
+            )
         } else {
             shape.fill(usesDarkGlassAppearance ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.regularMaterial))
         }
     }
+
+    private var isDarkOrDarkOverride: Bool { usesDarkGlassAppearance }
 }
 
-/// 动态调整底层 CoreAnimation `glassBackground` 滤镜的边缘高光强度：
-/// 开启「无框融屏」时将 `inputKeyFillHighlightAmount` 归零，消除系统液态玻璃自带的白色边框高光环，
-/// 实现真正的无边框融屏效果。
+/// Safely adjusts underlying CoreAnimation `glassBackground` rim highlight strength
+/// (checks `inputKeys` before setting so future macOS updates never throw KVC exceptions).
 struct HarborGlassRimController: NSViewRepresentable {
     let borderless: Bool
+    var highlightAmount: Double = 0.44
 
     func makeNSView(context: Context) -> RimProbeView {
         let view = RimProbeView()
-        view.borderless = borderless
+        view.configure(borderless: borderless, highlight: highlightAmount)
         return view
     }
 
     func updateNSView(_ nsView: RimProbeView, context: Context) {
-        nsView.borderless = borderless
-        nsView.scheduleApply()
+        nsView.configure(borderless: borderless, highlight: highlightAmount)
     }
 
     final class RimProbeView: NSView {
-        var borderless: Bool = false {
-            didSet {
-                if oldValue != borderless { scheduleApply() }
-            }
+        private var amount: Double?
+        private var applyPending = false
+        private var settledPass: DispatchWorkItem?
+        private weak var previousRoot: CALayer?
+        private var didBindGlassFilter = false
+
+        func configure(borderless: Bool, highlight: Double) {
+            let target = borderless ? 0 : min(0.65, max(0, highlight))
+            guard amount != target else { return }
+            amount = target
+            didBindGlassFilter = false
+            scheduleApply()
         }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            settledPass?.cancel()
+            settledPass = nil
+            previousRoot = nil
+            didBindGlassFilter = false
             scheduleApply()
         }
 
         override func layout() {
             super.layout()
-            applyIfPossible()
+            guard window != nil else { return }
+            let root = superview?.layer ?? window?.contentView?.layer
+            if previousRoot !== root {
+                previousRoot = root
+                didBindGlassFilter = false
+                scheduleApply()
+            } else if !didBindGlassFilter {
+                scheduleSettledRetry()
+            }
         }
 
-        func scheduleApply() {
-            applyIfPossible()
+        // A single SwiftUI update may change multiple parameters and trigger
+        // several layout passes. Use the latest values once per main-loop turn.
+        private func scheduleApply() {
+            guard window != nil, !applyPending else { return }
+            applyPending = true
             DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.applyPending = false
+                guard self.window != nil else { return }
+                self.applyIfPossible()
+                if !self.didBindGlassFilter {
+                    self.scheduleSettledRetry()
+                }
+            }
+        }
+
+        private func scheduleSettledRetry() {
+            settledPass?.cancel()
+            let settled = DispatchWorkItem { [weak self] in
                 self?.applyIfPossible()
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-                self?.applyIfPossible()
-            }
+            settledPass = settled
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16, execute: settled)
         }
 
         private func applyIfPossible() {
-            guard let rootLayer = superview?.layer ?? window?.contentView?.layer else { return }
-            let targetHighlight: Double = borderless ? 0.0 : 0.4
-            Self.updateGlassFilters(in: rootLayer, highlight: targetHighlight)
+            guard let window, let amount,
+                  let rootLayer = superview?.layer ?? window.contentView?.layer else { return }
+            if Self.updateGlassFilters(in: rootLayer, highlight: amount) {
+                didBindGlassFilter = true
+                settledPass?.cancel()
+                settledPass = nil
+            }
         }
 
-        private static func updateGlassFilters(in layer: CALayer, highlight: Double) {
+        @discardableResult
+        private static func updateGlassFilters(in layer: CALayer, highlight: Double) -> Bool {
+            var matched = false
             if let filters = layer.filters {
                 for filter in filters {
                     let obj = filter as AnyObject
-                    let name = (obj.value(forKey: "name") as? String) ?? ""
-                    let type = (obj.value(forKey: "type") as? String) ?? ""
+                    let inputKeys = (obj.responds(to: NSSelectorFromString("inputKeys"))
+                        ? (obj.value(forKey: "inputKeys") as? [String]) : nil) ?? []
+                    guard inputKeys.contains("inputKeyFillHighlightAmount") else { continue }
+                    let name = (obj.responds(to: NSSelectorFromString("name"))
+                        ? (obj.value(forKey: "name") as? String) : nil) ?? ""
+                    let type = (obj.responds(to: NSSelectorFromString("type"))
+                        ? (obj.value(forKey: "type") as? String) : nil) ?? ""
                     if name.contains("glass") || type.contains("glass") {
                         obj.setValue(highlight, forKey: "inputKeyFillHighlightAmount")
+                        matched = true
                     }
                 }
             }
             if let sublayers = layer.sublayers {
                 for sub in sublayers {
-                    updateGlassFilters(in: sub, highlight: highlight)
+                    if updateGlassFilters(in: sub, highlight: highlight) {
+                        matched = true
+                    }
                 }
             }
+            return matched
         }
     }
 }
 
-/// Authentic translucent Liquid Glass backing matching FloatingDockGlassSurface,
-/// with continuous slider response for transparency, top darkness, coverage, and caustics.
+/// Calibrated translucent Liquid Glass backing synchronized with `HarborLiquidGlassSurface`.
 private struct NotchGlassBacking: View {
     let darkAppearance: Bool
     let conversation: CGFloat
     let reduceTransparency: Bool
     let transparency: Double
+    var frost: Double = 0.24
+    var readability: Double = 0.55
     var topDarkness: Double = 0.24
     var blackCoverage: Double = 0.16
     var bottomCaustics: Double = 0.15
@@ -704,77 +817,79 @@ private struct NotchGlassBacking: View {
 
     var body: some View {
         if reduceTransparency {
-            darkAppearance ? Color(red: 0.07, green: 0.08, blue: 0.10) : Color(red: 0.94, green: 0.95, blue: 0.97)
+            darkAppearance ? Color(red: 0.07, green: 0.08, blue: 0.10) : Color(red: 0.95, green: 0.96, blue: 0.98)
         } else {
             let emphasis = Double(conversation)
             let dark = min(1.0, max(0.0, topDarkness))
             let cov = min(0.90, max(0.0, blackCoverage))
             let clearness = min(1.0, max(0.0, transparency))
+            let guardVal = min(1.0, max(0.0, readability))
 
             let density = 1.0 - clearness
-            let isSiriFade = dark >= 0.65 && cov >= 0.28
-            let midTint = Color(red: 0.05, green: 0.06, blue: 0.09)
+            let isSiriFade = dark >= 0.55 && cov >= 0.28
+            let midTint = Color(red: 0.025, green: 0.036, blue: 0.062)
+            let pearlTint = Color(red: 0.96, green: 0.978, blue: 1.0)
+            let guardBoost = guardVal * (0.16 + 0.22 * clearness)
 
             ZStack {
                 if !userCustomized {
                     if darkAppearance {
-                        // 默认夜间模式：自动加上一层柔和暗色烟熏，避免过亮刺眼
                         LinearGradient(
                             stops: [
-                                .init(color: Color.black.opacity(min(0.55, 0.38 + 0.08 * emphasis)), location: 0.0),
-                                .init(color: midTint.opacity(min(0.38, 0.24 + 0.06 * emphasis)), location: 0.52),
-                                .init(color: Color.clear, location: 1.0),
+                                .init(color: Color.black.opacity(min(0.62, 0.22 + guardVal * 0.24 + (1.0 - clearness) * 0.14 + 0.08 * emphasis)), location: 0.0),
+                                .init(color: midTint.opacity(min(0.44, 0.10 + guardVal * 0.15 + (1.0 - clearness) * 0.10 + 0.06 * emphasis)), location: 0.52),
+                                .init(color: midTint.opacity(min(0.28, 0.04 + guardVal * 0.09 + (1.0 - clearness) * 0.08)), location: 1.0),
                             ],
                             startPoint: .top,
                             endPoint: .bottom
                         )
                     } else {
-                        // 默认日间模式：保持晶莹通透，仅叠加极轻光学清亮层
                         LinearGradient(
                             stops: [
-                                .init(color: Color.white.opacity(0.08), location: 0.0),
-                                .init(color: Color.white.opacity(0.02), location: 0.52),
-                                .init(color: Color.clear, location: 1.0),
+                                .init(color: pearlTint.opacity(min(0.60, 0.18 + guardVal * 0.22 + (1.0 - clearness) * 0.18)), location: 0.0),
+                                .init(color: pearlTint.opacity(min(0.46, 0.09 + guardVal * 0.14 + (1.0 - clearness) * 0.14)), location: 0.54),
+                                .init(color: pearlTint.opacity(min(0.38, 0.05 + guardVal * 0.10 + (1.0 - clearness) * 0.12)), location: 1.0),
                             ],
                             startPoint: .top,
                             endPoint: .bottom
                         )
                     }
                 } else if isSiriFade {
-                    // Siri AI 风格「上黑下透」：顶部衔接物理刘海顺滑压黑，下半部渐变转为纯透液态玻璃
                     let shoulderStop = max(0.14, min(0.45, cov * 0.60))
                     let fadeEnd = max(shoulderStop + 0.22, min(0.84, cov + 0.28))
-                    let lowerTint = min(0.32, max(0.0, 0.26 * pow(density, 1.30) + 0.05 * emphasis))
+                    let lowerTint = min(0.40, max(0.0, 0.24 * pow(density, 1.25) + 0.14 * guardVal + 0.05 * emphasis))
                     LinearGradient(
                         stops: [
                             .init(color: Color.black.opacity(min(0.98, 0.72 + 0.26 * dark)), location: 0.0),
                             .init(color: Color.black.opacity(min(0.90, 0.52 + 0.36 * dark)), location: shoulderStop),
                             .init(color: midTint.opacity(max(lowerTint, 0.20 * dark)), location: (shoulderStop + fadeEnd) * 0.52),
                             .init(color: midTint.opacity(lowerTint), location: fadeEnd),
-                            .init(color: Color.clear, location: 1.0),
+                            .init(color: midTint.opacity(lowerTint * 0.40), location: 1.0),
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
                 } else {
-                    // 用户自定义透明度/暗度：夜间叠黑，日间叠极轻白纱避免发黑发灰
-                    let baseTop = min(0.66, max(0.0, 0.04 + 0.60 * pow(density, 1.05) + 0.08 * emphasis))
-                    let baseMid = min(0.56, max(0.0, 0.02 + 0.50 * pow(density, 1.12) + 0.06 * emphasis))
+                    let midLocation = max(0.32, min(0.68, 0.44 + cov * 0.20))
+                    let baseTop = min(0.76, 0.04 + 0.56 * pow(density, 1.08) + guardBoost + 0.08 * emphasis)
+                    let baseMid = min(0.62, 0.02 + 0.44 * pow(density, 1.15) + guardBoost * 0.72 + 0.06 * emphasis)
+                    let baseBot = min(0.44, 0.28 * pow(density, 1.25) + guardBoost * 0.42)
                     let extraTopDark = dark * 0.14 * (1.0 - clearness * 0.55)
-                    let topA = min(0.74, baseTop + extraTopDark)
-                    let midLocation = max(0.32, min(0.68, 0.42 + cov * 0.24))
+                    let lightTop = min(0.82, 0.08 + 0.56 * pow(density, 1.06) + guardBoost * 1.08)
+                    let lightMid = min(0.72, 0.05 + 0.48 * pow(density, 1.12) + guardBoost * 0.88)
+                    let lightBot = min(0.62, 0.03 + 0.40 * pow(density, 1.18) + guardBoost * 0.70)
 
                     LinearGradient(
                         stops: darkAppearance
                             ? [
-                                .init(color: Color.black.opacity(topA), location: 0.0),
+                                .init(color: Color.black.opacity(min(0.80, baseTop + extraTopDark)), location: 0.0),
                                 .init(color: midTint.opacity(baseMid), location: midLocation),
-                                .init(color: Color.clear, location: 1.0),
+                                .init(color: midTint.opacity(baseBot), location: 1.0),
                             ]
                             : [
-                                .init(color: Color.white.opacity(topA * 0.40), location: 0.0),
-                                .init(color: Color.white.opacity(baseMid * 0.28), location: midLocation),
-                                .init(color: Color.clear, location: 1.0),
+                                .init(color: pearlTint.opacity(lightTop), location: 0.0),
+                                .init(color: pearlTint.opacity(lightMid), location: midLocation),
+                                .init(color: pearlTint.opacity(lightBot), location: 1.0),
                             ],
                         startPoint: .top,
                         endPoint: .bottom
@@ -784,8 +899,8 @@ private struct NotchGlassBacking: View {
                 if bottomCaustics > 0.01 {
                     LinearGradient(
                         stops: [
-                            .init(color: .clear, location: 0.93),
-                            .init(color: (tint ?? Color.white).opacity(0.06 * bottomCaustics), location: 1.0),
+                            .init(color: .clear, location: 0.88),
+                            .init(color: (tint ?? Color.white).opacity((darkAppearance ? 0.11 : 0.22) * bottomCaustics), location: 1.0),
                         ],
                         startPoint: .top,
                         endPoint: .bottom
@@ -1391,6 +1506,7 @@ struct NotchControlSurface<S: InsettableShape>: View {
     @Environment(\.usesSharedGlassShell) private var usesSharedGlassShell
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.colorScheme) private var colorScheme
 
     /// Increased contrast hardens the rim instead of relying on the gradient.
     private var rimBoost: Double { contrast == .increased ? 0.16 : 0 }
@@ -1399,15 +1515,22 @@ struct NotchControlSurface<S: InsettableShape>: View {
     var isHovered = false
 
     var body: some View {
+        let isDark = colorScheme == .dark
         if usesSharedGlassShell && !reduceTransparency {
             shape
                 .fill(
                     LinearGradient(
-                        stops: [
-                            .init(color: .white.opacity((isHovered ? 0.24 : emphasized ? 0.18 : 0.11) + rimBoost), location: 0),
-                            .init(color: .white.opacity(emphasized ? 0.06 : 0.025), location: 0.48),
-                            .init(color: .black.opacity(isHovered ? 0.08 : 0.18), location: 1),
-                        ],
+                        stops: isDark
+                            ? [
+                                .init(color: .white.opacity((isHovered ? 0.24 : emphasized ? 0.18 : 0.11) + rimBoost), location: 0),
+                                .init(color: .white.opacity(emphasized ? 0.06 : 0.025), location: 0.48),
+                                .init(color: .black.opacity(isHovered ? 0.08 : 0.18), location: 1),
+                            ]
+                            : [
+                                .init(color: .white.opacity((isHovered ? 0.78 : emphasized ? 0.72 : 0.56)), location: 0),
+                                .init(color: .white.opacity(emphasized ? 0.44 : 0.30), location: 0.52),
+                                .init(color: .black.opacity(isHovered ? 0.04 : 0.06), location: 1),
+                            ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
@@ -1415,18 +1538,28 @@ struct NotchControlSurface<S: InsettableShape>: View {
                 .overlay {
                     shape.strokeBorder(
                         LinearGradient(
-                            stops: [
-                                .init(color: .white.opacity((isHovered || emphasized ? 0.46 : 0.26) + rimBoost), location: 0),
-                                .init(color: .white.opacity(0.06), location: 0.52),
-                                .init(color: .white.opacity(0.16), location: 1),
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
+                            stops: isDark
+                                ? [
+                                    .init(color: .white.opacity((isHovered || emphasized ? 0.46 : 0.26) + rimBoost), location: 0),
+                                    .init(color: .white.opacity(0.06), location: 0.52),
+                                    .init(color: .white.opacity(0.16), location: 1),
+                                ]
+                                : [
+                                    .init(color: .white.opacity(0.95), location: 0),
+                                    .init(color: .black.opacity(isHovered || emphasized ? 0.16 : 0.10), location: 0.56),
+                                    .init(color: .white.opacity(0.68), location: 1),
+                                ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
                         ),
                         lineWidth: 0.75
                     )
                 }
-                .background(.black.opacity(emphasized ? 0.26 : 0.20), in: shape)
+                .background(
+                    (isDark ? Color.black : Color.white)
+                        .opacity(isDark ? (emphasized ? 0.24 : 0.16) : (emphasized ? 0.34 : 0.22)),
+                    in: shape
+                )
         } else {
             shape.fill(.primary.opacity(isHovered ? 0.14 : emphasized ? 0.11 : 0.055))
         }
@@ -1453,12 +1586,19 @@ extension EnvironmentValues {
 /// glyph or text itself, never to a card, cover or video surface.
 struct SharedGlassForeground: ViewModifier {
     @Environment(\.usesSharedGlassShell) private var usesSharedGlassShell
+    @Environment(\.colorScheme) private var colorScheme
     var opacity: Double = 0.32
 
     @ViewBuilder
     func body(content: Content) -> some View {
         if usesSharedGlassShell {
-            content.shadow(color: .black.opacity(opacity), radius: 1, x: 0, y: 1)
+            let isDark = colorScheme == .dark
+            content.shadow(
+                color: isDark ? .black.opacity(opacity) : .white.opacity(min(0.85, opacity * 1.4)),
+                radius: isDark ? 1.0 : 0.8,
+                x: 0,
+                y: isDark ? 1 : 0.5
+            )
         } else {
             content
         }

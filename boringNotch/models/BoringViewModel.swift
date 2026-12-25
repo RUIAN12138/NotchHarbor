@@ -102,7 +102,11 @@ class BoringViewModel: NSObject, ObservableObject {
                 shelf || drag || general || window
             }
             .removeDuplicates()
-            .assign(to: \.anyDropZoneTargeting, on: self)
+            // The model owns this subscription. A strong assign target would
+            // keep detached display models alive and prevent deinit/destroy.
+            .sink { [weak self] targeting in
+                self?.anyDropZoneTargeting = targeting
+            }
             .store(in: &cancellables)
         
         setupDetectorObserver()
@@ -277,7 +281,7 @@ class BoringViewModel: NSObject, ObservableObject {
     }
 
     var requiredWindowWidth: CGFloat {
-        max(fullPanelWidth, showsRunningAgent ? runningAgentWings.frame.width + 2 * abs(runningAgentOffset) : closedNotchSize.width + 180)
+        max(fullPanelWidth + 48, showsRunningAgent ? runningAgentWings.frame.width + 2 * abs(runningAgentOffset) : closedNotchSize.width + 180)
     }
 
     // Regular pages share one shell; only transient alerts keep their
@@ -318,7 +322,7 @@ class BoringViewModel: NSObject, ObservableObject {
             ? (activeExpandedPage == .music && !agentDetailExpanded ? 24 : 32)
             : 0
         let musicExtra = activeExpandedPage == .music && !compactAlertPresented && !agentDetailExpanded
-            ? min(80, max(0, UserDefaults.standard.double(forKey: "musicPageExtraHeight"))) : 0
+            ? min(80, max(0, Defaults[.musicPageExtraHeight])) : 0
         return CGSize(width: expandedPanelWidth, height: baseHeight + largerExtra + spotlightGuideExtraHeight + musicExtra)
     }
 
@@ -336,16 +340,14 @@ class BoringViewModel: NSObject, ObservableObject {
                    - Self.expandedPageTopInset - Self.expandedBottomInset - spotlightGuideExtraHeight))
     }
 
-    var fileDropTopInset: CGFloat {
-        usesSystemIslandTrigger ? systemIslandTriggerTopInset : 0
-    }
-
-    func shelfFileDropFrame(preparesExpansion: Bool = false) -> CGRect {
-        guard !systemIslandPresentationActive, let screen = getScreenFrame(screenUUID) else { return .null }
-        if notchState == .closed && !preparesExpansion {
-            return SystemIslandHoverGeometry.triggerFrame(screen: screen,
-                islandHeight: collapsedTriggerTopInset - SystemIslandHoverGeometry.gap,
-                width: collapsedTriggerWidth)
+    func shelfFileDropFrame() -> CGRect {
+        guard Defaults[.boringShelf], !systemIslandPresentationActive,
+              let screen = getScreenFrame(screenUUID) else { return .null }
+        if notchState == .closed {
+            return SystemIslandHoverGeometry.closedShelfDropFrame(
+                screen: screen, triggerWidth: collapsedTriggerWidth,
+                topInset: max(0, collapsedTriggerTopInset - SystemIslandHoverGeometry.gap),
+                expanded: Defaults[.expandedDragDetection])
         }
         if notchState == .open {
             guard !compactAlertPresented, !coordinator.firstLaunch else { return .null }
@@ -358,9 +360,7 @@ class BoringViewModel: NSObject, ObservableObject {
             }
             return ShelfDropLayout(size: page).shelf.offsetBy(dx: pageFrame.minX, dy: pageFrame.minY)
         }
-        let size = expandedNotchSize
-        return SystemIslandHoverGeometry.shelfDropFrame(screen: screen, width: size.width,
-                                                      height: size.height, topInset: fileDropTopInset)
+        return .null
     }
 
     func isOverNativeIsland(_ position: NSPoint) -> Bool {
@@ -405,7 +405,7 @@ class BoringViewModel: NSObject, ObservableObject {
            runningAgentWings.contains(position) { return true }
         if splitIslandFrames.contains(where: { $0.contains(position) }) { return true }
         if externalFileDragActive,
-           shelfFileDropFrame(preparesExpansion: Defaults[.expandedDragDetection]).contains(position) { return true }
+           shelfFileDropFrame().contains(position) { return true }
         if usesSystemIslandTrigger, depth < systemIslandTriggerTopInset,
            offset <= systemIslandClearanceWidth / 2 { return false }
         return isMouseHovering(position: position)
@@ -457,7 +457,14 @@ class BoringViewModel: NSObject, ObservableObject {
         self.notchState = .open
         
         // A drag preview goes straight to the shelf, so avoid unrelated media work.
-        if !forShelfDrag && !forCompactAlert { MusicManager.shared.forceUpdate() }
+        // Defer media polling slightly so opening spring stays stutter-free.
+        if !forShelfDrag && !forCompactAlert {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(180))
+                guard let self, self.notchState == .open else { return }
+                MusicManager.shared.forceUpdate()
+            }
+        }
     }
 
     /// Refreshes the cached notch sizes for the screen the window is now on.

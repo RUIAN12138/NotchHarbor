@@ -10,6 +10,19 @@ harness = 'import Foundation\nimport CoreGraphics\n' + geometry + '''
 for screen in [CGRect(x: 0, y: 0, width: 1512, height: 982),
                CGRect(x: -1920, y: -1080, width: 1920, height: 1080),
                CGRect(x: 1512, y: 400, width: 1728, height: 1117)] {
+    for inset in [0.0, 32.0, 44.0] {
+        let normal = SystemIslandHoverGeometry.closedShelfDropFrame(
+            screen: screen, triggerWidth: 244, topInset: inset, expanded: false)
+        let wide = SystemIslandHoverGeometry.closedShelfDropFrame(
+            screen: screen, triggerWidth: 244, topInset: inset, expanded: true)
+        assert(wide.contains(normal) && wide.width > normal.width && wide.height > normal.height)
+        let bottomOfCue = CGPoint(x: screen.midX, y: screen.maxY - inset - 27)
+        assert(normal.contains(bottomOfCue))
+        let extra = CGPoint(x: normal.maxX + 4, y: normal.minY - 3)
+        assert(!normal.contains(extra) && wide.contains(extra))
+        assert(!wide.contains(CGPoint(x: screen.midX, y: screen.maxY - inset + 1)))
+        assert(!wide.contains(CGPoint(x: screen.midX, y: screen.maxY - inset - 90)))
+    }
     for reserved in [185.0, 293, 420, 540] {
         let wings = SystemIslandHoverGeometry.agentWings(screen: screen, centerWidth: reserved, height: 32)
         assert(wings.left.maxY == screen.maxY && wings.right.maxY == screen.maxY)

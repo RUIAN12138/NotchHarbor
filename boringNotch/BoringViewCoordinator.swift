@@ -76,7 +76,7 @@ class BoringViewCoordinator: ObservableObject {
         }
     }
 
-    @Published var selectedScreenUUID: String = NSScreen.main?.displayUUID ?? ""
+    @Published var selectedScreenUUID: String = NSScreen.primaryDisplay?.displayUUID ?? ""
 
     @Published var optionKeyPressed: Bool = true
 
@@ -89,18 +89,18 @@ class BoringViewCoordinator: ObservableObject {
                 preferredScreenUUID = uuid
                 NSLog("✅ Migrated display preference from name '\(legacyName)' to UUID '\(uuid)'")
             } else {
-                // Fallback to main screen if legacy screen not found
-                preferredScreenUUID = NSScreen.main?.displayUUID
-                NSLog("⚠️ Could not find display named '\(legacyName)', falling back to main screen")
+                // Fallback to primary screen if legacy screen not found
+                preferredScreenUUID = NSScreen.primaryDisplay?.displayUUID
+                NSLog("⚠️ Could not find display named '\(legacyName)', falling back to primary screen")
             }
             // Clear legacy value after migration
             legacyPreferredScreenName = nil
         } else if preferredScreenUUID == nil {
-            // No legacy value, use main screen
-            preferredScreenUUID = NSScreen.main?.displayUUID
+            // No legacy value, use primary screen
+            preferredScreenUUID = NSScreen.primaryDisplay?.displayUUID
         }
         
-        selectedScreenUUID = preferredScreenUUID ?? NSScreen.main?.displayUUID ?? ""
+        selectedScreenUUID = preferredScreenUUID ?? NSScreen.primaryDisplay?.displayUUID ?? ""
     }
     
     @objc func sneakPeekEvent(_ notification: Notification) {

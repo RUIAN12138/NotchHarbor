@@ -5,7 +5,8 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 source = (root / 'boringNotch/components/Clipboard/ClipboardHistoryView.swift').read_text()
 geometry = source[source.index('enum ClipboardWheelNavigation {'):source.index('\nprivate struct ClipboardWheelScrollBridge:')]
-bridge = source[source.index('private struct ClipboardWheelScrollBridge:'):]
+bridge_start = source.index('private struct ClipboardWheelScrollBridge:')
+bridge = source[bridge_start:source.index('\n}', bridge_start) + 2]
 harness = 'import AppKit\nimport SwiftUI\n' + geometry + bridge + '\nenum NotchScrollHitRegion {\n    static func contains(eventWindow: NSWindow?, locationInWindow: NSPoint, in view: NSView) -> Bool { false }\n}\n' + '''
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)

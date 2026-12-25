@@ -9,16 +9,15 @@ import Foundation
 import Combine
 import SwiftUI
 
+@MainActor
 class SpotifyController: MediaControllerProtocol {
     func setFavorite(_ favorite: Bool) async {
         let toggled = await ThirdPartyMusicFavoriteHelper.toggleFavorite(
             bundleIdentifier: "com.spotify.client",
             desiredFavorite: favorite
         )
-        await MainActor.run {
-            if toggled {
-                self.playbackState.isFavorite = favorite
-            }
+        if toggled {
+            self.playbackState.isFavorite = favorite
         }
     }
     
@@ -37,13 +36,13 @@ class SpotifyController: MediaControllerProtocol {
 
     var supportsFavorite: Bool { true }
 
-    private var notificationTask: Task<Void, Never>?
+    nonisolated(unsafe) private var notificationTask: Task<Void, Never>?
     
     // Constant for time between command and update
     private let commandUpdateDelay: Duration = .milliseconds(25)
 
     private var lastArtworkURL: String?
-    private var artworkFetchTask: Task<Void, Never>?
+    nonisolated(unsafe) private var artworkFetchTask: Task<Void, Never>?
     private var artworkRequestID: UUID?
     private var nextRead: UInt64 = 0
     private var latestAppliedRead: UInt64 = 0

@@ -50,7 +50,9 @@ final class ShelfPersistenceService {
             
             for (index, jsonItem) in jsonArray.enumerated() {
                 do {
-                    let itemData = try JSONSerialization.data(withJSONObject: jsonItem)
+                    // Scalars/null are valid JSON array entries but not ShelfItems.
+                    // Let the decoder reject them instead of raising an Obj-C exception.
+                    let itemData = try JSONSerialization.data(withJSONObject: jsonItem, options: [.fragmentsAllowed])
                     let item = try decoder.decode(ShelfItem.self, from: itemData)
                     validItems.append(item)
                 } catch {

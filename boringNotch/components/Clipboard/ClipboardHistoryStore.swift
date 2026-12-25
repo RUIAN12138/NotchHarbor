@@ -165,18 +165,20 @@ enum ClipboardImageOCR {
         }
 
         var rows: [[Item]] = []
+        var rightmost = 0.0
         for item in items {
             if let last = rows.last?.last {
                 let lineHeight = max(0.0001, min(item.height, last.height))
                 let sameRow = abs(item.midY - last.midY) <= lineHeight * 0.5
-                let rightmost = rows[rows.count - 1].map(\.maxX).max() ?? last.maxX
                 let safeColumn = item.minX - rightmost <= lineHeight * 3.0
                 if sameRow && safeColumn {
                     rows[rows.count - 1].append(item)
+                    if rightmost < item.maxX { rightmost = item.maxX }
                     continue
                 }
             }
             rows.append([item])
+            rightmost = item.maxX
         }
 
         var paragraphs: [String] = []
@@ -404,15 +406,22 @@ private struct ClipboardLimits {
     let maxReadBytes: Int
 }
 
-/// NSPasteboard is documented as usable from any thread, but it is not marked
-/// Sendable. The store only ever performs one read at a time and validates the
-/// change count around it, so handing the instance to the serial queue is safe.
-private final class ClipboardPasteboardBox: @unchecked Sendable {
-    let pasteboard: NSPasteboard
+private struct ClipboardRawTextItem: Sendable {
+    let plain: String?
+    let rtf: Data?
+    let html: Data?
+    let urlString: String?
+}
 
-    init(_ pasteboard: NSPasteboard) {
-        self.pasteboard = pasteboard
-    }
+/// Pure value snapshot extracted on the main actor so background processing
+/// never touches NSPasteboard or NSPasteboardItem (AppKit's internal item/type
+/// cache is not thread-safe and can throw NSRangeException under concurrent access).
+private enum ClipboardRawCapture: Sendable {
+    case ignored
+    case empty
+    case tooLarge
+    case files([String])
+    case candidates(images: [(type: NSPasteboard.PasteboardType, data: Data)], texts: [ClipboardRawTextItem])
 }
 
 /// Security-scoped bookmarks are the only restorable file references inside
@@ -480,6 +489,29 @@ final class ClipboardHistoryStore: ObservableObject {
             .appendingPathComponent("ClipboardHistory", isDirectory: true)
         return ClipboardHistoryStore(persistenceDirectory: directory, announcesNewContent: true)
     }()
+
+    // A restored, removed or reordered history row is not a new pasteboard write.
+    // Keep only the identifier, never a second copy of the payload.
+    struct CopyReceipt: Equatable {
+        let entryID: UUID
+        let selectionOnly: Bool
+        let date: Date
+    }
+
+    private let receipt = CurrentValueSubject<CopyReceipt?, Never>(nil)
+    var copyReceipts: AnyPublisher<CopyReceipt?, Never> { receipt.dropFirst().eraseToAnyPublisher() }
+    var latestCopy: CopyReceipt? { receipt.value }
+
+    private func recordCopy(of id: UUID, selectionOnly: Bool = false) {
+        guard isRecordingEnabled, !isPaused, !didStop, items.first?.id == id else { return }
+        receipt.send(CopyReceipt(entryID: id, selectionOnly: selectionOnly, date: Date()))
+    }
+
+    private func invalidateCopy() {
+        guard latestCopy != nil else { return }
+        receipt.send(nil)
+        if announcesNewContent { UnifiedActivities.shared.withdrawClipboardAnnouncement() }
+    }
 
     @Published private(set) var items: [ClipboardHistoryEntry] = []
     @Published private(set) var isPaused = false
@@ -609,6 +641,7 @@ final class ClipboardHistoryStore: ObservableObject {
     func setRecordingEnabled(_ enabled: Bool) {
         guard isRecordingEnabled != enabled else { return }
         isRecordingEnabled = enabled
+        if !enabled { invalidateCopy() }
         generation &+= 1
 
         if enabled {
@@ -663,6 +696,7 @@ final class ClipboardHistoryStore: ObservableObject {
         let paused = manualPause || lockPause
         if isPaused != paused {
             isPaused = paused
+            if paused { invalidateCopy() }
         }
     }
 
@@ -760,6 +794,7 @@ final class ClipboardHistoryStore: ObservableObject {
     // MARK: - Persistence scheduling
 
     private func historyDidChange() {
+        if let current = latestCopy, current.entryID != items.first?.id { invalidateCopy() }
         let epoch = persistenceGate.advance()
         guard archive != nil else { return }
         guard persistenceReady else {
@@ -874,6 +909,7 @@ final class ClipboardHistoryStore: ObservableObject {
 
     /// Clears history only. The system pasteboard and user files are untouched.
     func clear() {
+        invalidateCopy()
         selectedTextRanges.removeAll()
         pendingImageOCR.removeAll()
         items.removeAll()
@@ -920,6 +956,17 @@ final class ClipboardHistoryStore: ObservableObject {
         let urls = entry.resolvedFileURLs
         guard !urls.isEmpty else { return nil }
         return ClipboardFileAccessLease(urls: urls)
+    }
+
+    /// A delayed click on an old island must never copy a newer entry.
+    @discardableResult
+    func copyLatest(expectedID: String?) -> Bool {
+        guard let first = items.first else { return false }
+        if let expectedID {
+            guard UUID(uuidString: expectedID) == first.id,
+                  let copy = latestCopy, copy.entryID == first.id, !copy.selectionOnly else { return false }
+        }
+        return self.copy(first)
     }
 
     /// Writes the entry back to the pasteboard. Returns false without touching
@@ -997,7 +1044,7 @@ final class ClipboardHistoryStore: ObservableObject {
             lastChangeCount = pasteboard.changeCount
             generation &+= 1
             let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
+            if !trimmed.isEmpty && isRecordingEnabled && !isPaused {
                 let url = URL(string: trimmed).flatMap { ($0.scheme == "http" || $0.scheme == "https") ? $0 : nil }
                 let content = ClipboardTextContent(text: value, rtf: nil, html: nil, url: url)
                 insert(.text(content), fileReferences: nil, announce: false)
@@ -1005,7 +1052,7 @@ final class ClipboardHistoryStore: ObservableObject {
             notice = ClipboardNotice(text: "已复制", style: .info)
             return true
         }
-        return finishCopy(succeeded, entry: entry)
+        return finishCopy(succeeded, entry: entry, selectionOnly: true)
     }
 
     private func selectedSubstring(for entry: ClipboardHistoryEntry) -> String? {
@@ -1034,11 +1081,15 @@ final class ClipboardHistoryStore: ObservableObject {
         return text.rangeOfComposedCharacterSequences(for: range)
     }
 
-    private func finishCopy(_ succeeded: Bool, entry: ClipboardHistoryEntry) -> Bool {
+    private func finishCopy(_ succeeded: Bool, entry: ClipboardHistoryEntry, selectionOnly: Bool = false) -> Bool {
         // Own writes must not loop back into the history.
         lastChangeCount = pasteboard.changeCount
         generation &+= 1
-        if succeeded { markUsed(entry) }
+        if succeeded {
+            markUsed(entry)
+            if selectionOnly { invalidateCopy() }
+            recordCopy(of: entry.id, selectionOnly: selectionOnly)
+        }
         notice = succeeded
             ? ClipboardNotice(text: "已复制", style: .info)
             : ClipboardNotice(text: "复制失败：无法写入剪贴板", style: .error)
@@ -1131,20 +1182,24 @@ final class ClipboardHistoryStore: ObservableObject {
         let currentChangeCount = pasteboard.changeCount
         guard currentChangeCount != lastChangeCount else { return }
 
-        isReading = true
-        let generationAtStart = generation
-        let pasteboardBox = ClipboardPasteboardBox(self.pasteboard)
         let limits = ClipboardLimits(
             maxItems: maxItems,
             maxTotalBytes: maxTotalBytes,
             maxImageBytes: maxImageBytes,
             maxReadBytes: maxReadBytes
         )
+        guard let rawCapture = Self.captureRawPasteboard(
+            from: pasteboard,
+            expectedChangeCount: currentChangeCount,
+            limits: limits
+        ) else { return }
+
+        isReading = true
+        let generationAtStart = generation
 
         workQueue.async { [weak self] in
-            let snapshot = Self.readSnapshot(
-                from: pasteboardBox.pasteboard,
-                expectedChangeCount: currentChangeCount,
+            let snapshot = Self.buildSnapshot(
+                from: rawCapture,
                 limits: limits
             )
 
@@ -1192,15 +1247,20 @@ final class ClipboardHistoryStore: ObservableObject {
         }
 
         let existingIndex = items.firstIndex { $0.fingerprint == fingerprint }
-        let otherPins = items.filter { $0.isPinned && $0.fingerprint != fingerprint }
-        let pinnedBytes = otherPins.reduce(0) { $0 + $1.byteCount }
-        guard otherPins.count < maxItems, byteCount <= maxTotalBytes - pinnedBytes else {
+        var pinnedCount = 0
+        var pinnedBytes = 0
+        for item in items where item.isPinned && item.fingerprint != fingerprint {
+            pinnedCount += 1
+            pinnedBytes += item.byteCount
+        }
+        guard pinnedCount < maxItems, byteCount <= maxTotalBytes - pinnedBytes else {
             notice = ClipboardNotice(text: "固定项已占用可用空间", style: .info)
             return
         }
 
+        var reordered = items
         if let index = existingIndex {
-            var existing = items.remove(at: index)
+            var existing = reordered.remove(at: index)
             if case .image(let old) = existing.kind, case .image(var replacement) = kind {
                 replacement.recognizedText = old.recognizedText
                 existing.kind = .image(replacement)
@@ -1210,7 +1270,7 @@ final class ClipboardHistoryStore: ObservableObject {
             existing.fileReferences = fileReferences
             existing.capturedAt = now
             existing.byteCount = byteCount
-            items.insert(existing, at: 0)
+            reordered.insert(existing, at: 0)
         } else {
             let entry = ClipboardHistoryEntry(
                 id: UUID(),
@@ -1220,18 +1280,24 @@ final class ClipboardHistoryStore: ObservableObject {
                 byteCount: byteCount,
                 fileReferences: fileReferences
             )
-            items.insert(entry, at: 0)
+            reordered.insert(entry, at: 0)
         }
 
+        items = reordered
         removedFingerprints.remove(fingerprint)
         trimToLimits()
-        historyDidChange()
-        if announce, existingIndex == nil, let newest = items.first {
+        guard let newest = items.first, newest.fingerprint == fingerprint else {
+            historyDidChange()
+            return
+        }
+        if announce && existingIndex == nil {
             announceNewClipboard(newest)
+        } else if announcesNewContent, latestCopy?.entryID != newest.id {
+            UnifiedActivities.shared.withdrawClipboardAnnouncement()
         }
-        if case .image = kind, let id = items.first(where: { $0.fingerprint == fingerprint })?.id {
-            recognizeImageText(for: id)
-        }
+        recordCopy(of: newest.id)
+        historyDidChange()
+        if case .image = kind { recognizeImageText(for: newest.id) }
     }
 
     /// Builds a short, non-sensitive-by-type toast for the island. The store
@@ -1324,57 +1390,105 @@ final class ClipboardHistoryStore: ObservableObject {
         timer = nil
     }
 
-    // MARK: - Snapshot reading (serial work queue)
+    // MARK: - Snapshot reading (main-actor capture + serial background processing)
 
-    nonisolated private static func readSnapshot(
+    private static func captureRawPasteboard(
         from pasteboard: NSPasteboard,
         expectedChangeCount: Int,
         limits: ClipboardLimits
-    ) -> ClipboardSnapshot? {
+    ) -> ClipboardRawCapture? {
         let before = pasteboard.changeCount
         guard before == expectedChangeCount else { return nil }
 
         let pasteboardTypes = Set(pasteboard.types ?? [])
+        guard pasteboard.changeCount == before else { return nil }
         if !pasteboardTypes.isDisjoint(with: clipboardIgnoredPasteboardTypes) {
-            return pasteboard.changeCount == before ? .ignored : nil
+            return .ignored
         }
 
         guard let pasteboardItems = pasteboard.pasteboardItems, !pasteboardItems.isEmpty else {
             return pasteboard.changeCount == before ? .empty : nil
         }
+        guard pasteboard.changeCount == before else { return nil }
 
-        // File groups win over any image or text that travelled with them.
-        var fileURLs: [URL] = []
+        // Snapshot each item's type set once while the pasteboard is stable on the main actor.
+        var entries: [(item: NSPasteboardItem, types: Set<NSPasteboard.PasteboardType>)] = []
+        entries.reserveCapacity(pasteboardItems.count)
         for item in pasteboardItems {
+            guard pasteboard.changeCount == before else { return nil }
             let types = Set(item.types)
             guard types.isDisjoint(with: clipboardIgnoredPasteboardTypes) else { continue }
-            guard types.contains(.fileURL),
-                  let rawValue = item.string(forType: .fileURL),
-                  let url = parseFileURL(rawValue)
-            else { continue }
-            fileURLs.append(url)
+            entries.append((item: item, types: types))
+        }
+        guard !entries.isEmpty else {
+            return pasteboard.changeCount == before ? .empty : nil
         }
 
-        if !fileURLs.isEmpty {
+        // File groups win over any image or text that travelled with them.
+        var rawFileURLs: [String] = []
+        for entry in entries {
             guard pasteboard.changeCount == before else { return nil }
+            if entry.types.contains(.fileURL),
+               let rawValue = entry.item.string(forType: .fileURL) {
+                rawFileURLs.append(rawValue)
+            }
+        }
+        if !rawFileURLs.isEmpty {
+            return pasteboard.changeCount == before ? .files(rawFileURLs) : nil
+        }
+
+        // Images, in the same priority order used by Maccy.
+        var rawImages: [(type: NSPasteboard.PasteboardType, data: Data)] = []
+        for type in clipboardImageTypesInPriorityOrder {
+            for entry in entries {
+                guard pasteboard.changeCount == before else { return nil }
+                guard entry.types.contains(type), let data = entry.item.data(forType: type) else { continue }
+                guard pasteboard.changeCount == before else { return nil }
+                guard data.count <= limits.maxReadBytes else { return .tooLarge }
+                rawImages.append((type: type, data: data))
+            }
+        }
+
+        // Text: keep raw representations for background RTF extraction and validation.
+        var rawTexts: [ClipboardRawTextItem] = []
+        for entry in entries {
+            guard pasteboard.changeCount == before else { return nil }
+            let rtf = entry.types.contains(.rtf) ? entry.item.data(forType: .rtf) : nil
+            let html = entry.types.contains(.html) ? entry.item.data(forType: .html) : nil
+            let plain = entry.types.contains(.string) ? entry.item.string(forType: .string) : nil
+            let urlString = entry.types.contains(.URL) ? entry.item.string(forType: .URL) : nil
+            if rtf != nil || html != nil || plain != nil || urlString != nil {
+                rawTexts.append(ClipboardRawTextItem(plain: plain, rtf: rtf, html: html, urlString: urlString))
+            }
+        }
+        guard pasteboard.changeCount == before else { return nil }
+        return (rawImages.isEmpty && rawTexts.isEmpty) ? .empty : .candidates(images: rawImages, texts: rawTexts)
+    }
+
+    nonisolated private static func buildSnapshot(
+        from capture: ClipboardRawCapture,
+        limits: ClipboardLimits
+    ) -> ClipboardSnapshot? {
+        switch capture {
+        case .ignored:
+            return .ignored
+        case .empty:
+            return .empty
+        case .tooLarge:
+            return .tooLarge
+        case .files(let rawValues):
+            let fileURLs = rawValues.compactMap(parseFileURL)
+            guard !fileURLs.isEmpty else { return .empty }
             let references = fileURLs.map { makeFileReference(for: $0) }
             return .content(ClipboardSnapshotContent(
                 kind: .files(fileURLs),
                 fileReferences: references
             ))
-        }
-
-        // Images, in the same priority order used by Maccy.
-        for type in clipboardImageTypesInPriorityOrder {
-            for item in pasteboardItems {
-                let types = Set(item.types)
-                guard types.isDisjoint(with: clipboardIgnoredPasteboardTypes) else { continue }
-                guard types.contains(type), let data = item.data(forType: type) else { continue }
-
-                guard data.count <= limits.maxReadBytes else { return .tooLarge }
-                switch normalizedImage(data: data, sourceType: type, limits: limits) {
+        case .candidates(let images, let items):
+            for candidate in images {
+                guard candidate.data.count <= limits.maxReadBytes else { return .tooLarge }
+                switch normalizedImage(data: candidate.data, sourceType: candidate.type, limits: limits) {
                 case .content(let image):
-                    guard pasteboard.changeCount == before else { return nil }
                     return .content(ClipboardSnapshotContent(
                         kind: .image(image),
                         fileReferences: nil
@@ -1385,50 +1499,40 @@ final class ClipboardHistoryStore: ObservableObject {
                     continue
                 }
             }
-        }
 
-        // Text: string > RTF (extracted, never rendered from HTML) > URL.
-        for item in pasteboardItems {
-            let types = Set(item.types)
-            guard types.isDisjoint(with: clipboardIgnoredPasteboardTypes) else { continue }
+            // Text: string > RTF (extracted, never rendered from HTML) > URL.
+            for item in items {
+                var text = item.plain
+                if text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false,
+                   let rtf = item.rtf,
+                   let attributed = NSAttributedString(rtf: rtf, documentAttributes: nil),
+                   !attributed.string.isEmpty
+                {
+                    text = attributed.string
+                }
+                if text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+                    text = item.urlString
+                }
 
-            let rtf = item.data(forType: .rtf)
-            let html = item.data(forType: .html)
-            let plain = item.string(forType: .string)
-            let urlString = item.string(forType: .URL)
+                guard let finalText = text,
+                      !finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                else { continue }
 
-            var text = plain
-            if text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false,
-               let rtf,
-               let attributed = NSAttributedString(rtf: rtf, documentAttributes: nil),
-               !attributed.string.isEmpty
-            {
-                text = attributed.string
+                guard finalText.utf8.count <= limits.maxReadBytes else { return .tooLarge }
+
+                // RTF/HTML are kept only as optional write-back formats. HTML is
+                // never imported into an attributed string here.
+                let rtfData = (item.rtf?.count ?? 0) <= limits.maxReadBytes ? item.rtf : nil
+                let htmlData = (item.html?.count ?? 0) <= limits.maxReadBytes ? item.html : nil
+                let url = item.urlString.flatMap { URL(string: $0) }
+                let content = ClipboardTextContent(text: finalText, rtf: rtfData, html: htmlData, url: url)
+
+                let cost = approximateByteCount(for: .text(content))
+                guard cost <= limits.maxTotalBytes else { return .tooLarge }
+                return .content(ClipboardSnapshotContent(kind: .text(content), fileReferences: nil))
             }
-            if text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
-                text = urlString
-            }
-
-            guard let finalText = text,
-                  !finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            else { continue }
-
-            guard finalText.utf8.count <= limits.maxReadBytes else { return .tooLarge }
-
-            // RTF/HTML are kept only as optional write-back formats. HTML is
-            // never imported into an attributed string here.
-            let rtfData = (rtf?.count ?? 0) <= limits.maxReadBytes ? rtf : nil
-            let htmlData = (html?.count ?? 0) <= limits.maxReadBytes ? html : nil
-            let url = urlString.flatMap { URL(string: $0) }
-            let content = ClipboardTextContent(text: finalText, rtf: rtfData, html: htmlData, url: url)
-
-            let cost = approximateByteCount(for: .text(content))
-            guard cost <= limits.maxTotalBytes else { return .tooLarge }
-            guard pasteboard.changeCount == before else { return nil }
-            return .content(ClipboardSnapshotContent(kind: .text(content), fileReferences: nil))
+            return .empty
         }
-
-        return pasteboard.changeCount == before ? .empty : nil
     }
 
     nonisolated private static func parseFileURL(_ rawValue: String) -> URL? {

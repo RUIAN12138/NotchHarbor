@@ -132,6 +132,9 @@ final class YouTubeMusicHTTPClient: ObservableObject {
 
 // MARK: - WebSocket Client
 actor YouTubeMusicWebSocketClient {
+    // The Pear Desktop API is local. Keep its WebSocket requests out of the
+    // shared response cache and never include their URL in diagnostics.
+    private static let localSession = URLSession(configuration: .ephemeral)
     private var task: URLSessionWebSocketTask?
     private let session: URLSession
     private let onMessage: @Sendable (Data) async -> Void
@@ -142,24 +145,31 @@ actor YouTubeMusicWebSocketClient {
     init(
         onMessage: @escaping @Sendable (Data) async -> Void,
         onDisconnect: @escaping @Sendable () async -> Void,
-        session: URLSession = .shared
+        session: URLSession? = nil
     ) {
         self.onMessage = onMessage
         self.onDisconnect = onDisconnect
-        self.session = session
+        self.session = session ?? Self.localSession
     }
     
     func connect(to url: URL, with token: String) async throws {
         await disconnect()
         
-        var request = URLRequest(url: url)
+        // Pear's /api/v1/ws reads the token from the upgrade query, not the
+        // HTTP command header. Only its loopback endpoint receives this URL.
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let host = components.host?.lowercased(),
+              ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host),
+              ["ws", "wss"].contains(components.scheme ?? "") else { throw YouTubeMusicError.invalidURL }
+        components.queryItems = token.isEmpty ? nil : [URLQueryItem(name: "token", value: token)]
+        guard let endpoint = components.url else { throw YouTubeMusicError.invalidURL }
+        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        
         let newTask = session.webSocketTask(with: request)
         task = newTask
         newTask.resume()
         
-        Task { await listenForMessages() }
+        Task { await listenForMessages(on: newTask) }
     }
     
     func disconnect() async {
@@ -167,13 +177,11 @@ actor YouTubeMusicWebSocketClient {
         task = nil
     }
     
-    private func listenForMessages() async {
-        guard let currentTask = task else { return }
-        
-        while !Task.isCancelled && task != nil {
+    private func listenForMessages(on currentTask: URLSessionWebSocketTask) async {
+        while !Task.isCancelled && task === currentTask {
             do {
                 let message = try await currentTask.receive()
-                
+                guard task === currentTask else { return }
                 let data: Data
                 switch message {
                 case .data(let d):
@@ -189,6 +197,8 @@ actor YouTubeMusicWebSocketClient {
                 break
             }
         }
+        // An intentional disconnect or a replaced socket has no reconnect work.
+        guard task === currentTask else { return }
         task = nil
         await onDisconnect()
     }

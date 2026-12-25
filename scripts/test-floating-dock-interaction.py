@@ -16,6 +16,27 @@ assert 'cancelDragAndRestore()' in text
 assert 'HarborNotchIconConvergence.offset(' in text
 assert 'HarborDockGeometry.clampedCenter(' in text
 assert 'HarborNotchDropPreviewView(state: state)' in text
+assert 'FloatingDockShelfStoredToast(' in text
+assert 'FloatingDockShelfAbsorptionRing(' in text
+assert 'scheduleOrClearExternalFileDragOnRelease()' in text
+assert 'startFileDragPollTimer()' in text
+assert 'onDrop(of: GeneralDropTargetDelegate.types, delegate: dockShelfDropDelegate)' in text
+assert '.padding(HarborFloatingDockController.shadowMargin)' in text
+assert '\n        .padding(16)\n' not in text
+assert 'clampToTargetScreen(' in text
+
+shelf_selection = (Path(__file__).resolve().parents[1] / 'boringNotch/components/Shelf/ViewModels/ShelfSelectionModel.swift').read_text()
+assert 'beginSweepSelection(' in shelf_selection
+assert 'updateSweepSelection(' in shelf_selection
+assert 'segmentIntersectsRect(' in shelf_selection
+
+shelf_view = (Path(__file__).resolve().parents[1] / 'boringNotch/components/Shelf/Views/ShelfView.swift').read_text()
+assert 'ShelfItemView(item: item, fillsColumn: true)' in shelf_view
+assert 'expandedHeaderBar' in shelf_view
+
+clipboard_view = (Path(__file__).resolve().parents[1] / 'boringNotch/components/Clipboard/ClipboardHistoryView.swift').read_text()
+assert 'ScrollView(.horizontal, showsIndicators: false)' in clipboard_view
+assert 'ExpandedClipboardHistoryRow(' in clipboard_view
 
 APPROACH = 96.0
 COMMIT = 40.0

@@ -142,7 +142,7 @@ extension UnifiedActivities {
     let doubaoHub = UnifiedActivities(observeSystem: false)
     var doubaoCalls: [AgentInteractionRequest] = []
     let doubaoID = UUID(uuidString: "00000000-0000-d0ba-002b-dc545d6b4b87")!
-    let doubaoClient = AgentInteraction(hub: doubaoHub) { request, reply in
+    let doubaoClient = AgentInteraction(hub: doubaoHub, transport: { request, reply in
         doubaoCalls.append(request)
         switch request.operation {
         case "list":
@@ -153,7 +153,7 @@ extension UnifiedActivities {
         default:
             reply(.init(text: "fixture", delivered: true))
         }
-    }
+    })
     precondition(doubaoCalls.isEmpty && doubaoHub.agentSessions.isEmpty)
     var running = IslandActivity(id: doubaoID.uuidString.lowercased(), kind: "agent", title: "豆包 CLI · 正在处理",
         detail: "测试会话", symbol: "terminal", priority: 20, expires: Date().timeIntervalSince1970 + 60,
@@ -515,6 +515,21 @@ extension UnifiedActivities {
     hub.showCalendarAlert(id: "a", title: "事项一", date: Date())
     hub.showCalendarAlert(id: "b", title: "事项二", date: Date())
     precondition(hub.proactiveAlerts.filter { $0.kind == "calendar" }.count == 2)
+    hub.retainCalendarAlerts(["agenda:b"])
+    precondition(hub.proactiveAlerts.filter { $0.kind == "calendar" }.map(\.id) == ["agenda:b"])
+    hub.retainCalendarAlerts([])
+    precondition(!hub.proactiveAlerts.contains { $0.kind == "calendar" })
+    let warning = IslandActivity(id: "weather-warning:" + UUID().uuidString, kind: "weather-warning",
+        title: "测试大风预警", detail: "测试", symbol: "wind", priority: 75, expires: Date().timeIntervalSince1970 + 90)
+    hub.updateWeatherWarnings([warning], popupIDs: [warning.id])
+    precondition(hub.proactiveAlerts.contains { $0.id == warning.id })
+    hub.setWeatherWarningPopupsEnabled(false)
+    hub.updateWeatherWarnings([warning], popupIDs: [warning.id])
+    precondition(hub.weatherWarnings == [warning] && !hub.proactiveAlerts.contains { $0.id == warning.id })
+    hub.setWeatherWarningPopupsEnabled(true)
+    precondition(!hub.proactiveAlerts.contains { $0.id == warning.id })
+    hub.updateWeatherWarnings([warning], popupIDs: [warning.id])
+    precondition(hub.proactiveAlerts.filter { $0.id == warning.id }.count == 1)
     print("PASS: prompt completion with immediate choices and one-line summary, late summary, Codex, Gemini, and Antigravity exact session targeting, and no automatic retry")
  }
 }

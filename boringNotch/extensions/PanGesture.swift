@@ -34,9 +34,14 @@ extension View {
                     }
                     .onEnded { _ in action(0, .ended) }
             )
-            .background(ScrollMonitor(direction: direction, threshold: threshold,
-                                      startsWithMomentum: startsWithMomentum, requiresEligibleStart: requiresEligibleStart,
-                                      isEnabled: isEnabled, action: action))
+            .background {
+                // Switching between the compact alert and panel changes who
+                // owns an in-flight scroll. Replace only its invisible monitor.
+                ScrollMonitor(direction: direction, threshold: threshold,
+                              startsWithMomentum: startsWithMomentum, requiresEligibleStart: requiresEligibleStart,
+                              isEnabled: isEnabled, action: action)
+                    .id(requiresEligibleStart)
+            }
     }
 }
 
@@ -123,14 +128,20 @@ private struct ScrollMonitor: NSViewRepresentable {
                 // If no new scroll event arrives within this window, consider the gesture ended.
                 try? await Task.sleep(for: .milliseconds(300))
                 guard !Task.isCancelled else { return }
-                if active {
-                    action(accumulated.magnitude, .ended)
-                } else {
-                    action(0, .ended)
-                }
-                active = false
-                accumulated = 0
+                endTask = nil
+                finishGesture()
             }
+        }
+
+        private func finishGesture() {
+            guard isEnabled() else { cancelGesture(); return }
+            endTask?.cancel()
+            endTask = nil
+            let distance = active ? accumulated.magnitude : 0
+            let hadInput = active || accumulated != 0
+            active = false
+            accumulated = 0
+            if hadInput { action(distance, .ended) }
         }
 
         func installMonitor(on view: NSView) {
@@ -170,15 +181,14 @@ private struct ScrollMonitor: NSViewRepresentable {
         }
 
         private func handleScroll(_ event: NSEvent) {
+            if event.phase.contains(.cancelled) || event.momentumPhase.contains(.cancelled) {
+                cancelGesture()
+                return
+            }
+            if event.phase.contains(.began) { cancelGesture() }
             guard startsWithMomentum || active || event.momentumPhase.isEmpty else { return }
-            if event.phase == .ended || event.momentumPhase == .ended {
-                if active {
-                    action(accumulated.magnitude, .ended)
-                } else {
-                    action(0, .ended)
-                }
-                active = false
-                accumulated = 0
+            if event.phase.contains(.ended) || event.momentumPhase.contains(.ended) {
+                finishGesture()
                 return
             }
 

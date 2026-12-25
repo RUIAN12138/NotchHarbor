@@ -120,6 +120,7 @@ enum HarborPageFlow {
 }
 
 struct BoringHeader: View {
+    @HarborAccent private var harborAccent
     @Default(.showBatteryIndicator) private var showBatteryIndicator
     @Default(.settingsIconInNotch) private var settingsIconInNotch
     @ObservedObject var activities = UnifiedActivities.shared
@@ -141,6 +142,8 @@ struct BoringHeader: View {
     @State private var wheelMonitor: Any?
     @State private var wheelInside = false
     @State private var wheelCommit: DispatchWorkItem?
+    @State private var stretchResetTask: Task<Void, Never>?
+    @State private var stretchPulseGeneration: UInt64 = 0
     var cameraClearanceWidth: CGFloat? = nil
     /// Expanded header row height, normally the physical notch height (32 pt).
     var headerHeight: CGFloat = 32
@@ -188,17 +191,19 @@ struct BoringHeader: View {
     private func stepWheel(by delta: CGFloat, inverted: Bool) {
         guard previewPage == nil else { return }
         let travel = inverted ? -delta : delta
-        guard travel != 0 else { return }
-        let step = travel > 0 ? -1 : 1
-        wheelAccumulator += abs(travel)
+        guard travel.isFinite, travel != 0 else { return }
+        let nextAccumulator = wheelAccumulator + travel
+        guard nextAccumulator.isFinite else { return }
+        wheelAccumulator = nextAccumulator
         wheelKnobStretch = min(1, wheelKnobStretch + abs(travel) / 46)
         let pages = availablePages
         let anchor = wheelTarget ?? NotchPage.selection(coordinator: coordinator, activities: activities)
         guard let index = pages.firstIndex(of: anchor) else { return }
         let threshold: CGFloat = 18
         var cursor = index
-        while wheelAccumulator >= threshold {
-            wheelAccumulator -= threshold
+        while abs(wheelAccumulator) >= threshold {
+            let step = wheelAccumulator > 0 ? -1 : 1
+            wheelAccumulator -= wheelAccumulator > 0 ? threshold : -threshold
             cursor = min(pages.count - 1, max(0, cursor + step))
         }
         guard pages.indices.contains(cursor) else { return }
@@ -228,6 +233,7 @@ struct BoringHeader: View {
             harborAnimate(HarborMotion.snappy) { wheelKnobStretch = 0 }
         }
         guard let target = wheelTarget else { return }
+        guard NotchPage.available(shelfEnabled: Defaults[.boringShelf]).contains(target) else { return }
         guard target != NotchPage.selection(coordinator: coordinator, activities: activities) else { return }
         target.activate(coordinator: coordinator, activities: activities)
         NotchSpotlightGuideController.shared.handleNavTap(target)
@@ -304,18 +310,43 @@ struct BoringHeader: View {
             .frame(maxWidth: .infinity, alignment: .trailing)
             .contentShape(Rectangle())
             .onChange(of: currentPage) { _, _ in
-                guard !reduceMotion else { return }
+                stretchResetTask?.cancel()
+                stretchPulseGeneration &+= 1
+                let generation = stretchPulseGeneration
+                guard !reduceMotion else {
+                    stretchResetTask = nil
+                    wheelKnobStretch = 0
+                    return
+                }
                 harborAnimate(HarborMotion.bouncy) { wheelKnobStretch = 0.85 }
-                Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 130_000_000)
+                stretchResetTask = Task { @MainActor in
+                    do {
+                        try await Task.sleep(nanoseconds: 130_000_000)
+                    } catch {
+                        return
+                    }
+                    guard !Task.isCancelled, stretchPulseGeneration == generation, !reduceMotion else { return }
+                    stretchResetTask = nil
                     harborAnimate(HarborMotion.bouncy) { wheelKnobStretch = 0 }
                 }
+            }
+            .onChange(of: reduceMotion) { _, reduced in
+                guard reduced else { return }
+                stretchResetTask?.cancel()
+                stretchResetTask = nil
+                stretchPulseGeneration &+= 1
+                wheelKnobStretch = 0
             }
             .onHover { inside in
                 wheelInside = inside
                 if inside { startWheelMonitor() } else { stopWheelMonitor() }
             }
-            .onDisappear { stopWheelMonitor() }
+            .onDisappear {
+                stretchResetTask?.cancel()
+                stretchResetTask = nil
+                stretchPulseGeneration &+= 1
+                stopWheelMonitor()
+            }
         }
         .frame(height: headerHeight)
     }
@@ -354,8 +385,8 @@ struct BoringHeader: View {
                     // A tight dark contact shadow only where dark ink meets
                     // light glass; a white halo behind a white glyph just
                     // smears it.
-                    .shadow(color: colorScheme == .light ? Color.black.opacity(0.22) : .clear,
-                            radius: selected ? 1.6 : 0,
+                    .shadow(color: colorScheme == .light ? Color.white.opacity(0.55) : .clear,
+                            radius: selected ? 1.0 : 0,
                             x: 0, y: 0.5)
 
                 if destination == .agent, activities.hasPendingAgentApprovals {
@@ -482,7 +513,7 @@ struct BoringHeader: View {
                         }
                     } label: {
                         controlLabel(vm.isPanelPinned ? "pin.fill" : "pin")
-                            .foregroundStyle(vm.isPanelPinned ? Color.effectiveAccent : Color.primary)
+                            .foregroundStyle(vm.isPanelPinned ? harborAccent : Color.primary)
                             .rotationEffect(.degrees(vm.isPanelPinned ? -20 : 0))
                             .contentTransition(.symbolEffect(.replace))
                             .animation(reduceMotion ? nil : HarborMotion.bouncy, value: vm.isPanelPinned)
@@ -796,7 +827,7 @@ struct HarborGlassKnob: View {
                 // untinted, the material samples black and reads as nothing.
                 shape
                     .fill(.clear)
-                    .glassEffect(.clear.tint(.white.opacity(dark ? 0.16 : 0.30)), in: shape)
+                    .glassEffect(.clear.tint(.white.opacity(dark ? 0.14 : 0.36)), in: shape)
             } else {
                 shape.fill(.ultraThinMaterial)
                 shape.fill(

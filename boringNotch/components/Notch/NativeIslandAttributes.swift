@@ -343,6 +343,8 @@ struct NotchHarborIslandContentState: Codable, Hashable, Sendable {
     var recentActionLogs: [String] = []
     var elapsedLabel: String? = nil
     var animPhase: Int
+    // Optional so an already-running activity from the previous build still decodes.
+    var orbTransitionSeconds: Double? = nil
 
     static var idleDefault: Self {
         Self(

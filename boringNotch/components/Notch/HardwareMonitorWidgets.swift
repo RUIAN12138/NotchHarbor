@@ -5,7 +5,7 @@ import SwiftUI
 // MARK: - Sampling
 
 /// One reading of the four hardware rings plus the auxiliary info bar.
-struct HarborHardwareSample: Equatable {
+struct HarborHardwareSample: Equatable, Sendable {
     var cpu: Double?
     var gpu: Double?
     var cpuPower: Double?
@@ -51,6 +51,17 @@ actor HarborHardwareTelemetry {
 
     private var cachedSample: HarborHardwareSample?
     private var cachedSecond = -1
+    private enum SampleWaitResult: Sendable {
+        case reading(HarborHardwareSample?)
+        case retry
+        case cancelled
+    }
+    private struct SampleFlight {
+        let id: UUID
+        let second: Int
+        var waiters: [UUID: CheckedContinuation<SampleWaitResult, Never>] = [:]
+    }
+    private var sampleFlight: SampleFlight?
     private var sensorsCachedAt: Date?
     private var sensorsCached: HardwareSensorPayload?
 
@@ -60,16 +71,74 @@ actor HarborHardwareTelemetry {
     /// monitor's equality check turns into no publish at all, so the page is
     /// re-rendered once a second instead of twice.
     func sample() async -> HarborHardwareSample? {
-        let second = Int(Date().timeIntervalSince1970)
-        if second == cachedSecond, let cachedSample { return cachedSample }
-        let reading = await readSample()
-        cachedSample = reading
-        cachedSecond = second
-        return reading
+        while !Task.isCancelled {
+            let second = Int(Date().timeIntervalSince1970)
+            if second == cachedSecond, let cachedSample { return cachedSample }
+            if let flightID = sampleFlight?.id, let flightSecond = sampleFlight?.second {
+                switch await waitForFlight(flightID) {
+                case .reading(let reading):
+                    guard !Task.isCancelled else { return nil }
+                    if flightSecond == second { return reading }
+                    // Later seconds re-check the clock/cache after the flight.
+                case .retry:
+                    break
+                case .cancelled:
+                    return nil
+                }
+                continue
+            }
+
+            // Establish the flight and do the first synchronous read on this
+            // actor turn. Do not queue a Task using an earlier wall second.
+            sampleFlight = SampleFlight(id: UUID(), second: second)
+            let memory = MenuMemorySnapshot.read()
+            let reading = await readSample(memory: memory)
+            // The remaining sampler is nonthrowing and does not abort on
+            // caller cancellation; every waiter receives the same reading.
+            cachedSample = reading
+            cachedSecond = second
+            let waiters = sampleFlight?.waiters ?? [:]
+            sampleFlight = nil
+            for waiter in waiters.values {
+                waiter.resume(returning: .reading(reading))
+            }
+            return reading
+        }
+        return nil
     }
 
-    private func readSample() async -> HarborHardwareSample? {
-        let memory = MenuMemorySnapshot.read()
+    private func waitForFlight(_ flightID: UUID) async -> SampleWaitResult {
+        let waiterID = UUID()
+        let cancel = cancellationHandler(waiterID, flightID: flightID)
+        return await withTaskCancellationHandler(operation: {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled else {
+                    continuation.resume(returning: .cancelled)
+                    return
+                }
+                guard sampleFlight?.id == flightID else {
+                    continuation.resume(returning: .retry)
+                    return
+                }
+                sampleFlight?.waiters[waiterID] = continuation
+            }
+        }, onCancel: cancel, isolation: self)
+    }
+
+    // Cancellation handlers can run on a different executor. Create this
+    // closure outside actor isolation and hop to remove only its own waiter.
+    private nonisolated func cancellationHandler(_ waiterID: UUID, flightID: UUID) -> @Sendable () -> Void {
+        { [weak self] in
+            Task { await self?.cancelWaiter(waiterID, flightID: flightID) }
+        }
+    }
+
+    private func cancelWaiter(_ waiterID: UUID, flightID: UUID) {
+        guard sampleFlight?.id == flightID else { return }
+        sampleFlight?.waiters.removeValue(forKey: waiterID)?.resume(returning: .cancelled)
+    }
+
+    private func readSample(memory: MenuMemorySnapshot?) async -> HarborHardwareSample? {
         let sensors = await sensorReading()
         return HarborHardwareSample(
             cpu: cpuLoad(),
@@ -142,12 +211,18 @@ actor HarborHardwareTelemetry {
     /// The helper is unsandboxed and owns the AppleSMC/IOReport access; the app
     /// only sees the decoded payload. Temperatures move on a thermal timescale,
     /// so a short cache keeps the XPC traffic at roughly one call per 2.5 s.
+    private var sensorFlight: Task<HardwareSensorPayload?, Never>?
+
     private func sensorReading() async -> HardwareSensorPayload? {
         if let sensorsCached, let sensorsCachedAt,
            Date().timeIntervalSince(sensorsCachedAt) < 2.5 {
             return sensorsCached
         }
-        let payload = await XPCHelperClient.shared.hardwareSensors()
+        if let sensorFlight { return await sensorFlight.value }
+        let flight = Task { await XPCHelperClient.shared.hardwareSensors() }
+        sensorFlight = flight
+        let payload = await flight.value
+        sensorFlight = nil
         sensorsCached = payload
         sensorsCachedAt = Date()
         return payload

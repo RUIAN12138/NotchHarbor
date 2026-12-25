@@ -77,6 +77,7 @@ struct SystemEventIndicatorModifier: View {
 }
 
 struct DraggableProgressBar: View {
+    @HarborAccent private var harborAccent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var value: CGFloat
     var controlLabel: String = "进度"
@@ -103,12 +104,12 @@ struct DraggableProgressBar: View {
                             Defaults[.enableGradient] ?
                                 AnyShapeStyle(LinearGradient(
                                     colors: Defaults[.systemEventIndicatorUseAccent] ?
-                                        [Color.effectiveAccent, Color.effectiveAccent.ensureMinimumBrightness(factor: 0.28)] :
+                                        [harborAccent, harborAccent.ensureMinimumBrightness(factor: 0.28)] :
                                         [Color.white, Color.white.opacity(0.45)],
                                     startPoint: .trailing,
                                     endPoint: .leading
                                 )) :
-                                AnyShapeStyle(Defaults[.systemEventIndicatorUseAccent] ? Color.effectiveAccent : Color.white)
+                                AnyShapeStyle(Defaults[.systemEventIndicatorUseAccent] ? harborAccent : Color.white)
                         )
                         .overlay(alignment: .top) {
                             Capsule()
@@ -119,7 +120,7 @@ struct DraggableProgressBar: View {
                         .frame(width: max(0, min(geo.size.width * normalizedValue, geo.size.width)))
                         .shadow(color: Defaults[.systemEventIndicatorShadow] ?
                             (Defaults[.systemEventIndicatorUseAccent] ?
-                                Color.effectiveAccent.ensureMinimumBrightness(factor: 0.7) :
+                                harborAccent.ensureMinimumBrightness(factor: 0.7) :
                                 Color.white.opacity(0.65)) :
                             Color.clear,
                             radius: expandedTrack ? 7 : 5, x: 2)

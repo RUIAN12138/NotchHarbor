@@ -116,7 +116,9 @@ actor MenuPowerTelemetry {
                 }()
                 guard let remainingMAh, remainingMAh > 0 else { return nil }
                 let remainingWh = remainingMAh * voltageV / 1_000.0
-                let mins = Int((remainingWh / draw * 60.0).rounded())
+                // Reject an unrepresentable estimate before the existing
+                // validity range check, instead of trapping on conversion.
+                guard let mins = Int(exactly: (remainingWh / draw * 60.0).rounded()) else { return nil }
                 return (1...(48 * 60)).contains(mins) ? mins : nil
             }()
             let timeToFull: Int? = {
@@ -126,7 +128,7 @@ actor MenuPowerTelemetry {
                       let rawCurrentCapacity, let rawMaxCapacity, let voltageV,
                       rawMaxCapacity > rawCurrentCapacity else { return nil }
                 let missingWh = (rawMaxCapacity - rawCurrentCapacity) * voltageV / 1_000.0
-                let mins = Int((missingWh / chargeW * 60.0).rounded())
+                guard let mins = Int(exactly: (missingWh / chargeW * 60.0).rounded()) else { return nil }
                 return (1...(24 * 60)).contains(mins) ? mins : nil
             }()
             return MenuPowerSample.BatteryDetails(

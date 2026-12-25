@@ -2,13 +2,16 @@ import Foundation
 import Cocoa
 import AsyncXPCConnection
 
+@MainActor
 final class XPCHelperClient {
     nonisolated static let shared = XPCHelperClient()
     
     private let serviceName = "com.notchharbor.app.AgentHelper"
     
     private var remoteService: RemoteXPCService<BoringNotchXPCHelperProtocol>?
-    private var connection: NSXPCConnection?
+    nonisolated(unsafe) private var connection: NSXPCConnection?
+    private final class ConnectionGeneration: Sendable {}
+    private var connectionGeneration: ConnectionGeneration?
     private var lastKnownAuthorization: Bool?
     
     nonisolated private init() {}
@@ -27,19 +30,19 @@ final class XPCHelperClient {
         
         let conn = NSXPCConnection(serviceName: serviceName)
         
-        conn.interruptionHandler = { [weak self] in
-            Task { @MainActor in
-                self?.connection = nil
-                self?.remoteService = nil
+        // Each connection owns an inert, Sendable marker. A late callback
+        // from a replaced connection must not clear its successor.
+        let generation = ConnectionGeneration()
+        let clearConnection: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.connectionGeneration === generation else { return }
+                self.connectionGeneration = nil
+                self.connection = nil
+                self.remoteService = nil
             }
         }
-        
-        conn.invalidationHandler = { [weak self] in
-            Task { @MainActor in
-                self?.connection = nil
-                self?.remoteService = nil
-            }
-        }
+        conn.interruptionHandler = clearConnection
+        conn.invalidationHandler = clearConnection
         
         conn.resume()
         
@@ -49,6 +52,7 @@ final class XPCHelperClient {
         )
         
         connection = conn
+        connectionGeneration = generation
         remoteService = service
         return service
     }
@@ -113,9 +117,7 @@ final class XPCHelperClient {
     
     nonisolated func requestAccessibilityAuthorization() {
         Task {
-            let service = await MainActor.run {
-                ensureRemoteService()
-            }
+            let service = await ensureRemoteService()
             try? await service.withService { service in
                 service.requestAccessibilityAuthorization()
             }
@@ -124,17 +126,13 @@ final class XPCHelperClient {
     
     nonisolated func isAccessibilityAuthorized() async -> Bool {
         do {
-            let service = await MainActor.run {
-                ensureRemoteService()
-            }
+            let service = await ensureRemoteService()
             let result: Bool = try await service.withContinuation { service, continuation in
                 service.isAccessibilityAuthorized { authorized in
                     continuation.resume(returning: authorized)
                 }
             }
-            await MainActor.run {
-                notifyAuthorizationChange(result)
-            }
+            await notifyAuthorizationChange(result)
             return result
         } catch {
             return false
@@ -143,17 +141,13 @@ final class XPCHelperClient {
     
     nonisolated func ensureAccessibilityAuthorization(promptIfNeeded: Bool) async -> Bool {
         do {
-            let service = await MainActor.run {
-                ensureRemoteService()
-            }
+            let service = await ensureRemoteService()
             let result: Bool = try await service.withContinuation { service, continuation in
                 service.ensureAccessibilityAuthorization(promptIfNeeded) { authorized in
                     continuation.resume(returning: authorized)
                 }
             }
-            await MainActor.run {
-                notifyAuthorizationChange(result)
-            }
+            await notifyAuthorizationChange(result)
             return result
         } catch {
             return false
@@ -164,9 +158,7 @@ final class XPCHelperClient {
     
     nonisolated func isKeyboardBrightnessAvailable() async -> Bool {
         do {
-            let service = await MainActor.run {
-                ensureRemoteService()
-            }
+            let service = await ensureRemoteService()
             return try await service.withContinuation { service, continuation in
                 service.isKeyboardBrightnessAvailable { available in
                     continuation.resume(returning: available)
@@ -179,9 +171,7 @@ final class XPCHelperClient {
     
     nonisolated func currentKeyboardBrightness() async -> Float? {
         do {
-            let service = await MainActor.run {
-                ensureRemoteService()
-            }
+            let service = await ensureRemoteService()
             let result: NSNumber? = try await service.withContinuation { service, continuation in
                 service.currentKeyboardBrightness { value in
                     continuation.resume(returning: value)
@@ -195,9 +185,7 @@ final class XPCHelperClient {
     
     nonisolated func setKeyboardBrightness(_ value: Float) async -> Bool {
         do {
-            let service = await MainActor.run {
-                ensureRemoteService()
-            }
+            let service = await ensureRemoteService()
             return try await service.withContinuation { service, continuation in
                 service.setKeyboardBrightness(value) { success in
                     continuation.resume(returning: success)
@@ -212,9 +200,7 @@ final class XPCHelperClient {
     
     nonisolated func isScreenBrightnessAvailable() async -> Bool {
         do {
-            let service = await MainActor.run {
-                ensureRemoteService()
-            }
+            let service = await ensureRemoteService()
             return try await service.withContinuation { service, continuation in
                 service.isScreenBrightnessAvailable { available in
                     continuation.resume(returning: available)
@@ -227,9 +213,7 @@ final class XPCHelperClient {
     
     nonisolated func currentScreenBrightness() async -> Float? {
         do {
-            let service = await MainActor.run {
-                ensureRemoteService()
-            }
+            let service = await ensureRemoteService()
             let result: NSNumber? = try await service.withContinuation { service, continuation in
                 service.currentScreenBrightness { value in
                     continuation.resume(returning: value)
@@ -243,9 +227,7 @@ final class XPCHelperClient {
     
     nonisolated func setScreenBrightness(_ value: Float) async -> Bool {
         do {
-            let service = await MainActor.run {
-                ensureRemoteService()
-            }
+            let service = await ensureRemoteService()
             return try await service.withContinuation { service, continuation in
                 service.setScreenBrightness(value) { success in
                     continuation.resume(returning: success)

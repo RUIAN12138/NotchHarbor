@@ -86,31 +86,46 @@ private struct HarborScaledFont: ViewModifier {
     }
 }
 
-/// Liquid Glass as iOS/macOS 27 define it: heavy diffusion of what sits behind,
-/// a darkened edge for separation, and a brighter specular top. It also has to
-/// give way to the accessibility settings — reduced transparency becomes an
-/// opaque surface, increased contrast hardens the rim.
+/// Liquid Glass as iOS/macOS 26 define it: optical crystal transparency or
+/// calibrated diffusion, a whisper-thin dark outer contour for separation over
+/// bright wallpapers, and a crisp 315° dual-lobe specular meniscus rim.
+/// Always yields to Reduce Transparency and Increased Contrast.
 struct HarborGlassSpec {
     var reduceTransparency: Bool = false
     var contrast: ColorSchemeContrast = .standard
     var dark: Bool = true
 
-    var rimTop: Double { contrast == .increased ? 0.78 : 0.56 }
-    var rimSide: Double { contrast == .increased ? 0.30 : 0.15 }
-    /// The lit belly. A rim that fades to nothing at the bottom loses the
-    /// volume: glass catches light underneath as well as on top.
-    var rimBottom: Double { contrast == .increased ? 0.46 : 0.30 }
-    /// The dark edge is what keeps a light glass capsule from dissolving into a
-    /// light background — the change Apple made for readability in 27.
-    var edge: Double { contrast == .increased ? 0.42 : 0.26 }
-    var specular: Double { contrast == .increased ? 0.50 : 0.36 }
-    /// The meniscus: a 2–4 pt sheen immediately under the top rim. It is the
-    /// cue that reads as wet rather than painted, and it is a gradient — never
-    /// a blur pass, because this sits on layers that animate every frame.
-    var meniscus: Double { contrast == .increased ? 0.34 : 0.20 }
-    /// The quiet inner shade along the bottom, which gives a capsule weight
-    /// without a drop shadow (a shadow on an animating layer is a raster pass
-    /// per frame; this is a fill the compositor already has).
+    var rimTop: Double {
+        if contrast == .increased { return dark ? 0.78 : 0.98 }
+        return dark ? 0.54 : 0.92
+    }
+    var rimSide: Double {
+        if contrast == .increased { return dark ? 0.28 : 0.42 }
+        return dark ? 0.14 : 0.26
+    }
+    /// The lit belly. A rim that fades to nothing at the bottom loses volume:
+    /// glass catches internal caustics underneath as well as overhead light.
+    var rimBottom: Double {
+        if contrast == .increased { return dark ? 0.46 : 0.76 }
+        return dark ? 0.28 : 0.58
+    }
+    /// Subtle hairline outer contour keeping light glass readable on white
+    /// windows and dark glass grounded on bright wallpapers.
+    var edge: Double {
+        if contrast == .increased { return dark ? 0.62 : 0.26 }
+        return dark ? 0.42 : 0.12
+    }
+    var specular: Double {
+        if contrast == .increased { return dark ? 0.52 : 0.72 }
+        return dark ? 0.34 : 0.50
+    }
+    /// The meniscus: a 2–4 pt sheen immediately under the top rim. Pure GPU
+    /// gradient — never a blur pass — so animating layers stay locked at 120 Hz.
+    var meniscus: Double {
+        if contrast == .increased { return dark ? 0.32 : 0.44 }
+        return dark ? 0.18 : 0.30
+    }
+    /// Subtle bottom caustic lift for floating capsules and inset cards.
     var innerShade: Double { dark ? 0.18 : 0.05 }
     var bodyTop: Double {
         if reduceTransparency { return dark ? 0.34 : 0.96 }
@@ -439,6 +454,8 @@ struct HarborLiquidRim<S: InsettableShape>: View {
     /// A hairline dark contour outside the rim. Off for surfaces that already
     /// sit on a dark panel, where a contour would double the edge.
     var contour: Bool = false
+    /// Apple iOS 26 style 315° dual-lobe specular catchlight + opposite exit arc.
+    var dualSpecular: Bool = true
     /// Scales the whole rim. Large surfaces (a dock panel) want a quieter edge
     /// than a 20 pt capsule, because the same alpha over a longer perimeter
     /// reads much brighter.
@@ -448,13 +465,14 @@ struct HarborLiquidRim<S: InsettableShape>: View {
         let strong = sheenOpacity ?? spec.meniscus
         let gain = max(0, intensity)
         ZStack {
+            // Base vertical meniscus stroke giving glass consistent thickness top-to-bottom.
             shape.strokeBorder(
                 LinearGradient(
                     stops: [
-                        .init(color: Color.white.opacity(spec.rimTop * gain), location: 0.0),
+                        .init(color: Color.white.opacity(spec.rimTop * gain * (dualSpecular ? 0.72 : 1.0)), location: 0.0),
                         .init(color: Color.white.opacity(spec.rimSide * gain), location: 0.30),
-                        .init(color: (spec.dark ? Color.white : Color.black).opacity((spec.dark ? 0.06 : 0.07) * gain), location: 0.62),
-                        .init(color: Color.white.opacity(spec.rimBottom * gain), location: 1.0),
+                        .init(color: (spec.dark ? Color.white : Color.black).opacity((spec.dark ? 0.05 : 0.08) * gain), location: 0.60),
+                        .init(color: Color.white.opacity(spec.rimBottom * gain * (dualSpecular ? 0.78 : 1.0)), location: 1.0),
                     ],
                     startPoint: .top,
                     endPoint: .bottom
@@ -462,13 +480,52 @@ struct HarborLiquidRim<S: InsettableShape>: View {
                 lineWidth: lineWidth
             )
 
+            // Inner Fresnel thickness bevel: gives floating capsules & sheets a convex
+            // carved-glass edge without any blur or offscreen raster pass.
+            if dualSpecular, gain > 0.001 {
+                shape.strokeBorder(
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color(red: 0.90, green: 0.96, blue: 1.0).opacity((spec.dark ? 0.075 : 0.22) * gain), location: 0.0),
+                            .init(color: Color.white.opacity((spec.dark ? 0.025 : 0.08) * gain), location: 0.24),
+                            .init(color: Color.clear, location: 0.50),
+                            .init(color: Color.white.opacity((spec.dark ? 0.03 : 0.10) * gain), location: 0.80),
+                            .init(color: Color(red: 0.94, green: 0.97, blue: 1.0).opacity((spec.dark ? 0.065 : 0.18) * gain), location: 1.0),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 2.2
+                )
+            }
+
+            // Diagonal 315° dual-lobe specular highlight (sharp top-left catchlight + subtle bottom-right exit bounce)
+            // with whisper-thin optical crown dispersion tint.
+            if dualSpecular, gain > 0.001 {
+                shape.strokeBorder(
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.white.opacity(min(1.0, spec.rimTop * gain * 1.12)), location: 0.0),
+                            .init(color: Color(red: 0.88, green: 0.96, blue: 1.0).opacity(spec.specular * gain * 0.46), location: 0.14),
+                            .init(color: Color.clear, location: 0.34),
+                            .init(color: Color.clear, location: 0.72),
+                            .init(color: Color(red: 1.0, green: 0.98, blue: 0.95).opacity(spec.rimBottom * gain * 0.86), location: 0.92),
+                            .init(color: Color.white.opacity(min(1.0, spec.rimBottom * gain * 1.08)), location: 1.0),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: max(0.75, lineWidth)
+                )
+            }
+
             if let band = sheenBand, strong > 0.001, gain > 0.001 {
                 shape
                     .fill(
                         LinearGradient(
                             stops: [
                                 .init(color: Color.white.opacity(strong * gain), location: 0.0),
-                                .init(color: Color.white.opacity(strong * 0.32 * gain), location: 0.58),
+                                .init(color: Color.white.opacity(strong * 0.30 * gain), location: 0.56),
                                 .init(color: Color.clear, location: 1.0),
                             ],
                             startPoint: .top,
@@ -480,9 +537,9 @@ struct HarborLiquidRim<S: InsettableShape>: View {
                     }
             }
 
-            if contour {
+            if contour, gain > 0.001 {
                 shape.stroke(
-                    Color.black.opacity(spec.dark ? 0.34 : 0.08),
+                    Color.black.opacity(max(spec.edge, spec.dark ? 0.44 : 0.14) * min(1.0, max(0.55, gain))),
                     lineWidth: HarborMetrics.Stroke.contour
                 )
             }
@@ -580,128 +637,163 @@ struct HarborVisualEffectBackdrop: NSViewRepresentable {
     }
 }
 
-/// Reference-style "Dark-Top, Transparent-Bottom" (上黑下透) Liquid Glass with
-/// dedicated Night (Dark) and Day (Light) modes:
-/// - Night mode: deep obsidian top fading smoothly into crystal-clear refractive glass at the bottom.
-/// - Day mode: luminous frosted pearl top fading smoothly into pure clear glass at the bottom.
-struct HarborPopoverLiquidGlassBackground: View {
-    var cornerRadius: CGFloat? = nil
-    var scheme: ColorScheme? = nil
-    @Default(.liquidGlassCornerRadius) private var configuredCornerRadius
-    @Default(.notchGlassPreset) private var glassPreset
-    @Default(.siriGlassTransparency) private var glassTransparency
-    @Default(.notchGlassBorderless) private var glassBorderless
-    @Default(.notchGlassUserCustomized) private var glassUserCustomized
-    @Environment(\.colorScheme) private var colorScheme
+/// Unified Apple iOS 26 / macOS 26 Liquid Glass surface used across the menu bar popover,
+/// floating dock, desktop lyrics tray, quota HUD, and sheets.
+/// Single-pass `.glassEffect` (`.clear` ↔ `.regular` switched via `frost`) with zero muddy
+/// double-stacked legacy `NSVisualEffectView`, calibrated Day pearl / Night obsidian readability
+/// scrim, bottom caustics, and 315° dual-lobe specular meniscus rim.
+struct HarborLiquidGlassSurface<S: InsettableShape>: View {
+    var shape: S
+    var cornerRadius: CGFloat = HarborMetrics.Radius.panel
+    var scheme: ColorScheme
+    var preset: NotchGlassPreset = .clearFlow
+    var transparency: Double = 0.82
+    var frost: Double = 0.24
+    var readability: Double = 0.55
+    var edgeHighlight: Double = 0.85
+    var bottomCaustics: Double = 0.15
+    var borderless: Bool = false
+    var userCustomized: Bool = false
+    var controlsNativeRim: Bool = false
+    var rimIntensity: Double = 1.0
+    var minReadability: Double = 0.0
+    var maxTransparency: Double = 1.0
+    var fallbackTint: Color? = nil
+
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    private var effectiveRadius: CGFloat {
-        CGFloat(cornerRadius ?? configuredCornerRadius)
-    }
-
-    private var resolvedScheme: ColorScheme { scheme ?? colorScheme }
-    private var isDark: Bool { resolvedScheme == .dark }
-    private var isBorderless: Bool { glassBorderless || glassPreset == .borderless }
-    /// 通透度（0.0 ~ 1.0）：越高越通透，越低越深邃
-    private var t: Double { max(0.0, min(1.0, glassTransparency)) }
+    private var isDark: Bool { scheme == .dark }
+    private var isBorderless: Bool { borderless || preset == .borderless }
+    private var t: Double { max(0.0, min(maxTransparency, transparency)) }
+    private var f: Double { max(0.0, min(1.0, frost)) }
+    private var r: Double { max(minReadability, min(1.0, readability)) }
+    private var rimGain: Double { max(0.0, min(1.0, edgeHighlight)) * rimIntensity }
+    private var caustics: Double { max(0.0, min(1.0, bottomCaustics)) }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: effectiveRadius, style: .continuous)
+        let pearlTint = Color(red: 0.96, green: 0.978, blue: 1.0)
+        let obsidianMid = Color(red: 0.025, green: 0.036, blue: 0.062)
 
-        if reduceTransparency || glassPreset == .pureBlack {
+        if reduceTransparency || preset == .pureBlack {
             shape
-                .fill(isDark
-                      ? Color(red: 0.04, green: 0.045, blue: 0.06)
-                      : Color(red: 0.96, green: 0.965, blue: 0.98))
-                .overlay(
-                    shape.strokeBorder(
-                        isBorderless ? Color.clear : HarborPalette(scheme: resolvedScheme).hairline,
-                        lineWidth: 1
-                    )
-                )
+                .fill(preset == .pureBlack
+                      ? Color(red: 0.03, green: 0.032, blue: 0.045)
+                      : (isDark
+                         ? Color(red: 0.06, green: 0.068, blue: 0.085)
+                         : Color(red: 0.955, green: 0.962, blue: 0.978)))
+                .overlay {
+                    if !isBorderless && preset != .pureBlack {
+                        shape.strokeBorder(HarborPalette(scheme: scheme).hairline, lineWidth: 1)
+                    }
+                }
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         } else {
-            let autoThemeGlass = !glassUserCustomized && glassPreset != .pureBlack && glassPreset != .siriFade
-            let density = 1.0 - t * 0.65
-            let topOpacity: Double = {
-                switch glassPreset {
-                case .siriFade: return (isDark ? 0.86 : 0.76) * max(0.55, density + 0.35)
-                case .clearFlow, .obsidian, .borderless: return isDark ? (0.74 * max(0.55, density + 0.25)) : (0.50 * max(0.45, density + 0.25))
-                case .pureBlack: return 1.0
-                }
-            }()
-            let midOpacity: Double = {
-                switch glassPreset {
-                case .siriFade: return (isDark ? 0.26 : 0.22) * max(0.45, density + 0.25)
-                case .clearFlow, .obsidian, .borderless: return isDark ? (0.50 * max(0.45, density + 0.20)) : (0.18 * max(0.35, density + 0.15))
-                case .pureBlack: return 1.0
-                }
-            }()
+            let autoThemeGlass = !userCustomized && preset != .pureBlack && preset != .siriFade
+            let density = 1.0 - t
+            let usesRegular = f >= 0.48
+            let spec = HarborGlassSpec(reduceTransparency: reduceTransparency, contrast: contrast, dark: isDark)
+
+            // Guard boost gently lifts legibility over noisy wallpapers even when transparency is high.
+            let guardBoost = r * (0.16 + 0.24 * t)
 
             ZStack {
-                // 1. Native Liquid Glass clear refraction base (signature crystal-clear optical glass)
+                // 1. Single-pass native macOS 26 Liquid Glass compositor base.
                 if #available(macOS 26.0, *) {
-                    if autoThemeGlass {
+                    let glassTintAlpha: Double = {
                         if isDark {
-                            Color.clear
-                                .glassEffect(.clear.tint(Color.black.opacity(0.16)), in: shape)
+                            let base = autoThemeGlass ? 0.10 : (0.03 + 0.20 * pow(density, 1.15))
+                            return min(0.36, base + 0.08 * r + 0.08 * f)
                         } else {
-                            Color.clear
-                                .glassEffect(.clear, in: shape)
+                            let base = autoThemeGlass ? 0.10 : (0.04 + 0.22 * pow(density, 1.15))
+                            return min(0.42, base + 0.08 * r + 0.12 * f)
                         }
-                    } else {
+                    }()
+                    let baseGlass: Glass = usesRegular ? .regular : .clear
+                    let effectiveGlass: Glass = glassTintAlpha < 0.015
+                        ? baseGlass
+                        : baseGlass.tint((fallbackTint ?? (isDark ? obsidianMid : pearlTint)).opacity(glassTintAlpha))
+                    ZStack {
                         Color.clear
-                            .glassEffect(
-                                .clear.tint(isDark ? Color.black.opacity(0.06) : Color.white.opacity(0.06)),
-                                in: shape
+                            .glassEffect(effectiveGlass, in: shape)
+                        if f > 0.14 {
+                            let frostedAlpha = isDark
+                                ? min(0.22, (f - 0.14) * 0.20)
+                                : min(0.30, (f - 0.14) * 0.28)
+                            shape.fill(isDark
+                                ? Color(red: 0.055, green: 0.068, blue: 0.102).opacity(frostedAlpha)
+                                : pearlTint.opacity(frostedAlpha))
+                        }
+                    }
+                    .background {
+                        if controlsNativeRim {
+                            HarborGlassRimController(
+                                borderless: isBorderless,
+                                highlightAmount: isBorderless ? 0.0 : edgeHighlight * 0.62
                             )
+                        }
                     }
                 } else {
                     HarborVisualEffectBackdrop(material: isDark ? .hudWindow : .popover)
                         .clipShape(shape)
                 }
 
-                // 2. Default: Night smoky dark glass / Day crystal-clear transparent glass;
-                //    when user customized sliders/presets, preserve custom opacity formula.
+                // 2. Calibrated Day crystal-pearl / Night sapphire-obsidian readability scrim.
                 if autoThemeGlass {
                     shape.fill(
                         LinearGradient(
                             stops: isDark
                                 ? [
-                                    .init(color: Color.black.opacity(0.72), location: 0.0),
-                                    .init(color: Color(red: 0.03, green: 0.035, blue: 0.05).opacity(0.56), location: 0.24),
-                                    .init(color: Color(red: 0.04, green: 0.05, blue: 0.07).opacity(0.42), location: 0.56),
-                                    .init(color: Color.black.opacity(0.20), location: 0.86),
-                                    .init(color: glassPreset == .obsidian ? Color.black.opacity(0.14) : Color.clear, location: 1.0),
+                                    .init(color: Color.black.opacity(min(0.62, 0.22 + r * 0.24 + (1.0 - t) * 0.14)), location: 0.0),
+                                    .init(color: obsidianMid.opacity(min(0.44, 0.10 + r * 0.15 + (1.0 - t) * 0.10)), location: 0.50),
+                                    .init(color: obsidianMid.opacity(min(0.28, 0.04 + r * 0.09 + (1.0 - t) * 0.08)), location: 1.0),
                                 ]
                                 : [
-                                    .init(color: Color.white.opacity(0.18), location: 0.0),
-                                    .init(color: Color.white.opacity(0.10), location: 0.28),
-                                    .init(color: Color.white.opacity(0.04), location: 0.62),
-                                    .init(color: Color.clear, location: 1.0),
+                                    .init(color: pearlTint.opacity(min(0.60, 0.18 + r * 0.22 + (1.0 - t) * 0.18)), location: 0.0),
+                                    .init(color: pearlTint.opacity(min(0.46, 0.09 + r * 0.14 + (1.0 - t) * 0.14)), location: 0.54),
+                                    .init(color: pearlTint.opacity(min(0.38, 0.05 + r * 0.10 + (1.0 - t) * 0.12)), location: 1.0),
                                 ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                } else if preset == .siriFade {
+                    let lowerTint = min(0.44, max(0.03, 0.22 * pow(density, 1.22) + 0.14 * r))
+                    shape.fill(
+                        LinearGradient(
+                            stops: [
+                                .init(color: Color.black.opacity(0.86), location: 0.0),
+                                .init(color: Color.black.opacity(0.58), location: 0.26),
+                                .init(color: obsidianMid.opacity(max(lowerTint, 0.20)), location: 0.56),
+                                .init(color: obsidianMid.opacity(lowerTint * 0.56), location: 0.88),
+                                .init(color: obsidianMid.opacity(lowerTint * 0.24), location: 1.0),
+                            ],
                             startPoint: .top,
                             endPoint: .bottom
                         )
                     )
                 } else {
+                    let topDark = min(0.76, 0.04 + 0.56 * pow(density, 1.10) + guardBoost * 0.90)
+                    let midDark = min(0.60, 0.02 + 0.42 * pow(density, 1.18) + guardBoost * 0.68)
+                    let botDark = min(0.42, 0.24 * pow(density, 1.26) + guardBoost * 0.40)
+                    let topLight = min(0.78, 0.06 + 0.54 * pow(density, 1.08) + guardBoost * 0.90)
+                    let midLight = min(0.64, 0.03 + 0.44 * pow(density, 1.15) + guardBoost * 0.68)
+                    let botLight = min(0.54, 0.02 + 0.36 * pow(density, 1.20) + guardBoost * 0.52)
+                    let obsidianFloor = preset == .obsidian ? (isDark ? 0.16 : 0.06) : 0.0
+
                     shape.fill(
                         LinearGradient(
                             stops: isDark
                                 ? [
-                                    .init(color: Color.black.opacity(min(0.95, topOpacity)), location: 0.0),
-                                    .init(color: Color(red: 0.03, green: 0.035, blue: 0.05).opacity(min(0.88, topOpacity * 0.72)), location: 0.24),
-                                    .init(color: Color(red: 0.04, green: 0.05, blue: 0.07).opacity(min(0.75, midOpacity)), location: 0.56),
-                                    .init(color: Color.black.opacity(min(0.55, midOpacity * 0.35)), location: 0.86),
-                                    .init(color: glassPreset == .obsidian ? Color.black.opacity(0.28) : Color.clear, location: 1.0),
+                                    .init(color: Color.black.opacity(min(0.86, topDark + obsidianFloor)), location: 0.0),
+                                    .init(color: obsidianMid.opacity(min(0.70, midDark + obsidianFloor * 0.8)), location: 0.54),
+                                    .init(color: obsidianMid.opacity(min(0.54, botDark + obsidianFloor * 0.7)), location: 1.0),
                                 ]
                                 : [
-                                    .init(color: Color(red: 0.96, green: 0.97, blue: 0.99).opacity(min(0.90, topOpacity)), location: 0.0),
-                                    .init(color: Color(red: 0.96, green: 0.97, blue: 0.99).opacity(min(0.76, topOpacity * 0.68)), location: 0.26),
-                                    .init(color: Color.white.opacity(min(0.62, midOpacity)), location: 0.58),
-                                    .init(color: Color.white.opacity(min(0.42, midOpacity * 0.45)), location: 0.88),
-                                    .init(color: glassPreset == .obsidian ? Color.white.opacity(0.32) : Color.clear, location: 1.0),
+                                    .init(color: pearlTint.opacity(min(0.84, topLight + obsidianFloor)), location: 0.0),
+                                    .init(color: pearlTint.opacity(min(0.72, midLight + obsidianFloor * 0.8)), location: 0.54),
+                                    .init(color: pearlTint.opacity(min(0.62, botLight + obsidianFloor * 0.6)), location: 1.0),
                                 ],
                             startPoint: .top,
                             endPoint: .bottom
@@ -709,56 +801,78 @@ struct HarborPopoverLiquidGlassBackground: View {
                     )
                 }
 
-                // 3. Subtle bottom glass caustics / ambient edge lift
+                // 3. Subtle optical meniscus crescent along the top lip + bottom glass caustics bounce.
                 if !isBorderless {
                     shape.fill(
                         LinearGradient(
                             stops: [
-                                .init(color: Color.clear, location: 0.72),
-                                .init(color: Color.white.opacity(isDark ? 0.055 : 0.16), location: 1.0),
+                                .init(color: Color.white.opacity((isDark ? 0.10 : 0.36) * max(0.35, edgeHighlight)), location: 0.0),
+                                .init(color: Color.white.opacity((isDark ? 0.025 : 0.11) * max(0.35, edgeHighlight)), location: 0.08),
+                                .init(color: Color.clear, location: 0.18),
+                                .init(color: Color.clear, location: 0.78),
+                                .init(color: Color.white.opacity((isDark ? 0.11 : 0.28) * max(0.15, caustics)), location: 1.0),
                             ],
                             startPoint: .top,
                             endPoint: .bottom
                         )
                     )
+                }
 
-                    // 4. Razor-thin top curved specular highlight
-                    shape.fill(
-                        LinearGradient(
-                            stops: [
-                                .init(color: Color.white.opacity(isDark ? 0.11 : 0.30), location: 0.0),
-                                .init(color: Color.clear, location: 0.09),
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-
-                    // 5. Crisp 1px top-lit liquid-glass rim
-                    shape.strokeBorder(
-                        LinearGradient(
-                            stops: [
-                                .init(color: Color.white.opacity(isDark ? 0.36 : 0.88), location: 0.0),
-                                .init(color: Color.white.opacity(isDark ? 0.14 : 0.32), location: 0.18),
-                                .init(color: (isDark ? Color.white : Color.black).opacity(isDark ? 0.07 : 0.07), location: 0.56),
-                                .init(color: Color.white.opacity(isDark ? 0.22 : 0.44), location: 1.0),
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 1
-                    )
-
-                    // 6. Hairline dark outer contour for crisp separation over any wallpaper
-                    shape.stroke(
-                        isDark ? Color.black.opacity(0.46) : Color.black.opacity(0.11),
-                        lineWidth: 0.5
+                // 4. Unified 315° dual-lobe specular meniscus rim & hairline outer contour.
+                if !isBorderless && rimGain > 0.01 {
+                    HarborLiquidRim(
+                        shape: shape,
+                        spec: spec,
+                        lineWidth: isDark ? 0.82 : 0.92,
+                        sheenBand: min(14, max(6, cornerRadius * 0.42)),
+                        sheenOpacity: spec.meniscus * (isDark ? 0.82 : 1.05),
+                        contour: true,
+                        dualSpecular: true,
+                        intensity: rimGain
                     )
                 }
             }
+            .clipShape(shape)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
+    }
+}
+
+/// Menu bar Agent Usage popover surface backed by the unified `HarborLiquidGlassSurface`.
+struct HarborPopoverLiquidGlassBackground: View {
+    var cornerRadius: CGFloat? = nil
+    var scheme: ColorScheme? = nil
+    @Default(.liquidGlassCornerRadius) private var configuredCornerRadius
+    @Default(.notchGlassPreset) private var glassPreset
+    @Default(.siriGlassTransparency) private var glassTransparency
+    @Default(.liquidGlassFrost) private var glassFrost
+    @Default(.liquidGlassReadability) private var glassReadability
+    @Default(.notchEdgeHighlight) private var edgeHighlight
+    @Default(.notchBottomCaustics) private var bottomCaustics
+    @Default(.notchGlassBorderless) private var glassBorderless
+    @Default(.notchGlassUserCustomized) private var glassUserCustomized
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let radius = CGFloat(cornerRadius ?? configuredCornerRadius)
+        let resolvedScheme = scheme ?? colorScheme
+        HarborLiquidGlassSurface(
+            shape: RoundedRectangle(cornerRadius: radius, style: .continuous),
+            cornerRadius: radius,
+            scheme: resolvedScheme,
+            preset: glassPreset,
+            transparency: glassTransparency,
+            frost: glassFrost,
+            readability: glassReadability,
+            edgeHighlight: edgeHighlight,
+            bottomCaustics: bottomCaustics,
+            borderless: glassBorderless,
+            userCustomized: glassUserCustomized,
+            controlsNativeRim: true,
+            rimIntensity: resolvedScheme == .dark ? 0.92 : 1.08,
+            minReadability: 0.24
+        )
     }
 }
 
@@ -791,11 +905,11 @@ struct HarborLiquidGlassCard: ViewModifier {
             content
                 .background {
                     ZStack {
-                        // Dark-mode uses sheer smoky obsidian backing; Light-mode uses balanced translucent white glass preserving crystal-clear Liquid Glass depth.
+                        // Dark-mode uses sheer deep sapphire-obsidian backing; Light-mode uses crisp translucent pearl glass without chalky fog.
                         shape.fill(
                             isDark
-                                ? Color.black.opacity(emphasized ? 0.34 : 0.24)
-                                : Color.white.opacity(emphasized ? 0.56 : 0.44)
+                                ? Color(red: 0.025, green: 0.036, blue: 0.062).opacity(emphasized ? 0.30 : 0.22)
+                                : Color(red: 0.97, green: 0.985, blue: 1.0).opacity(emphasized ? 0.46 : 0.34)
                         )
                         // Top inner reflection: narrow and bright at the very rim,
                         // gone by a quarter of the height. A wide wash is what
@@ -803,9 +917,9 @@ struct HarborLiquidGlassCard: ViewModifier {
                         shape.fill(
                             LinearGradient(
                                 stops: [
-                                    .init(color: Color.white.opacity(isDark ? (emphasized ? 0.085 : 0.05) : (emphasized ? 0.34 : 0.22)), location: 0.0),
-                                    .init(color: Color.white.opacity(isDark ? 0.018 : 0.07), location: 0.14),
-                                    .init(color: Color.clear, location: 0.30),
+                                    .init(color: Color.white.opacity(isDark ? (emphasized ? 0.095 : 0.055) : (emphasized ? 0.36 : 0.24)), location: 0.0),
+                                    .init(color: Color.white.opacity(isDark ? 0.02 : 0.07), location: 0.14),
+                                    .init(color: Color.clear, location: 0.28),
                                 ],
                                 startPoint: .top,
                                 endPoint: .bottom
@@ -816,8 +930,8 @@ struct HarborLiquidGlassCard: ViewModifier {
                         shape.fill(
                             LinearGradient(
                                 stops: [
-                                    .init(color: Color.clear, location: 0.66),
-                                    .init(color: Color.white.opacity(isDark ? 0.05 : 0.16), location: 1.0),
+                                    .init(color: Color.clear, location: 0.68),
+                                    .init(color: Color.white.opacity(isDark ? 0.055 : 0.18), location: 1.0),
                                 ],
                                 startPoint: .top,
                                 endPoint: .bottom
@@ -827,18 +941,16 @@ struct HarborLiquidGlassCard: ViewModifier {
                 }
                 .overlay {
                     // One rim, same construction as every other glass surface:
-                    // lit arc, quiet sides, lit belly, plus a short meniscus.
+                    // inner Fresnel bevel, 315° dual-lobe specular catchlight, and quiet contact contour.
                     HarborLiquidRim(
                         shape: shape,
                         spec: spec,
                         lineWidth: HarborMetrics.Stroke.rim,
-                        sheenBand: max(5, radius * 0.5),
-                        sheenOpacity: spec.meniscus * (emphasized ? 1.3 : 1.0),
+                        sheenBand: max(5, radius * 0.46),
+                        sheenOpacity: spec.meniscus * (emphasized ? 1.15 : 0.90),
                         contour: true,
-                        // Light glass carries a bright rim the way the system's
-                        // own material does; on dark glass the same alpha is
-                        // already an edge.
-                        intensity: isDark ? 1.0 : 1.35
+                        dualSpecular: true,
+                        intensity: isDark ? 0.88 : 1.02
                     )
                 }
         }
@@ -880,12 +992,12 @@ private struct HarborJellyButtonContainer<Content: View>: View {
             content()
                 .environment(\.harborControlHovered, isHovered)
                 .scaleEffect(
-                    x: activePress ? 1.028 : 1.0,
-                    y: activePress ? 0.958 : 1.0,
+                    x: activePress ? 1.014 : 1.0,
+                    y: activePress ? 0.968 : 1.0,
                     anchor: .center
                 )
                 .animation(
-                    reduceMotion ? nil : .spring(duration: 0.30, bounce: 0.44),
+                    reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.72, blendDuration: 0.08),
                     value: pressed
                 )
                 .onHover { inside in

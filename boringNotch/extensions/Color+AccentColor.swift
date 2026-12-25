@@ -8,44 +8,27 @@
 import SwiftUI
 import Defaults
 
-extension Color {
-    static var effectiveAccent: Color {
-        if Defaults[.useCustomAccentColor],
-           let colorData = Defaults[.customAccentColorData],
-           let nsColor = try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSColor.self, from: colorData) {
-            return Color(nsColor: nsColor)
-        }
-        return .accentColor
-    }
-    
-    /// Returns a darker version of the accent color suitable for backgrounds
-    static var effectiveAccentBackground: Color {
-        if Defaults[.useCustomAccentColor],
-           let colorData = Defaults[.customAccentColorData],
-           let nsColor = try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSColor.self, from: colorData) {
-            return Color(nsColor: nsColor.withSystemEffect(.disabled))
-        }
-        return Color.effectiveAccent.opacity(0.25)
-    }
-}
+/// Subscribe only at the controls that use this setting. The music position
+/// and HUD redraw frequently, but an NSColor archive changes very rarely.
+@propertyWrapper
+@MainActor
+struct HarborAccent: DynamicProperty {
+    @Default(.useCustomAccentColor) private var enabled
+    @Default(.customAccentColorData) private var data
 
-extension NSColor {
-    static var effectiveAccent: NSColor {
-        if Defaults[.useCustomAccentColor],
-           let colorData = Defaults[.customAccentColorData],
-           let nsColor = try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSColor.self, from: colorData) {
-            return nsColor
-        }
-        return NSColor.controlAccentColor
+    var wrappedValue: Color {
+        guard enabled, let data, let color = Self.decode(data) else { return .accentColor }
+        return Color(nsColor: color)
     }
-    
-    /// Returns a darker version of the accent color as NSColor suitable for backgrounds
-    static var effectiveAccentBackground: NSColor {
-        if Defaults[.useCustomAccentColor],
-           let colorData = Defaults[.customAccentColorData],
-           let nsColor = try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSColor.self, from: colorData) {
-            return nsColor.withSystemEffect(.disabled)
+
+    private static var cachedData: Data?
+    private static var cachedColor: NSColor?
+
+    static func decode(_ data: Data) -> NSColor? {
+        if data != cachedData {
+            cachedColor = try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSColor.self, from: data)
+            cachedData = data
         }
-        return NSColor.controlAccentColor.withAlphaComponent(0.25)
+        return cachedColor
     }
 }

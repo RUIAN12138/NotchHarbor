@@ -10,10 +10,56 @@ final class MusicSpectrumSignal: ObservableObject, @unchecked Sendable {
     static let enabledKey = "musicAudioSpectrumEnabled"
     static let bandCount = 32
     static let lightBandCount = 16
+    private let lock = NSLock()
+    private var subscription: AnyCancellable?
+
+    // Each surface controls its own subscription. Only derived display levels
+    // are shared, and an inactive view always reads silence.
+    @MainActor
+    func setActive(_ active: Bool) {
+        guard active != lock.withLock({ subscription != nil }) else { return }
+        if active {
+            let token = MusicSpectrumInput.shared.observe { [weak self] value in
+                guard let self, audible != value else { return }
+                audible = value
+            }
+            lock.withLock { subscription = token }
+        } else {
+            let old = lock.withLock {
+                defer { subscription = nil }
+                return subscription
+            }
+            old?.cancel()
+            if audible { audible = false }
+        }
+    }
+
+    func lightResponse() -> SIMD16<Float> {
+        guard lock.withLock({ subscription != nil }) else { return .zero }
+        return MusicSpectrumInput.shared.lightResponse()
+    }
+
+    static func lightBands(_ levels: [CGFloat]) -> SIMD16<Float> {
+        let binsPerBand = bandCount / lightBandCount
+        var bands = SIMD16<Float>.zero
+        for band in 0..<lightBandCount {
+            let start = band * binsPerBand
+            bands[band] = Float(levels[start..<(start + binsPerBand)].max() ?? 0)
+        }
+        return bands
+    }
+}
+
+/// All windows listen to the same system mix. Analyze it once, even when the
+/// desktop lyrics, the sidebar, a second screen and the preview are all visible.
+private final class MusicSpectrumInput: @unchecked Sendable {
+    static let shared = MusicSpectrumInput()
+    @Published private var audible = false
     private static let logger = Logger(subsystem: "app.notchharbor", category: "MusicLight")
     private let lock = NSLock()
     private let control = DispatchQueue(label: "app.notchharbor.spectrum.control")
-    private var requested = false
+    private var listeners = 0
+    private var requested: Bool { listeners > 0 } // under lock
     private var envelope = MusicLightEnvelope()
     private var hasReportedSignal = false
     private var lastAudibleAt = 0.0
@@ -22,19 +68,36 @@ final class MusicSpectrumSignal: ObservableObject, @unchecked Sendable {
     private var session: AnyObject?
     private var checkingForStall = false // Accessed on the control queue.
 
-    func setActive(_ active: Bool) {
-        lock.lock()
-        requested = active
-        if !active {
+    @MainActor
+    func observe(_ receive: @escaping (Bool) -> Void) -> AnyCancellable {
+        let first = lock.withLock {
+            listeners += 1
+            return listeners == 1
+        }
+        if first && audible { audible = false }
+        let changes = $audible.sink(receiveValue: receive)
+        control.async { self.reconcile() }
+        return AnyCancellable { [self] in
+            changes.cancel()
+            removeListener()
+        }
+    }
+
+    private func removeListener() {
+        let last = lock.withLock {
+            listeners -= 1
+            guard !requested else { return false }
             envelope = MusicLightEnvelope()
             hasReportedSignal = false
             updatedAt = 0
             lastAudibleAt = 0
             hasAudibleAudio = false
+            return true
         }
-        lock.unlock()
-        if !active { publishAudibility() }
-        control.async { self.reconcile() }
+        if last {
+            publishAudibility()
+            control.async { self.reconcile() }
+        }
     }
 
     func lightResponse() -> SIMD16<Float> {
@@ -78,16 +141,6 @@ final class MusicSpectrumSignal: ObservableObject, @unchecked Sendable {
         }
     }
 
-    static func lightBands(_ levels: [CGFloat]) -> SIMD16<Float> {
-        let binsPerBand = bandCount / lightBandCount
-        var bands = SIMD16<Float>.zero
-        for band in 0..<lightBandCount {
-            let start = band * binsPerBand
-            bands[band] = Float(levels[start..<(start + binsPerBand)].max() ?? 0)
-        }
-        return bands
-    }
-
     private func scheduleStallCheck() {
         control.async { [weak self] in
             guard let self, !self.checkingForStall else { return }
@@ -112,7 +165,7 @@ final class MusicSpectrumSignal: ObservableObject, @unchecked Sendable {
     }
 
     private func receive(_ levels: [CGFloat]) {
-        let bands = Self.lightBands(levels)
+        let bands = MusicSpectrumSignal.lightBands(levels)
         let now = ProcessInfo.processInfo.systemUptime
         let aboveFloor = bands.max() > MusicLightEnvelope.noiseFloor
         lock.lock()
@@ -287,15 +340,28 @@ final class MusicSpectrumAnalyzer {
     deinit { vDSP_destroy_fftsetup(setup) }
 
     func append(_ samples: UnsafePointer<Float>, count: Int, stride: Int) -> [CGFloat]? {
+        guard count > 0, stride > 0 else { return nil }
+        var frames = (count - 1) / stride + 1
+        var source = samples
         var computed = false
-        for index in Swift.stride(from: 0, to: count, by: stride) {
-            input[position] = samples[index]
-            position += 1
+        while frames > 0 {
+            let length = min(sampleCount - position, frames)
+            input.withUnsafeMutableBufferPointer { buffer in
+                let destination = buffer.baseAddress!.advanced(by: position)
+                if stride == 1 {
+                    destination.update(from: source, count: length)
+                } else {
+                    for i in 0..<length { destination[i] = source[i * stride] }
+                }
+            }
+            position += length
+            frames -= length
             if position == sampleCount {
                 analyze()
                 position = 0
                 computed = true
             }
+            if frames > 0 { source = source.advanced(by: length * stride) }
         }
         return computed ? levels : nil
     }
@@ -307,9 +373,19 @@ final class MusicSpectrumAnalyzer {
             for index in levels.indices { levels[index] *= 0.74 }
             return
         }
-        for index in real.indices {
-            real[index] = input[2 * index] * hann[2 * index]
-            imaginary[index] = input[2 * index + 1] * hann[2 * index + 1]
+        // Deinterleave and apply the Hann window without a mutable Array
+        // subscript (and uniqueness check) for every real/imaginary sample.
+        input.withUnsafeBufferPointer { input in
+            hann.withUnsafeBufferPointer { window in
+                real.withUnsafeMutableBufferPointer { real in
+                    imaginary.withUnsafeMutableBufferPointer { imaginary in
+                        for i in real.indices {
+                            real[i] = input[2 * i] * window[2 * i]
+                            imaginary[i] = input[2 * i + 1] * window[2 * i + 1]
+                        }
+                    }
+                }
+            }
         }
         real.withUnsafeMutableBufferPointer { real in
             imaginary.withUnsafeMutableBufferPointer { imaginary in

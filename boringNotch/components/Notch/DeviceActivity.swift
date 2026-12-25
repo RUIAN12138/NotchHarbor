@@ -437,7 +437,7 @@ struct HeadphoneBatteryRing: View {
                     Circle().trim(from: 0, to: CGFloat(min(100, max(0, level))) / 100)
                         .stroke(ringColor, style: StrokeStyle(lineWidth: stroke, lineCap: .round))
                         .rotationEffect(.degrees(-90))
-                        .animation(.easeOut(duration: 0.35), value: level)
+                        .animation(HarborMotion.smooth, value: level)
                 }
                 if charging == true {
                     HarborIcon(systemName: "bolt.fill")
@@ -714,10 +714,9 @@ final class AirPodsBottomSheetController: NSObject, ObservableObject {
     private var hidePanelTask: Task<Void, Never>?
     private var started = false
     private var visualCache: [String: CachedDeviceVisual] = [:]
-    private var lastAirPodsVisual: CachedDeviceVisual?
 
     private let cardSize = CGSize(width: 344, height: 304)
-    private let panelSize = CGSize(width: 384, height: 372)
+    private let panelSize = CGSize(width: 456, height: 424)
 
     func start() {
         guard !started else { return }
@@ -761,9 +760,15 @@ final class AirPodsBottomSheetController: NSObject, ObservableObject {
             return
         }
         let merged = mergedAlert(alert)
+        // 底部 3D 弹出卡片仅用于已确认的 AirPods（及模拟预览），避免普通蓝牙耳机误弹
+        guard merged.isPreview || merged.isAirPods else {
+            if isPresented && !merged.artworkLoading {
+                dismiss(animated: true)
+            }
+            return
+        }
         let hasBattery = merged.battery != nil || merged.leftBattery != nil || merged.rightBattery != nil
         let hasRichVisual = merged.isAirPods || merged.spin != nil
-        // 防止自定义命名的 AirPods 或通用耳机在尚未拿到型号/电量时弹出空荡荡的黑框头戴图标卡片
         if !merged.isPreview && !hasRichVisual && !hasBattery {
             if merged.awaitingBattery || merged.artworkLoading {
                 return
@@ -778,14 +783,11 @@ final class AirPodsBottomSheetController: NSObject, ObservableObject {
     private func mergedAlert(_ incoming: DeviceAlert) -> DeviceAlert {
         let now = Date()
         visualCache = visualCache.filter { now.timeIntervalSince($0.value.updatedAt) < 120 }
-        if let recent = lastAirPodsVisual, now.timeIntervalSince(recent.updatedAt) >= 90 {
-            lastAirPodsVisual = nil
-        }
         let key = incoming.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         var merged = incoming
 
-        let cached = visualCache[key] ?? ((incoming.symbol == "headphones" && incoming.spin == nil) ? lastAirPodsVisual : nil)
-        if let cached {
+        // 仅按同一设备名匹配缓存，禁止将其他 AirPods 的 3D 动画与电量套用到普通耳机
+        if let cached = visualCache[key] {
             if merged.symbol == "headphones" && cached.symbol != "headphones" {
                 merged.symbol = cached.symbol
             }
@@ -825,9 +827,6 @@ final class AirPodsBottomSheetController: NSObject, ObservableObject {
             updatedAt: now
         )
         visualCache[key] = entry
-        if merged.isAirPods || merged.spin != nil {
-            lastAirPodsVisual = entry
-        }
         return merged
     }
 
@@ -847,15 +846,15 @@ final class AirPodsBottomSheetController: NSObject, ObservableObject {
         let isNew = !isPresented
         currentAlert = alert
 
-        let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
-            ?? NSScreen.main
+        let screen = NSScreen.screen(containing: NSEvent.mouseLocation)
+            ?? NSScreen.primaryDisplay
             ?? NSScreen.screens.first
         guard let screen else { return }
 
         let visible = screen.visibleFrame
         let targetOrigin = NSPoint(
             x: round(visible.midX - panelSize.width / 2),
-            y: round(visible.minY + 10)
+            y: round(visible.minY - 28)
         )
 
         let activePanel: AirPodsBottomSheetPanel
@@ -896,12 +895,12 @@ final class AirPodsBottomSheetController: NSObject, ObservableObject {
             let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isPresented else { return }
-                withAnimation(reduceMotion ? .easeOut(duration: 0.18) : .spring(response: 0.44, dampingFraction: 0.78, blendDuration: 0.06)) {
+                withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.46, dampingFraction: 0.80, blendDuration: 0.10)) {
                     self.sheetVisible = true
                 }
             }
         } else {
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+            withAnimation(HarborMotion.glide) {
                 sheetVisible = true
             }
         }
@@ -946,7 +945,7 @@ final class AirPodsBottomSheetController: NSObject, ObservableObject {
             return
         }
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        withAnimation(reduceMotion ? .easeIn(duration: 0.16) : .spring(response: 0.32, dampingFraction: 0.90)) {
+        withAnimation(reduceMotion ? .easeIn(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.92, blendDuration: 0.10)) {
             sheetVisible = false
         }
         hidePanelTask?.cancel()
@@ -1046,52 +1045,29 @@ private struct AirPodsBottomSheetView: View {
                 .padding(.bottom, 18)
                 .frame(width: cardSize.width, height: cardSize.height)
                 .background {
-                    ZStack {
-                        if reduceTransparency {
-                            shape.fill(isDark ? Color(red: 0.12, green: 0.13, blue: 0.15) : Color(white: 0.95))
-                        } else if #available(macOS 26.0, *) {
-                            if isDark {
-                                Color.clear
-                                    .glassEffect(.clear.tint(Color.black.opacity(0.18)), in: shape)
-                                shape.fill(
-                                    LinearGradient(
-                                        colors: [Color.black.opacity(0.26), Color.black.opacity(0.10)],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    )
-                                )
-                            } else {
-                                Color.clear
-                                    .glassEffect(.clear, in: shape)
-                                shape.fill(
-                                    LinearGradient(
-                                        colors: [Color.white.opacity(0.12), Color.white.opacity(0.03)],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    )
-                                )
-                            }
-                        } else {
-                            shape.fill(isDark ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.regularMaterial))
-                        }
-                        shape.strokeBorder(
-                            LinearGradient(
-                                colors: isDark
-                                    ? [Color.white.opacity(0.38), Color.white.opacity(0.10), Color.white.opacity(0.22)]
-                                    : [Color.white.opacity(0.92), Color.white.opacity(0.42), Color.black.opacity(0.08)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 0.85
-                        )
-                    }
+                    HarborLiquidGlassSurface(
+                        shape: shape,
+                        cornerRadius: 34,
+                        scheme: resolvedScheme,
+                        preset: Defaults[.notchGlassPreset] == .pureBlack ? .obsidian : Defaults[.notchGlassPreset],
+                        transparency: Defaults[.siriGlassTransparency],
+                        frost: Defaults[.liquidGlassFrost],
+                        readability: Defaults[.liquidGlassReadability],
+                        edgeHighlight: Defaults[.notchEdgeHighlight],
+                        bottomCaustics: Defaults[.notchBottomCaustics],
+                        borderless: Defaults[.notchGlassBorderless],
+                        userCustomized: Defaults[.notchGlassUserCustomized],
+                        controlsNativeRim: false,
+                        rimIntensity: isDark ? 0.90 : 1.12,
+                        minReadability: 0.25
+                    )
                 }
                 .shadow(color: .black.opacity(isDark ? 0.34 : 0.16), radius: 22, y: 10)
                 .onHover { controller.setHovered($0) }
                 .offset(y: controller.sheetVisible ? 0 : 120)
                 .scaleEffect(controller.sheetVisible ? 1.0 : 0.90, anchor: .bottom)
                 .opacity(controller.sheetVisible ? 1.0 : 0.0)
-                .padding(.bottom, 14)
+                .padding(.bottom, 52)
                 .environment(\.colorScheme, resolvedScheme)
             }
         }

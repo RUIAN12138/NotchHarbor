@@ -9,6 +9,7 @@ import Defaults
 import SwiftUI
 
 struct PermissionRequestView: View {
+    @HarborAccent private var harborAccent
     @Default(.settingsLanguage) private var settingsLanguage
     let icon: Image
     let title: String
@@ -28,7 +29,7 @@ struct PermissionRequestView: View {
                 .scaledToFit()
                 .frame(width: 68, height: 54)
                 .harborIconMotion()
-                .foregroundColor(.effectiveAccent)
+                .foregroundColor(harborAccent)
                 .padding(.top, 32)
 
             Text(title)

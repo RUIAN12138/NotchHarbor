@@ -9,6 +9,7 @@ import Defaults
 import EventKit
 import SwiftUI
 
+// === CALENDAR_WHEEL_MATH_BEGIN ===
 struct Config: Equatable {
     //    var count: Int = 10  // 3 days past + today + 7 days future
     var past: Int = 7
@@ -19,14 +20,119 @@ struct Config: Equatable {
     var offset: Int = 3  // Half of the seven visible dates
 }
 
+enum CalendarWheelMath {
+    static func totalDateItems(config: Config) -> Int {
+        let range = config.past + config.future
+        let step = max(config.steps, 1)
+        return Int(ceil(Double(range) / Double(step))) + 1
+    }
+
+    static func index(
+        for date: Date,
+        config: Config,
+        today: Date = Date(),
+        calendar: Calendar = .current
+    ) -> Int {
+        let spacerNum = config.offset
+        let dayStart = calendar.startOfDay(for: today)
+        let startDate = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -config.past, to: dayStart) ?? dayStart)
+        let target = calendar.startOfDay(for: date)
+        let days = calendar.dateComponents([.day], from: startDate, to: target).day ?? 0
+        let count = totalDateItems(config: config)
+        let stepIndex = max(0, min(days / max(config.steps, 1), count - 1))
+        return spacerNum + stepIndex
+    }
+
+    static func date(
+        for index: Int,
+        config: Config,
+        today: Date = Date(),
+        calendar: Calendar = .current
+    ) -> Date? {
+        let spacerNum = config.offset
+        let count = totalDateItems(config: config)
+        guard (spacerNum..<(spacerNum + count)).contains(index) else { return nil }
+        let dayStart = calendar.startOfDay(for: today)
+        let startDate = calendar.date(byAdding: .day, value: -config.past, to: dayStart) ?? dayStart
+        let stepIndex = index - spacerNum
+        return calendar.date(byAdding: .day, value: stepIndex * max(config.steps, 1), to: startDate)
+    }
+
+    /// Prevents programmatic scroll animations from feeding intermediate days back into selectedDate.
+    struct ScrollSync: Equatable {
+        private(set) var programmaticTarget: Int?
+
+        mutating func beginProgrammatic(to index: Int, current: Int?) -> Bool {
+            guard current != index else {
+                programmaticTarget = nil
+                return false
+            }
+            programmaticTarget = index
+            return true
+        }
+
+        mutating func cancelProgrammatic() {
+            programmaticTarget = nil
+        }
+
+        /// Returns the index that should update selectedDate, or nil while settling a programmatic scroll.
+        mutating func resolveScrollChange(_ newValue: Int?) -> Int? {
+            if let target = programmaticTarget {
+                if newValue == target {
+                    programmaticTarget = nil
+                }
+                return nil
+            }
+            return newValue
+        }
+
+        mutating func shouldAnimateParentUpdate(to targetIndex: Int, currentScrollPosition: Int?) -> Bool {
+            if programmaticTarget == targetIndex { return false }
+            return beginProgrammatic(to: targetIndex, current: currentScrollPosition)
+        }
+    }
+}
+// === CALENDAR_WHEEL_MATH_END ===
+
+private struct WheelUserScrollCancelModifier: ViewModifier {
+    let onUserScrollStart: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.onScrollPhaseChange { _, newPhase in
+                if newPhase == .interacting {
+                    onUserScrollStart()
+                }
+            }
+        } else {
+            content
+        }
+    }
+}
+
 struct WheelPicker: View {
     @EnvironmentObject var vm: BoringViewModel
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var selectedDate: Date
     @State private var scrollPosition: Int?
     @State private var haptics: Bool = false
-    @State private var byClick: Bool = false
+    @State private var scrollSync = CalendarWheelMath.ScrollSync()
+    @State private var unlockTask: Task<Void, Never>?
+    @State private var unlockTaskID: UUID?
+    @State private var isMounted: Bool = false
+    @State private var hoveredIndex: Int?
     let config: Config
     var rowHeight: CGFloat = 50
+    let referenceContext: WheelReferenceContext
+    let isReferenceCurrent: () -> Bool
+
+    private var referenceDay: Date { referenceContext.day }
+    private var referenceCalendar: Calendar { referenceContext.calendar }
+
+    private var isActiveWheel: Bool {
+        isMounted && isReferenceCurrent()
+    }
 
     private static let weekdayFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -38,30 +144,31 @@ struct WheelPicker: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: config.spacing) {
                 let spacerNum = config.offset
-                let dateCount = totalDateItems()
+                let dateCount = CalendarWheelMath.totalDateItems(config: config)
                 let totalItems = dateCount + 2 * spacerNum
                 ForEach(0..<totalItems, id: \.self) { index in
-                    if index < spacerNum || index >= spacerNum + dateCount {
-                        // Leading/trailing spacers sized to match a date cell
-                        Color.clear
-                            .frame(height: rowHeight)
-                            .containerRelativeFrame(.horizontal, count: 7, spacing: config.spacing)
-                            .id(index)
-                    } else {
-                        let date = dateForItemIndex(index: index, spacerNum: spacerNum)
-                        let isSelected = Calendar.current.isDate(date, inSameDayAs: selectedDate)
-                        dateButton(date: date, isSelected: isSelected, id: index) {
-                            selectedDate = date
-                            byClick = true
-                            withAnimation {
-                                scrollPosition = index
+                    Group {
+                        if let date = CalendarWheelMath.date(for: index, config: config, today: referenceDay, calendar: referenceCalendar) {
+                            let isSelected = referenceCalendar.isDate(date, inSameDayAs: selectedDate)
+                            dateButton(date: date, isSelected: isSelected, index: index) {
+                                guard isActiveWheel else { return }
+                                let normalized = referenceCalendar.startOfDay(for: date)
+                                if !referenceCalendar.isDate(normalized, inSameDayAs: selectedDate) {
+                                    selectedDate = normalized
+                                }
+                                scroll(to: index, animated: true)
+                                if Defaults[.enableHaptics] {
+                                    haptics.toggle()
+                                }
                             }
-                            if Defaults[.enableHaptics] {
-                                haptics.toggle()
-                            }
+                        } else {
+                            // Leading/trailing spacers sized to match a date cell
+                            Color.clear
+                                .frame(height: rowHeight)
                         }
-                        .containerRelativeFrame(.horizontal, count: 7, spacing: config.spacing)
                     }
+                    .containerRelativeFrame(.horizontal, count: 7, spacing: config.spacing)
+                    .id(index)
                 }
             }
             .frame(height: rowHeight)
@@ -71,47 +178,77 @@ struct WheelPicker: View {
         .reservesHorizontalNotchScrolling()
         .scrollPosition(id: $scrollPosition, anchor: .center)
         .scrollTargetBehavior(.viewAligned)  // Ensures scroll view snaps the centered view
+        .modifier(WheelUserScrollCancelModifier {
+            guard isActiveWheel else { return }
+            cancelUnlockTask()
+            scrollSync.cancelProgrammatic()
+        })
         .sensoryFeedback(.alignment, trigger: haptics)
-        .onChange(of: scrollPosition) { oldValue, newValue in
-            if !byClick {
-                handleScrollChange(newValue: newValue, config: config)
-            } else {
-                byClick = false
+        .onChange(of: scrollPosition) { _, newValue in
+            guard isActiveWheel else { return }
+            guard let resolved = scrollSync.resolveScrollChange(newValue) else {
+                if scrollSync.programmaticTarget == nil {
+                    cancelUnlockTask()
+                }
+                return
             }
+            handleScrollChange(newValue: resolved, config: config)
         }
         .onAppear {
-            scrollToToday(config: config)
+            guard isReferenceCurrent() else {
+                isMounted = false
+                cancelUnlockTask()
+                scrollSync.cancelProgrammatic()
+                return
+            }
+            isMounted = true
+            let target = CalendarWheelMath.index(for: selectedDate, config: config, today: referenceDay, calendar: referenceCalendar)
+            scroll(to: target, animated: false)
         }
-        // When parent updates the bound selectedDate (e.g., view reopen), center the wheel on it
+        .onDisappear {
+            isMounted = false
+            hoveredIndex = nil
+            cancelUnlockTask()
+            scrollSync.cancelProgrammatic()
+        }
+        // When parent updates the bound selectedDate (e.g., "回到今天" or midnight rollover), center the wheel on it
         .onChange(of: selectedDate) { _, newValue in
-            let targetIndex = indexForDate(newValue)
-            if scrollPosition != targetIndex {
-                byClick = true
-                withAnimation {
-                    scrollPosition = targetIndex
-                }
+            guard isActiveWheel else { return }
+            let targetIndex = CalendarWheelMath.index(for: newValue, config: config, today: referenceDay, calendar: referenceCalendar)
+            if scrollSync.shouldAnimateParentUpdate(to: targetIndex, currentScrollPosition: scrollPosition) {
+                performScroll(to: targetIndex, animated: true)
             }
         }
     }
 
     private func dateButton(
-        date: Date, isSelected: Bool, id: Int, onClick: @escaping () -> Void
+        date: Date, isSelected: Bool, index: Int, onClick: @escaping () -> Void
     ) -> some View {
-        let isToday = Calendar.current.isDateInToday(date)
+        let isToday = referenceCalendar.isDate(date, inSameDayAs: referenceDay)
+        let isHovered = hoveredIndex == index
+        let isDark = colorScheme == .dark
         let pill = RoundedRectangle(cornerRadius: 9, style: .continuous)
         return Button(action: onClick) {
-            VStack(spacing: rowHeight < 45 ? 2 : 8) {
+            VStack(spacing: rowHeight < 45 ? 1 : 6) {
                 dayText(date: dateToString(for: date), isToday: isToday, isSelected: isSelected)
                 dateCircle(date: date, isToday: isToday, isSelected: isSelected)
             }
-            .padding(.vertical, rowHeight < 45 ? 1.5 : 4)
-            .padding(.horizontal, 4)
-            .background(isSelected ? Color.white.opacity(0.92) : Color.clear, in: pill)
+            .padding(.vertical, rowHeight < 45 ? 2 : 4)
+            .padding(.horizontal, 2)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(
+                isSelected
+                    ? (isDark ? Color.white.opacity(0.92) : Color.black.opacity(0.86))
+                    : (isHovered ? Color.primary.opacity(isDark ? 0.11 : 0.08) : Color.clear),
+                in: pill
+            )
             .overlay {
                 if isSelected {
                     pill.strokeBorder(
                         LinearGradient(
-                            colors: [.white.opacity(0.32), .white.opacity(0.08)],
+                            colors: isDark
+                                ? [.white.opacity(0.32), .white.opacity(0.08)]
+                                : [.white.opacity(0.24), .black.opacity(0.18)],
                             startPoint: .top,
                             endPoint: .bottom
                         ),
@@ -119,74 +256,99 @@ struct WheelPicker: View {
                     )
                 }
             }
+            .contentShape(pill)
         }
         .buttonStyle(NotchControlStyle())
-        .id(id)
+        .onHover { hovering in
+            guard isActiveWheel else { return }
+            hoveredIndex = hovering ? index : (hoveredIndex == index ? nil : hoveredIndex)
+        }
     }
 
     private func dayText(date: String, isToday: Bool, isSelected: Bool) -> some View {
-        Text(date)
+        let isDark = colorScheme == .dark
+        let selectedInk = isDark ? Color.black.opacity(0.88) : Color.white.opacity(0.95)
+        return Text(date)
             .harborFont(10, weight: isSelected || isToday ? .semibold : .medium)
-            .foregroundStyle(isSelected ? Color.black.opacity(0.86) : (isToday ? Color.primary.opacity(0.85) : Color.secondary))
+            .lineLimit(1)
+            .minimumScaleFactor(0.82)
+            .foregroundStyle(isSelected ? selectedInk : (isToday ? Color.primary.opacity(0.88) : Color.secondary))
     }
 
     private func dateCircle(date: Date, isToday: Bool, isSelected: Bool) -> some View {
-        ZStack {
+        let isDark = colorScheme == .dark
+        let selectedInk = isDark ? Color.black.opacity(0.88) : Color.white.opacity(0.95)
+        let size: CGFloat = rowHeight < 45 ? 18 : 20
+        return ZStack {
             Circle()
-                .fill(isToday && !isSelected ? Color.white.opacity(0.24) : .clear)
-                .frame(width: 20, height: 20)
+                .fill(isToday && !isSelected ? Color.primary.opacity(isDark ? 0.22 : 0.13) : .clear)
+                .frame(width: size, height: size)
             Text("\(date.date)")
-                .harborFont(12.5, weight: isSelected || isToday ? .semibold : .medium)
+                .harborFont(rowHeight < 45 ? 12 : 12.5, weight: isSelected || isToday ? .semibold : .medium)
                 .monospacedDigit()
-                .foregroundStyle(isSelected ? Color.black.opacity(0.86) : (isToday ? Color.white : Color.secondary))
+                .foregroundStyle(isSelected ? selectedInk : (isToday ? Color.primary : Color.secondary))
+        }
+    }
+
+    private func cancelUnlockTask() {
+        unlockTask?.cancel()
+        unlockTask = nil
+        unlockTaskID = nil
+    }
+
+    private func scroll(to index: Int, animated: Bool) {
+        guard isActiveWheel else { return }
+        guard scrollSync.beginProgrammatic(to: index, current: scrollPosition) else {
+            cancelUnlockTask()
+            return
+        }
+        performScroll(to: index, animated: animated)
+    }
+
+    private func performScroll(to index: Int, animated: Bool) {
+        guard isActiveWheel else {
+            cancelUnlockTask()
+            return
+        }
+        cancelUnlockTask()
+        if animated && !reduceMotion {
+            withAnimation(HarborMotion.snappy) {
+                scrollPosition = index
+            }
+        } else {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                scrollPosition = index
+            }
+        }
+        let fallbackMs: Int = (animated && !reduceMotion) ? 450 : 180
+        let taskID = UUID()
+        unlockTaskID = taskID
+        unlockTask = Task { @MainActor in
+            do {
+                try await Task.sleep(for: .milliseconds(fallbackMs))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, unlockTaskID == taskID, isActiveWheel else { return }
+            unlockTask = nil
+            unlockTaskID = nil
+            scrollSync.cancelProgrammatic()
         }
     }
 
     func handleScrollChange(newValue: Int?, config: Config) {
-        guard let newIndex = newValue else { return }
-        let spacerNum = config.offset
-        let dateCount = totalDateItems()
-        guard (spacerNum..<(spacerNum + dateCount)).contains(newIndex) else { return }
-        let date = dateForItemIndex(index: newIndex, spacerNum: spacerNum)
-        if !Calendar.current.isDate(date, inSameDayAs: selectedDate) {
-            selectedDate = date
+        guard isActiveWheel,
+              let newIndex = newValue,
+              let date = CalendarWheelMath.date(for: newIndex, config: config, today: referenceDay, calendar: referenceCalendar) else { return }
+        let normalized = referenceCalendar.startOfDay(for: date)
+        if !referenceCalendar.isDate(normalized, inSameDayAs: selectedDate) {
+            selectedDate = normalized
             if Defaults[.enableHaptics] {
                 haptics.toggle()
             }
         }
-    }
-
-    private func scrollToToday(config: Config) {
-        let today = Date()
-        byClick = true
-        scrollPosition = indexForDate(today)
-        selectedDate = today
-    }
-
-    // MARK: - Index/Date mapping with steps and spacers
-    private func indexForDate(_ date: Date) -> Int {
-        let spacerNum = config.offset
-        let cal = Calendar.current
-        let today = cal.startOfDay(for: Date())
-        let startDate = cal.startOfDay(for: cal.date(byAdding: .day, value: -config.past, to: today) ?? today)
-        let target = cal.startOfDay(for: date)
-        let days = cal.dateComponents([.day], from: startDate, to: target).day ?? 0
-        let stepIndex = max(0, min(days / max(config.steps, 1), totalDateItems() - 1))
-        return spacerNum + stepIndex
-    }
-
-    private func dateForItemIndex(index: Int, spacerNum: Int) -> Date {
-        let cal = Calendar.current
-        let today = cal.startOfDay(for: Date())
-        let startDate = cal.date(byAdding: .day, value: -config.past, to: today) ?? today
-        let stepIndex = index - spacerNum
-        return cal.date(byAdding: .day, value: stepIndex * max(config.steps, 1), to: startDate) ?? today
-    }
-
-    private func totalDateItems() -> Int {
-        let range = config.past + config.future
-        let step = max(config.steps, 1)
-        return Int(ceil(Double(range) / Double(step))) + 1
     }
 
     private func dateToString(for date: Date) -> String {
@@ -195,51 +357,70 @@ struct WheelPicker: View {
 }
 
 struct CalendarView: View {
+    @HarborAccent private var harborAccent
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var calendarManager = CalendarManager.shared
-    @State private var selectedDate = Date()
+    @State private var selectedDate: Date
+
+    init() {
+        _selectedDate = State(initialValue: Calendar.current.startOfDay(for: CalendarManager.shared.currentWeekStartDate))
+    }
 
     var body: some View {
+        let selectedDay = Calendar.current.startOfDay(for: selectedDate)
+        let referenceContext = calendarManager.wheelReferenceContext
+        let isLoadingDay = calendarManager.isLoading && calendarManager.loadedAnchorDate != selectedDay
         VStack(spacing: 2) {
-            HStack(alignment: .center, spacing: 7) {
-                let viewingToday = Calendar.current.isDateInToday(selectedDate)
+            HStack(alignment: .center, spacing: 6) {
+                let viewingToday = Calendar.current.isDateInToday(selectedDay)
                 Button {
-                    withAnimation(HarborMotion.snappy) {
-                        selectedDate = Date()
+                    let today = Calendar.current.startOfDay(for: Date())
+                    guard !Calendar.current.isDate(selectedDay, inSameDayAs: today) else { return }
+                    withAnimation(reduceMotion ? nil : HarborMotion.snappy) {
+                        selectedDate = today
                     }
                 } label: {
                     VStack(alignment: .leading, spacing: 1.5) {
-                        Text(selectedDate.formatted(.dateTime.month(.abbreviated))).notchReadableText()
+                        Text(selectedDay.formatted(.dateTime.month(.abbreviated))).notchReadableText()
                             .harborFont(12.5, weight: .semibold)
                             .foregroundStyle(.primary)
                         HStack(spacing: 3) {
-                            Text(selectedDate.formatted(.dateTime.year())).notchReadableText()
+                            Text(selectedDay.formatted(.dateTime.year())).notchReadableText()
                                 .harborFont(10, weight: .medium)
                                 .monospacedDigit()
                                 .foregroundStyle(Color.primary.opacity(0.84))
                             if !viewingToday {
                                 Text("· 今").notchReadableText()
                                     .harborFont(9.5, weight: .semibold)
-                                    .foregroundStyle(Color.effectiveAccent)
+                                    .foregroundStyle(harborAccent)
                             }
                         }
                     }
+                    .frame(minWidth: 42, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help(viewingToday ? "当前为今天" : "点击快速回到今天")
                 .fixedSize(horizontal: true, vertical: false)
 
-                WheelPicker(selectedDate: $selectedDate, config: Config(), rowHeight: 33)
-                    .mask {
+                WheelPicker(
+                    selectedDate: $selectedDate,
+                    config: Config(),
+                    rowHeight: 38,
+                    referenceContext: referenceContext,
+                    isReferenceCurrent: { calendarManager.isCurrentWheelReferenceContext(referenceContext) }
+                )
+                .id(referenceContext.epoch)
+                .mask {
                         HStack(spacing: 0) {
                             LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
-                                .frame(width: 20)
+                                .frame(width: 10)
                             Rectangle().fill(.black)
                             LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                                .frame(width: 20)
+                                .frame(width: 10)
                         }
                     }
-                    .frame(height: 33)
+                    .frame(height: 38)
                 if calendarManager.hasCalendarAccess {
                     Menu {
                         Button("刷新系统日历来源") { Task { await calendarManager.refreshCalendarSources() } }
@@ -279,12 +460,12 @@ struct CalendarView: View {
                     }
                     .buttonStyle(HarborSystemButtonStyle(.bordered))
                     if !calendarManager.events.isEmpty {
-                        EventListView(events: calendarManager.events, days: calendarManager.agendaDays, compact: true)
+                        EventListView(events: calendarManager.events, days: calendarManager.agendaDays, compact: true, isLoadingDay: isLoadingDay)
                     }
                 }
                 .frame(maxWidth: .infinity)
             } else {
-                EventListView(events: calendarManager.events, days: calendarManager.agendaDays, compact: true)
+                EventListView(events: calendarManager.events, days: calendarManager.agendaDays, compact: true, isLoadingDay: isLoadingDay)
             }
         }
         .listRowBackground(Color.clear)
@@ -292,8 +473,11 @@ struct CalendarView: View {
         .onChange(of: calendarManager.currentDay) { _, day in
             if calendarManager.currentWeekStartDate == day { selectedDate = day }
         }
-        .task(id: Calendar.current.startOfDay(for: selectedDate)) {
-            await calendarManager.updateCurrentDate(selectedDate)
+        .task(id: selectedDay) {
+            if calendarManager.currentWeekStartDate != selectedDay {
+                do { try await Task.sleep(for: .milliseconds(45)) } catch { return }
+            }
+            await calendarManager.updateCurrentDate(selectedDay)
         }
     }
 
@@ -364,41 +548,40 @@ struct EventListView: View {
     let events: [EventModel]
     var days: [Date] = []
     var compact = false
+    var isLoadingDay = false
+    @Default(.hideAllDayEvents) private var hideAllDayEvents
+    @Default(.hideCompletedReminders) private var hideCompletedReminders
     @Default(.autoScrollToNextEvent) private var autoScrollToNextEvent
     @Default(.showFullEventTitles) private var showFullEventTitles
     @State private var hoveredRowID: String?
 
 
-    static func filteredEvents(events: [EventModel]) -> [EventModel] {
-        events.filter { event in
-            if event.type.isReminder {
-                if case .reminder(let completed) = event.type {
-                    return !completed || !Defaults[.hideCompletedReminders]
-                }
-            }
-            // Filter out all-day events if setting is enabled
-            if event.isAllDay && Defaults[.hideAllDayEvents] {
-                return false
-            }
+    static func filteredEvents(events: [EventModel], hideAllDay: Bool, hideCompleted: Bool) -> [EventModel] {
+        guard hideAllDay || hideCompleted else { return events }
+        return events.filter { event in
+            if hideAllDay && event.isAllDay { return false }
+            if hideCompleted, case .reminder(true) = event.type { return false }
             return true
         }
     }
 
-    private var filteredEvents: [EventModel] {
-        Self.filteredEvents(events: events)
-    }
-
-    private func scrollToRelevantEvent(proxy: ScrollViewProxy) {
+    private func scrollToRelevantEvent(_ filteredEvents: [EventModel], proxy: ScrollViewProxy) {
         guard autoScrollToNextEvent else { return }
         let now = Date()
         // Determine a single target using preferred search order:
         // 1) first non-all-day upcoming/in-progress event
         // 2) first all-day event
         // 3) last event (fallback)
-        let nonAllDayUpcoming = filteredEvents.first(where: { !$0.isAllDay && $0.end > now })
-        let firstAllDay = filteredEvents.first(where: { $0.isAllDay })
-        let lastEvent = filteredEvents.last
-        guard let target = nonAllDayUpcoming ?? firstAllDay ?? lastEvent else { return }
+        let target: EventModel?
+        if days.count == 1, !Calendar.current.isDateInToday(days[0]) {
+            target = filteredEvents.first
+        } else {
+            let nonAllDayUpcoming = filteredEvents.first(where: { !$0.isAllDay && $0.end > now })
+            let firstAllDay = filteredEvents.first(where: { $0.isAllDay })
+            let lastEvent = filteredEvents.last
+            target = nonAllDayUpcoming ?? firstAllDay ?? lastEvent
+        }
+        guard let target else { return }
 
         Task { @MainActor in
             withTransaction(Transaction(animation: nil)) {
@@ -408,6 +591,7 @@ struct EventListView: View {
     }
 
     var body: some View {
+        let filteredEvents = Self.filteredEvents(events: events, hideAllDay: hideAllDayEvents, hideCompleted: hideCompletedReminders)
         ScrollViewReader { proxy in
             HStack(alignment: .top, spacing: 16) {
                 if days.isEmpty {
@@ -432,7 +616,7 @@ struct EventListView: View {
                             AgendaDateRange.overlaps(start: $0.start, end: $0.end, day: day)
                         }
                         if dayEvents.isEmpty {
-                            Text(events.isEmpty ? "暂无日程" : "当前没有可显示的日程")
+                            Text(isLoadingDay ? "正在读取日程…" : (events.isEmpty ? "暂无日程" : "当前没有可显示的日程"))
                                 .notchReadableText()
                                 .font(.caption)
                                 .foregroundStyle(Color.primary.opacity(0.80))
@@ -446,10 +630,16 @@ struct EventListView: View {
                 }
             }
             .onAppear {
-                scrollToRelevantEvent(proxy: proxy)
+                scrollToRelevantEvent(filteredEvents, proxy: proxy)
+            }
+            .onChange(of: autoScrollToNextEvent) { _, enabled in
+                if enabled { scrollToRelevantEvent(filteredEvents, proxy: proxy) }
             }
             .onChange(of: filteredEvents) { _, _ in
-                scrollToRelevantEvent(proxy: proxy)
+                scrollToRelevantEvent(filteredEvents, proxy: proxy)
+            }
+            .onChange(of: days) { _, _ in
+                scrollToRelevantEvent(filteredEvents, proxy: proxy)
             }
         }
     }
@@ -489,7 +679,8 @@ struct EventListView: View {
                             .font(.caption.weight(isEndedToday ? .regular : .medium))
                             .foregroundStyle(rowInk)
                             .notchReadableText()
-                            .lineLimit(1)
+                            .lineLimit(showFullEventTitles ? nil : 1)
+                            .fixedSize(horizontal: false, vertical: showFullEventTitles)
                         Spacer(minLength: 3)
                         if isLive {
                             Text("进行中")
@@ -519,7 +710,7 @@ struct EventListView: View {
             .padding(.horizontal, 4)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isHovered ? Color.white.opacity(0.08) : (isLive ? calendarColor.opacity(0.08) : Color.clear))
+                    .fill(isHovered ? Color.primary.opacity(0.08) : (isLive ? calendarColor.opacity(0.10) : Color.clear))
             )
             .contentShape(Rectangle())
         }

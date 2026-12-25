@@ -7,12 +7,30 @@
 import Foundation
 import AppKit
 
+struct ShelfDepositEvent: Equatable, Identifiable {
+    let id: UUID
+    let addedCount: Int
+    let duplicateCount: Int
+    let totalCount: Int
+    let primaryName: String
+
+    var alreadyPresentOnly: Bool { addedCount == 0 && duplicateCount > 0 }
+}
+
 @MainActor
 final class ShelfStateViewModel: ObservableObject {
     static let shared = ShelfStateViewModel()
 
     @Published private(set) var items: [ShelfItem] = [] {
         didSet {
+            sortedItemsCache = nil
+            // Pending refreshes belong to the exact file bookmark version.
+            // Invalidate before another version (or a removed item) can return.
+            if !pendingBookmarkUpdates.isEmpty {
+                pendingBookmarkUpdates = pendingBookmarkUpdates.filter { id, update in
+                    items.contains { $0.id == id && $0.kind == .file(bookmark: update.expected) }
+                }
+            }
             ShelfPersistenceService.shared.save(items)
             // The file-focus prompt only lives while the shelf still holds a
             // file. Text/link items do not keep it alive.
@@ -24,6 +42,7 @@ final class ShelfStateViewModel: ObservableObject {
     }
 
     @Published private(set) var isLoading: Bool = false
+    @Published private(set) var lastDepositEvent: ShelfDepositEvent? = nil
     private var pendingLoads = 0
 
     /// Process-local hint set when a newly dropped file is actually appended.
@@ -54,7 +73,11 @@ final class ShelfStateViewModel: ObservableObject {
     }
 
     // Queue for deferred bookmark updates to avoid publishing during view updates
-    private var pendingBookmarkUpdates: [ShelfItem.ID: Data] = [:]
+    private struct BookmarkRefresh {
+        let expected: Data
+        let refreshed: Data
+    }
+    private var pendingBookmarkUpdates: [ShelfItem.ID: BookmarkRefresh] = [:]
     private var updateTask: Task<Void, Never>?
 
     private init() {
@@ -62,17 +85,32 @@ final class ShelfStateViewModel: ObservableObject {
     }
 
 
-    func add(_ newItems: [ShelfItem]) {
+    func add(_ newItems: [ShelfItem], announceDeposit: Bool = true) {
         guard !newItems.isEmpty else { return }
         var merged = items
         // Deduplicate by identityKey while preserving order (existing first)
-        var seen: Set<String> = Set(merged.map { $0.identityKey })
+        var indexByKey: [String: Int] = [:]
+        for (idx, existing) in merged.enumerated() {
+            indexByKey[existing.identityKey] = idx
+        }
         var appendedFile = false
+        var addedCount = 0
+        var duplicateCount = 0
+        let now = Date()
         for it in newItems {
             let key = it.identityKey
-            if !seen.contains(key) {
+            if let existingIndex = indexByKey[key] {
+                duplicateCount += 1
+                merged[existingIndex].lastUsedAt = now
+                // A manual drop promotes an existing staged file. Copying an
+                // already permanent item must never put it on the expiry clock.
+                if merged[existingIndex].isStaged {
+                    merged[existingIndex].stagedAt = it.stagedAt
+                }
+            } else {
+                indexByKey[key] = merged.count
                 merged.append(it)
-                seen.insert(key)
+                addedCount += 1
                 if case .file = it.kind { appendedFile = true }
             }
         }
@@ -82,12 +120,26 @@ final class ShelfStateViewModel: ObservableObject {
             filePriorityActive = true
             emptyShelfFallbackPending = false
         }
+        if announceDeposit {
+            let firstName = newItems.first?.displayName.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let primaryName = firstName.isEmpty ? "文件" : firstName
+            lastDepositEvent = ShelfDepositEvent(
+                id: UUID(),
+                addedCount: addedCount,
+                duplicateCount: duplicateCount,
+                totalCount: newItems.count,
+                primaryName: primaryName
+            )
+        }
     }
 
     /// Display order: most recently used first. Ties keep their stored order,
     /// so nothing shuffles on its own.
+    private var sortedItemsCache: [ShelfItem]?
     var sortedItems: [ShelfItem] {
-        items.enumerated()
+        guard items.count > 1 else { return items }
+        if let cached = sortedItemsCache { return cached }
+        let sorted = items.enumerated()
             .sorted { lhs, rhs in
                 if lhs.element.usageDate != rhs.element.usageDate {
                     return lhs.element.usageDate > rhs.element.usageDate
@@ -95,6 +147,8 @@ final class ShelfStateViewModel: ObservableObject {
                 return lhs.offset < rhs.offset
             }
             .map(\.element)
+        sortedItemsCache = sorted
+        return sorted
     }
 
     var stagedItems: [ShelfItem] { items.filter(\.isStaged) }
@@ -109,10 +163,16 @@ final class ShelfStateViewModel: ObservableObject {
     /// One-tap cleanup of everything the clipboard watcher staged. Hand-dropped
     /// items are deliberately left alone.
     func clearStaged(removingFromDisk: Bool = false) {
-        for item in stagedItems {
-            if removingFromDisk { item.cleanupStoredData() }
-            items.removeAll { $0.id == item.id }
-        }
+        guard hasStagedItems else { return }
+        if removingFromDisk { stagedItems.forEach { $0.cleanupStoredData() } }
+        items.removeAll { $0.isStaged }
+    }
+
+    /// Drop only expired clipboard references, in one persistence write.
+    /// Files on the user's disk, including manually deposited copies, stay put.
+    func expireStaged(through cutoff: Date) {
+        guard items.contains(where: { ($0.stagedAt ?? .distantFuture) <= cutoff }) else { return }
+        items.removeAll { ($0.stagedAt ?? .distantFuture) <= cutoff }
     }
 
     func remove(_ item: ShelfItem) {
@@ -120,11 +180,25 @@ final class ShelfStateViewModel: ObservableObject {
         items.removeAll { $0.id == item.id }
     }
 
-    func updateBookmark(for item: ShelfItem, bookmark: Data) {
-        guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
-        if case .file = items[idx].kind {
-            items[idx].kind = .file(bookmark: bookmark)
+    func remove(_ itemsToRemove: [ShelfItem]) {
+        guard !itemsToRemove.isEmpty else { return }
+        let ids = Set(itemsToRemove.map(\.id))
+        for item in itemsToRemove {
+            item.cleanupStoredData()
         }
+        items.removeAll { ids.contains($0.id) }
+    }
+
+    func updateBookmark(for item: ShelfItem, bookmark: Data) {
+        guard case .file(let expected) = item.kind else { return }
+        applyBookmarkRefresh(id: item.id, expected: expected, refreshed: bookmark)
+    }
+
+    private func applyBookmarkRefresh(id: ShelfItem.ID, expected: Data, refreshed: Data) {
+        guard expected != refreshed,
+              let idx = items.firstIndex(where: { $0.id == id }),
+              items[idx].kind == .file(bookmark: expected) else { return }
+        items[idx].kind = .file(bookmark: refreshed)
     }
 
     func renameFile(id: ShelfItem.ID, to name: String) throws -> ShelfItem {
@@ -162,23 +236,28 @@ final class ShelfStateViewModel: ObservableObject {
     }
 
     private func scheduleDeferredBookmarkUpdate(for item: ShelfItem, bookmark: Data) {
-        pendingBookmarkUpdates[item.id] = bookmark
-        
-        // Cancel existing task and schedule a new one
-        updateTask?.cancel()
+        guard case .file(let expected) = item.kind, expected != bookmark,
+              items.contains(where: { $0.id == item.id && $0.kind == .file(bookmark: expected) }) else { return }
+        pendingBookmarkUpdates[item.id] = BookmarkRefresh(expected: expected, refreshed: bookmark)
+        scheduleBookmarkDrainIfNeeded()
+    }
+
+    /// Keep one deferred drain. A view refreshing another file need not cancel
+    /// a scheduled drain; the most recent refresh for the same version wins.
+    private func scheduleBookmarkDrainIfNeeded() {
+        guard updateTask == nil, !pendingBookmarkUpdates.isEmpty else { return }
         updateTask = Task { @MainActor [weak self] in
             await Task.yield()
-            
-            guard let self = self else { return }
-            
-            for (itemID, bookmarkData) in self.pendingBookmarkUpdates {
-                if let idx = self.items.firstIndex(where: { $0.id == itemID }),
-                   case .file = self.items[idx].kind {
-                    self.items[idx].kind = .file(bookmark: bookmarkData)
-                }
+            guard let self else { return }
+            // Take only the keys, not stale copies of their updates: writing
+            // one item can invalidate another queued refresh.
+            for itemID in Array(self.pendingBookmarkUpdates.keys) {
+                guard let update = self.pendingBookmarkUpdates.removeValue(forKey: itemID) else { continue }
+                self.applyBookmarkRefresh(id: itemID, expected: update.expected, refreshed: update.refreshed)
             }
-            
-            self.pendingBookmarkUpdates.removeAll()
+            self.updateTask = nil
+            // Synchronous observers may have enqueued an additional item.
+            self.scheduleBookmarkDrainIfNeeded()
         }
     }
 

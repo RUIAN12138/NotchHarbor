@@ -1341,13 +1341,13 @@ private struct HarborFullScreenGuideView: View {
                 let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
                 ZStack {
                     if #available(macOS 26.0, *) {
-                        Color.clear.glassEffect(.clear.tint(.black.opacity(0.34)), in: shape)
+                        Color.clear.glassEffect(.clear.tint(Color(red: 0.03, green: 0.04, blue: 0.07).opacity(0.24)), in: shape)
                     } else {
                         shape.fill(.ultraThinMaterial)
                     }
                     shape.fill(
                         LinearGradient(
-                            colors: [Color(red: 0.07, green: 0.08, blue: 0.12).opacity(0.76), Color(red: 0.05, green: 0.06, blue: 0.09).opacity(0.68)],
+                            colors: [Color(red: 0.045, green: 0.055, blue: 0.095).opacity(0.68), Color(red: 0.03, green: 0.038, blue: 0.068).opacity(0.58)],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
@@ -1359,13 +1359,22 @@ private struct HarborFullScreenGuideView: View {
                         endRadius: 240
                     )
                     .clipShape(shape)
+                    HarborLiquidRim(
+                        shape: shape,
+                        spec: HarborGlassSpec(dark: true),
+                        lineWidth: 0.95,
+                        sheenBand: 14,
+                        contour: true,
+                        dualSpecular: true,
+                        intensity: 1.05
+                    )
                     shape.strokeBorder(
                         LinearGradient(
-                            colors: [.white.opacity(0.38), meta.accent.opacity(0.34), .white.opacity(0.10)],
+                            colors: [meta.accent.opacity(0.32), .clear, meta.accent.opacity(0.16)],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         ),
-                        lineWidth: 1.0
+                        lineWidth: 0.85
                     )
                 }
             }

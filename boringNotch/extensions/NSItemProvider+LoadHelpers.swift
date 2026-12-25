@@ -17,19 +17,60 @@ extension NSItemProvider {
     }
 
     
-    /// Detects if this is a file dragged from the filesystem
+    /// Detects if this is a file dragged from the filesystem.
+    /// Prefers `loadObject(ofClass: URL.self)` so AppKit preserves any attached
+    /// App Sandbox security-scoped extension token and resolves file reference URLs.
     func extractFileURL() async -> URL? {
+        if canLoadObject(ofClass: URL.self) {
+            let loaded: URL? = await withCheckedContinuation { cont in
+                _ = self.loadObject(ofClass: URL.self) { url, _ in
+                    if let url, url.isFileURL {
+                        cont.resume(returning: (url as NSURL).filePathURL ?? url)
+                    } else {
+                        cont.resume(returning: nil)
+                    }
+                }
+            }
+            if let loaded { return loaded }
+        }
         if hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
             return await loadFileURL(typeIdentifier: UTType.fileURL.identifier)
         }
         return nil
+    }
+
+    /// Fallback for file promises or sandbox-restricted providers: copies the
+    /// represented file into TemporaryFileStorageService so the drop succeeds.
+    func loadPromisedFileCopy() async -> URL? {
+        let candidateTypes: [String] = [
+            UTType.fileURL.identifier,
+            UTType.item.identifier,
+            UTType.data.identifier,
+        ]
+        guard let typeID = candidateTypes.first(where: { hasItemConformingToTypeIdentifier($0) }) else {
+            return nil
+        }
+        let existingSuggestedName = self.suggestedName
+        let copiedData: (Data, String?)? = await withCheckedContinuation { cont in
+            loadFileRepresentation(forTypeIdentifier: typeID) { url, _ in
+                guard let url, let data = try? Data(contentsOf: url) else {
+                    cont.resume(returning: nil)
+                    return
+                }
+                let name = existingSuggestedName ?? url.lastPathComponent
+                cont.resume(returning: (data, name))
+            }
+        }
+        guard let (data, name) = copiedData else { return nil }
+        return await TemporaryFileStorageService.shared.createTempFile(for: .data(data, suggestedName: name))
     }
     
     /// Loads raw data for the given type identifier
     func loadData() async -> Data? {
         NSLog(String(describing: self.registeredTypeIdentifiers))
         guard hasItemConformingToTypeIdentifier(UTType.data.identifier) else { return nil }
-        return await withCheckedContinuation { (cont: CheckedContinuation<Data?, Never>) in
+        let existingSuggestedName = self.suggestedName
+        let loaded: (Data, String?)? = await withCheckedContinuation { (cont: CheckedContinuation<(Data, String?)?, Never>) in
             loadItem(forTypeIdentifier: UTType.data.identifier, options: nil) { item, error in
                 if let error = error {
                     print("Error loading data for type \(UTType.data.identifier): \(error.localizedDescription)")
@@ -41,7 +82,7 @@ extension NSItemProvider {
                         cont.resume(returning: nil)
                         return
                     }
-                    self.suggestedName = self.suggestedName ?? url.lastPathComponent
+                    let inferredName = existingSuggestedName ?? url.lastPathComponent
                     
                     let fileManager = FileManager.default
                     let folderURL = url.deletingLastPathComponent()
@@ -64,14 +105,19 @@ extension NSItemProvider {
                         print("Error: \(error.localizedDescription)")
                     }
                     
-                    cont.resume(returning: data)
+                    cont.resume(returning: (data, inferredName))
                 } else if let data = item as? Data {
-                    cont.resume(returning: data)
+                    cont.resume(returning: (data, existingSuggestedName))
                 } else {
                     cont.resume(returning: nil)
                 }
             }
         }
+        guard let (data, inferredName) = loaded else { return nil }
+        if self.suggestedName == nil, let inferredName {
+            self.suggestedName = inferredName
+        }
+        return data
     }
 
     /// Attempts to extract a URL (web link) from the provider
@@ -110,26 +156,45 @@ extension NSItemProvider {
                 }
                 var resolvedURL: URL?
                 if let url = item as? URL {
-                    // Direct URL provided
-                    resolvedURL = url
+                    // Direct URL provided (retains security scope when present)
+                    resolvedURL = (url as NSURL).filePathURL ?? url
                 } else if let data = item as? Data {
-                    // Some providers hand out a UTF-8 file URL string, others a bookmark. Prefer parsing string first.
-                    if let string = String(data: data, encoding: .utf8) {
-                        if let url = URL(string: string) {
-                            resolvedURL = url
+                    // An explicitly advertised raw absolute path cannot contain
+                    // NUL. Reject it before either URL initializer or fallback.
+                    if typeIdentifier == UTType.fileURL.identifier, data.contains(0),
+                       let rawPath = String(data: data, encoding: .utf8), rawPath.hasPrefix("/") {
+                        cont.resume(returning: nil)
+                        return
+                    }
+                    // Prefer NSURL(dataRepresentation:relativeTo:) so file reference URLs
+                    // (`file:///.file/id=...`) and sandbox tokens stay intact.
+                    if let nsurl = NSURL(dataRepresentation: data, relativeTo: nil) as URL?, nsurl.isFileURL {
+                        resolvedURL = (nsurl as NSURL).filePathURL ?? nsurl
+                    }
+                    if resolvedURL == nil, let string = String(data: data, encoding: .utf8) {
+                        if typeIdentifier == UTType.fileURL.identifier, string.hasPrefix("/") {
+                            resolvedURL = URL(fileURLWithPath: string)
+                        } else if let url = URL(string: string) {
+                            resolvedURL = (url as NSURL).filePathURL ?? url
                         } else if string.hasPrefix("/") {
-                            // Plain file system path
                             resolvedURL = URL(fileURLWithPath: string)
                         }
                     }
                     if resolvedURL == nil {
-                        // Fallback: try treating the data as a bookmark
                         let bookmark = Bookmark(data: data)
                         resolvedURL = bookmark.resolveURL()
                     }
                 } else if let string = item as? String {
-                    if let url = URL(string: string) {
-                        resolvedURL = url
+                    // A raw absolute path in a file-URL representation is not
+                    // a relative URL, even if URL(string:) accepts it.
+                    if typeIdentifier == UTType.fileURL.identifier, string.hasPrefix("/") {
+                        guard !string.utf8.contains(0) else {
+                            cont.resume(returning: nil)
+                            return
+                        }
+                        resolvedURL = URL(fileURLWithPath: string)
+                    } else if let url = URL(string: string) {
+                        resolvedURL = (url as NSURL).filePathURL ?? url
                     } else if string.hasPrefix("/") {
                         resolvedURL = URL(fileURLWithPath: string)
                     }

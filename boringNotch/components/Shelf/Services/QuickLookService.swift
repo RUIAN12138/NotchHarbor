@@ -11,92 +11,133 @@ import SwiftUI
 import QuickLookUI
 import AppKit
 
+/// Owns just the observer and successful security-scope acquisitions of one
+/// preview session. Idempotent release also covers service destruction.
+private final class QuickLookSessionResources {
+    var observer: NSObjectProtocol?
+    private(set) var accessingURLs: [URL]
+
+    init(urls: [URL]) {
+        accessingURLs = urls.filter { url in
+            !url.isFileURL || url.startAccessingSecurityScopedResource()
+        }
+    }
+
+    func release() {
+        guard observer != nil || !accessingURLs.isEmpty else { return }
+        let oldObserver = observer
+        observer = nil
+        let oldURLs = accessingURLs
+        accessingURLs.removeAll()
+        if let oldObserver { NotificationCenter.default.removeObserver(oldObserver) }
+        NSLog("Stopping access to \(oldURLs.count) URLs")
+        for url in oldURLs where url.isFileURL {
+            url.stopAccessingSecurityScopedResource()
+        }
+    }
+
+    deinit { release() }
+}
+
 @MainActor
 final class QuickLookService: ObservableObject {
     @Published var urls: [URL] = []
     @Published var selectedURL: URL?
-
     @Published var isQuickLookOpen: Bool = false
 
     private var previewPanel: QLPreviewPanel?
-    private var dataSource: QuickLookDataSource?
-    private var accessingURLs: [URL] = []
-    private var previewPanelObserver: Any?
+    private var previewSession: UUID?
+    private var resources: QuickLookSessionResources?
+
+    // Main-actor publication can synchronously call another lifecycle operation.
+    // Finish the current state mutation first so a willSet from the old
+    // operation cannot overwrite a newer show/hide.
+    private enum Action {
+        case show([URL], selectFirst: Bool)
+        case updateSelection([URL])
+        case hide
+        case panelClosed(UUID, QLPreviewPanel)
+    }
+    private var pendingActions: [Action] = []
+    private var applyingAction = false
 
     func show(urls: [URL], selectFirst: Bool = true, slideshow: Bool = false) {
         guard !urls.isEmpty else { return }
-        stopAccessingCurrentURLs()
-        accessingURLs = urls.filter { url in
-            if url.isFileURL {
-                return url.startAccessingSecurityScopedResource()
-            }
-            return true
-        }
-        self.urls = accessingURLs
-        self.isQuickLookOpen = true
-        if selectFirst {
-            self.selectedURL = accessingURLs.first
-        }
-        // Observe the shared Quick Look preview panel closing so we can relinquish security scope
-        let panel = QLPreviewPanel.shared()
-        // Remove any existing observer for previous panel
-        if let prev = previewPanel {
-            NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: prev)
-        }
-        previewPanel = panel
-        NotificationCenter.default.addObserver(self, selector: #selector(previewPanelWillClose(_:)), name: NSWindow.willCloseNotification, object: panel)
+        perform(.show(urls, selectFirst: selectFirst))
     }
 
     func hide() {
-        stopAccessingCurrentURLs()
+        perform(.hide)
+    }
+
+    private func perform(_ action: Action) {
+        pendingActions.append(action)
+        guard !applyingAction else { return }
+        applyingAction = true
+        defer { applyingAction = false }
+        while !pendingActions.isEmpty {
+            switch pendingActions.removeFirst() {
+            case let .show(urls, selectFirst):
+                applyShow(urls: urls, selectFirst: selectFirst)
+            case let .updateSelection(urls):
+                if isQuickLookOpen { applyShow(urls: urls, selectFirst: true) }
+            case .hide:
+                clearPreview()
+            case let .panelClosed(session, panel):
+                guard previewSession == session, previewPanel === panel else { continue }
+                clearPreview()
+            }
+        }
+    }
+
+    private func applyShow(urls: [URL], selectFirst: Bool) {
+        releaseCurrentSession()
+        let session = UUID()
+        let owned = QuickLookSessionResources(urls: urls)
+        resources = owned
+        previewSession = session
+        self.urls = owned.accessingURLs
+        self.isQuickLookOpen = true
+        if selectFirst { self.selectedURL = owned.accessingURLs.first }
+
+        // The shared panel may be reused by later logical preview sessions.
+        // Capture this session at registration, before the asynchronous hop.
+        if let panel = QLPreviewPanel.shared() {
+            previewPanel = panel
+            owned.observer = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification, object: panel, queue: nil
+            ) { [weak self, weak panel] _ in
+                Task { @MainActor [weak self, weak panel] in
+                    guard let self, let panel else { return }
+                    self.perform(.panelClosed(session, panel))
+                }
+            }
+        }
+    }
+
+    private func releaseCurrentSession() {
+        previewSession = nil
+        previewPanel = nil
+        let owned = resources
+        resources = nil
+        owned?.release()
+    }
+
+    private func clearPreview() {
+        releaseCurrentSession()
+        // Presentation is driven by the existing SwiftUI selectedURL binding.
         selectedURL = nil
         urls.removeAll()
         isQuickLookOpen = false
-        if let panel = previewPanel, panel.isVisible {
-            panel.orderOut(nil)
-        }
-        if let panel = previewPanel {
-            NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: panel)
-            previewPanel = nil
-        }
     }
-    
-    private func stopAccessingCurrentURLs() {
-        NSLog("Stopping access to \(accessingURLs.count) URLs")
-        for url in accessingURLs where url.isFileURL {
-            url.stopAccessingSecurityScopedResource()
-        }
-        accessingURLs.removeAll()
-        // If Quick Look panel was closed externally, also remove observer and clear reference
-        if let panel = previewPanel {
-            NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: panel)
-            previewPanel = nil
-        }
-    }
-    
+
     func showQuickLook(urls: [URL]) {
         show(urls: urls, selectFirst: true, slideshow: false)
     }
 
     func updateSelection(urls: [URL]) {
-        guard isQuickLookOpen else { return }
-    show(urls: urls, selectFirst: true)
-    }
-}
-
-extension QuickLookService {
-    @objc private func previewPanelWillClose(_ notification: Notification) {
-        guard let panel = notification.object as? QLPreviewPanel, panel === previewPanel else { return }
-        // Ensure cleanup happens on main actor
-        Task { @MainActor in
-            stopAccessingCurrentURLs()
-            selectedURL = nil
-            urls.removeAll()
-            isQuickLookOpen = false
-            // Remove observer and clear reference
-            NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: panel)
-            previewPanel = nil
-        }
+        guard !urls.isEmpty else { return }
+        perform(.updateSelection(urls))
     }
 }
 

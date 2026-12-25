@@ -87,7 +87,7 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
         // Only a release over the shelf can be followed by its drop callback.
         // Release desktop drops immediately so Finder owns the rest of the drag.
         guard let model = shelfViewModel, model.externalFileDragActive,
-              model.shelfFileDropFrame(preparesExpansion: Defaults[.expandedDragDetection])
+              model.shelfFileDropFrame()
                 .contains(NSEvent.mouseLocation) else {
             clearExternalFileDragActiveImmediately()
             return
@@ -398,7 +398,11 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
 
     func applyGlobalAppearance() {
         let preset = Defaults[.notchGlassPreset]
-        if preset == .pureBlack || (Defaults[.notchGlassUserCustomized] && preset == .siriFade) {
+        let forcesDark = !Defaults[.siriGlassEnabled]
+            || preset == .pureBlack
+            || (Defaults[.notchGlassUserCustomized]
+                && (preset == .siriFade || (Defaults[.notchTopDarkness] >= 0.55 && Defaults[.notchBlackCoverage] >= 0.28)))
+        if forcesDark {
             appearance = NSAppearance(named: .darkAqua)
             return
         }
@@ -421,25 +425,32 @@ class BoringNotchSkyLightWindow: NSPanel, NSWindowDelegate {
 
         Defaults.publisher(.appAppearance)
             .sink { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.applyGlobalAppearance()
-                }
+                Task { @MainActor [weak self] in self?.applyGlobalAppearance() }
             }
             .store(in: &observers)
-
         Defaults.publisher(.notchGlassPreset)
             .sink { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.applyGlobalAppearance()
-                }
+                Task { @MainActor [weak self] in self?.applyGlobalAppearance() }
             }
             .store(in: &observers)
-
         Defaults.publisher(.notchGlassUserCustomized)
             .sink { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.applyGlobalAppearance()
-                }
+                Task { @MainActor [weak self] in self?.applyGlobalAppearance() }
+            }
+            .store(in: &observers)
+        Defaults.publisher(.siriGlassEnabled)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in self?.applyGlobalAppearance() }
+            }
+            .store(in: &observers)
+        Defaults.publisher(.notchTopDarkness)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in self?.applyGlobalAppearance() }
+            }
+            .store(in: &observers)
+        Defaults.publisher(.notchBlackCoverage)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in self?.applyGlobalAppearance() }
             }
             .store(in: &observers)
     }

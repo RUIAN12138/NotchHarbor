@@ -47,7 +47,8 @@ struct MarqueeText: View {
     }
     
     private var needsScrolling: Bool {
-        !reduceMotion && textSize.width > frameWidth
+        // Measured HStack holds two identical Texts with 20 pt spacing, so textSize.width is singleWidth + 10.
+        !reduceMotion && max(0, textSize.width - 10) > frameWidth
     }
     
     var body: some View {

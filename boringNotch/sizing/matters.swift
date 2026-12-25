@@ -31,7 +31,7 @@ enum SystemIslandHoverGeometry {
             }
         }
     }
-    static let agentWingWidth: CGFloat = 34
+    static let agentWingWidth: CGFloat = 40
     static func capsuleContains(_ point: CGPoint, screen: CGRect, width: CGFloat, height: CGFloat) -> Bool {
         guard width.isFinite, height.isFinite, height > 0, width >= height,
               screen.width >= width, screen.height >= height else { return false }
@@ -111,6 +111,17 @@ enum SystemIslandHoverGeometry {
         return observed.isFinite ? max(fallback, observed) : fallback
     }
 
+    // The visible closed-state cue is taller than the hover strip. The drop zone
+    // includes its lower edge, never the empty space of a future expanded panel.
+    static let shelfCueHeight: CGFloat = 30
+    static func closedShelfDropFrame(screen: CGRect, triggerWidth: CGFloat, topInset: CGFloat,
+                                     expanded: Bool) -> CGRect {
+        guard topInset.isFinite, triggerWidth.isFinite, triggerWidth > 0 else { return .null }
+        let margin: CGFloat = expanded ? 12 : 0
+        return shelfDropFrame(screen: screen, width: triggerWidth + 2 * margin,
+                              height: topInset + shelfCueHeight + margin, topInset: topInset)
+    }
+
     static func shelfDropFrame(screen: CGRect, width: CGFloat, height: CGFloat, topInset: CGFloat) -> CGRect {
         guard width > 0, height > topInset, topInset >= 0,
               screen.width > 0, screen.height > 0 else { return .null }
@@ -176,7 +187,7 @@ enum MusicPlayerImageSizes {
 }
 
 @MainActor func getScreenFrame(_ screenUUID: String? = nil) -> CGRect? {
-    var selectedScreen = NSScreen.main
+    var selectedScreen = NSScreen.primaryDisplay
 
     if let uuid = screenUUID {
         selectedScreen = NSScreen.screen(withUUID: uuid)
@@ -192,7 +203,7 @@ enum MusicPlayerImageSizes {
 /// Physical camera clearance in AppKit points, independent of the preferred
 /// height of the closed software notch.
 @MainActor func getPhysicalNotchSize(screenUUID: String?) -> CGSize? {
-    let screen = screenUUID.map { NSScreen.screen(withUUID: $0) } ?? NSScreen.main
+    let screen = screenUUID.map { NSScreen.screen(withUUID: $0) } ?? NSScreen.primaryDisplay
     guard let screen, screen.safeAreaInsets.top > 0,
           let left = screen.auxiliaryTopLeftArea,
           let right = screen.auxiliaryTopRightArea else { return nil }
@@ -207,7 +218,7 @@ enum MusicPlayerImageSizes {
     var notchHeight: CGFloat = Defaults[.nonNotchHeight]
     var notchWidth: CGFloat = 185
 
-    var selectedScreen = NSScreen.main
+    var selectedScreen = NSScreen.primaryDisplay
 
     if let uuid = screenUUID {
         selectedScreen = NSScreen.screen(withUUID: uuid)
@@ -229,7 +240,8 @@ enum MusicPlayerImageSizes {
             if Defaults[.notchHeightMode] == .matchRealNotchSize {
                 notchHeight = screen.safeAreaInsets.top
             } else if Defaults[.notchHeightMode] == .matchMenuBar {
-                notchHeight = screen.frame.maxY - screen.visibleFrame.maxY
+                let menuBarHeight = screen.frame.maxY - screen.visibleFrame.maxY
+                notchHeight = menuBarHeight > 0 ? menuBarHeight : screen.safeAreaInsets.top
             }
         } else {
             // This is a display WITHOUT a notch - use non-notch height settings
@@ -237,7 +249,9 @@ enum MusicPlayerImageSizes {
             if Defaults[.nonNotchHeightMode] == .matchRealNotchSize {
                 notchHeight = 32
             } else if Defaults[.nonNotchHeightMode] == .matchMenuBar {
-                notchHeight = screen.frame.maxY - screen.visibleFrame.maxY
+                let menuBarHeight = screen.effectiveMenuBarHeight
+                // External displays without a menu bar fall back cleanly instead of collapsing to 0 pt.
+                notchHeight = menuBarHeight > 0 ? menuBarHeight : max(24, Defaults[.nonNotchHeight])
             }
         }
     }

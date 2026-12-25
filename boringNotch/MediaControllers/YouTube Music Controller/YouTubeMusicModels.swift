@@ -78,14 +78,11 @@ extension PlaybackResponse {
     static func from(websocketData: [String: Any]) -> PlaybackResponse? {
         let songData = websocketData["song"] as? [String: Any]
         
-        let isPaused: Bool
-        if let paused = songData?["isPaused"] as? Bool {
-            isPaused = paused
-        } else if let playing = websocketData["isPlaying"] as? Bool {
-            isPaused = !playing
-        } else {
-            isPaused = true
-        }
+        let paused = songData?["isPaused"] as? Bool
+        let playing = websocketData["isPlaying"] as? Bool
+        // Preserve the existing paused default for a legitimate partial
+        // playback message; the field-presence guard below rejects empty data.
+        let isPaused = paused ?? playing.map { !$0 } ?? true
         
         let title = (songData?["title"] as? String) ??
                    (songData?["alternativeTitle"] as? String) ??
@@ -120,6 +117,13 @@ extension PlaybackResponse {
         }
         
         let volume = extractDouble(from: websocketData, key: "volume") ?? extractDouble(from: songData, key: "volume")
+
+        // A recognized event type alone is not a playback response.
+        // Presence, rather than truthiness/nonempty strings, keeps explicit
+        // false, zero and metadata clears valid under the original parser.
+        guard paused != nil || playing != nil || title != nil || artist != nil || album != nil
+                || elapsed != nil || duration != nil || imageSrc != nil || isShuffled != nil
+                || repeatModeInt != nil || volume != nil else { return nil }
 
         return PlaybackResponse(
             isPaused: isPaused,

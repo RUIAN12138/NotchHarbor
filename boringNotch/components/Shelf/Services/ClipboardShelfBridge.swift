@@ -8,6 +8,7 @@
 //
 
 import AppKit
+import Combine
 import Defaults
 import os
 
@@ -16,71 +17,114 @@ final class ClipboardShelfBridge {
     static let shared = ClipboardShelfBridge()
 
     private let log = Logger(subsystem: "com.notchharbor.app", category: "shelf.clipboard")
-    private var timer: Timer?
-    private var lastChangeCount = NSPasteboard.general.changeCount
-    /// Expiry countdowns keyed by the shelf item's identity, so a re-copy
-    /// restarts the clock instead of stacking two removals on one file.
-    private var expiryTasks: [String: Task<Void, Never>] = [:]
+    private var observations = Set<AnyCancellable>()
+    private var pollTimer: Timer?
+    private var expiryTimer: Timer?
+    private var lastChangeCount = 0
+    private var bookmarkTask: Task<Void, Never>?
+    private var generation = 0
 
     private init() {}
 
     func start() {
-        guard timer == nil else { return }
+        guard observations.isEmpty else { return }
+        Publishers.CombineLatest3(
+            Defaults.publisher(.boringShelf).map(\.newValue),
+            Defaults.publisher(.clipboardShelfEnabled).map(\.newValue),
+            ClipboardHistoryStore.shared.$isPaused
+        )
+        .map { $0 && $1 && !$2 }
+        .removeDuplicates()
+        .receive(on: RunLoop.main)
+        .sink { [weak self] enabled in self?.setWatching(enabled) }
+        .store(in: &observations)
+
+        // Rebuild from persisted dates after relaunch, re-copy and lifetime changes.
+        Publishers.CombineLatest(
+            ShelfStateViewModel.shared.$items.map { $0.compactMap(\.stagedAt).min() }.removeDuplicates(),
+            Defaults.publisher(.clipboardShelfLifetimeMinutes).map(\.newValue).removeDuplicates()
+        )
+        .receive(on: RunLoop.main)
+        .sink { [weak self] _ in self?.scheduleNextExpiry() }
+        .store(in: &observations)
+    }
+
+    func stop() {
+        observations.removeAll()
+        setWatching(false)
+        expiryTimer?.invalidate()
+        expiryTimer = nil
+    }
+
+    private var mayStage: Bool {
+        Defaults[.boringShelf] && Defaults[.clipboardShelfEnabled] && !ClipboardHistoryStore.shared.isPaused
+    }
+
+    private func setWatching(_ enabled: Bool) {
+        generation &+= 1
+        bookmarkTask?.cancel()
+        bookmarkTask = nil
+        pollTimer?.invalidate()
+        pollTimer = nil
+        guard enabled, mayStage else { return }
+        // Never import the contents copied while the feature was off or locked.
         lastChangeCount = NSPasteboard.general.changeCount
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.poll() }
         }
         timer.tolerance = 0.25
         RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
-        log.info("clipboard shelf watch started")
-    }
-
-    func stop() {
-        timer?.invalidate()
-        timer = nil
-        for task in expiryTasks.values { task.cancel() }
-        expiryTasks.removeAll()
+        pollTimer = timer
     }
 
     private func poll() {
-        guard Defaults[.clipboardShelfEnabled], Defaults[.boringShelf] else { return }
+        guard bookmarkTask == nil, mayStage else { return }
         let pasteboard = NSPasteboard.general
-        guard pasteboard.changeCount != lastChangeCount else { return }
-        lastChangeCount = pasteboard.changeCount
+        let change = pasteboard.changeCount
+        guard change != lastChangeCount else { return }
+        lastChangeCount = change
         guard let urls = pasteboard.readObjects(
             forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]
-        ) as? [URL], !urls.isEmpty else { return }
+        ) as? [URL], !urls.isEmpty, pasteboard.changeCount == change else { return }
 
-        let staged = urls.compactMap { url -> ShelfItem? in
-            guard FileManager.default.fileExists(atPath: url.path),
-                  let bookmark = try? Bookmark(url: url) else { return nil }
-            return ShelfItem(kind: .file(bookmark: bookmark.data), isTemporary: false,
-                             lastUsedAt: Date(), stagedAt: Date())
+        let stamp = Date()
+        let worker = Task.detached(priority: .utility) {
+            var bookmarks: [Data] = []
+            for url in urls {
+                if Task.isCancelled { break }
+                if let bookmark = try? Bookmark(url: url) { bookmarks.append(bookmark.data) }
+            }
+            return bookmarks
         }
-        guard !staged.isEmpty else { return }
-        ShelfStateViewModel.shared.add(staged)
-        for item in staged {
-            scheduleExpiry(identityKey: item.identityKey)
+        bookmarkTask = Task { @MainActor [weak self, generation] in
+            let data = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: { worker.cancel() }
+            guard let self, generation == self.generation else { return }
+            self.bookmarkTask = nil
+            guard !Task.isCancelled, self.mayStage, !data.isEmpty else { return }
+            let staged = data.map {
+                ShelfItem(kind: .file(bookmark: $0), isTemporary: false, lastUsedAt: stamp, stagedAt: stamp)
+            }
+            ShelfStateViewModel.shared.add(staged, announceDeposit: false)
+            self.log.info("clipboard staged \(staged.count, privacy: .public) file(s)")
         }
-        log.info("clipboard staged \(staged.count, privacy: .public) file(s), lifetime=\(Defaults[.clipboardShelfLifetimeMinutes], privacy: .public)min")
     }
 
-    private func scheduleExpiry(identityKey: String) {
-        expiryTasks[identityKey]?.cancel()
-        let minutes = max(1, Defaults[.clipboardShelfLifetimeMinutes])
-        expiryTasks[identityKey] = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(minutes * 60))
-            guard !Task.isCancelled, let self else { return }
-            self.expire(identityKey: identityKey)
+    private func scheduleNextExpiry() {
+        expiryTimer?.invalidate()
+        expiryTimer = nil
+        let shelf = ShelfStateViewModel.shared
+        let lifetime = TimeInterval(min(240, max(1, Defaults[.clipboardShelfLifetimeMinutes])) * 60)
+        let now = Date()
+        shelf.expireStaged(through: now.addingTimeInterval(-lifetime))
+        guard let earliest = shelf.items.compactMap(\.stagedAt).min() else { return }
+        let timer = Timer(fire: earliest.addingTimeInterval(lifetime), interval: 0, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleNextExpiry() }
         }
-    }
-
-    private func expire(identityKey: String) {
-        expiryTasks[identityKey] = nil
-        guard let item = ShelfStateViewModel.shared.items.first(where: { $0.identityKey == identityKey }) else { return }
-        ShelfStateViewModel.shared.remove(item)
-        log.info("clipboard staged file expired")
+        timer.tolerance = 0.5
+        RunLoop.main.add(timer, forMode: .common)
+        expiryTimer = timer
     }
 }

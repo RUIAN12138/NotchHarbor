@@ -66,10 +66,6 @@ struct MusicControllerSelectionView: View {
 
             Button(isEnglish ? "Continue" : "下一步", action: {
                 self.mediaController = self.selectedMediaController
-                NotificationCenter.default.post(
-                    name: Notification.Name.mediaControllerChanged,
-                    object: nil
-                )
                 onContinue()
             })
             .buttonStyle(HarborSystemButtonStyle(.prominent))
@@ -85,6 +81,7 @@ struct MusicControllerSelectionView: View {
 }
 
 struct ControllerOptionView: View {
+    @HarborAccent private var harborAccent
     let controller: MediaControllerType
     let isSelected: Bool
     var isEnglish: Bool = false
@@ -93,7 +90,7 @@ struct ControllerOptionView: View {
         HStack(spacing: 16) {
             HarborIcon(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                 .font(.title2)
-                .foregroundColor(isSelected ? .effectiveAccent : .secondary.opacity(0.5))
+                .foregroundColor(isSelected ? harborAccent : .secondary.opacity(0.5))
                 .harborAnimation(HarborMotion.bouncy, value: isSelected)
 
             VStack(alignment: .leading, spacing: 4) {
@@ -117,11 +114,11 @@ struct ControllerOptionView: View {
         .padding()
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(isSelected ? Color.effectiveAccent.opacity(0.15) : Color.clear)
+                .fill(isSelected ? harborAccent.opacity(0.15) : Color.clear)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(isSelected ? Color.effectiveAccent : Color.secondary.opacity(0.3), lineWidth: 1.5)
+                .stroke(isSelected ? harborAccent : Color.secondary.opacity(0.3), lineWidth: 1.5)
         )
         .contentShape(Rectangle())
     }

@@ -16,51 +16,64 @@ struct Bookmark: Sendable, Equatable, Codable {
     }
 
     init(url: URL) throws {
-        guard url.isFileURL, FileManager.default.fileExists(atPath: url.path) else {
-            throw NSError(domain: "Bookmark", code: 1, userInfo: [NSLocalizedDescriptionKey: "Not a valid file URL or file does not exist at \(url.path)"])
+        let resolved = (url as NSURL).filePathURL ?? url
+        guard resolved.isFileURL, FileManager.default.fileExists(atPath: resolved.path) else {
+            throw NSError(domain: "Bookmark", code: 1, userInfo: [NSLocalizedDescriptionKey: "Not a valid file URL or file does not exist at \(resolved.path)"])
         }
-        do {
-            let bookmark = try url.bookmarkData(
-                options: .withSecurityScope,
-                includingResourceValuesForKeys: nil,
-                relativeTo: nil
-            )
-            NSLog("✅ Successfully created bookmark for \(url.path)")
-            self.data = bookmark
-        } catch {
-            NSLog("❌ Failed to create bookmark for \(url.path): \(error.localizedDescription)")
-            throw error
+        let optionCandidates: [URL.BookmarkCreationOptions] = [
+            [.withSecurityScope],
+            [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
+            [],
+        ]
+        var lastError: Error?
+        for options in optionCandidates {
+            do {
+                let bookmark = try resolved.bookmarkData(
+                    options: options,
+                    includingResourceValuesForKeys: nil,
+                    relativeTo: nil
+                )
+                self.data = bookmark
+                return
+            } catch {
+                lastError = error
+            }
         }
+        let error = lastError ?? NSError(domain: "Bookmark", code: 2, userInfo: [NSLocalizedDescriptionKey: "Unable to create bookmark for \(resolved.path)"])
+        throw error
     }
 
     func resolve() -> (url: URL?, refreshedData: Data?) {
         guard !data.isEmpty else { return (nil, nil) }
         var isStale = false
-        do {
-            let url = try URL(
-                resolvingBookmarkData: data,
-                options: [.withSecurityScope],
-                relativeTo: nil,
-                bookmarkDataIsStale: &isStale
-            )
-            if isStale, let newData = try? url.bookmarkData(options: [.withSecurityScope]) {
-                NSLog("⚠️ Bookmark was stale for \(url.path), refreshed")
-                return (url, newData)
+        let resolveOptions: [URL.BookmarkResolutionOptions] = [
+            [.withSecurityScope],
+            [],
+        ]
+        for options in resolveOptions {
+            do {
+                let url = try URL(
+                    resolvingBookmarkData: data,
+                    options: options,
+                    relativeTo: nil,
+                    bookmarkDataIsStale: &isStale
+                )
+                if isStale, let refreshed = try? Bookmark(url: url).data {
+                    return (url, refreshed)
+                }
+                return (url, nil)
+            } catch {
+                continue
             }
-            return (url, nil)
-        } catch {
-            NSLog("❌ Failed to resolve bookmark: \(error.localizedDescription)")
-            return (nil, nil)
         }
+        NSLog("❌ Failed to resolve bookmark")
+        return (nil, nil)
     }
 
     func resolveURL() -> URL? {
         return resolve().url
     }
 
-    var refreshedData: Data? {
-        return resolve().refreshedData
-    }
     
     static func update(in items: inout [ShelfItem], for item: ShelfItem, newBookmark: Data) {
         guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }

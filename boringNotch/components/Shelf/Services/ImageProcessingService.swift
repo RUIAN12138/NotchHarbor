@@ -113,8 +113,7 @@ final class ImageProcessingService {
             throw ImageProcessingError.backgroundRemovalFailed
         }
         
-        let context = CIContext()
-        guard let result = context.createCGImage(output, from: output.extent) else {
+        guard let result = ciContext.createCGImage(output, from: output.extent) else {
             throw ImageProcessingError.backgroundRemovalFailed
         }
         
@@ -193,12 +192,11 @@ final class ImageProcessingService {
                 return nil
             }
             let ciImage = CIImage(cgImage: cgImage)
-            let context = CIContext()
             let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
             let options: [CIImageRepresentationOption: Any] = [
                 CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): quality
             ]
-            return try? context.heifRepresentation(of: ciImage, format: .RGBA8, colorSpace: colorSpace, options: options)
+            return ciContext.heifRepresentation(of: ciImage, format: .RGBA8, colorSpace: colorSpace, options: options)
         }
     }
     
@@ -248,14 +246,14 @@ final class ImageProcessingService {
         
         let pdfDocument = PDFDocument()
         
-        for (index, url) in imageURLs.enumerated() {
+        for url in imageURLs {
             guard let image = NSImage(contentsOf: url) else {
                 continue
             }
             
             let pdfPage = PDFPage(image: image)
             if let page = pdfPage {
-                pdfDocument.insert(page, at: index)
+                pdfDocument.insert(page, at: pdfDocument.pageCount)
             }
         }
         

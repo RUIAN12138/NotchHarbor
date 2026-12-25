@@ -109,10 +109,10 @@ struct InlineHUD: View {
                 }
             }
             .padding(.trailing, 4)
-            .frame(width: 100 - (hoverAnimation ? 0 : 12) + gestureProgress / 2, height: vm.closedNotchSize.height - (hoverAnimation ? 0 : 12), alignment: .center)
+            .frame(width: max(0, 100 - (hoverAnimation ? 0 : 12) + gestureProgress / 2), height: max(0, vm.closedNotchSize.height - (hoverAnimation ? 0 : 12)), alignment: .center)
         }
         .background(HUDVolumeScrollArea(enabled: type == .volume))
-        .frame(height: vm.closedNotchSize.height + (hoverAnimation ? 8 : 0), alignment: .center)
+        .frame(height: max(0, vm.closedNotchSize.height + (hoverAnimation ? 8 : 0)), alignment: .center)
     }
     
     func SpeakerSymbol(_ value: CGFloat) -> String {

@@ -12,11 +12,15 @@ struct ShelfView: View {
     @EnvironmentObject var vm: BoringViewModel
     @Environment(\.usesSharedGlassShell) private var usesSharedGlassShell
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @StateObject var tvm = ShelfStateViewModel.shared
     @StateObject var selection = ShelfSelectionModel.shared
     @StateObject private var quickLookService = QuickLookService()
     @State private var isHoveringClearStaged = false
     @State private var isHoveringExpand = false
+    @State private var isHoveringDeleteSelected = false
+    @State private var depositReceipt: ShelfDepositEvent? = nil
+    @State private var depositDismissTask: Task<Void, Never>? = nil
     private let spacing: CGFloat = 8
 
     private var isPanelTargeted: Bool {
@@ -33,6 +37,7 @@ struct ShelfView: View {
         case empty
         case receiving
         case loading
+        case deposited(String)
     }
 
     /// One source of truth for the hint layer. An active hover/drag hit wins
@@ -40,6 +45,15 @@ struct ShelfView: View {
     private var hint: ShelfHint? {
         if isReceivingDrop { return .receiving }
         if tvm.isLoading { return .loading }
+        if let receipt = depositReceipt {
+            if receipt.alreadyPresentOnly {
+                return .deposited("已在暂存区 · \(receipt.primaryName)")
+            }
+            if receipt.addedCount > 1 {
+                return .deposited("已存入 \(receipt.addedCount) 个文件")
+            }
+            return .deposited("已存入 · \(receipt.primaryName)")
+        }
         if tvm.isEmpty { return .empty }
         return nil
     }
@@ -49,7 +63,7 @@ struct ShelfView: View {
     }
 
     private var hintTransition: AnyTransition {
-        reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96))
+        reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.94))
     }
 
     private var hintText: String {
@@ -58,6 +72,7 @@ struct ShelfView: View {
         case .loading: return "正在加入…"
         case .receiving: return "松开即可加入"
         case .empty: return "拖入文件到这里"
+        case .deposited(let label): return label
         }
     }
 
@@ -71,8 +86,13 @@ struct ShelfView: View {
         return hint == .receiving
     }
 
+    private var isDepositedHint: Bool {
+        if case .deposited = hint { return true }
+        return false
+    }
+
     private var emptyStateTint: Color {
-        if isReceivingHint { return .accentColor }
+        if isReceivingHint { return .primary }
         return usesSharedGlassShell ? Color.primary.opacity(0.85) : Color.secondary
     }
 
@@ -107,6 +127,27 @@ struct ShelfView: View {
         .onDisappear {
             vm.dragDetectorTargeting = false
             vm.isShelfExpanded = false
+            depositDismissTask?.cancel()
+            depositDismissTask = nil
+            depositReceipt = nil
+            selection.endSweepSelection()
+        }
+        .onChange(of: tvm.items.map(\.id)) { _, _ in
+            selection.ensureValidAnchor(in: tvm.items)
+        }
+        .onChange(of: tvm.lastDepositEvent) { _, event in
+            guard let event else { return }
+            depositDismissTask?.cancel()
+            withAnimation(reduceMotion ? nil : HarborMotion.snappy) {
+                depositReceipt = event
+            }
+            depositDismissTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1.8))
+                guard !Task.isCancelled else { return }
+                withAnimation(reduceMotion ? nil : HarborMotion.snappy) {
+                    depositReceipt = nil
+                }
+            }
         }
         // Bind Quick Look to shelf selection
         .onChange(of: selection.selectedIDs) {
@@ -142,30 +183,65 @@ struct ShelfView: View {
     }
 
     var panel: some View {
-        ShelfTileSurface(targeted: isReceivingDrop, highlighted: tvm.isLoading)
+        ShelfTileSurface(targeted: isReceivingDrop, highlighted: tvm.isLoading || depositReceipt != nil)
             .animation(hintAnimation, value: isReceivingDrop)
             .animation(hintAnimation, value: tvm.isLoading)
+            .animation(hintAnimation, value: depositReceipt != nil)
             .overlay {
                 content
                     .padding(8)
             }
             .overlay(alignment: .topTrailing) {
-                HStack(spacing: 5) {
-                    if tvm.hasStagedItems {
-                        clearStagedButton
+                // 大屏展开态的头部控制已整合到顶部标题栏同一行，仅紧凑态保留右上浮层按钮
+                if !vm.isShelfExpanded {
+                    HStack(spacing: 5) {
+                        if selection.selectedIDs.count > 1 {
+                            compactSelectionBadge
+                        }
+                        if tvm.hasStagedItems && selection.selectedIDs.count <= 1 {
+                            clearStagedButton
+                        }
+                        if !tvm.isEmpty {
+                            expandShelfButton
+                        }
                     }
-                    if !tvm.isEmpty || vm.isShelfExpanded {
-                        expandShelfButton
-                    }
+                    .padding(.top, 5)
+                    .padding(.trailing, 6)
                 }
-                .padding(.top, 5)
-                .padding(.trailing, 6)
             }
             .overlay(alignment: .bottom) {
                 hintPill
             }
             .contentShape(Rectangle())
             .onTapGesture { selection.clear() }
+    }
+
+    private var compactSelectionBadge: some View {
+        HStack(spacing: 4) {
+            Text("已选 \(selection.selectedIDs.count)")
+                .harborFont(10, weight: .semibold)
+                .foregroundStyle(.primary)
+                .monospacedDigit()
+            Button {
+                let toDelete = selection.selectedItems(in: tvm.items)
+                harborAnimate(HarborMotion.snappy) {
+                    tvm.remove(toDelete)
+                    selection.clear()
+                }
+            } label: {
+                HarborIcon(systemName: "trash")
+                    .harborFont(9.5, weight: .semibold)
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("从文件架移除选中项")
+        }
+        .padding(.horizontal, 7)
+        .frame(height: 22)
+        .background {
+            NotchControlSurface(shape: Capsule(), emphasized: true)
+        }
+        .transition(.opacity.combined(with: .scale(scale: 0.9)))
     }
 
     /// A light hint inside the existing glass boundary. It never intercepts
@@ -177,14 +253,26 @@ struct ShelfView: View {
                     if isLoadingHint {
                         ProgressView()
                             .controlSize(.mini)
+                    } else if isDepositedHint {
+                        ZStack {
+                            Circle()
+                                .fill(Color.primary)
+                                .frame(width: 14, height: 14)
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 7.5, weight: .bold))
+                                .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
+                        }
                     } else {
                         HarborIcon(systemName: "plus.circle.fill")
                             .imageScale(.small)
                     }
 
-                    if !vm.externalFileDragActive {
+                    if !vm.externalFileDragActive || isDepositedHint {
                         Text(hintText)
-                            .harborFont(11, weight: .medium, design: .rounded)
+                            .harborFont(11, weight: .semibold, design: .rounded)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: 210)
                     }
                 }
                 .foregroundStyle(.primary)
@@ -193,7 +281,7 @@ struct ShelfView: View {
                 .background {
                     NotchControlSurface(shape: Capsule(), emphasized: true)
                 }
-                .shadow(color: .black.opacity(usesSharedGlassShell ? 0.18 : 0), radius: 4, y: 1)
+                .shadow(color: .black.opacity(usesSharedGlassShell ? 0.18 : 0.10), radius: 5, y: 1.5)
                 .padding(8)
                 .transition(hintTransition)
             }
@@ -208,47 +296,47 @@ struct ShelfView: View {
                 emptyState
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
             } else if vm.isShelfExpanded {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 6) {
-                        HarborIcon(systemName: "tray.full")
-                            .harborFont(11, weight: .semibold)
-                            .foregroundStyle(.secondary)
-                        Text("暂存文件（\(tvm.items.count)）")
-                            .harborFont(11.5, weight: .semibold)
-                            .foregroundStyle(.primary)
-                        Spacer()
-                    }
-                    .padding(.trailing, tvm.hasStagedItems ? 52 : 26)
+                VStack(alignment: .leading, spacing: 6) {
+                    expandedHeaderBar
 
-                    ScrollView(.vertical, showsIndicators: true) {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 84, maximum: 100), spacing: 10)], spacing: 10) {
+                    ScrollView(.vertical, showsIndicators: false) {
+                        LazyVGrid(
+                            columns: Array(repeating: GridItem(.flexible(minimum: 76, maximum: 112), spacing: 8), count: 4),
+                            spacing: 8
+                        ) {
                             ForEach(Array(tvm.sortedItems.enumerated()), id: \.element.id) { index, item in
-                                ShelfItemView(item: item)
+                                ShelfItemView(item: item, fillsColumn: true)
                                     .environmentObject(quickLookService)
                                     .transition(.harborListRow(index: index))
                             }
                         }
+                        .padding(.horizontal, 4)
                         .padding(.vertical, 4)
                         .harborAnimation(HarborMotion.snappy, value: tvm.items.count)
+                        .background(HarborHideNativeScrollbars())
                     }
+                    .scrollIndicators(.never)
+                    .modifier(HarborTransientScrollbarModifier(axis: .vertical))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.98)))
             } else {
-                ScrollView(.horizontal) {
-                    HStack(spacing: spacing) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
                         // Most recently used first: the file you just opened is
                         // the one you are most likely to reach for again.
                         ForEach(Array(tvm.sortedItems.enumerated()), id: \.element.id) { index, item in
-                            ShelfItemView(item: item)
+                            ShelfItemView(item: item, tileWidth: 90)
                                 .environmentObject(quickLookService)
                                 .transition(.harborListRow(index: index))
                         }
                     }
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
                     .harborAnimation(HarborMotion.snappy, value: tvm.items.count)
                 }
                 .background(ShelfHorizontalWheelBridge())
                 .reservesHorizontalNotchScrolling()
-                .padding(-spacing)
                 .scrollIndicators(.never)
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             }
@@ -257,6 +345,112 @@ struct ShelfView: View {
         .onAppear {
             ShelfStateViewModel.shared.cleanupInvalidItems()
         }
+    }
+
+    private var expandedHeaderBar: some View {
+        let allSelected = !tvm.items.isEmpty && selection.selectedIDs.count == tvm.items.count
+        return HStack(spacing: 6) {
+            HStack(spacing: 5) {
+                HarborIcon(systemName: "tray.full")
+                    .harborFont(11, weight: .semibold)
+                    .foregroundStyle(.secondary)
+                Text("暂存文件")
+                    .harborFont(11.5, weight: .semibold)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .fixedSize()
+                Text("\(tvm.items.count)")
+                    .harborFont(10, weight: .semibold, design: .rounded)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .padding(.horizontal, 5.5)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+                    .fixedSize()
+            }
+
+            if selection.isSweepSelecting {
+                HStack(spacing: 4) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 9.5, weight: .semibold))
+                    Text("滑动多选 · \(selection.selectedIDs.count)")
+                        .harborFont(10, weight: .semibold)
+                        .monospacedDigit()
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(Capsule().fill(Color.primary.opacity(0.14)))
+                .fixedSize()
+                .transition(.opacity.combined(with: .scale(scale: 0.92)))
+            } else if selection.hasSelection {
+                HStack(spacing: 4) {
+                    Text("已选 \(selection.selectedIDs.count)")
+                        .harborFont(10, weight: .semibold)
+                        .foregroundStyle(.primary)
+                        .monospacedDigit()
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2.5)
+                        .background(Capsule().fill(Color.primary.opacity(0.12)))
+
+                    Button {
+                        harborAnimate(HarborMotion.quick) {
+                            if allSelected {
+                                selection.clear()
+                            } else {
+                                selection.selectAll(in: tvm.items)
+                            }
+                        }
+                    } label: {
+                        Text(allSelected ? "取消" : "全选")
+                            .harborFont(10, weight: .medium)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 2.5)
+                            .background(Capsule().fill(Color.primary.opacity(0.06)))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        let toDelete = selection.selectedItems(in: tvm.items)
+                        harborAnimate(HarborMotion.snappy) {
+                            tvm.remove(toDelete)
+                            selection.clear()
+                        }
+                    } label: {
+                        HarborIcon(systemName: "trash")
+                            .harborFont(10, weight: .medium)
+                            .foregroundStyle(isHoveringDeleteSelected ? Color.red.opacity(0.92) : .secondary)
+                            .frame(width: 22, height: 22)
+                            .background(
+                                Circle().fill(isHoveringDeleteSelected ? Color.red.opacity(0.16) : Color.primary.opacity(0.06))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { isHoveringDeleteSelected = $0 }
+                    .help("从文件架移除选中的 \(selection.selectedIDs.count) 项")
+                }
+                .fixedSize()
+                .transition(.opacity.combined(with: .scale(scale: 0.94)))
+            } else {
+                Text("长按滑动多选")
+                    .harborFont(10, weight: .regular)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .padding(.leading, 2)
+            }
+
+            Spacer(minLength: 4)
+
+            if tvm.hasStagedItems && !selection.hasSelection {
+                clearStagedButton
+            }
+            expandShelfButton
+        }
+        .padding(.horizontal, 4)
+        .frame(height: 24)
+        .animation(reduceMotion ? nil : HarborMotion.quick, value: selection.isSweepSelecting)
+        .animation(reduceMotion ? nil : HarborMotion.quick, value: selection.selectedIDs.count)
     }
 
     private var expandShelfButton: some View {
@@ -369,21 +563,23 @@ struct ShelfView: View {
 struct ShelfTileSurface: View {
     let targeted: Bool
     let highlighted: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let isDark = colorScheme == .dark
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         shape
             .fill(
                 LinearGradient(
                     stops: targeted
                         ? [
-                            .init(color: Color.accentColor.opacity(0.22), location: 0),
-                            .init(color: Color.accentColor.opacity(0.09), location: 1),
+                            .init(color: Color.primary.opacity(0.16), location: 0),
+                            .init(color: Color.primary.opacity(0.06), location: 1),
                         ]
                         : [
-                            .init(color: Color.white.opacity(highlighted ? 0.11 : 0.065), location: 0),
-                            .init(color: Color.white.opacity(highlighted ? 0.045 : 0.022), location: 0.45),
-                            .init(color: Color.black.opacity(highlighted ? 0.14 : 0.18), location: 1),
+                            .init(color: Color.primary.opacity(highlighted ? 0.11 : 0.055), location: 0),
+                            .init(color: Color.primary.opacity(highlighted ? 0.045 : 0.020), location: 0.48),
+                            .init(color: Color.primary.opacity(isDark ? (highlighted ? 0.10 : 0.08) : (highlighted ? 0.06 : 0.035)), location: 1),
                         ],
                     startPoint: .top,
                     endPoint: .bottom
@@ -392,17 +588,17 @@ struct ShelfTileSurface: View {
             .overlay {
                 shape.strokeBorder(
                     targeted
-                        ? LinearGradient(colors: [Color.accentColor.opacity(0.88), Color.accentColor.opacity(0.45)], startPoint: .top, endPoint: .bottom)
+                        ? LinearGradient(colors: [Color.primary.opacity(0.74), Color.primary.opacity(0.32)], startPoint: .top, endPoint: .bottom)
                         : LinearGradient(
                             stops: [
-                                .init(color: Color.white.opacity(highlighted ? 0.34 : 0.24), location: 0),
-                                .init(color: Color.white.opacity(0.06), location: 0.46),
-                                .init(color: Color.white.opacity(0.12), location: 1),
+                                .init(color: Color.primary.opacity(highlighted ? 0.42 : 0.20), location: 0),
+                                .init(color: Color.primary.opacity(0.06), location: 0.46),
+                                .init(color: Color.primary.opacity(highlighted ? 0.24 : 0.10), location: 1),
                             ],
                             startPoint: .top,
                             endPoint: .bottom
                         ),
-                    lineWidth: targeted ? 1.5 : 0.8
+                    lineWidth: targeted ? 1.4 : (highlighted ? 1.05 : 0.75)
                 )
             }
     }
@@ -410,7 +606,7 @@ struct ShelfTileSurface: View {
 
 /// Translates vertical mouse-wheel scrolling over the compact horizontal shelf
 /// into smooth horizontal scrolling so non-trackpad mice can browse shelved files.
-private struct ShelfHorizontalWheelBridge: NSViewRepresentable {
+struct ShelfHorizontalWheelBridge: NSViewRepresentable {
     func makeNSView(context: Context) -> WheelView { WheelView() }
     func updateNSView(_ nsView: WheelView, context: Context) {}
     static func dismantleNSView(_ nsView: WheelView, coordinator: ()) { nsView.stop() }

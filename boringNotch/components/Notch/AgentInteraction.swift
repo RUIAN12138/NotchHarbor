@@ -102,8 +102,39 @@ final class AgentInteraction: ObservableObject {
 
     private var doubaoTranscripts: [UUID: DoubaoTranscript] = [:]
     private var doubaoLoads: [UUID: Task<DoubaoTranscript, Error>] = [:]
+    private var recentDoubaoFlight: (id: UUID, task: Task<[IslandActivity], Error>)?
 
     func recentDoubaoSessions() async throws -> [IslandActivity] {
+        try Task.checkCancellation()
+        let worker: Task<[IslandActivity], Error>
+        if let pending = recentDoubaoFlight {
+            worker = pending.task
+        } else {
+            let id = UUID()
+            // All list callers ask the same read-only query. The helper
+            // rejects overlapping lists as busy; share the in-flight result
+            // instead, with no cache once it finishes.
+            let pending = Task { @MainActor in
+                defer {
+                    if self.recentDoubaoFlight?.id == id { self.recentDoubaoFlight = nil }
+                }
+                return try await self.fetchRecentDoubaoSessions()
+            }
+            recentDoubaoFlight = (id, pending)
+            worker = pending
+        }
+        // Cancelling a single view does not cancel a read shared by another.
+        do {
+            let result = try await worker.value
+            try Task.checkCancellation()
+            return result
+        } catch {
+            try Task.checkCancellation()
+            throw error
+        }
+    }
+
+    private func fetchRecentDoubaoSessions() async throws -> [IslandActivity] {
         struct Listing: Decodable {
             struct Session: Decodable {
                 let session_id: String

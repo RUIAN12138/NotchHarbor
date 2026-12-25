@@ -82,12 +82,13 @@ struct SettingsView: View {
             sidebar
                 .frame(width: 184)
                 .background {
-                    HarborSettingsGlassBackdrop(
-                        isSidebar: true,
-                        isDark: isDark,
-                        fallbackColor: sidebarPaper
-                    )
-                    .ignoresSafeArea()
+                    Rectangle()
+                        .fill(
+                            isDark
+                                ? Color(white: 0.095).opacity(0.46)
+                                : Color(white: 0.95).opacity(0.68)
+                        )
+                        .ignoresSafeArea()
                 }
                 .overlay(alignment: .trailing) {
                     Rectangle()
@@ -120,13 +121,21 @@ struct SettingsView: View {
             .padding(.top, 22)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background {
-                HarborSettingsGlassBackdrop(
-                    isSidebar: false,
-                    isDark: isDark,
-                    fallbackColor: panelPaper
-                )
-                .ignoresSafeArea()
+                Rectangle()
+                    .fill(
+                        isDark
+                            ? Color(white: 0.08).opacity(0.76)
+                            : Color(white: 0.992).opacity(0.88)
+                    )
+                    .ignoresSafeArea()
             }
+        }
+        .background {
+            HarborSettingsGlassBackdrop(
+                isDark: isDark,
+                fallbackColor: panelPaper
+            )
+            .ignoresSafeArea()
         }
         .environment(\.colorScheme, effectiveScheme)
         .preferredColorScheme(appAppearance.colorScheme)
@@ -172,8 +181,11 @@ struct SettingsView: View {
         guard !reduceMotion else { return .opacity }
         let step = CGFloat(pageStep)
         return .asymmetric(
-            insertion: .opacity.combined(with: .offset(x: step * 14)),
+            insertion: .opacity
+                .combined(with: .offset(x: step * 18))
+                .combined(with: .scale(scale: 0.992, anchor: .top)),
             removal: .opacity
+                .combined(with: .offset(x: -step * 8))
         )
     }
 
@@ -273,7 +285,7 @@ struct SettingsView: View {
                     if let from = order.firstIndex(of: page), let to = order.firstIndex(of: item) {
                         pageStep = to > from ? 1 : -1
                     }
-                    withAnimation(reduceMotion ? nil : HarborMotion.snappy) { page = item }
+                    withAnimation(reduceMotion ? nil : HarborMotion.glide) { page = item }
                 } label: {
                     HStack(spacing: 10) {
                         HarborIcon(systemName: item.symbol, hovered: hoveredPage == item)
@@ -358,11 +370,10 @@ struct SettingsView: View {
     }
 }
 
-/// 设置页克制液态玻璃底板：
-/// 左侧导航栏采用柔和通透的 .regular 液态玻璃以透出环境氛围，右侧表单区保持更高可读性雾面密度，
-/// 兼顾 macOS 26 液态玻璃质感与设置项的冷静清晰。
+/// 设置页克制磨砂玻璃底板：
+/// 整窗共用单层 macOS 26 .regular 磨砂玻璃（避免分栏接缝），不随外部通透度滑块剧烈变动，
+/// 保持设置项的冷静清晰。
 private struct HarborSettingsGlassBackdrop: View {
-    let isSidebar: Bool
     let isDark: Bool
     let fallbackColor: Color
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -376,43 +387,28 @@ private struct HarborSettingsGlassBackdrop: View {
                     if isDark {
                         Color.clear
                             .glassEffect(
-                                .regular.tint(
-                                    Color(white: isSidebar ? 0.08 : 0.055).opacity(isSidebar ? 0.30 : 0.46)
-                                ),
+                                .regular.tint(Color(white: 0.065).opacity(0.38)),
                                 in: Rectangle()
                             )
-                    } else if isSidebar {
-                        Color.clear
-                            .glassEffect(.clear, in: Rectangle())
                     } else {
                         Color.clear
                             .glassEffect(
-                                .regular.tint(Color.white.opacity(0.24)),
+                                .regular.tint(Color.white.opacity(0.38)),
                                 in: Rectangle()
                             )
                     }
                 } else {
-                    HarborVisualEffectBackdrop(material: isSidebar ? .sidebar : .underWindowBackground)
+                    HarborVisualEffectBackdrop(material: .underWindowBackground)
                 }
 
-                // 夜间保留暗色烟熏，日间侧栏保持通透、主表单区保持清晰轻雾感
-                Rectangle()
-                    .fill(
-                        isDark
-                            ? Color(white: isSidebar ? 0.095 : 0.08).opacity(isSidebar ? 0.46 : 0.76)
-                            : Color(white: isSidebar ? 0.96 : 0.985).opacity(isSidebar ? 0.20 : 0.56)
-                    )
-
-                // 顶部极轻光学斜切高光，点到为止地呼应液态玻璃边缘质感
+                // 顶部极轻光学斜切高光，点到为止地呼应磨砂边缘质感
                 LinearGradient(
                     stops: [
                         .init(
-                            color: Color.white.opacity(
-                                isDark ? (isSidebar ? 0.09 : 0.06) : (isSidebar ? 0.34 : 0.24)
-                            ),
+                            color: Color.white.opacity(isDark ? 0.07 : 0.28),
                             location: 0.0
                         ),
-                        .init(color: .clear, location: isSidebar ? 0.08 : 0.05),
+                        .init(color: .clear, location: 0.06),
                     ],
                     startPoint: .top,
                     endPoint: .bottom
@@ -434,11 +430,23 @@ private struct HarborSettingsPressStyle: ButtonStyle {
 
 enum HarborLoginItem {
     static let managedKey = "harborManagedLoginEnabled"
-    static var isManaged: Bool {
-        Bundle.main.object(forInfoDictionaryKey: "HarborManagedLoginItem") as? Bool == true
+    private static let installationKey = "harborManagedLoginInstallation"
+
+    // The local installer starts the sandboxed app with this argument. A DMG
+    // install has no LaunchAgent, so leave it on SMAppService. Scope the marker
+    // to this copy, including subsequent manual launches from Applications.
+    static func acceptsLaunch(arguments: [String] = CommandLine.arguments,
+                              bundle: Bundle = .main, preferences: UserDefaults = .standard) -> Bool {
+        guard arguments.contains("--background-login") else { return true }
+        if preferences.string(forKey: installationKey) != bundle.bundlePath {
+            preferences.set(bundle.bundlePath, forKey: installationKey)
+        }
+        return preferences.object(forKey: managedKey) as? Bool ?? true
     }
-    static var managedEnabled: Bool {
-        UserDefaults.standard.object(forKey: managedKey) as? Bool ?? true
+
+    static func usesManagedLogin(bundle: Bundle = .main, preferences: UserDefaults = .standard) -> Bool {
+        bundle.object(forInfoDictionaryKey: "HarborManagedLoginItem") as? Bool == true
+            || preferences.string(forKey: installationKey) == bundle.bundlePath
     }
 }
 
@@ -448,22 +456,13 @@ private struct HarborLoginItemControls: View {
     @State private var failed = false
 
     var body: some View {
-        if HarborLoginItem.isManaged {
-            Toggle("Launch at login", isOn: $managed)
-        } else {
-            nativeControl
-        }
-    }
-
-    @ViewBuilder
-    private var nativeControl: some View {
         Toggle("Launch at login", isOn: Binding(
-            get: { status == .enabled },
+            get: { status == .enabled || (HarborLoginItem.usesManagedLogin() && managed) },
             set: { setEnabled($0) }
         ))
         .onAppear(perform: refresh)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
-        if status == .requiresApproval {
+        if status == .requiresApproval && !HarborLoginItem.usesManagedLogin() {
             Button("Review login item in System Settings") { SMAppService.openSystemSettingsLoginItems() }
         } else if failed {
             Text("Could not change login item.").font(.caption).foregroundStyle(.secondary)
@@ -476,8 +475,18 @@ private struct HarborLoginItemControls: View {
         let service = SMAppService.mainApp
         failed = false
         do {
-            if enabled { try service.register() }
-            else { try service.unregister() }
+            if HarborLoginItem.usesManagedLogin() {
+                // Honor a previous native registration when the user turns off
+                // login. Never create a second launch route on a managed copy.
+                if !enabled, service.status == .enabled || service.status == .requiresApproval {
+                    try service.unregister()
+                }
+                managed = enabled
+            } else if enabled {
+                try service.register()
+            } else {
+                try service.unregister()
+            }
         } catch {
             failed = true
         }
@@ -486,14 +495,22 @@ private struct HarborLoginItemControls: View {
 }
 
 struct GeneralSettings: View {
+    @HarborAccent private var harborAccent
     @AppStorage(HarborMenuMetric.key) private var menuMetric: HarborMenuMetric = .quota
     @AppStorage(HarborWaveMetric.key) private var waveMetric: HarborWaveMetric = .cpu
     @Default(.menubarIcon) private var showsMenuIcon
     @Default(.harborPresentationMode) private var presentationMode
-    @State private var screens: [(uuid: String, name: String)] = NSScreen.screens.compactMap { screen in
-        guard let uuid = screen.displayUUID else { return nil }
-        return (uuid, screen.localizedName)
+    private struct DisplayEntry: Identifiable, Equatable {
+        let uuid: String
+        let name: String
+        let isPrimary: Bool
+        let isNotched: Bool
+        let resolution: String
+        var id: String { uuid }
     }
+
+    @State private var screens: [DisplayEntry] = GeneralSettings.readDisplayEntries()
+    @State private var screensHaveSeparateSpaces: Bool = NSScreen.screensHaveSeparateSpaces
     @ObservedObject var coordinator = BoringViewCoordinator.shared
 
     @Default(.minimumHoverDuration) var minimumHoverDuration
@@ -509,7 +526,51 @@ struct GeneralSettings: View {
     @Default(.notchHeight) var notchHeight
     @Default(.notchHeightMode) var notchHeightMode
     @Default(.showOnAllDisplays) var showOnAllDisplays
-    @Default(.automaticallySwitchDisplay) var automaticallySwitchDisplay
+    @Default(.floatingDockScreenUUID) private var dockScreenUUID
+
+    private var preferredUUID: String? {
+        presentationMode == .floatingDock ? dockScreenUUID : coordinator.preferredScreenUUID
+    }
+
+    private static func readDisplayEntries() -> [DisplayEntry] {
+        NSScreen.screens.enumerated().compactMap { index, screen in
+            guard let uuid = screen.displayUUID else { return nil }
+            let trimmed = screen.localizedName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return DisplayEntry(
+                uuid: uuid,
+                name: trimmed.isEmpty ? "显示器 \(index + 1)" : trimmed,
+                isPrimary: index == 0,
+                isNotched: screen.hasNotch,
+                resolution: screen.logicalResolutionLabel
+            )
+        }
+    }
+
+    private func displayLabel(for entry: DisplayEntry) -> String {
+        guard screens.count > 1 else { return entry.name }
+        var tags: [String] = []
+        if entry.isPrimary { tags.append("主屏") }
+        if entry.isNotched { tags.append("刘海") }
+        let hasDuplicateName = screens.filter { $0.name == entry.name }.count > 1
+        if hasDuplicateName || !entry.isPrimary {
+            tags.append(entry.resolution)
+        }
+        return tags.isEmpty ? entry.name : "\(entry.name)（\(tags.joined(separator: " · "))）"
+    }
+
+    private var defaultDisplayLabel: String {
+        if screens.count > 1, let primary = screens.first(where: \.isPrimary) {
+            return "跟随主显示器（\(primary.name)）"
+        }
+        return "主显示器"
+    }
+
+    private func reloadScreens() {
+        // Opening Settings must not replace the UUID of a disconnected display.
+        screens = Self.readDisplayEntries()
+        screensHaveSeparateSpaces = NSScreen.screensHaveSeparateSpaces
+    }
+
     @Default(.enableGestures) var enableGestures
     @Default(.openNotchOnHover) var openNotchOnHover
     
@@ -542,64 +603,44 @@ struct GeneralSettings: View {
                         .foregroundStyle(.secondary)
                 }
                 HarborLoginItemControls()
-                Defaults.Toggle(key: .showOnAllDisplays) {
-                    Text("Show on all displays")
-                }
-                .onChange(of: showOnAllDisplays) {
-                    NotificationCenter.default.post(
-                        name: Notification.Name.showOnAllDisplaysChanged, object: nil)
+                if presentationMode == .notch {
+                    Defaults.Toggle(key: .showOnAllDisplays) {
+                        Text("Show on all displays")
+                    }
                 }
                 Picker("Preferred display", selection: Binding<String>(
-                    get: {
-                        if let current = coordinator.preferredScreenUUID,
-                           screens.contains(where: { $0.uuid == current }) {
-                            return current
+                    get: { preferredUUID ?? "" },
+                    set: { value in
+                        let uuid = value.isEmpty ? nil : value
+                        if presentationMode == .floatingDock {
+                            dockScreenUUID = uuid
+                        } else {
+                            coordinator.preferredScreenUUID = uuid
                         }
-                        return screens.first?.uuid ?? ""
-                    },
-                    set: { newValue in
-                        coordinator.preferredScreenUUID = newValue.isEmpty ? nil : newValue
                     }
                 )) {
-                    if screens.isEmpty {
-                        Text("主显示器").tag("")
-                    } else {
-                        ForEach(screens, id: \.uuid) { screen in
-                            Text(screen.name.isEmpty ? "主显示器" : screen.name).tag(screen.uuid)
-                        }
+                    if presentationMode == .floatingDock || preferredUUID == nil {
+                        Text(defaultDisplayLabel).tag("")
+                    }
+                    if let preferredUUID, !screens.contains(where: { $0.uuid == preferredUUID }) {
+                        Text("所选显示器已断开").tag(preferredUUID).disabled(true)
+                    }
+                    ForEach(screens) { screen in
+                        Text(displayLabel(for: screen)).tag(screen.uuid)
                     }
                 }
-                .onAppear {
-                    screens = NSScreen.screens.compactMap { screen in
-                        guard let uuid = screen.displayUUID else { return nil }
-                        let name = screen.localizedName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        return (uuid, name.isEmpty ? "主显示器" : name)
-                    }
-                    if let current = coordinator.preferredScreenUUID,
-                       screens.contains(where: { $0.uuid == current }) {
-                        return
-                    }
-                    if let fallback = NSScreen.main?.displayUUID ?? screens.first?.uuid {
-                        coordinator.preferredScreenUUID = fallback
-                    }
+                .onAppear(perform: reloadScreens)
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+                    reloadScreens()
                 }
-                .onChange(of: NSScreen.screens) {
-                    screens = NSScreen.screens.compactMap { screen in
-                        guard let uuid = screen.displayUUID else { return nil }
-                        let name = screen.localizedName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        return (uuid, name.isEmpty ? "主显示器" : name)
-                    }
-                }
-                .disabled(showOnAllDisplays)
-                
-                Defaults.Toggle(key: .automaticallySwitchDisplay) {
-                    Text("Automatically switch displays")
-                }
-                    .onChange(of: automaticallySwitchDisplay) {
-                        NotificationCenter.default.post(
-                            name: Notification.Name.automaticallySwitchDisplayChanged, object: nil)
+                .disabled(presentationMode == .notch && showOnAllDisplays)
+
+                if presentationMode == .notch {
+                    Defaults.Toggle(key: .automaticallySwitchDisplay) {
+                        Text("Automatically switch displays")
                     }
                     .disabled(showOnAllDisplays)
+                }
             } header: {
                 HarborSectionHeader("System features")
             }
@@ -616,6 +657,10 @@ struct GeneralSettings: View {
                     .disabled(weatherCityInput.trimmingCharacters(in: .whitespacesAndNewlines) == notchWeatherCity && !weatherCitySaved)
                 }
                 .onAppear { weatherCityInput = notchWeatherCity }
+                Defaults.Toggle(key: .notchWeatherWarningPopups) {
+                    Label("气象预警弹窗提醒", systemImage: "exclamationmark.triangle")
+                }
+                .help("关闭后不再主动弹出气象预警提醒，但仍可在天气/日历卡片中查看当前预警。")
                 Defaults.Toggle(key: .clipboardHistoryEnabled) {
                     Label("剪贴板历史", systemImage: "doc.on.clipboard")
                 }
@@ -634,17 +679,9 @@ struct GeneralSettings: View {
                         Text("匹配菜单栏").tag(WindowHeightMode.matchMenuBar)
                         Text("自定义").tag(WindowHeightMode.custom)
                     }
-                    .onChange(of: notchHeightMode) {
-                        NotificationCenter.default.post(
-                            name: Notification.Name.notchHeightChanged, object: nil)
-                    }
                     if notchHeightMode == .custom {
                         Slider(value: $notchHeight, in: 15...45, step: 1) {
                             Text("\(notchHeight, specifier: "%.0f") pt")
-                        }
-                        .onChange(of: notchHeight) {
-                            NotificationCenter.default.post(
-                                name: Notification.Name.notchHeightChanged, object: nil)
                         }
                     }
                     Picker(selection: $nonNotchHeightMode, label: Label("非刘海屏高度", systemImage: "display")) {
@@ -652,17 +689,14 @@ struct GeneralSettings: View {
                         Text("标准 32 pt").tag(WindowHeightMode.matchRealNotchSize)
                         Text("自定义").tag(WindowHeightMode.custom)
                     }
-                    .onChange(of: nonNotchHeightMode) {
-                        NotificationCenter.default.post(
-                            name: Notification.Name.notchHeightChanged, object: nil)
+                    if nonNotchHeightMode == .matchMenuBar && !screensHaveSeparateSpaces && screens.contains(where: { !$0.isNotched }) {
+                        Text("当前已关闭「显示器具有单独的空间」，外接副屏无菜单栏时将自动回退为 \(max(24, Int(nonNotchHeight.rounded()))) pt。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                     if nonNotchHeightMode == .custom {
                         Slider(value: $nonNotchHeight, in: 0...40, step: 1) {
                             Text("\(nonNotchHeight, specifier: "%.0f") pt")
-                        }
-                        .onChange(of: nonNotchHeight) {
-                            NotificationCenter.default.post(
-                                name: Notification.Name.notchHeightChanged, object: nil)
                         }
                     }
                 } header: {
@@ -674,18 +708,13 @@ struct GeneralSettings: View {
             }
 
         }
-        .accentColor(.effectiveAccent)
+        .accentColor(harborAccent)
         .navigationTitle("General")
         .animation(reduceMotion ? nil : HarborMotion.snappy, value: menuMetric)
         .animation(reduceMotion ? nil : HarborMotion.snappy, value: notchHeightMode)
         .animation(reduceMotion ? nil : HarborMotion.snappy, value: nonNotchHeightMode)
         .animation(reduceMotion ? nil : HarborMotion.snappy, value: openNotchOnHover)
         .animation(reduceMotion ? nil : HarborMotion.snappy, value: enableGestures)
-        .onChange(of: openNotchOnHover) {
-            if !openNotchOnHover {
-                enableGestures = true
-            }
-        }
     }
 
     private func saveWeatherCity() {
@@ -707,7 +736,6 @@ struct GeneralSettings: View {
             Defaults.Toggle(key: .enableGestures) {
                 Text("Enable gestures")
             }
-                .disabled(!openNotchOnHover)
             if enableGestures {
                 Defaults.Toggle(key: .closeGestureEnabled) {
                     Text("Close gesture")
@@ -767,10 +795,6 @@ struct GeneralSettings: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .onChange(of: minimumHoverDuration) {
-                    NotificationCenter.default.post(
-                        name: Notification.Name.notchHeightChanged, object: nil)
-                }
             }
         } header: {
             HarborSectionHeader("Notch behavior")
@@ -779,6 +803,7 @@ struct GeneralSettings: View {
 }
 
 struct Charge: View {
+    @HarborAccent private var harborAccent
     @Default(.showBatteryIndicator) private var showBatteryIndicator
 
     var body: some View {
@@ -802,7 +827,7 @@ struct Charge: View {
             }
             .disabled(!showBatteryIndicator)
         }
-        .accentColor(.effectiveAccent)
+        .accentColor(harborAccent)
         .navigationTitle("Battery")
     }
 }
@@ -888,6 +913,7 @@ struct Charge: View {
 //}
 
 struct HUD: View {
+    @HarborAccent private var harborAccent
     @ObservedObject private var activities = UnifiedActivities.shared
 
     var body: some View {
@@ -901,14 +927,15 @@ struct HUD: View {
                 HarborSectionHeader("AirPods")
             }
         }
-        .accentColor(.effectiveAccent)
+        .accentColor(harborAccent)
         .navigationTitle("Device alerts")
     }
 }
 
 struct Media: View {
+    @HarborAccent private var harborAccent
     @Default(.lyricLineCount) private var lyricLineCount
-    @AppStorage("musicPageExtraHeight") private var musicPageExtraHeight = 0.0
+    @Default(.musicPageExtraHeight) private var musicPageExtraHeight
     @AppStorage(MusicSpectrumSignal.enabledKey) private var audioSpectrumEnabled = true
     @Default(.waitInterval) var waitInterval
     @Default(.mediaController) var mediaController
@@ -927,12 +954,6 @@ struct Media: View {
                     ForEach(availableMediaControllers) { controller in
                         Text(LocalizedStringKey(controller.rawValue)).tag(controller)
                     }
-                }
-                .onChange(of: mediaController) { _, _ in
-                    NotificationCenter.default.post(
-                        name: Notification.Name.mediaControllerChanged,
-                        object: nil
-                    )
                 }
             } header: {
                 HarborSectionHeader("Media Source")
@@ -964,7 +985,7 @@ struct Media: View {
                         HStack {
                             Text("Media inactivity timeout")
                             Spacer()
-                            Text("\(Defaults[.waitInterval], specifier: "%.0f") seconds")
+                            Text("\(waitInterval, specifier: "%.0f") seconds")
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -1001,15 +1022,15 @@ struct Media: View {
                     Text("当前一句").tag(1)
                     Text("当前与下一句").tag(2)
                 }
+                .disabled(!enableLyrics)
                 Slider(value: $musicPageExtraHeight, in: 0...80, step: 4) {
                     Text("音乐页面高度 · +\(Int(musicPageExtraHeight))")
                 }
-                .onChange(of: musicPageExtraHeight) { NotificationCenter.default.post(name: .notchHeightChanged, object: nil) }
             } header: {
                 HarborSectionHeader("Media controls")
             }
         }
-        .accentColor(.effectiveAccent)
+        .accentColor(harborAccent)
         .navigationTitle("Media")
     }
 
@@ -1213,9 +1234,9 @@ struct About: View {
 }
 
 struct Shelf: View {
+    @HarborAccent private var harborAccent
     @Default(.boringShelf) private var shelfEnabled
     @Default(.quickShareProvider) var quickShareProvider
-    @Default(.expandedDragDetection) var expandedDragDetection: Bool
     @Default(.clipboardShelfEnabled) private var clipboardShelfEnabled
     @Default(.clipboardShelfLifetimeMinutes) private var clipboardShelfLifetimeMinutes
     @StateObject private var quickShareService = QuickShareService.shared
@@ -1241,12 +1262,7 @@ struct Shelf: View {
                 Defaults.Toggle(key: .expandedDragDetection) {
                     Text("Expanded drag detection area")
                 }
-                .onChange(of: expandedDragDetection) {
-                    NotificationCenter.default.post(
-                        name: Notification.Name.expandedDragDetectionChanged,
-                        object: nil
-                    )
-                }
+                .disabled(!shelfEnabled)
                 Defaults.Toggle(key: .copyOnDrag) {
                     Text("Copy items on drag")
                 }
@@ -1332,7 +1348,7 @@ struct Shelf: View {
                 }
             }
         }
-        .accentColor(.effectiveAccent)
+        .accentColor(harborAccent)
         .navigationTitle("Shelf")
     }
 }
@@ -1469,7 +1485,7 @@ struct Shelf: View {
 //                }
 //            }
 //        }
-//        .accentColor(.effectiveAccent)
+//        .accentColor(harborAccent)
 //        .navigationTitle("Extensions")
 //        // TipsView()
 //        // .padding(.horizontal, 19)
@@ -1523,7 +1539,7 @@ private struct HarborNotchPreview: View {
     private var usesGlass: Bool { glassEnabled && !reduceTransparency }
     private var isDarkInk: Bool {
         glassPreset == .pureBlack
-            || (notchGlassUserCustomized && glassPreset == .siriFade)
+            || (notchGlassUserCustomized && (glassPreset == .siriFade || (topDarkness >= 0.55 && blackCoverage >= 0.28)))
             || !usesGlass
             || resolvedPreviewScheme == .dark
     }
@@ -1532,6 +1548,8 @@ private struct HarborNotchPreview: View {
     @Default(.appAppearance) private var appAppearance
     @Default(.notchGlassPreset) private var glassPreset
     @Default(.notchGlassUserCustomized) private var notchGlassUserCustomized
+    @Default(.notchTopDarkness) private var topDarkness
+    @Default(.notchBlackCoverage) private var blackCoverage
     private var isCompletelyHiddenCollapsed: Bool { !expanded && !isIslandPreview && collapsedStyle == .hidden }
     private var shellHeight: CGFloat {
         if expanded { return model.expandedNotchSize.height }
@@ -1639,24 +1657,38 @@ private struct HarborNotchPreview: View {
     }
 
     private var previewBackdrop: some View {
-        ZStack {
+        let isDarkStage = resolvedPreviewScheme == .dark
+        return ZStack {
             LinearGradient(
-                colors: [
-                    Color(red: 0.14, green: 0.17, blue: 0.26),
-                    Color(red: 0.25, green: 0.28, blue: 0.39),
-                    Color(red: 0.54, green: 0.59, blue: 0.70),
-                ],
+                colors: isDarkStage
+                    ? [
+                        Color(red: 0.14, green: 0.17, blue: 0.26),
+                        Color(red: 0.25, green: 0.28, blue: 0.39),
+                        Color(red: 0.54, green: 0.59, blue: 0.70),
+                    ]
+                    : [
+                        Color(red: 0.74, green: 0.84, blue: 0.96),
+                        Color(red: 0.88, green: 0.91, blue: 0.98),
+                        Color(red: 0.96, green: 0.89, blue: 0.94),
+                    ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
             RadialGradient(
-                colors: [Color(red: 0.36, green: 0.68, blue: 1.0).opacity(0.45), .clear],
+                colors: [
+                    Color(red: isDarkStage ? 0.36 : 0.24, green: isDarkStage ? 0.68 : 0.62, blue: 1.0)
+                        .opacity(isDarkStage ? 0.45 : 0.38),
+                    .clear,
+                ],
                 center: UnitPoint(x: 0.20, y: 0.85),
                 startRadius: 10,
                 endRadius: 210
             )
             RadialGradient(
-                colors: [Color(red: 0.92, green: 0.56, blue: 0.84).opacity(0.36), .clear],
+                colors: [
+                    Color(red: 0.94, green: 0.56, blue: 0.84).opacity(isDarkStage ? 0.36 : 0.30),
+                    .clear,
+                ],
                 center: UnitPoint(x: 0.82, y: 0.78),
                 startRadius: 10,
                 endRadius: 190
@@ -1666,7 +1698,11 @@ private struct HarborNotchPreview: View {
                     var line = Path()
                     line.move(to: CGPoint(x: offset, y: 0))
                     line.addLine(to: CGPoint(x: offset + size.height, y: size.height))
-                    context.stroke(line, with: .color(.white.opacity(0.08)), lineWidth: 0.8)
+                    context.stroke(
+                        line,
+                        with: .color((isDarkStage ? Color.white : Color.black).opacity(isDarkStage ? 0.08 : 0.055)),
+                        lineWidth: 0.8
+                    )
                 }
             }
             .accessibilityHidden(true)
@@ -1724,21 +1760,45 @@ private struct HarborNotchPreview: View {
             }
 
             if isIslandPreview {
-                let previewMusicActivity = IslandActivity(
-                    id: "settings-preview-music",
-                    kind: "music",
-                    title: music.songTitle.isEmpty ? "旋转黑胶预览" : music.songTitle,
-                    detail: music.artistName,
-                    symbol: "music.note",
-                    priority: 0,
-                    expires: 0
-                )
+                let previewActivity: IslandActivity = {
+                    if page == .agent {
+                        let live = UnifiedActivities.shared.activities.first {
+                            $0.kind == "agent" && $0.progress?.islandPhase?.isTerminal == false
+                        }
+                        if let live { return live }
+                        return IslandActivity(
+                            id: "settings-preview-agent",
+                            kind: "agent",
+                            title: "Antigravity · 正在求解",
+                            detail: "思考动画实时预览",
+                            symbol: "sparkles",
+                            priority: 50,
+                            expires: 0,
+                            source: "antigravity",
+                            progress: AgentProgress(
+                                phase: "running_tool",
+                                observedAt: Date().timeIntervalSince1970,
+                                children: [],
+                                lastTool: "edit_file"
+                            )
+                        )
+                    }
+                    return IslandActivity(
+                        id: "settings-preview-music",
+                        kind: "music",
+                        title: music.songTitle.isEmpty ? "旋转黑胶预览" : music.songTitle,
+                        detail: music.artistName,
+                        symbol: "music.note",
+                        priority: 0,
+                        expires: 0
+                    )
+                }()
                 ZStack {
                     NotchShape.panel(expanded: false)
                         .fill(.black)
                         .frame(width: shellWidth, height: shellHeight)
                     NotchWingActivityView(
-                        activity: previewMusicActivity,
+                        activity: previewActivity,
                         signal: musicSignal,
                         headphone: nil,
                         centerWidth: model.runningAgentCenterWidth,
@@ -1847,61 +1907,16 @@ private struct HarborNotchPreview: View {
     }
 }
 
-private struct HarborAppearancePreviewStage: View {
-    let liveModel: BoringViewModel?
-    @AppStorage("harborSettingsGlassTarget") private var glassTargetRaw: String = HarborGlassTarget.notch.rawValue
-    @Default(.harborPresentationMode) private var presentationMode
-    @Default(.floatingDockEdge) private var floatingDockEdge
-    @Default(.floatingDockAutoHide) private var floatingDockAutoHide
-    @Default(.appAppearance) private var appAppearance
-    @Default(.dockGlassPreset) private var dockGlassPreset
-    @Default(.dockGlassTransparency) private var dockGlassTransparency
-    @Default(.dockGlassBorderless) private var dockGlassBorderless
-    @Default(.dockGlassCornerRadius) private var dockGlassCornerRadius
-    @Default(.dockGlassUserCustomized) private var dockGlassUserCustomized
+private struct HarborLyricsPreviewCard: View {
+    var scheme: ColorScheme
     @Default(.lyricsGlassPreset) private var lyricsGlassPreset
-    @Default(.lyricsGlassTransparency) private var lyricsGlassTransparency
     @Default(.lyricsGlassBorderless) private var lyricsGlassBorderless
-    @Default(.lyricsGlassCornerRadius) private var lyricsGlassCornerRadius
     @Default(.lyricsGlassUserCustomized) private var lyricsGlassUserCustomized
     @Default(.desktopLyricsShowAlbumDisc) private var desktopLyricsShowAlbumDisc
     @ObservedObject private var music = MusicManager.shared
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var dockPreviewExpanded = true
-    @State private var dockPreviewPage: NotchPage = .agent
-
-    private var activeGlassTarget: HarborGlassTarget {
-        HarborGlassTarget(rawValue: glassTargetRaw) ?? (presentationMode == .notch ? .notch : .floatingDock)
-    }
-    private var resolvedScheme: ColorScheme { appAppearance.colorScheme ?? colorScheme }
-    private var effectiveDockScheme: ColorScheme {
-        switch dockGlassPreset {
-        case .pureBlack: return .dark
-        case .siriFade where dockGlassUserCustomized: return .dark
-        case .siriFade, .clearFlow, .obsidian, .borderless: return resolvedScheme
-        }
-    }
 
     var body: some View {
-        Group {
-            if activeGlassTarget == .desktopLyrics {
-                desktopLyricsPreviewCard
-            } else if activeGlassTarget == .notch, let liveModel {
-                HarborNotchPreview(liveModel: liveModel)
-            } else {
-                floatingDockPreviewCard
-            }
-        }
-        .onChange(of: presentationMode) { _, mode in
-            glassTargetRaw = (mode == .notch ? HarborGlassTarget.notch : .floatingDock).rawValue
-        }
-    }
-
-    private var desktopLyricsPreviewCard: some View {
-        let radius = CGFloat(min(26, max(12, lyricsGlassCornerRadius * 0.82)))
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        let clearness = min(1.0, max(0.0, lyricsGlassTransparency))
-        let density = 1.0 - clearness
+        let trayScheme: ColorScheme = lyricsGlassPreset == .pureBlack || (lyricsGlassUserCustomized && lyricsGlassPreset == .siriFade) ? .dark : scheme
         let borderless = lyricsGlassBorderless || lyricsGlassPreset == .borderless
 
         return VStack(alignment: .leading, spacing: 8) {
@@ -1915,17 +1930,27 @@ private struct HarborAppearancePreviewStage: View {
             }
 
             ZStack {
+                let isDarkStage = scheme == .dark
                 LinearGradient(
-                    colors: [
-                        Color(red: 0.14, green: 0.17, blue: 0.26),
-                        Color(red: 0.25, green: 0.28, blue: 0.39),
-                        Color(red: 0.50, green: 0.56, blue: 0.68),
-                    ],
+                    colors: isDarkStage
+                        ? [
+                            Color(red: 0.14, green: 0.17, blue: 0.26),
+                            Color(red: 0.25, green: 0.28, blue: 0.39),
+                            Color(red: 0.50, green: 0.56, blue: 0.68),
+                        ]
+                        : [
+                            Color(red: 0.74, green: 0.84, blue: 0.96),
+                            Color(red: 0.88, green: 0.91, blue: 0.98),
+                            Color(red: 0.96, green: 0.89, blue: 0.94),
+                        ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
                 RadialGradient(
-                    colors: [Color(red: 0.34, green: 0.68, blue: 1.0).opacity(0.42), .clear],
+                    colors: [
+                        Color(red: 0.30, green: 0.65, blue: 1.0).opacity(isDarkStage ? 0.42 : 0.34),
+                        .clear,
+                    ],
                     center: UnitPoint(x: 0.22, y: 0.80),
                     startRadius: 10,
                     endRadius: 210
@@ -1941,11 +1966,11 @@ private struct HarborAppearancePreviewStage: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(music.songTitle.isEmpty ? "Let me sing a lullaby, love" : music.songTitle)
                             .font(.system(size: 17, weight: .bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(trayScheme == .dark ? Color.white : Color.black)
                             .lineLimit(1)
                         Text(music.artistName.isEmpty ? "I'll be seeing you, baby" : music.artistName)
                             .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.76))
+                            .foregroundStyle((trayScheme == .dark ? Color.white : Color.black).opacity(0.76))
                             .lineLimit(1)
                     }
                     Spacer(minLength: 0)
@@ -1954,33 +1979,8 @@ private struct HarborAppearancePreviewStage: View {
                 .padding(.vertical, 14)
                 .frame(maxWidth: 440)
                 .background {
-                    if lyricsGlassPreset == .pureBlack {
-                        shape.fill(Color.black.opacity(0.92))
-                    } else {
-                        ZStack {
-                            if lyricsGlassPreset == .siriFade {
-                                shape.fill(
-                                    LinearGradient(
-                                        colors: [Color.black.opacity(0.84), Color.black.opacity(0.06)],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    )
-                                )
-                            } else {
-                                shape.fill(Color.black.opacity(0.06 + 0.54 * density))
-                            }
-                            if !borderless {
-                                shape.strokeBorder(
-                                    LinearGradient(
-                                        colors: [.white.opacity(0.38), .white.opacity(0.10), .white.opacity(0.20)],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    ),
-                                    lineWidth: 0.85
-                                )
-                            }
-                        }
-                    }
+                    DesktopLyricsGlassSurface(scheme: trayScheme, isPreview: true)
+                        .environment(\.colorScheme, trayScheme)
                 }
                 .shadow(color: .black.opacity(borderless ? 0 : 0.24), radius: 12, y: 4)
                 .padding(.horizontal, 20)
@@ -1991,6 +1991,51 @@ private struct HarborAppearancePreviewStage: View {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .strokeBorder(.primary.opacity(0.11), lineWidth: 1)
             )
+        }
+    }
+}
+
+private struct HarborAppearancePreviewStage: View {
+    let liveModel: BoringViewModel?
+    @AppStorage("harborSettingsGlassTarget") private var glassTargetRaw: String = HarborGlassTarget.notch.rawValue
+    @Default(.harborPresentationMode) private var presentationMode
+    @Default(.floatingDockEdge) private var floatingDockEdge
+    @Default(.floatingDockAutoHide) private var floatingDockAutoHide
+    @Default(.appAppearance) private var appAppearance
+    @Default(.dockGlassPreset) private var dockGlassPreset
+    @Default(.dockGlassBorderless) private var dockGlassBorderless
+    @Default(.dockGlassCornerRadius) private var dockGlassCornerRadius
+    @Default(.dockGlassUserCustomized) private var dockGlassUserCustomized
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var dockPreviewExpanded = true
+    @State private var dockPreviewPage: NotchPage = .agent
+
+    private var activeGlassTarget: HarborGlassTarget {
+        HarborGlassTarget.active(glassTargetRaw, mode: presentationMode)
+    }
+    private var resolvedScheme: ColorScheme { appAppearance.colorScheme ?? colorScheme }
+    private var effectiveDockScheme: ColorScheme {
+        switch dockGlassPreset {
+        case .pureBlack: return .dark
+        case .siriFade where dockGlassUserCustomized: return .dark
+        case .siriFade, .clearFlow, .obsidian, .borderless: return resolvedScheme
+        }
+    }
+
+    var body: some View {
+        Group {
+            if activeGlassTarget == .desktopLyrics {
+                HarborLyricsPreviewCard(scheme: resolvedScheme)
+            } else if presentationMode == .floatingDock {
+                floatingDockPreviewCard
+            } else if let liveModel {
+                HarborNotchPreview(liveModel: liveModel)
+            } else {
+                floatingDockPreviewCard
+            }
+        }
+        .onChange(of: presentationMode) { _, _ in
+            glassTargetRaw = HarborGlassTarget.notch.rawValue
         }
     }
 
@@ -2017,17 +2062,27 @@ private struct HarborAppearancePreviewStage: View {
             }
 
             ZStack {
+                let isDarkStage = resolvedScheme == .dark
                 LinearGradient(
-                    colors: [
-                        Color(red: 0.14, green: 0.17, blue: 0.26),
-                        Color(red: 0.25, green: 0.28, blue: 0.39),
-                        Color(red: 0.50, green: 0.56, blue: 0.68),
-                    ],
+                    colors: isDarkStage
+                        ? [
+                            Color(red: 0.14, green: 0.17, blue: 0.26),
+                            Color(red: 0.25, green: 0.28, blue: 0.39),
+                            Color(red: 0.50, green: 0.56, blue: 0.68),
+                        ]
+                        : [
+                            Color(red: 0.74, green: 0.84, blue: 0.96),
+                            Color(red: 0.88, green: 0.91, blue: 0.98),
+                            Color(red: 0.96, green: 0.89, blue: 0.94),
+                        ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
                 RadialGradient(
-                    colors: [Color(red: 0.34, green: 0.68, blue: 1.0).opacity(0.42), .clear],
+                    colors: [
+                        Color(red: 0.30, green: 0.65, blue: 1.0).opacity(isDarkStage ? 0.42 : 0.34),
+                        .clear,
+                    ],
                     center: UnitPoint(x: 0.22, y: 0.80),
                     startRadius: 10,
                     endRadius: 210
@@ -2099,7 +2154,7 @@ private struct HarborAppearancePreviewStage: View {
         }
         return content
             .padding(5)
-            .background(mockGlassFill(cornerRadius: 15))
+            .background(previewDockGlass(cornerRadius: 15))
     }
 
     private func mockRailButton(_ p: NotchPage) -> some View {
@@ -2160,47 +2215,24 @@ private struct HarborAppearancePreviewStage: View {
         }
         .padding(11)
         .frame(maxWidth: 320, maxHeight: 110)
-        .background(mockGlassFill(cornerRadius: CGFloat(min(22, max(12, dockGlassCornerRadius * 0.75)))))
+        .background(previewDockGlass(cornerRadius: CGFloat(dockGlassCornerRadius * 0.75)))
         .transition(.opacity.combined(with: .scale(scale: 0.95)))
     }
 
-    @ViewBuilder
-    private func mockGlassFill(cornerRadius: CGFloat) -> some View {
-        let isDark = effectiveDockScheme == .dark
-        let clearness = min(1.0, max(0.0, dockGlassTransparency))
-        let density = 1.0 - clearness
-        let borderless = dockGlassBorderless || dockGlassPreset == .borderless
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        if dockGlassPreset == .pureBlack {
-            shape.fill(Color.black.opacity(0.94))
-        } else {
-            ZStack {
-                if dockGlassPreset == .siriFade {
-                    shape.fill(
-                        LinearGradient(
-                            colors: [Color.black.opacity(0.88), Color.black.opacity(0.08)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                } else {
-                    shape.fill(isDark ? Color.black.opacity(0.06 + 0.58 * density) : Color.white.opacity(0.10 + 0.56 * density))
-                }
-                if !borderless {
-                    shape.strokeBorder(Color.white.opacity(isDark ? 0.32 : 0.76), lineWidth: 0.8)
-                }
-            }
-            .shadow(color: .black.opacity(borderless ? 0 : 0.22), radius: 10, y: 4)
-        }
+    private func previewDockGlass(cornerRadius: CGFloat) -> some View {
+        FloatingDockGlassSurface(cornerRadius: cornerRadius, scheme: effectiveDockScheme, isPreview: true)
+            .shadow(color: .black.opacity(dockGlassBorderless ? 0 : 0.22), radius: 10, y: 4)
     }
 }
 
 private struct ModulesSettingsView: View {
+    @Default(.showBatteryIndicator) private var showBatteryIndicator
     private enum ModuleTab: String, CaseIterable {
         case media = "媒体"
         case shelf = "文件架"
         case calendar = "日历"
         case device = "设备"
+        case catalog = "目录"
 
         var symbol: String {
             switch self {
@@ -2208,6 +2240,7 @@ private struct ModulesSettingsView: View {
             case .shelf: "tray"
             case .calendar: "calendar"
             case .device: "battery.75percent"
+            case .catalog: "square.grid.2x2"
             }
         }
     }
@@ -2245,14 +2278,15 @@ private struct ModulesSettingsView: View {
                             Section("电池指示") {
                                 Defaults.Toggle(key: .showBatteryIndicator) { Text("Show battery indicator") }
                                 Defaults.Toggle(key: .showBatteryPercentage) { Text("Show battery percentage") }
-                                    .disabled(!Defaults[.showBatteryIndicator])
+                                    .disabled(!showBatteryIndicator)
                                 Defaults.Toggle(key: .showPowerStatusIcons) { Text("Show power status icons") }
-                                    .disabled(!Defaults[.showBatteryIndicator])
+                                    .disabled(!showBatteryIndicator)
                             }
                             Section("AirPods 开盖提示") {
                                 AirPodsLidToggleRow()
                             }
                         }
+                    case .catalog: HarborModuleCatalogView()
                     }
                 }
                 .id(selected)
@@ -2311,9 +2345,8 @@ private struct AdvancedAccentColorPickerRow: View {
                 ForEach(Advanced.PresetAccentColor.allCases) { preset in
                     AccentCircleButton(isSelected: selectedPreset == preset, color: preset.color) {
                         selectedPreset = preset
-                        if let data = try? NSKeyedArchiver.archivedData(withRootObject: NSColor(preset.color), requiringSecureCoding: false) {
+                        if let data = try? NSKeyedArchiver.archivedData(withRootObject: NSColor(preset.color), requiringSecureCoding: true) {
                             customAccentColorData = data
-                            NotificationCenter.default.post(name: Notification.Name("AccentColorChanged"), object: nil)
                         }
                     }
                 }
@@ -2321,13 +2354,14 @@ private struct AdvancedAccentColorPickerRow: View {
             }
             .padding(.vertical, 4)
             .onAppear(perform: syncSelectedPreset)
+            .onChange(of: customAccentColorData) { _, _ in syncSelectedPreset() }
         }
     }
 
     private func syncSelectedPreset() {
         guard let data = customAccentColorData,
-              let saved = try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSColor.self, from: data),
-              let s1 = saved.usingColorSpace(.sRGB) else { return }
+              let saved = HarborAccent.decode(data),
+              let s1 = saved.usingColorSpace(.sRGB) else { selectedPreset = nil; return }
         selectedPreset = Advanced.PresetAccentColor.allCases.first { preset in
             guard let s2 = NSColor(preset.color).usingColorSpace(.sRGB) else { return false }
             return abs(s1.redComponent - s2.redComponent) < 0.02
@@ -2355,16 +2389,17 @@ struct Appearance: View {
     @State private var copiedDynamicEnablerPrompt = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var schemeForThemeTrack
-    private var themeTrackInk: Color { schemeForThemeTrack == .dark ? .white : .black }
-    private var themeTrackReverseInk: Color { schemeForThemeTrack == .dark ? .black : .white }
+    private var resolvedThemeScheme: ColorScheme { appearance.colorScheme ?? schemeForThemeTrack }
+    private var themeTrackInk: Color { resolvedThemeScheme == .dark ? .white : .black }
+    private var themeTrackReverseInk: Color { resolvedThemeScheme == .dark ? .black : .white }
     @Default(.appAppearance) private var appearance
     @AppStorage("harborSettingsGlassTarget") private var glassTargetRaw: String = HarborGlassTarget.notch.rawValue
     private var glassTarget: HarborGlassTarget {
-        HarborGlassTarget(rawValue: glassTargetRaw) ?? .notch
+        HarborGlassTarget.active(glassTargetRaw, mode: presentationMode)
     }
     private var glassTargetBinding: Binding<HarborGlassTarget> {
         Binding(
-            get: { glassTarget },
+            get: { glassTarget.pickerTarget },
             set: { glassTargetRaw = $0.rawValue }
         )
     }
@@ -2377,6 +2412,8 @@ struct Appearance: View {
     @Default(.notchGlassBorderless) private var notchGlassBorderless
     @Default(.liquidGlassCornerRadius) private var liquidCornerRadius
     @Default(.liquidGlassThickness) private var liquidThickness
+    @Default(.liquidGlassFrost) private var liquidFrost
+    @Default(.liquidGlassReadability) private var liquidReadability
     @Default(.liquidGlassIOR) private var liquidIOR
     @Default(.liquidGlassDispersion) private var liquidDispersion
     @Default(.dockGlassPreset) private var dockGlassPreset
@@ -2386,6 +2423,9 @@ struct Appearance: View {
     @Default(.dockGlassUserCustomized) private var dockGlassUserCustomized
     @Default(.lyricsGlassPreset) private var lyricsGlassPreset
     @Default(.lyricsGlassTransparency) private var lyricsGlassTransparency
+    @Default(.lyricsGlassFrost) private var lyricsGlassFrost
+    @Default(.lyricsGlassReadability) private var lyricsGlassReadability
+    @Default(.lyricsGlassEdgeHighlight) private var lyricsGlassEdgeHighlight
     @Default(.lyricsGlassBorderless) private var lyricsGlassBorderless
     @Default(.lyricsGlassCornerRadius) private var lyricsGlassCornerRadius
     @Default(.lyricsGlassUserCustomized) private var lyricsGlassUserCustomized
@@ -2408,7 +2448,7 @@ struct Appearance: View {
     private var themeOptions: some View {
         HarborSelectionTrack(items: HarborAppearance.allCases, selection: appearance, height: 34, spacing: 3) {
             Capsule()
-                .fill(themeTrackInk.opacity(schemeForThemeTrack == .dark ? 0.92 : 0.94))
+                .fill(themeTrackInk.opacity(resolvedThemeScheme == .dark ? 0.92 : 0.94))
                 .shadow(color: .black.opacity(0.15), radius: 3, y: 1)
         } item: { mode in
                 Button {
@@ -2478,14 +2518,15 @@ struct Appearance: View {
                             Label("\(Int(restingExtension)) pt", systemImage: "arrow.left.and.right")
                         }
                     }
+                    Defaults.Toggle(key: .showIslandSideActivities) {
+                        Label("刘海两侧小灵动岛", systemImage: "menubar.dock.rectangle")
+                    }
+                    .help("在刘海左右两侧显示 Agent 思考动画、音乐波形、耳机与剪贴板回执。")
                     Defaults.Toggle(key: .splitIslandEnabled) {
                         Label("分岛双活动", systemImage: "rectangle.split.2x1")
                     }
                     Toggle(isOn: $largerPanel) {
                         Label("大号展开面板", systemImage: "arrow.up.left.and.arrow.down.right")
-                    }
-                    .onChange(of: largerPanel) {
-                        NotificationCenter.default.post(name: .notchHeightChanged, object: nil)
                     }
                     Defaults.Toggle(key: .settingsIconInNotch) {
                         Label("顶栏设置图标", systemImage: "gearshape")
@@ -2526,6 +2567,19 @@ struct Appearance: View {
                     Label("隐藏蓝色「显示器使用中」指示器", systemImage: "eye.slash")
                 }
 
+                if patchManager.supportsMultiDisplaySwitch {
+                    Picker("原生岛显示范围", selection: Binding<DynamicEnablerDisplayMode>(
+                        get: { patchManager.displayMode },
+                        set: { patchManager.applyDisplayMode($0) }
+                    )) {
+                        ForEach(DynamicEnablerDisplayMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(patchManager.isLaunching)
+                }
+
                 HStack(spacing: 8) {
                     Circle()
                         .fill(patchManager.isPatchRunning ? Color.green : (patchManager.detectedTargetURL != nil ? Color.blue : Color.orange))
@@ -2540,8 +2594,12 @@ struct Appearance: View {
                         patchManager.selectPatchLocation()
                     }
                     .controlSize(.small)
-                    Button(patchManager.isLaunching ? "启动中…" : "启动补丁") {
-                        patchManager.launchPatch(promptIfMissing: true, force: true)
+                    Button(patchManager.isLaunching ? "校准中…" : (patchManager.supportsMultiDisplaySwitch ? "重新校准" : "启动补丁")) {
+                        if patchManager.supportsMultiDisplaySwitch {
+                            patchManager.applyDisplayMode(patchManager.displayMode)
+                        } else {
+                            patchManager.launchPatch(promptIfMissing: true, force: true)
+                        }
                     }
                     .controlSize(.small)
                     .disabled(patchManager.isLaunching)
@@ -2595,7 +2653,7 @@ struct Appearance: View {
             Section {
                 // 统一液态玻璃（同时作用于刘海、侧边栏、菜单栏）与悬浮歌词切换
                 Picker("调节对象", selection: glassTargetBinding) {
-                    Label("全局玻璃（刘海 · 侧边栏 · 菜单栏）", systemImage: "sparkles.rectangle.stack").tag(HarborGlassTarget.notch)
+                    Label("全局玻璃", systemImage: "sparkles.rectangle.stack").tag(HarborGlassTarget.notch)
                     Label("悬浮歌词", systemImage: "quote.bubble").tag(HarborGlassTarget.desktopLyrics)
                 }
                 .labelsHidden()
@@ -2646,18 +2704,51 @@ struct Appearance: View {
                         }
                     }
 
+                    Slider(value: activeFrostBinding(for: glassTarget), in: 0.0...1.0, step: 0.02) {
+                        HStack {
+                            Label("磨砂度", systemImage: "aqi.medium")
+                            Spacer()
+                            Text(activeFrostBinding(for: glassTarget).wrappedValue, format: .percent.precision(.fractionLength(0)))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Slider(value: activeReadabilityBinding(for: glassTarget), in: 0.0...1.0, step: 0.02) {
+                        HStack {
+                            Label("可读性保护", systemImage: "text.viewfinder")
+                            Spacer()
+                            Text(activeReadabilityBinding(for: glassTarget).wrappedValue, format: .percent.precision(.fractionLength(0)))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Slider(value: activeEdgeHighlightBinding(for: glassTarget), in: 0.0...1.0, step: 0.02) {
+                        HStack {
+                            Label("边缘高光", systemImage: "sun.max")
+                            Spacer()
+                            Text(activeEdgeHighlightBinding(for: glassTarget).wrappedValue, format: .percent.precision(.fractionLength(0)))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(activeBorderlessBinding(for: glassTarget).wrappedValue)
+
                     Toggle(isOn: activeBorderlessBinding(for: glassTarget)) {
                         Label("无边框模式（仅隐藏玻璃描边）", systemImage: "rectangle.dashed")
                     }
 
-                    if glassTarget == .desktopLyrics {
-                        Toggle(isOn: $desktopLyricsShowAlbumDisc) {
-                            Label("悬浮歌词显示旋转专辑", systemImage: "opticaldisc")
-                        }
-                    }
-
                     DisclosureGroup(isExpanded: $showAdvancedOptics) {
                         if glassTarget == .notch {
+                            Slider(value: $bottomCaustics, in: 0.0...1.0, step: 0.02) {
+                                HStack {
+                                    Label("底部焦散", systemImage: "sparkles")
+                                    Spacer()
+                                    Text(bottomCaustics, format: .percent.precision(.fractionLength(0)))
+                                        .monospacedDigit().foregroundStyle(.secondary)
+                                }
+                            }
                             Slider(value: Binding(
                                 get: { topDarkness },
                                 set: { newValue in
@@ -2705,6 +2796,14 @@ struct Appearance: View {
                                         .monospacedDigit().foregroundStyle(.secondary)
                                 }
                             }
+                            Slider(value: $notchCloseSpeed, in: 0.16...0.75, step: 0.02) {
+                                HStack {
+                                    Label("收起速度", systemImage: "arrow.uturn.backward.circle")
+                                    Spacer()
+                                    Text("\(notchCloseSpeed, specifier: "%.2f")s")
+                                        .monospacedDigit().foregroundStyle(.secondary)
+                                }
+                            }
                             if #available(macOS 14.0, *) {
                                 Toggle(isOn: Binding(
                                     get: { desktopRefractionEnabled || requestingRefractionAccess },
@@ -2735,11 +2834,38 @@ struct Appearance: View {
                                 }
                             }
                         } else if glassTarget == .floatingDock {
-                            Slider(value: $dockGlassCornerRadius, in: 14...28, step: 1) {
+                            Slider(value: $bottomCaustics, in: 0.0...1.0, step: 0.02) {
+                                HStack {
+                                    Label("底部焦散", systemImage: "sparkles")
+                                    Spacer()
+                                    Text(bottomCaustics, format: .percent.precision(.fractionLength(0)))
+                                        .monospacedDigit().foregroundStyle(.secondary)
+                                }
+                            }
+                            Slider(value: Binding(get: { dockGlassCornerRadius }, set: { newValue in
+                                liquidCornerRadius = newValue
+                                dockGlassCornerRadius = newValue
+                            }), in: 16...32, step: 1) {
                                 HStack {
                                     Label("圆角", systemImage: "square.dashed")
                                     Spacer()
                                     Text("\(Int(dockGlassCornerRadius)) pt")
+                                        .monospacedDigit().foregroundStyle(.secondary)
+                                }
+                            }
+                            Slider(value: $notchOpenSpeed, in: 0.18...0.75, step: 0.02) {
+                                HStack {
+                                    Label("展开速度", systemImage: "gauge.with.needle")
+                                    Spacer()
+                                    Text("\(notchOpenSpeed, specifier: "%.2f")s")
+                                        .monospacedDigit().foregroundStyle(.secondary)
+                                }
+                            }
+                            Slider(value: $notchCloseSpeed, in: 0.16...0.75, step: 0.02) {
+                                HStack {
+                                    Label("收起速度", systemImage: "arrow.uturn.backward.circle")
+                                    Spacer()
+                                    Text("\(notchCloseSpeed, specifier: "%.2f")s")
                                         .monospacedDigit().foregroundStyle(.secondary)
                                 }
                             }
@@ -2759,10 +2885,15 @@ struct Appearance: View {
                 }
                 .disabled(activePreset(for: glassTarget) == .pureBlack)
 
+                if glassTarget == .desktopLyrics {
+                    Toggle(isOn: $desktopLyricsShowAlbumDisc) {
+                        Label("悬浮歌词显示旋转专辑", systemImage: "opticaldisc")
+                    }
+                }
                 HStack {
                     Spacer()
                     Button {
-                        applyGlassPreset(.clearFlow, to: glassTarget)
+                        restoreGlassDefaults(for: glassTarget)
                     } label: {
                         Label("恢复默认", systemImage: "arrow.counterclockwise")
                     }
@@ -2798,7 +2929,8 @@ struct Appearance: View {
 
     private func activePreset(for target: HarborGlassTarget) -> NotchGlassPreset {
         switch target {
-        case .notch, .floatingDock: return glassPreset
+        case .notch: return glassPreset
+        case .floatingDock: return dockGlassPreset
         case .desktopLyrics: return lyricsGlassPreset
         }
     }
@@ -2807,7 +2939,7 @@ struct Appearance: View {
         switch target {
         case .notch, .floatingDock:
             return Binding(
-                get: { transparency },
+                get: { target == .floatingDock ? dockGlassTransparency : transparency },
                 set: { newValue in
                     transparency = newValue
                     dockGlassTransparency = newValue
@@ -2826,11 +2958,23 @@ struct Appearance: View {
         }
     }
 
+    private func activeFrostBinding(for target: HarborGlassTarget) -> Binding<Double> {
+        target == .desktopLyrics ? $lyricsGlassFrost : $liquidFrost
+    }
+
+    private func activeReadabilityBinding(for target: HarborGlassTarget) -> Binding<Double> {
+        target == .desktopLyrics ? $lyricsGlassReadability : $liquidReadability
+    }
+
+    private func activeEdgeHighlightBinding(for target: HarborGlassTarget) -> Binding<Double> {
+        target == .desktopLyrics ? $lyricsGlassEdgeHighlight : $edgeHighlight
+    }
+
     private func activeBorderlessBinding(for target: HarborGlassTarget) -> Binding<Bool> {
         switch target {
         case .notch, .floatingDock:
             return Binding(
-                get: { notchGlassBorderless },
+                get: { target == .floatingDock ? dockGlassBorderless : notchGlassBorderless },
                 set: { newValue in
                     notchGlassBorderless = newValue
                     dockGlassBorderless = newValue
@@ -2840,9 +2984,31 @@ struct Appearance: View {
         }
     }
 
+    private func restoreGlassDefaults(for target: HarborGlassTarget) {
+        // Only reset the selected material. Do not modify screen capture consent.
+        switch target {
+        case .notch, .floatingDock:
+            Defaults.reset(
+                .notchGlassPreset, .notchGlassUserCustomized, .siriGlassEnabled,
+                .siriGlassTransparency, .siriGlassIntensity, .notchTopDarkness, .notchBlackCoverage,
+                .notchEdgeHighlight, .notchBottomCaustics, .notchGlassBorderless,
+                .liquidGlassCornerRadius, .liquidGlassFrost, .liquidGlassReadability, .notchOpenSpeed, .notchCloseSpeed,
+                .dockGlassPreset, .dockGlassUserCustomized, .dockGlassTransparency,
+                .dockGlassBorderless, .dockGlassCornerRadius
+            )
+        case .desktopLyrics:
+            Defaults.reset(
+                .lyricsGlassPreset, .lyricsGlassUserCustomized, .lyricsGlassTransparency,
+                .lyricsGlassFrost, .lyricsGlassReadability, .lyricsGlassEdgeHighlight,
+                .lyricsGlassBorderless, .lyricsGlassCornerRadius, .desktopLyricsShowAlbumDisc
+            )
+        }
+    }
+
     private func applyGlassPreset(_ preset: NotchGlassPreset, to target: HarborGlassTarget) {
         switch target {
         case .notch, .floatingDock:
+            let wasBlack = glassPreset == .pureBlack || dockGlassPreset == .pureBlack
             // 统一同步刘海、侧边栏与菜单栏的液态玻璃风格
             glassPreset = preset
             dockGlassPreset = preset
@@ -2853,22 +3019,30 @@ struct Appearance: View {
                 siriGlassEnabled = true
                 transparency = 0.86
                 dockGlassTransparency = 0.86
+                liquidFrost = 0.20
+                liquidReadability = 0.50
                 topDarkness = 0.96
                 blackCoverage = 0.40
                 edgeHighlight = 0.72
-                bottomCaustics = 0.12
+                bottomCaustics = 0.14
                 notchGlassBorderless = false
                 dockGlassBorderless = false
                 siriGlassIntensity = 0.35
             case .clearFlow, .obsidian, .borderless:
-                // 统一的液态玻璃：默认恢复为未自定义状态，日间自动保持通透、夜间自动加一层暗色，保留无边框偏好
+                // Pure black forces borderless presentation, not a permanent preference.
+                if wasBlack {
+                    notchGlassBorderless = false
+                    dockGlassBorderless = false
+                }
                 glassPreset = .clearFlow
                 dockGlassPreset = .clearFlow
                 notchGlassUserCustomized = false
                 dockGlassUserCustomized = false
                 siriGlassEnabled = true
-                transparency = 0.78
-                dockGlassTransparency = 0.78
+                transparency = 0.82
+                dockGlassTransparency = 0.82
+                liquidFrost = 0.24
+                liquidReadability = 0.55
                 topDarkness = 0.24
                 blackCoverage = 0.16
                 edgeHighlight = 0.85
@@ -2890,6 +3064,9 @@ struct Appearance: View {
             }
         case .desktopLyrics:
             lyricsGlassPreset = preset
+            lyricsGlassFrost = preset == .siriFade ? 0.20 : 0.24
+            lyricsGlassReadability = preset == .siriFade ? 0.50 : 0.55
+            lyricsGlassEdgeHighlight = preset == .siriFade ? 0.72 : 0.85
             switch preset {
             case .siriFade:
                 lyricsGlassUserCustomized = true
@@ -2934,6 +3111,7 @@ struct Appearance: View {
 }
 
 struct Advanced: View {
+    @HarborAccent private var harborAccent
     @Default(.useCustomAccentColor) var useCustomAccentColor
     @Default(.customAccentColorData) var customAccentColorData
     @Default(.showOnLockScreen) var showOnLockScreen
@@ -3100,7 +3278,7 @@ struct Advanced: View {
                 HarborSectionHeader("Window Behavior")
             }
         }
-        .accentColor(.effectiveAccent)
+        .accentColor(harborAccent)
         .navigationTitle("Advanced")
         .onAppear {
             loadCustomColor()
@@ -3110,7 +3288,6 @@ struct Advanced: View {
     private func forceUiUpdate() {
         // Force refresh the UI
         DispatchQueue.main.async {
-            NotificationCenter.default.post(name: Notification.Name("AccentColorChanged"), object: nil)
         }
     }
     
@@ -3194,6 +3371,7 @@ struct AccentCircleButton: View {
 }
 
 struct Shortcuts: View {
+    @HarborAccent private var harborAccent
     var body: some View {
         Form {
             Section {
@@ -3202,7 +3380,7 @@ struct Shortcuts: View {
                 KeyboardShortcuts.Recorder("显示或隐藏桌面歌词", name: .openFoliaLyrics)
             }
         }
-        .accentColor(.effectiveAccent)
+        .accentColor(harborAccent)
         .navigationTitle("Shortcuts")
     }
 }
@@ -3338,7 +3516,6 @@ private struct AgentSuggestionSettings: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button("预览荧光效果") {
-                        if completionHaloDuration == 0 { completionHaloDuration = 6 }
                         NotificationCenter.default.post(name: .previewAgentCompletionHalo, object: nil)
                     }
                     .buttonStyle(HarborSystemButtonStyle(.bordered))

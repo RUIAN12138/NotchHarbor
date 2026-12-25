@@ -75,7 +75,12 @@ enum DragMonitorTest {
         enum Name { case drag }
         typealias PasteboardType = AppKit.NSPasteboard.PasteboardType
         static let shared = NSPasteboard(name: .drag)
-        var changeCount = 0
+        var reads = 0
+        private var changes = 0
+        var changeCount: Int {
+            get { reads += 1; return changes }
+            set { changes = newValue }
+        }
         var types: [PasteboardType]?
         init(name: Name) {}
     }
@@ -87,7 +92,7 @@ enum DragMonitorTest {
     }
 ''' + monitor.replace('NSPasteboard(name: .drag)', 'NSPasteboard.shared') + '''
     static func run() {
-        let detector = DragDetector(notchRegion: CGRect(x: 0, y: 0, width: 50, height: 50))
+        let detector = DragDetector()
         var changes: [Bool] = []
         detector.onFileDragChanged = { changes.append($0) }
         detector.startMonitoring()
@@ -98,6 +103,9 @@ enum DragMonitorTest {
         NSPasteboard.shared.types = [.fileURL]
         NSEvent.send(.leftMouseDragged)
         assert(changes == [true])
+        let before = NSPasteboard.shared.reads
+        for _ in 0..<1000 { NSEvent.send(.leftMouseDragged) }
+        assert(NSPasteboard.shared.reads == before)
         NSEvent.mouseLocation = CGPoint(x: 100, y: 100)
         NSPasteboard.shared.changeCount += 1
         NSPasteboard.shared.types = nil
@@ -113,7 +121,23 @@ enum DragMonitorTest {
         NSEvent.send(.leftMouseDragged)
         NSEvent.send(.leftMouseUp)
         assert(changes == [true, false, true, false])
+        // Text never arms the file target. A later drag can reuse the same detector.
+        NSEvent.send(.leftMouseDown)
+        NSPasteboard.shared.changeCount += 1
+        NSPasteboard.shared.types = [.string]
+        NSEvent.send(.leftMouseDragged)
+        assert(!detector.fileDragActive)
+        NSPasteboard.shared.types = [.fileURL]
+        NSEvent.send(.leftMouseDragged)
+        assert(detector.fileDragActive)
+        // A cancelled drag may miss its release. Start the next one cleanly.
+        NSEvent.send(.leftMouseDown)
+        assert(!detector.fileDragActive)
+        NSPasteboard.shared.changeCount += 1
+        NSEvent.send(.leftMouseDragged)
         detector.stopMonitoring()
+        assert(!detector.fileDragActive && NSEvent.monitors.isEmpty)
+        assert(changes == [true, false, true, false, true, false, true, false])
     }
 }
 DragMonitorTest.run()

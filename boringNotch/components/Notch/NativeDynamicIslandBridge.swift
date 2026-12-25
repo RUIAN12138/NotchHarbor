@@ -12,6 +12,7 @@ enum IslandRefreshPolicy {
     static func sameContent(_ lhs: NotchHarborIslandContentState, _ rhs: NotchHarborIslandContentState) -> Bool {
         var normalized = lhs
         normalized.animPhase = rhs.animPhase
+        normalized.orbTransitionSeconds = rhs.orbTransitionSeconds
         normalized.elapsedLabel = rhs.elapsedLabel
         // Standby modules stamp "now" on each evaluation. Only a visible
         // agent timer, a scheduled event or a calendar day change needs it.
@@ -32,11 +33,12 @@ enum IslandRefreshPolicy {
     static func nextTick(for state: NotchHarborIslandContentState, idleTicks: Int,
                          visible: Bool, reduceMotion: Bool, savingPower: Bool) -> TimeInterval? {
         guard visible, !reduceMotion else { return nil }
-        _ = idleTicks
         switch state.kind {
         case .faceUnlock where state.urgency.isBusy: return 0.42
         case .agent where state.urgency.isBusy:
-            return savingPower ? 1.8 : 1.05
+            // Keep the initial response. During long, unchanged steps let the
+            // compositor interpolate longer keyframes instead of rebuilding all regions.
+            return savingPower || idleTicks >= 6 ? 1.8 : 1.05
         case .music where state.urgency == .playing: return savingPower ? nil : 1.05
         default: return nil
         }
@@ -113,11 +115,13 @@ final class NativeDynamicIslandController: ObservableObject {
     }()
 
     private let agentCompletionRetentionSeconds: TimeInterval = 60
-    private let weatherWarningDisplayDuration: TimeInterval = 35
+    private let weatherWarningDisplayDuration: TimeInterval = 14
     private let busyAgentDismissGraceSeconds: TimeInterval = 5.0
     private let minRoutinePushInterval: TimeInterval = 1.05
     private var pendingAgentDismissTask: Task<Void, Never>?
     private var scheduledPushTask: Task<Void, Never>?
+    private var menuBarRecoveryTask: Task<Void, Never>?
+    private var screenChangeRecoveryTask: Task<Void, Never>?
     private var lastBusyAgentShownAt: Date = .distantPast
 
     private var isModePermitted: Bool {
@@ -127,9 +131,7 @@ final class NativeDynamicIslandController: ObservableObject {
     // 各应用模块瞬态暂留窗口（按需自动上岛并在到期后自动下岛）
     private var knownShelfIDs: Set<UUID>?
     private var shelfTransientUntil: Date?
-    private var knownTopClipboardID: UUID?
-    private var hasInitializedClipboardSnapshot = false
-    private var clipboardTransientUntil: Date?
+    private var clipboardReceipt: ClipboardHistoryStore.CopyReceipt?
     private var lastBatterySignature: String?
     private var batteryTransientUntil: Date?
     private var hudTransientUntil: Date?
@@ -210,9 +212,8 @@ final class NativeDynamicIslandController: ObservableObject {
         focusedAgentID = nil
 
         if let targetID, !targetID.isEmpty {
-            if targetID.hasPrefix("harbor:calendar:") {
-                let occID = String(targetID.dropFirst("harbor:calendar:".count))
-                dismissedCalendarEventIDs.insert(occID)
+            if targetID.hasPrefix("agenda:") {
+                dismissedCalendarEventIDs.insert(targetID)
             } else if UnifiedActivities.shared.proactiveAlerts.contains(where: { $0.id == targetID && $0.kind == "weather-warning" }) {
                 _ = UnifiedActivities.shared.consumeWeatherPopup(targetID)
                 weatherWarningShownAt.removeValue(forKey: targetID)
@@ -223,7 +224,7 @@ final class NativeDynamicIslandController: ObservableObject {
             } else if targetID.hasPrefix("harbor:shelf:") {
                 shelfTransientUntil = nil
             } else if targetID.hasPrefix("harbor:clipboard:") {
-                clipboardTransientUntil = nil
+                clipboardReceipt = nil
             } else if targetID == "harbor:battery" {
                 batteryTransientUntil = nil
             } else if targetID.hasPrefix("harbor:hud:") {
@@ -233,7 +234,7 @@ final class NativeDynamicIslandController: ObservableObject {
             }
         } else {
             shelfTransientUntil = nil
-            clipboardTransientUntil = nil
+            clipboardReceipt = nil
             batteryTransientUntil = nil
             hudTransientUntil = nil
             testNotificationExpiresAt = nil
@@ -248,8 +249,8 @@ final class NativeDynamicIslandController: ObservableObject {
                     weatherWarningShownAt.removeValue(forKey: alert.id)
                 }
             }
-            if let currentCal = upcomingCalendarEvent(now: Date()) {
-                dismissedCalendarEventIDs.insert(currentCal.agendaOccurrenceID)
+            for alert in UnifiedActivities.shared.proactiveAlerts where alert.kind == "calendar" {
+                dismissedCalendarEventIDs.insert(alert.id)
             }
             localAgentCompletionNotices.removeAll()
         }
@@ -288,6 +289,10 @@ final class NativeDynamicIslandController: ObservableObject {
         stopAnimationTimer()
         scheduledPushTask?.cancel()
         scheduledPushTask = nil
+        menuBarRecoveryTask?.cancel()
+        menuBarRecoveryTask = nil
+        screenChangeRecoveryTask?.cancel()
+        screenChangeRecoveryTask = nil
         transientExpiryTask?.cancel()
         transientExpiryTask = nil
         stateObservationTask?.cancel()
@@ -309,10 +314,16 @@ final class NativeDynamicIslandController: ObservableObject {
     func stopAsync() async {
         stopAnimationTimer()
         if !isModePermitted || !Defaults[.nativeDynamicIslandEnabled] {
+            clipboardReceipt = nil
+            shelfTransientUntil = nil
             NativeAgentStepWatcher.shared.stop()
         }
         scheduledPushTask?.cancel()
         scheduledPushTask = nil
+        menuBarRecoveryTask?.cancel()
+        menuBarRecoveryTask = nil
+        screenChangeRecoveryTask?.cancel()
+        screenChangeRecoveryTask = nil
         transientExpiryTask?.cancel()
         transientExpiryTask = nil
         stateObservationTask?.cancel()
@@ -397,6 +408,22 @@ final class NativeDynamicIslandController: ObservableObject {
                 }
             }
         )
+        notificationObservers.append(
+            wsCenter.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] note in
+                guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      app.bundleIdentifier == "com.apple.MenuBarAgent" else { return }
+                Task { @MainActor [weak self] in
+                    self?.scheduleMenuBarAgentRecovery()
+                }
+            }
+        )
+        notificationObservers.append(
+            NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.scheduleDisplayChangeRefresh()
+                }
+            }
+        )
         #if ENABLE_MACOS_NATIVE_ISLAND && canImport(AppIntents)
         notificationObservers.append(
             distCenter.addObserver(forName: NativeIslandDistributedNotification.focusAgent, object: nil, queue: .main) { [weak self] note in
@@ -416,6 +443,38 @@ final class NativeDynamicIslandController: ObservableObject {
         #endif
     }
 
+    private func scheduleMenuBarAgentRecovery() {
+        menuBarRecoveryTask?.cancel()
+        menuBarRecoveryTask = Task { @MainActor [weak self] in
+            // Wait for MenuBarAgent startup + DynamicEnabler top-hit JIT injection before re-attaching Live Activity.
+            try? await Task.sleep(for: .seconds(1.8))
+            guard !Task.isCancelled, let self else { return }
+            self.menuBarRecoveryTask = nil
+            DynamicEnablerPatchManager.shared.refreshStatus()
+            guard self.isModePermitted, Defaults[.nativeDynamicIslandEnabled],
+                  !self.displayLocked, !self.isSystemSuspended else { return }
+            self.nextRetryAfter = .distantPast
+            if self.isActivityActive {
+                self.restartIsland()
+            } else {
+                self.syncDemand(allowStart: true, force: true)
+            }
+        }
+    }
+
+    private func scheduleDisplayChangeRefresh() {
+        screenChangeRecoveryTask?.cancel()
+        screenChangeRecoveryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1.2))
+            guard !Task.isCancelled, let self else { return }
+            self.screenChangeRecoveryTask = nil
+            DynamicEnablerPatchManager.shared.refreshStatus()
+            guard self.isModePermitted, Defaults[.nativeDynamicIslandEnabled],
+                  !self.displayLocked, !self.isSystemSuspended else { return }
+            self.syncDemand(allowStart: true, force: true)
+        }
+    }
+
     // MARK: - 全模块数据源绑定（排除播放页）
 
     private func bindSources() {
@@ -429,10 +488,17 @@ final class NativeDynamicIslandController: ObservableObject {
         Publishers.MergeMany([
             unified.$activities.map { _ in () }.eraseToAnyPublisher(),
             unified.$completedAgentSessions.map { _ in () }.eraseToAnyPublisher(),
+            unified.agentAlertChanges,
             unified.$agentUsage.map { _ in () }.eraseToAnyPublisher(),
             unified.$weatherWarnings.map { _ in () }.eraseToAnyPublisher(),
             unified.$currentWeather.map { _ in () }.eraseToAnyPublisher(),
-            calendar.$events.map { _ in () }.eraseToAnyPublisher(),
+            calendar.$todaySummaryEvents.map { _ in () }.eraseToAnyPublisher(),
+            calendar.$deliveredAgendaEvents.map { _ in () }.eraseToAnyPublisher(),
+            Defaults.publisher(.hideAllDayEvents, options: []).map { _ in () }.eraseToAnyPublisher(),
+            Defaults.publisher(.hideCompletedReminders, options: []).map { _ in () }.eraseToAnyPublisher(),
+            Defaults.publisher(.notchCalendarAlerts, options: []).map { _ in () }.eraseToAnyPublisher(),
+            Defaults.publisher(.notchWeatherWarningPopups, options: []).map { _ in () }.eraseToAnyPublisher(),
+            Defaults.publisher(.nativeDynamicIslandAgentAlerts, options: []).map { _ in () }.eraseToAnyPublisher(),
             NativeAgentStepWatcher.shared.$revision.map { _ in () }.eraseToAnyPublisher(),
             Defaults.publisher(.nativeDynamicIslandEnabled).map { _ in () }.eraseToAnyPublisher(),
         ])
@@ -460,55 +526,63 @@ final class NativeDynamicIslandController: ObservableObject {
             .store(in: &cancellables)
 
         shelf.$items
+            .map { Set($0.map(\.id)) }
             .receive(on: RunLoop.main)
-            .sink { [weak self] items in
+            .sink { [weak self] ids in
                 guard let self else { return }
-                let ids = Set(items.map(\.id))
-                if let known = self.knownShelfIDs {
-                    let added = ids.subtracting(known)
-                    if !added.isEmpty {
-                        self.shelfTransientUntil = Date().addingTimeInterval(8)
-                    }
-                }
+                let known = self.knownShelfIDs
                 self.knownShelfIDs = ids
+                guard let known, self.isModePermitted, Defaults[.nativeDynamicIslandEnabled],
+                      Defaults[.boringShelf] else { return }
+                if !ids.isSubset(of: known) {
+                    self.shelfTransientUntil = Date().addingTimeInterval(8)
+                } else if self.shelfTransientUntil == nil {
+                    return
+                } else if ids.isEmpty {
+                    self.shelfTransientUntil = nil
+                }
                 self.syncDemand(allowStart: true, force: false)
             }
             .store(in: &cancellables)
 
-        clipboard.$items
+        Defaults.publisher(.boringShelf, options: [])
             .receive(on: RunLoop.main)
-            .sink { [weak self] entries in
-                guard let self else { return }
-                let topID = entries.first?.id
-                if !self.hasInitializedClipboardSnapshot {
-                    self.hasInitializedClipboardSnapshot = true
-                    self.knownTopClipboardID = topID
-                    return
-                }
-                if let topID, topID != self.knownTopClipboardID {
-                    self.knownTopClipboardID = topID
-                    self.clipboardTransientUntil = Date().addingTimeInterval(5)
-                    self.syncDemand(allowStart: true, force: false)
-                }
+            .sink { [weak self] change in
+                guard let self, !change.newValue, self.shelfTransientUntil != nil else { return }
+                self.shelfTransientUntil = nil
+                self.syncDemand(allowStart: true, force: false)
             }
             .store(in: &cancellables)
 
-        Publishers.CombineLatest4(
-            battery.$isPluggedIn,
-            battery.$isCharging,
-            battery.$isInLowPowerMode,
-            battery.$levelBattery
-        )
-        .debounce(for: .milliseconds(180), scheduler: RunLoop.main)
-        .sink { [weak self] plugged, charging, lowPower, level in
-            guard let self else { return }
-            let pct = Int(level.rounded())
-            let isLowThreshold = !plugged && pct > 0 && pct <= 20
-            let signature = "\(plugged)|\(charging)|\(lowPower)|\(isLowThreshold)"
-            if self.lastBatterySignature == nil {
-                self.lastBatterySignature = signature
-                return
+        // Only a completed copy can produce this toast. Deleting the top row,
+        // finishing OCR or restoring an archive never promotes an older entry.
+        clipboard.copyReceipts
+            .receive(on: RunLoop.main)
+            .sink { [weak self] copy in
+                guard let self, copy == clipboard.latestCopy, self.clipboardReceipt != copy else { return }
+                if copy != nil {
+                    guard self.isModePermitted, Defaults[.nativeDynamicIslandEnabled],
+                          !self.isSystemSuspended, !self.displayLocked, !self.displayAsleep else { return }
+                }
+                self.clipboardReceipt = copy
+                self.syncDemand(allowStart: true, force: false)
             }
+            .store(in: &cancellables)
+
+        battery.validSnapshotPublisher
+        .map { info in
+            let pct = Int(min(100, info.currentCapacity).rounded())
+            let isLowThreshold = !info.isPluggedIn && pct > 0 && pct <= 20
+            return "\(info.isPluggedIn)|\(info.isCharging)|\(info.isInLowPowerMode)|\(isLowThreshold)"
+        }
+        .handleEvents(receiveOutput: { [weak self] signature in
+            // Establish the first valid baseline before the debounce. A failed
+            // initial hardware read must not masquerade as a low/empty battery.
+            if self?.lastBatterySignature == nil { self?.lastBatterySignature = signature }
+        })
+        .debounce(for: .milliseconds(180), scheduler: RunLoop.main)
+        .sink { [weak self] signature in
+            guard let self else { return }
             if signature != self.lastBatterySignature {
                 self.lastBatterySignature = signature
                 self.batteryTransientUntil = Date().addingTimeInterval(6)
@@ -745,6 +819,9 @@ final class NativeDynamicIslandController: ObservableObject {
         if state.urgency.isBusy && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             animPhase = (animPhase + 1) % 240
             stateToSend.animPhase = animPhase
+            if state.kind == .agent {
+                stateToSend.orbTransitionSeconds = animationInterval(for: state, ticks: 0)
+            }
         }
         publishedState = stateToSend
         lastPushAt = Date()
@@ -824,7 +901,11 @@ final class NativeDynamicIslandController: ObservableObject {
     }
 
     private func pendingAlertConfiguration(for state: NotchHarborIslandContentState) -> AlertConfiguration? {
-        guard Defaults[.nativeDynamicIslandAgentAlerts] else { return nil }
+        if state.kind == .agent && !Defaults[.nativeDynamicIslandAgentAlerts] { return nil }
+        if state.kind == .weather && !Defaults[.notchWeatherWarningPopups] { return nil }
+        if state.kind == .calendar && (!Defaults[.notchCalendarAlerts] || !state.activityID.hasPrefix("agenda:")) {
+            return nil
+        }
         let now = Date()
         alertedEventKeys = alertedEventKeys.filter { now.timeIntervalSince($0.value) < 600 }
 
@@ -879,25 +960,31 @@ final class NativeDynamicIslandController: ObservableObject {
         armAnimationClockIfNeeded()
     }
 
-    private func armAnimationClockIfNeeded() {
-        #if ENABLE_MACOS_NATIVE_ISLAND
-        guard animationTimer == nil, let state = publishedState,
-              currentActivity?.activityState == .active,
-              isModePermitted, Defaults[.nativeDynamicIslandEnabled] else { return }
+    #if ENABLE_MACOS_NATIVE_ISLAND
+    private func animationInterval(for state: NotchHarborIslandContentState, ticks: Int) -> TimeInterval? {
         if displayLocked && !GlanceLockMonitor.isScreenActuallyLocked() {
             displayLocked = false
         }
         let info = ProcessInfo.processInfo
         let saving = info.isLowPowerModeEnabled || info.thermalState == .serious || info.thermalState == .critical
-        guard let delay = IslandRefreshPolicy.nextTick(
-            for: state, idleTicks: idleTicks,
+        return IslandRefreshPolicy.nextTick(
+            for: state, idleTicks: ticks,
             visible: !isSystemSuspended && !displayLocked && !displayAsleep,
             reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, savingPower: saving
-        ) else { return }
+        )
+    }
+    #endif
+
+    private func armAnimationClockIfNeeded() {
+        #if ENABLE_MACOS_NATIVE_ISLAND
+        guard animationTimer == nil, let state = publishedState,
+              currentActivity?.activityState == .active,
+              isModePermitted, Defaults[.nativeDynamicIslandEnabled],
+              let delay = animationInterval(for: state, ticks: idleTicks) else { return }
         let timer = Timer(fire: Date().addingTimeInterval(delay), interval: 0, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.advanceIslandAnimation() }
         }
-        timer.tolerance = min(1, delay * 0.15)
+        timer.tolerance = state.kind == .agent ? 0.06 : min(1, delay * 0.15)
         animationTimer = timer
         RunLoop.main.add(timer, forMode: .common)
         #endif
@@ -914,10 +1001,12 @@ final class NativeDynamicIslandController: ObservableObject {
         guard !isPushingUpdate, scheduledPushTask == nil, pendingAgentDismissTask == nil else { return }
         // Reuse the last approved presentation. A decorative tick must not
         // re-read transcripts, mutate alert state or recalculate the calendar.
-        idleTicks = min(2, idleTicks + 1)
+        idleTicks = min(6, idleTicks + 1)
+        guard let interval = animationInterval(for: state, ticks: idleTicks) else { return }
         animPhase = (animPhase + 1) % 240
         state.animPhase = animPhase
-        publishedState?.animPhase = animPhase
+        if state.kind == .agent { state.orbTransitionSeconds = interval }
+        publishedState = state
         enqueueUpdate(state, to: activity, alert: nil)
         #endif
     }
@@ -953,13 +1042,11 @@ final class NativeDynamicIslandController: ObservableObject {
 
     private enum QueuedIslandNotification {
         case weather(IslandActivity)
-        case calendarEvent(EventModel)
         case calendarActivity(IslandActivity)
 
         var id: String {
             switch self {
             case .weather(let item): return item.id
-            case .calendarEvent(let ev): return "harbor:calendar:\(ev.agendaOccurrenceID)"
             case .calendarActivity(let item): return item.id
             }
         }
@@ -967,7 +1054,7 @@ final class NativeDynamicIslandController: ObservableObject {
         var kind: NativeIslandKind {
             switch self {
             case .weather: return .weather
-            case .calendarEvent, .calendarActivity: return .calendar
+            case .calendarActivity: return .calendar
             }
         }
 
@@ -984,7 +1071,7 @@ final class NativeDynamicIslandController: ObservableObject {
                 if t.contains("高温") { return "thermometer.sun.fill" }
                 if t.contains("大雾") || t.contains("浓雾") { return "cloud.fog.fill" }
                 return "exclamationmark.triangle.fill"
-            case .calendarEvent, .calendarActivity:
+            case .calendarActivity:
                 return "calendar"
             }
         }
@@ -992,7 +1079,7 @@ final class NativeDynamicIslandController: ObservableObject {
         var shortLabel: String {
             switch self {
             case .weather: return "气象预警"
-            case .calendarEvent, .calendarActivity: return "日程提醒"
+            case .calendarActivity: return "日程提醒"
             }
         }
 
@@ -1000,8 +1087,6 @@ final class NativeDynamicIslandController: ObservableObject {
             switch self {
             case .weather(let item):
                 return item.title.replacingOccurrences(of: "预警信号", with: "预警").islandClipped(16)
-            case .calendarEvent(let ev):
-                return ev.title.islandClipped(16)
             case .calendarActivity(let item):
                 return item.title.islandClipped(16)
             }
@@ -1011,9 +1096,6 @@ final class NativeDynamicIslandController: ObservableObject {
             switch self {
             case .weather(let item):
                 return item.detail.islandClipped(26)
-            case .calendarEvent(let ev):
-                let f = NativeDynamicIslandController.hhmmFormatter
-                return "\(f.string(from: ev.start))–\(f.string(from: ev.end))".islandClipped(26)
             case .calendarActivity(let item):
                 return item.detail.islandClipped(26)
             }
@@ -1027,7 +1109,7 @@ final class NativeDynamicIslandController: ObservableObject {
     ) -> [QueuedIslandNotification] {
         var queued: [QueuedIslandNotification] = []
         var seen: Set<String> = []
-        for alert in nonMusicAlerts where alert.kind == "weather-warning" {
+        for alert in nonMusicAlerts where alert.kind == "weather-warning" && Defaults[.notchWeatherWarningPopups] {
             // 只有在真正展示过并超过展示时长后才过期，运行中排队时保持待查看
             if let firstShown = weatherWarningShownAt[alert.id],
                firstShown.addingTimeInterval(weatherWarningDisplayDuration) <= now {
@@ -1039,13 +1121,12 @@ final class NativeDynamicIslandController: ObservableObject {
                 queued.append(.weather(alert))
             }
         }
-        if let upcomingEvent = upcomingCalendarEvent(now: now) {
-            let item = QueuedIslandNotification.calendarEvent(upcomingEvent)
-            if seen.insert(item.id).inserted {
-                queued.append(item)
-            }
-        }
+        // The calendar manager schedules each enabled lead exactly once. A second
+        // look-ahead on the displayed day would bypass disabled leads and duplicate alerts.
         for alert in nonMusicAlerts where alert.kind == "calendar" {
+            guard (Defaults[.notchCalendarAlerts] || alert.id.hasPrefix("agenda:preview-")),
+                  alert.expires > now.timeIntervalSince1970,
+                  !dismissedCalendarEventIDs.contains(alert.id) else { continue }
             if seen.insert(alert.id).inserted {
                 queued.append(.calendarActivity(alert))
             }
@@ -1130,19 +1211,8 @@ final class NativeDynamicIslandController: ObservableObject {
                     shouldBeActive: true,
                     nextExpiry: expiry
                 )
-            case .calendarEvent(let upcomingEvent):
-                let reminderEnd = min(upcomingEvent.end, upcomingEvent.start.addingTimeInterval(300))
-                return DesiredDecision(
-                    state: buildCalendarState(event: upcomingEvent, now: now, pinned: .auto, visibleAgents: visiblePool, queuedNotifications: queuedNotifications),
-                    shouldBeActive: true,
-                    nextExpiry: max(now.addingTimeInterval(15), reminderEnd)
-                )
-            case .calendarActivity(let calendarAlert):
-                return DesiredDecision(
-                    state: buildActivityState(for: calendarAlert, pinned: .auto, visibleAgents: visiblePool, queuedNotifications: queuedNotifications),
-                    shouldBeActive: true,
-                    nextExpiry: nil
-                )
+            case .calendarActivity(let alert):
+                return calendarDecision(alert, now: now, agents: visiblePool, queued: queuedNotifications)
             }
         }
 
@@ -1217,19 +1287,8 @@ final class NativeDynamicIslandController: ObservableObject {
                     _ = unified.consumeWeatherPopup(weatherAlert.id)
                     weatherWarningShownAt.removeValue(forKey: weatherAlert.id)
                 }
-            case .calendarEvent(let upcomingEvent):
-                let reminderEnd = min(upcomingEvent.end, upcomingEvent.start.addingTimeInterval(300))
-                return DesiredDecision(
-                    state: buildCalendarState(event: upcomingEvent, now: now, pinned: .auto, visibleAgents: visiblePool, queuedNotifications: queuedNotifications),
-                    shouldBeActive: true,
-                    nextExpiry: max(now.addingTimeInterval(15), reminderEnd)
-                )
-            case .calendarActivity(let calendarAlert):
-                return DesiredDecision(
-                    state: buildActivityState(for: calendarAlert, pinned: .auto, visibleAgents: visiblePool, queuedNotifications: queuedNotifications),
-                    shouldBeActive: true,
-                    nextExpiry: nil
-                )
+            case .calendarActivity(let alert):
+                return calendarDecision(alert, now: now, agents: visiblePool, queued: queuedNotifications)
             }
         }
 
@@ -1242,18 +1301,18 @@ final class NativeDynamicIslandController: ObservableObject {
             }
         }
         if let shelfExp = shelfTransientUntil {
-            if shelfExp > now, let shelfState = buildShelfState(pinned: .auto) {
+            if shelfExp > now, Defaults[.boringShelf], let shelfState = buildShelfState(pinned: .auto) {
                 return DesiredDecision(state: shelfState, shouldBeActive: true, nextExpiry: shelfExp)
             } else if shelfExp <= now {
                 shelfTransientUntil = nil
             }
         }
-        if let clipExp = clipboardTransientUntil {
-            if clipExp > now, let clipState = buildClipboardState(pinned: .auto) {
-                return DesiredDecision(state: clipState, shouldBeActive: true, nextExpiry: clipExp)
-            } else if clipExp <= now {
-                clipboardTransientUntil = nil
+        if let copy = clipboardReceipt {
+            let expiry = copy.date.addingTimeInterval(5)
+            if expiry > now, let clipState = buildClipboardState(pinned: .auto) {
+                return DesiredDecision(state: clipState, shouldBeActive: true, nextExpiry: expiry)
             }
+            clipboardReceipt = nil
         }
 
         // 10. 无活跃动态时立即收起，不保留待机岛
@@ -2093,7 +2152,7 @@ final class NativeDynamicIslandController: ObservableObject {
         case .clipboard:
             return buildClipboardState(pinned: module) ?? emptyClipboardState(pinned: module, now: now)
         case .calendar:
-            if let event = upcomingCalendarEvent(now: now, wideWindow: true) {
+            if let event = pinnedCalendarEvent(now: now) {
                 return buildCalendarState(event: event, now: now, pinned: module)
             }
             return emptyCalendarState(pinned: module, now: now)
@@ -2104,14 +2163,16 @@ final class NativeDynamicIslandController: ObservableObject {
 
     private func buildShelfState(pinned: NativeIslandPinnedModule) -> NotchHarborIslandContentState? {
         let shelf = ShelfStateViewModel.shared
-        guard let latest = shelf.sortedItems.first else { return nil }
-        let count = shelf.items.count
-        let stagedCount = shelf.stagedItems.count
+        guard Defaults[.boringShelf] else { return nil }
+        let sorted = shelf.sortedItems
+        guard let latest = sorted.first else { return nil }
+        let count = sorted.count
+        let stagedCount = sorted.lazy.filter(\.isStaged).count
         let summary: String = {
             if stagedCount > 0 {
                 return "共 \(count) 项文件（含 \(stagedCount) 项剪贴板暂存）"
             }
-            let others = shelf.sortedItems.dropFirst().prefix(2).map(\.displayName).joined(separator: "、")
+            let others = sorted.dropFirst().prefix(2).map(\.displayName).joined(separator: "、")
             return others.isEmpty ? "已就绪，点击可打开工作台拖出使用" : "还有：\(others)".islandClipped(52)
         }()
         let symbolName: String = switch latest.kind {
@@ -2194,24 +2255,30 @@ final class NativeDynamicIslandController: ObservableObject {
 
     private func buildClipboardState(pinned: NativeIslandPinnedModule) -> NotchHarborIslandContentState? {
         let store = ClipboardHistoryStore.shared
-        guard let latest = store.items.first else { return nil }
+        guard let copy = clipboardReceipt, copy == store.latestCopy, !store.isPaused, store.isRecordingEnabled,
+              let latest = store.items.first, latest.id == copy.entryID else { return nil }
         let total = store.items.count
         let title: String
         let detail: String
-        switch latest.kind {
-        case .text(let txt):
-            let clean = txt.text.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-            title = txt.url != nil ? "已复制链接" : "已复制文本"
-            detail = (clean.isEmpty ? "文本片段" : clean).islandClipped(52)
-        case .image(let img):
-            title = "已复制图片 (\(img.pixelWidth)×\(img.pixelHeight))"
-            detail = (img.recognizedText?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
-                $0.isEmpty ? nil : $0.islandClipped(52)
-            } ?? "图片已存入历史 · 点击可再次复制"
-        case .files:
-            let names = latest.fileDisplayNames
-            title = "已复制 \(max(1, names.count)) 个文件"
-            detail = names.joined(separator: "、").islandClipped(52)
+        if copy.selectionOnly {
+            // The source row may contain private text outside the selection.
+            title = "已复制所选文字"
+            detail = "点击查看剪贴板"
+        } else {
+            switch latest.kind {
+            case .text(let txt):
+                let clean = latest.title.islandClipped(52)
+                title = txt.url != nil ? "已复制链接" : "已复制文本"
+                detail = clean.isEmpty ? "文本片段" : clean
+            case .image(let img):
+                title = "已复制图片 (\(img.pixelWidth)×\(img.pixelHeight))"
+                let clean = img.recognizedText.map { String($0.prefix(81)).islandClipped(52) } ?? ""
+                detail = clean.isEmpty ? "图片已存入历史 · 点击可再次复制" : clean
+            case .files:
+                let names = latest.fileDisplayNames
+                title = "已复制 \(max(1, names.count)) 个文件"
+                detail = names.joined(separator: "、").islandClipped(52)
+            }
         }
         return NotchHarborIslandContentState(
             activityID: "harbor:clipboard:\(latest.id.uuidString)",
@@ -2239,8 +2306,9 @@ final class NativeDynamicIslandController: ObservableObject {
             progressFraction: nil,
             approvalRequestID: nil,
             approvalSessionID: nil,
-            actionURL: "notchharbor://clipboard?action=copy-latest",
-            actionLabel: "再次复制",
+            actionURL: copy.selectionOnly ? "notchharbor://workspace?tab=clipboard"
+                : "notchharbor://clipboard?action=copy-latest&entry=\(copy.entryID.uuidString)",
+            actionLabel: copy.selectionOnly ? "查看剪贴板" : "再次复制",
             pinnedModule: pinned,
             secondaryChips: [],
             agentBrandGroups: [],
@@ -2286,34 +2354,35 @@ final class NativeDynamicIslandController: ObservableObject {
         )
     }
 
-    private func upcomingCalendarEvent(now: Date, wideWindow: Bool = false) -> EventModel? {
-        if !wideWindow && !Defaults[.notchCalendarAlerts] {
-            return nil
+    private func calendarDecision(_ alert: IslandActivity, now: Date, agents: [IslandActivity],
+                                  queued: [QueuedIslandNotification]) -> DesiredDecision {
+        let state: NotchHarborIslandContentState
+        if let event = CalendarManager.shared.deliveredAgendaEvents[alert.id], event.type.isEvent {
+            state = buildCalendarState(event: event, now: now, pinned: .auto, alertID: alert.id,
+                                       visibleAgents: agents, queuedNotifications: queued)
+        } else {
+            state = buildActivityState(for: alert, pinned: .auto, visibleAgents: agents, queuedNotifications: queued)
         }
-        let configuredLeadMinutes = Defaults[.notchCalendarAlertLeadMinutes]
-            .filter { $0 > 0 && $0 <= 60 }
-            .max() ?? 15
-        let horizon: TimeInterval = wideWindow ? 86_400 : TimeInterval(configuredLeadMinutes * 60)
-        return CalendarManager.shared.events
-            .filter { event in
-                guard !event.isAllDay && event.end > now && event.start <= now.addingTimeInterval(horizon) else {
-                    return false
-                }
-                if !wideWindow {
-                    if dismissedCalendarEventIDs.contains(event.agendaOccurrenceID) { return false }
-                    // 仅在开始前 15 分钟～开始后 5 分钟主动上岛提醒，避免长时段日程持续霸岛
-                    if now.timeIntervalSince(event.start) > 300 { return false }
-                }
-                return true
+        return DesiredDecision(state: state, shouldBeActive: true,
+                               nextExpiry: Date(timeIntervalSince1970: alert.expires))
+    }
+
+    private func pinnedCalendarEvent(now: Date) -> EventModel? {
+        let end = Calendar.current.date(byAdding: .day, value: 1, to: now) ?? now.addingTimeInterval(86_400)
+        return CalendarManager.shared.events.first { event in
+            guard !event.isAllDay, event.end > now, event.start <= end else { return false }
+            switch event.type {
+            case .event(.declined), .reminder(true): return false
+            default: return true
             }
-            .sorted { $0.start < $1.start }
-            .first
+        }
     }
 
     private func buildCalendarState(
         event: EventModel,
         now: Date,
         pinned: NativeIslandPinnedModule,
+        alertID: String? = nil,
         visibleAgents: [IslandActivity] = [],
         queuedNotifications: [QueuedIslandNotification] = []
     ) -> NotchHarborIslandContentState {
@@ -2341,9 +2410,13 @@ final class NativeDynamicIslandController: ObservableObject {
         let sub = loc.isEmpty ? "时间 \(timeRange)" : "\(timeRange) · \(loc)"
         let actionLink = event.url?.absoluteString ?? "notchharbor://workspace?tab=calendar"
         let actionText = event.url != nil ? "加入会议" : "查看日历"
-        let todayCount = CalendarManager.shared.events.filter { Calendar.current.isDateInToday($0.start) }.count
+        let todayCount = EventListView.filteredEvents(
+            events: CalendarManager.shared.todaySummaryEvents,
+            hideAllDay: Defaults[.hideAllDayEvents],
+            hideCompleted: Defaults[.hideCompletedReminders]
+        ).count
 
-        let activityID = "harbor:calendar:\(event.agendaOccurrenceID)"
+        let activityID = alertID ?? "harbor:calendar:\(event.agendaOccurrenceID)"
         let switchers = buildUnifiedSwitchers(
             agents: visibleAgents,
             queuedNotifications: queuedNotifications,
@@ -2354,7 +2427,7 @@ final class NativeDynamicIslandController: ObservableObject {
             targetTab: "calendar",
             kind: .calendar,
             brand: .generic,
-            urgency: urgency,
+            urgency: alertID == nil ? urgency : .attention,
             title: event.title.islandClipped(24),
             subtitle: sub.islandClipped(52),
             currentToolName: "",
@@ -2891,6 +2964,22 @@ final class NativeDynamicIslandController: ObservableObject {
 
 // MARK: - DynamicEnabler 补丁自动检测与启动管理
 
+enum DynamicEnablerDisplayMode: String, CaseIterable, Identifiable {
+    case main
+    case all
+    case secondary
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .main: "仅主屏"
+        case .all: "所有屏幕"
+        case .secondary: "仅副屏"
+        }
+    }
+}
+
 @MainActor
 final class DynamicEnablerPatchManager: ObservableObject {
     static let shared = DynamicEnablerPatchManager()
@@ -2915,6 +3004,8 @@ final class DynamicEnablerPatchManager: ObservableObject {
     @Published private(set) var isLaunching: Bool = false
     @Published private(set) var lastStatusMessage: String = ""
     @Published private(set) var isAXIndicatorHidden: Bool = false
+    @Published private(set) var displayMode: DynamicEnablerDisplayMode = .main
+    @Published private(set) var supportsMultiDisplaySwitch: Bool = false
 
     private var hasRefreshedOnce: Bool = false
     private var isRefreshingStatus: Bool = false
@@ -2960,6 +3051,64 @@ final class DynamicEnablerPatchManager: ObservableObject {
         detectedTargetURL = target?.url
         isPatchRunning = checkPatchProcessRunning()
         isAXIndicatorHidden = checkAXIndicatorHidden()
+        supportsMultiDisplaySwitch = resolveDynamicEnablerScriptURL() != nil
+        if let detectedMode = detectConfiguredDisplayMode() {
+            displayMode = detectedMode
+        }
+    }
+
+    func applyDisplayMode(_ mode: DynamicEnablerDisplayMode) {
+        guard !isLaunching else { return }
+        guard let scriptURL = resolveDynamicEnablerScriptURL() else {
+            lastStatusMessage = "未找到 enable_dynamic_island.py，请先选择补丁路径"
+            return
+        }
+        displayMode = mode
+        isLaunching = true
+        lastStatusMessage = "正在应用「\(mode.title)」并校准刘海补丁…"
+
+        Task.detached(priority: .userInitiated) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            proc.arguments = [
+                scriptURL.path,
+                "--enable",
+                "--layout", "notch",
+                "--displays", mode.rawValue,
+                "--autostart"
+            ]
+            proc.currentDirectoryURL = scriptURL.deletingLastPathComponent()
+            let outPipe = Pipe()
+            proc.standardOutput = outPipe
+            proc.standardError = outPipe
+            var succeeded = false
+            var tailLine = ""
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                succeeded = (proc.terminationStatus == 0)
+                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+                let output = String(data: data, encoding: .utf8) ?? ""
+                tailLine = output
+                    .split(whereSeparator: \.isNewline)
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .last(where: { !$0.isEmpty }) ?? ""
+            } catch {
+                tailLine = error.localizedDescription
+            }
+            let didSucceed = succeeded
+            let capturedTail = tailLine
+            await MainActor.run {
+                let mgr = DynamicEnablerPatchManager.shared
+                mgr.isLaunching = false
+                mgr.refreshStatus()
+                if didSucceed {
+                    mgr.lastStatusMessage = "已应用「\(mode.title)」并完成灵动岛校准"
+                } else {
+                    mgr.lastStatusMessage = capturedTail.isEmpty ? "灵动岛校准未完成，请检查权限与日志" : capturedTail
+                }
+            }
+        }
     }
 
     func setAXIndicatorHidden(_ hidden: Bool) {
@@ -3100,6 +3249,11 @@ final class DynamicEnablerPatchManager: ObservableObject {
             }
 
         case .pythonScript(let scriptURL, let workingDir):
+            if scriptURL.lastPathComponent == "enable_dynamic_island.py" {
+                isLaunching = false
+                applyDisplayMode(displayMode)
+                return
+            }
             let pythonBin = Self.resolvePythonExecutable(in: workingDir)
             let shellCmd = "cd \(Self.shellQuote(workingDir.path)) && nohup \(Self.shellQuote(pythonBin)) \(Self.shellQuote(scriptURL.path)) >/tmp/notchharbor-dynamicenabler.log 2>&1 </dev/null &"
             runElevatedShellCommand(shellCmd, label: scriptURL.lastPathComponent)
@@ -3141,13 +3295,15 @@ final class DynamicEnablerPatchManager: ObservableObject {
             if succeeded {
                 try? await Task.sleep(for: .milliseconds(1200))
             }
+            let didSucceed = succeeded
+            let capturedErr = errText
             await MainActor.run {
                 let mgr = DynamicEnablerPatchManager.shared
                 mgr.isLaunching = false
                 mgr.isPatchRunning = mgr.checkPatchProcessRunning()
-                if succeeded {
+                if didSucceed {
                     mgr.lastStatusMessage = "已启动补丁（\(label)）"
-                } else if errText.contains("-128") || errText.localizedCaseInsensitiveContains("cancel") {
+                } else if capturedErr.contains("-128") || capturedErr.localizedCaseInsensitiveContains("cancel") {
                     mgr.lastStatusMessage = "已取消补丁授权"
                 } else {
                     mgr.lastStatusMessage = "补丁启动失败，详见 /tmp/notchharbor-dynamicenabler.log"
@@ -3180,6 +3336,7 @@ final class DynamicEnablerPatchManager: ObservableObject {
         }
 
         let dirCandidates = [
+            home.appendingPathComponent("Library/Application Support/DynamicEnabler"),
             home.appendingPathComponent("DynamicEnabler"),
             home.appendingPathComponent("Downloads/DynamicEnabler"),
             home.appendingPathComponent("Desktop/DynamicEnabler"),
@@ -3204,7 +3361,10 @@ final class DynamicEnablerPatchManager: ObservableObject {
             if let entries = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
                 if let match = entries.first(where: {
                     let name = $0.lastPathComponent.lowercased()
-                    return name.hasSuffix(".plist") && (name.contains("dynamicenabler") || name.contains("dynamic-enabler"))
+                    return name.hasSuffix(".plist")
+                        && (name.contains("dynamicenabler")
+                            || name.contains("dynamic-enabler")
+                            || name == "local.dynamic-island.autostart.plist")
                 }) {
                     return .launchAgent(match)
                 }
@@ -3245,6 +3405,7 @@ final class DynamicEnablerPatchManager: ObservableObject {
                 return .app(app)
             }
             let preferredNames = [
+                "enable_dynamic_island.py",
                 "enable.py", "main.py", "dynamic_enabler.py", "DynamicEnabler.py",
                 "run.py", "patch.py", "cli.py",
                 "start.sh", "run.sh", "enable.sh", "patch.sh"
@@ -3267,11 +3428,55 @@ final class DynamicEnablerPatchManager: ObservableObject {
         return nil
     }
 
+    private func resolveDynamicEnablerScriptURL() -> URL? {
+        let fm = FileManager.default
+        if let target = resolvePatchTarget() {
+            switch target {
+            case .pythonScript(let url, _) where url.lastPathComponent == "enable_dynamic_island.py":
+                return url
+            case .launchAgent(let plistURL):
+                if let args = Self.readLaunchAgentArguments(from: plistURL),
+                   let scriptPath = args.first(where: { $0.hasSuffix("enable_dynamic_island.py") }),
+                   fm.fileExists(atPath: scriptPath) {
+                    return URL(fileURLWithPath: scriptPath)
+                }
+            default:
+                break
+            }
+        }
+        let standardCopy = fm.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/DynamicEnabler/enable_dynamic_island.py")
+        if fm.fileExists(atPath: standardCopy.path) {
+            return standardCopy
+        }
+        return nil
+    }
+
+    private func detectConfiguredDisplayMode() -> DynamicEnablerDisplayMode? {
+        let autostartPlist = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents/local.dynamic-island.autostart.plist")
+        if let args = Self.readLaunchAgentArguments(from: autostartPlist),
+           let idx = args.firstIndex(of: "--displays"),
+           args.indices.contains(idx + 1),
+           let mode = DynamicEnablerDisplayMode(rawValue: args[idx + 1]) {
+            return mode
+        }
+        return nil
+    }
+
     private func checkPatchProcessRunning() -> Bool {
         if !NSRunningApplication.runningApplications(withBundleIdentifier: "com.ljmng7.DynamicEnabler").isEmpty {
             return true
         }
-        return Self.runSync("/usr/bin/pgrep", args: ["-fi", "DynamicEnabler"])
+        return Self.runSync("/usr/bin/pgrep", args: ["-f", "enable_dynamic_island\\.py|DynamicEnabler\\.app/Contents/MacOS/|/dynamic-enabler(\\s|$)"])
+    }
+
+    private nonisolated static func readLaunchAgentArguments(from plistURL: URL) -> [String]? {
+        guard let data = try? Data(contentsOf: plistURL),
+              let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            return nil
+        }
+        return dict["ProgramArguments"] as? [String]
     }
 
     private nonisolated static func resolvePythonExecutable(in workingDir: URL) -> String {
@@ -3298,8 +3503,8 @@ final class DynamicEnablerPatchManager: ObservableObject {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: path)
         proc.arguments = args
-        proc.standardOutput = Pipe()
-        proc.standardError = Pipe()
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
         do {
             try proc.run()
             proc.waitUntilExit()

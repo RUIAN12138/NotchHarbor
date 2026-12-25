@@ -24,9 +24,11 @@ ARCHIVE_SOURCE = ROOT / "boringNotch/components/Clipboard/ClipboardHistoryArchiv
 
 SWIFT_TEST = r'''
 import AppKit
+import Combine
 @MainActor final class UnifiedActivities {
     static let shared = UnifiedActivities()
     func announceClipboard(kindLabel: String, detail: String) {}
+    func withdrawClipboardAnnouncement() {}
 }
 import CoreImage
 import CoreText
@@ -131,6 +133,67 @@ func image(of entry: ClipboardHistoryEntry) -> ClipboardImageContent? {
 struct ClipboardTests {
     @MainActor
     static func main() async {
+        // Only a successful copy should present an island. No old row may
+        // become a copy simply because it is first after restore or deletion.
+        do {
+            let pasteboard = makePasteboard()
+            defer { pasteboard.releaseGlobally() }
+            let store = ClipboardHistoryStore(pasteboard: pasteboard)
+            var copies: [ClipboardHistoryStore.CopyReceipt] = []
+            var cancellations = 0
+            let listener = store.copyReceipts.sink { event in
+                if let event { copies.append(event) } else { cancellations += 1 }
+            }
+            defer { listener.cancel() }
+            for value in ["alpha", "beta", "alpha"] {
+                let before = copies.count
+                writeString(value, to: pasteboard)
+                store.checkForChanges()
+                _ = await waitUntil("receipt: copied \(value)") { copies.count == before + 1 }
+            }
+            guard copies.count == 3, store.items.count == 2 else { exit(1) }
+            let first = store.items[0], second = store.items[1]
+            let originalCard = Island(store: store, clipboardReceipt: store.latestCopy)
+            let payload = originalCard.buildClipboardState(pinned: .auto)
+            check(payload?.subtitle == "alpha" && payload?.actionURL?.contains(first.id.uuidString) == true,
+                  "receipt: island action is bound to its displayed entry")
+            check(copies.map(\.entryID) == [first.id, second.id, first.id], "receipt: an actual duplicate copy is distinct")
+            check(!store.copyLatest(expectedID: second.id.uuidString) && !store.copyLatest(expectedID: "bad")
+                  && pasteboard.string(forType: .string) == "alpha", "receipt: stale action never copies newer contents")
+            store.remove(first)
+            check(originalCard.buildClipboardState(pinned: .auto) == nil, "receipt: old island has no payload after deletion")
+            check(copies.count == 3 && cancellations == 1 && store.latestCopy == nil, "receipt: removal only cancels")
+            check(!store.copyLatest(expectedID: second.id.uuidString), "receipt: cannot replay a resurfaced entry")
+            check(store.copy(second) && store.copyLatest(expectedID: second.id.uuidString), "receipt: current entry can be copied again")
+            store.selectText(from: second, range: NSRange(location: 0, length: 2), toggles: false)
+            check(store.copyFromCard(second) && store.latestCopy?.selectionOnly == true,
+                  "receipt: selected text is distinguished from whole-row copy")
+            let selected = Island(store: store, clipboardReceipt: store.latestCopy).buildClipboardState(pinned: .auto)
+            check(selected?.title == "已复制所选文字" && selected?.subtitle.contains("beta") == false
+                  && selected?.actionURL?.contains("copy-latest") == false,
+                  "receipt: island exposes neither unselected text nor a whole-row action")
+            check(!store.copyLatest(expectedID: second.id.uuidString) && pasteboard.string(forType: .string) == "be",
+                  "receipt: selection cannot expand to the whole row")
+            store.pause()
+            let before = copies.count
+            check(store.latestCopy == nil && store.copy(second) && copies.count == before, "receipt: paused history stays quiet")
+            store.resume()
+            store.markUsed(second)
+            store.togglePin(second)
+            check(copies.count == before && store.latestCopy == nil, "receipt: drag and pin do not signal copy")
+            _ = store.copy(second)
+            store.pauseForScreenLock()
+            store.resumeFromScreenLock()
+            check(store.latestCopy == nil, "receipt: lock clears the previous toast")
+            _ = store.copy(second)
+            store.setRecordingEnabled(false)
+            store.setRecordingEnabled(true)
+            check(store.latestCopy == nil && copies.count == before + 2, "receipt: disabling history cancels without replay")
+            _ = store.copy(second)
+            store.clear()
+            check(store.latestCopy == nil && copies.count == before + 3, "receipt: clearing cancels the toast")
+        }
+
         // MARK: Text round-trip, self-copy, stable single entry
         do {
             let pasteboard = makePasteboard()
@@ -511,7 +574,24 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="boring-clipboard-test-") as directory:
         folder = pathlib.Path(directory)
         main_source = folder / "main.swift"
-        main_source.write_text(SWIFT_TEST)
+        # Compile the native island card builder with this store. Only its
+        # singleton lookup is replaced, so tests cannot read personal history.
+        notch = ROOT / "boringNotch/components/Notch"
+        attrs = (notch / "NativeIslandAttributes.swift").read_text()
+        model = attrs[:attrs.index("#if ENABLE_MACOS_NATIVE_ISLAND\nstruct NotchHarborIslandAttributes")]
+        bridge = (notch / "NativeDynamicIslandBridge.swift").read_text()
+        start = bridge.index("    private func buildClipboardState(")
+        builder = bridge[start:bridge.index("    private func emptyClipboardState(", start)]
+        builder = builder.replace("private func", "func").replace("let store = ClipboardHistoryStore.shared", "")
+        assert "ClipboardHistoryStore.shared" not in builder
+        probe = """
+enum ThinkingOrbDesign: String, Codable, Hashable, Sendable { case breathing, composing }
+@MainActor struct Island {
+    let store: ClipboardHistoryStore
+    let clipboardReceipt: ClipboardHistoryStore.CopyReceipt?
+    let animPhase = 0
+""" + builder + "}\n"
+        main_source.write_text(model + probe + SWIFT_TEST)
         binary = folder / "clipboard-check"
 
         compile_result = subprocess.run(

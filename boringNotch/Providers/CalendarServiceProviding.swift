@@ -104,32 +104,20 @@ class CalendarService: CalendarServiceProviding {
     }
     
     private func fetchReminders(from start: Date, to end: Date, calendars: [EKCalendar]) async -> [EventModel] {
+        // Keep one local calendar snapshot for floating due dates and day ends.
+        let localCalendar = Calendar.current
         return await withCheckedContinuation { continuation in
-            // Create predicate for reminders with due dates in the specified range
             let predicate = store.predicateForReminders(in: calendars)
-            
+
             store.fetchReminders(matching: predicate) { reminders in
-                
-                let filteredReminders = (reminders ?? []).filter { reminder in
-                    // Check if reminder has a due date within our range
-                    guard let components = reminder.dueDateComponents,
-                          let dueDate = (components.calendar ?? .current).date(from: components) else {
-                        return false
-                    }
-                    
-                    return dueDate >= start && dueDate < end
+                let eventModels = (reminders ?? []).compactMap { reminder in
+                    EventModel(from: reminder, within: start..<end, localCalendar: localCalendar)
                 }
-                
-                // Convert to EventModel
-                let eventModels = filteredReminders.compactMap { reminder in
-                    EventModel(from: reminder)
-                }
-                
                 continuation.resume(returning: eventModels)
             }
         }
     }
-    
+
     func setReminderCompleted(reminderID: String, completed: Bool) async {
         guard let reminder = store.calendarItem(withIdentifier: reminderID) as? EKReminder else { return }
         reminder.isCompleted = completed
@@ -138,6 +126,21 @@ class CalendarService: CalendarServiceProviding {
         } catch {
             print("Failed to update reminder completion: \(error)")
         }
+    }
+}
+
+/// EventKit reminder components use the Gregorian calendar. A nil component
+/// time zone denotes a floating date, interpreted in the user's local zone,
+/// not the time zone carried by the component's calendar metadata.
+enum ReminderAgendaDate {
+    static func resolve(_ components: DateComponents, localCalendar: Calendar) -> Date? {
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = components.timeZone ?? localCalendar.timeZone
+        var normalized = components
+        normalized.calendar = gregorian
+        normalized.timeZone = gregorian.timeZone
+        // Preserve Foundation's established normalization for DST gaps and folds.
+        return gregorian.date(from: normalized)
     }
 }
 
@@ -178,16 +181,17 @@ extension EventModel {
         )
     }
     
-    init?(from reminder: EKReminder) {
-        guard let calendar = reminder.calendar,
-              let dueDateComponents = reminder.dueDateComponents,
-              let date = Calendar.current.date(from: dueDateComponents)
+    init?(from reminder: EKReminder, within window: Range<Date>? = nil,
+          localCalendar: Calendar = .current) {
+        guard let dueDateComponents = reminder.dueDateComponents,
+              let date = ReminderAgendaDate.resolve(dueDateComponents, localCalendar: localCalendar),
+              window?.contains(date) != false, let calendar = reminder.calendar
         else { return nil }
         
         self.init(
             id: reminder.calendarItemIdentifier,
             start: date,
-            end: Calendar.current.endOfDay(for: date),
+            end: localCalendar.endOfDay(for: date),
             title: reminder.title ?? "",
             location: reminder.location,
             notes: reminder.notes,

@@ -278,8 +278,8 @@ final class AgentQuotaAccountStore: ObservableObject {
             DeepSeekBalanceStore.shared.restart()
             return
         }
-        guard let apiKey = loadKey(for: lower), !apiKey.isEmpty else { return }
         guard !refreshingIDs.contains(lower) else { return }
+        guard let apiKey = loadKey(for: lower), !apiKey.isEmpty else { return }
         refreshingIDs.insert(lower)
         defer { refreshingIDs.remove(lower) }
 

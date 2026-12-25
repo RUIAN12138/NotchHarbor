@@ -653,6 +653,26 @@ enum AgentCompletionHaloSettings {
     static let defaultDuration = 8.0
     static let durationRange: ClosedRange<Double> = 0...20
 
+    // A Settings demo must work when the user has turned off real notifications,
+    // without overwriting their choice. A changed duration keeps the original start.
+    struct Pulse: Equatable {
+        let start: Date
+        let preview: Bool
+        init(start: Date = .now, preview: Bool = false) {
+            self.start = start
+            self.preview = preview
+        }
+
+        func duration(_ preference: Double) -> TimeInterval {
+            let value = AgentCompletionHaloSettings.normalizedDuration(preference)
+            return preview && value == 0 ? 6 : value
+        }
+
+        func end(_ preference: Double) -> Date {
+            start.addingTimeInterval(duration(preference))
+        }
+    }
+
     static func readyTime(afterClosingAt closedAt: Date, reduceMotion: Bool) -> Date {
         // Wait for the compact close spring and its content transition to settle.
         closedAt.addingTimeInterval(reduceMotion ? 0 : 0.48)
@@ -762,7 +782,7 @@ final class UnifiedActivities: ObservableObject {
     /// 供侧边栏等外部视图读取的只读快照（原字典保持私有，避免被任意写入）。
     var completionSummaryCount: Int { completionSummaries.count }
 
-    var completionSummaryIDs: [String] { completionSummaries.keys.sorted() }
+    var completionSummaryIDs: Dictionary<String, String>.Keys { completionSummaries.keys }
 
     func setAgentCompletionSummary(_ summary: String, session: IslandActivity) {
         guard let stamp = session.progress?.observedAt else { return }
@@ -825,6 +845,16 @@ final class UnifiedActivities: ObservableObject {
     }
 
     @Published private var codexApprovals: [CodexApprovalRequest] = []
+
+    // These can change independently of the session list, including when
+    // approval is resolved in the desktop app and no step follows it.
+    var agentAlertChanges: AnyPublisher<Void, Never> {
+        Publishers.Merge(
+            $codexApprovals.dropFirst().map { _ in () },
+            $completionNotices.dropFirst().map { _ in () }
+        ).eraseToAnyPublisher()
+    }
+
     private var codexApprovalObserver: NSObjectProtocol?
     private var codexApprovalPoll: Task<Void, Never>?
 
@@ -986,7 +1016,7 @@ final class UnifiedActivities: ObservableObject {
             let key = activity.groupKey
             if let slot = slots[key] {
                 folded[slot].stateCount += 1
-                if let phase = activity.progress?.islandPhase,
+                if activity.progress?.islandPhase != nil,
                    folded[slot].progress?.islandPhase == nil {
                     folded[slot].symbol = activity.symbol
                     folded[slot].progress = activity.progress
@@ -1000,10 +1030,13 @@ final class UnifiedActivities: ObservableObject {
     }
 
     var wingActivity: IslandActivity? {
-        proactiveAlerts.first { $0.kind != "headphone-lid" && $0.kind != "agent-quota-reset" && $0.kind != "weather-warning" && !$0.isCompletedAgentSession }
+        let now = Date().timeIntervalSince1970
+        let recentCompletion = completionNotices.first { $0.expires > now }
+        return proactiveAlerts.first { $0.kind != "headphone-lid" && $0.kind != "agent-quota-reset" && $0.kind != "weather-warning" && !$0.isCompletedAgentSession }
             ?? headphoneNotice
             ?? generatingReplyWings.values.max { ($0.progress?.observedAt ?? 0) < ($1.progress?.observedAt ?? 0) }
             ?? runningAgent
+            ?? recentCompletion
     }
 
     private var headphoneNotice: IslandActivity? {
@@ -1058,6 +1091,13 @@ final class UnifiedActivities: ObservableObject {
             priority: 91, expires: Date().timeIntervalSince1970 + 45)])
     }
 
+    func retainCalendarAlerts(_ ids: Set<String>) {
+        let remaining = activities.filter {
+            $0.kind != "calendar" || $0.id.hasPrefix("agenda:preview-") || ids.contains($0.id)
+        }
+        if remaining.count != activities.count { publish(remaining) }
+    }
+
     func showCalendarAlert(id: String, title: String, date: Date) {
         let alert = IslandActivity(id: "agenda:" + id, kind: "calendar", title: title,
             detail: date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .abbreviated, time: .shortened),
@@ -1068,7 +1108,25 @@ final class UnifiedActivities: ObservableObject {
 
     private func recentlyPresentedWeatherWarnings(now: Double) -> [String: Double] {
         (UserDefaults.standard.dictionary(forKey: "seenNotchWeatherWarnings") as? [String: Double] ?? [:])
+            .filter { $0.value > now - 24 * 3600 }
+    }
+
+    private func recentlyPresentedWeatherHazards(now: Double) -> [String: Double] {
+        (UserDefaults.standard.dictionary(forKey: "seenNotchWeatherWarningHazards") as? [String: Double] ?? [:])
             .filter { $0.value > now - 6 * 3600 }
+    }
+
+    private func weatherHazardKey(_ title: String) -> String {
+        title.replacingOccurrences(of: "预警信号", with: "预警")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var weatherWarningPopupsEnabled = true
+
+    func setWeatherWarningPopupsEnabled(_ enabled: Bool) {
+        guard weatherWarningPopupsEnabled != enabled else { return }
+        weatherWarningPopupsEnabled = enabled
+        if !enabled { updateWeatherWarnings(weatherWarnings) }
     }
 
     func updateWeatherWarnings(_ warnings: [IslandActivity], popupIDs: Set<String> = []) {
@@ -1085,19 +1143,33 @@ final class UnifiedActivities: ObservableObject {
                 }
             }
         }
+        guard weatherWarningPopupsEnabled else {
+            let cleared = activities.filter { $0.kind != "weather-warning" }
+            if cleared != activities { publish(cleared) }
+            return
+        }
         let warningIDs = Set(latest.map(\.id))
         let seen = recentlyPresentedWeatherWarnings(now: now)
+        let seenHazards = recentlyPresentedWeatherHazards(now: now)
         let retained = activities.filter {
-            $0.kind != "weather-warning" || (warningIDs.contains($0.id) && seen[weatherReceiptKey($0.id)] == nil)
+            $0.kind != "weather-warning" || (
+                warningIDs.contains($0.id)
+                && seen[weatherReceiptKey($0.id)] == nil
+                && seenHazards[weatherHazardKey($0.title)] == nil
+            )
         }
-        let retainedIDs = Set(retained.filter { $0.expires > now }.map(\.id))
-        let additions = latest.compactMap { warning -> IslandActivity? in
-            guard popupIDs.contains(warning.id),
-                  seen[weatherReceiptKey(warning.id)] == nil,
-                  !retainedIDs.contains(warning.id) else { return nil }
-            var queued = warning
-            queued.expires = min(warning.expires, now + 360)
-            return queued
+        // Cap proactive weather popups to 1 active alert at a time; older/additional alerts remain visible in the Weather badge.
+        let hasActiveWeatherPopup = retained.contains { $0.kind == "weather-warning" && $0.expires > now }
+        var additions: [IslandActivity] = []
+        if !hasActiveWeatherPopup,
+           let candidate = latest.first(where: {
+               popupIDs.contains($0.id)
+               && seen[weatherReceiptKey($0.id)] == nil
+               && seenHazards[weatherHazardKey($0.title)] == nil
+           }) {
+            var queued = candidate
+            queued.expires = min(candidate.expires, now + 180)
+            additions.append(queued)
         }
         if retained != activities || !additions.isEmpty { publish(retained + additions) }
     }
@@ -1109,13 +1181,19 @@ final class UnifiedActivities: ObservableObject {
     func consumeWeatherPopup(_ activityID: String) -> Bool {
         let now = Date().timeIntervalSince1970
         var seen = recentlyPresentedWeatherWarnings(now: now)
+        var seenHazards = recentlyPresentedWeatherHazards(now: now)
         let key = weatherReceiptKey(activityID)
-        guard seen[key] == nil, activities.contains(where: {
+        guard seen[key] == nil, let match = activities.first(where: {
             $0.id == activityID && $0.kind == "weather-warning" && $0.expires > now
         }) else { return false }
+        let hazard = weatherHazardKey(match.title)
         seen[key] = now
+        if !hazard.isEmpty {
+            seenHazards[hazard] = now
+        }
         UserDefaults.standard.set(seen, forKey: "seenNotchWeatherWarnings")
-        publish(activities.filter { $0.id != activityID })
+        UserDefaults.standard.set(seenHazards, forKey: "seenNotchWeatherWarningHazards")
+        publish(activities.filter { $0.id != activityID && ($0.kind != "weather-warning" || weatherHazardKey($0.title) != hazard) })
         return true
     }
 
@@ -1167,7 +1245,11 @@ final class UnifiedActivities: ObservableObject {
 
     /// 每 5 分钟自动切换到最近额度发生变动的 Agent；若尚无变动则回退到当前活跃 Agent
     var effectiveAutoQuotaSource: String? {
-        autoQuotaProviderID ?? activeQuotaAgentSource
+        if let autoQuotaProviderID,
+           agentUsage.contains(where: { AgentProviderUsage.matchesProviderID($0.id, query: autoQuotaProviderID) }) {
+            return autoQuotaProviderID
+        }
+        return activeQuotaAgentSource
     }
 
     private func recordQuotaChangesAndRotate(_ providers: [AgentProviderUsage], now: Double) {
@@ -1611,6 +1693,11 @@ final class UnifiedActivities: ObservableObject {
 
     /// A newly captured pasteboard item parks briefly in the island without
     /// taking over an approval or a running agent. Clicking it opens history.
+    func withdrawClipboardAnnouncement() {
+        guard activities.contains(where: { $0.id.hasPrefix("clipboard-new:") }) else { return }
+        publish(activities.filter { !$0.id.hasPrefix("clipboard-new:") })
+    }
+
     func announceClipboard(kindLabel: String, detail: String) {
         let alert = IslandActivity(
             id: "clipboard-new:" + UUID().uuidString,
@@ -1785,14 +1872,14 @@ final class UnifiedActivities: ObservableObject {
             ?? BluetoothInfo.symbol(named: title)
         let cachedSpin = cached?.spin
 
-        // Convert the matching wear cue in place (including custom-named AirPods whose BLE cue used a generic model title).
+        // Convert the matching wear cue in place (including custom-named AirPods whose product ID or name confirms AirPods).
+        let isKnownAirPodsDevice = knownSymbol.hasPrefix("airpods")
         let previous: DeviceAlert? = showCue ? headphoneAlert.flatMap {
             guard !$0.isPreview,
                   $0.id != audioDeviceSnapshot?.id || sameAddress,
                   cached?.productID == nil || $0.productID == cached?.productID else { return nil }
             let exactNameMatch = $0.isWearing && $0.name == title
-            let renamedAirPodsMatch = ($0.isWearing || $0.isBanner) && $0.isAirPods
-                && (cached?.productID == nil || BluetoothInfo.symbol(forProductID: cached!.productID!)?.hasPrefix("airpods") == true)
+            let renamedAirPodsMatch = ($0.isWearing || $0.isBanner) && $0.isAirPods && isKnownAirPodsDevice
             guard exactNameMatch || renamedAirPodsMatch else { return nil }
             return $0
         } : nil
@@ -1906,6 +1993,7 @@ private enum AgentActivityFilter: String, CaseIterable, Identifiable {
 /// Compact viewport inside Boring Notch’s existing page geometry.
 struct NotchWingActivityView: View {
     @ObservedObject private var music = MusicManager.shared
+    @ObservedObject private var hub = UnifiedActivities.shared
     let activity: IslandActivity
     let signal: MusicSpectrumSignal
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1915,15 +2003,53 @@ struct NotchWingActivityView: View {
     let reveal: CGFloat
     var forcePreviewSpin: Bool = false
     let open: () -> Void
-    private var action: String { activity.kind == "agent" ? activity.agentCurrentAction : activity.detail }
+    private var isAgentLike: Bool {
+        activity.kind == "agent" || activity.kind == "agent-completion" || activity.isGeneratingAgentReply
+    }
+    private var action: String {
+        if isAgentLike {
+            let phase = activity.progress?.islandPhase
+            if phase == .finished || activity.isCompletedAgentSession { return "已完成" }
+            if phase == .failed { return "执行失败" }
+            return ThinkingOrbDesign.resolveForActivity(activity).chineseLabel
+        }
+        return activity.detail
+    }
     private var name: String { activity.title.components(separatedBy: " · ").first ?? "Agent" }
     /// Which agent app this satellite belongs to, used to fetch its icon.
     private var source: String { activity.source ?? name }
 
+    private var liveAgents: [IslandActivity] {
+        hub.activities.filter { $0.kind == "agent" && $0.progress?.islandPhase?.isTerminal == false }
+    }
+
+    /// 区分多品牌并发（图标叠加）与同品牌多会话（数字下标）
+    private var stackedAgentBrands: (primary: NativeIslandAgentBrand, secondary: NativeIslandAgentBrand?, primaryCount: Int) {
+        let primaryBrand = NativeIslandAgentBrand(source: source)
+        guard isAgentLike else { return (primaryBrand, nil, 1) }
+        var orderedBrands: [NativeIslandAgentBrand] = [primaryBrand]
+        var counts: [NativeIslandAgentBrand: Int] = [:]
+        for item in liveAgents {
+            let b = NativeIslandAgentBrand(source: item.source)
+            counts[b, default: 0] += 1
+            if !orderedBrands.contains(b) {
+                orderedBrands.append(b)
+            }
+        }
+        let secondary = orderedBrands.dropFirst().first
+        let primaryCount = max(1, counts[primaryBrand] ?? 1)
+        return (primaryBrand, secondary, primaryCount)
+    }
+
     @State private var leftHovered = false
     @State private var rightHovered = false
 
+    private static let musicFallbackWeights: [CGFloat] = [0.46, 0.72, 0.92, 0.86, 0.68, 0.44]
+    private static let musicBandGroups: [ClosedRange<Int>] = [0...1, 2...4, 5...7, 8...10, 11...13, 14...15]
+
     var body: some View {
+        let isHidden = reveal < 0.05
+        let agentStack = stackedAgentBrands
         HStack(spacing: 0) {
             Button(action: open) {
                 Group {
@@ -1947,8 +2073,37 @@ struct NotchWingActivityView: View {
                             .foregroundStyle(.white.opacity(0.92))
                     } else if activity.kind == "headphones", let headphone {
                         DeviceArt(alert: headphone, size: 27)
+                    } else if isAgentLike {
+                        if let secondary = agentStack.secondary {
+                            // 多个不同 Agent 同时运行时叠加显示
+                            ZStack {
+                                AgentHUDDynamicQuotaAvatar(brand: secondary, size: 18, showRing: true)
+                                    .offset(x: -5.5, y: 0.5)
+                                    .opacity(0.92)
+                                AgentHUDDynamicQuotaAvatar(
+                                    brand: agentStack.primary,
+                                    size: 20,
+                                    showRing: true,
+                                    subscriptCount: liveAgents.count > 2 ? liveAgents.count : 0
+                                )
+                                .overlay {
+                                    Circle().stroke(.black, lineWidth: 1.4).padding(-0.7)
+                                }
+                                .offset(x: 5.5, y: 0)
+                            }
+                            .frame(width: 32, height: 22)
+                            .shadow(color: .white.opacity(0.16), radius: 3)
+                        } else {
+                            AgentHUDDynamicQuotaAvatar(
+                                brand: agentStack.primary,
+                                size: 21,
+                                showRing: true,
+                                subscriptCount: agentStack.primaryCount
+                            )
+                            .shadow(color: .white.opacity(0.18), radius: 3)
+                        }
                     } else {
-                        ActivityAvatar(activity: activity, size: 19)
+                        ActivityAvatar(activity: activity, size: 20)
                             .shadow(color: .white.opacity(0.18), radius: 3)
                     }
                 }
@@ -1969,22 +2124,39 @@ struct NotchWingActivityView: View {
                     Group {
                         if activity.kind == "music" {
                             let accent = Color(nsColor: wingAccent)
-                            TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 30), paused: reduceMotion || reveal == 0 || !signal.audible)) { _ in
+                            let playing = forcePreviewSpin || music.isPlaying
+                            TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 60), paused: reduceMotion || isHidden || !playing)) { context in
                                 let bands = signal.lightResponse()
+                                let hasLiveAudio = signal.audible
+                                let t = context.date.timeIntervalSinceReferenceDate
                                 Canvas { context, size in
-                                    let count = 5
-                                    let barWidth: CGFloat = 2.2
-                                    let spacing: CGFloat = 1.8
+                                    let count = 6
+                                    let barWidth: CGFloat = 2.1
+                                    let spacing: CGFloat = 1.6
                                     let totalWidth = CGFloat(count) * barWidth + CGFloat(count - 1) * spacing
                                     let startX = (size.width - totalWidth) / 2
                                     let shading = GraphicsContext.Shading.linearGradient(
-                                        Gradient(colors: [.white.opacity(0.94), accent]),
+                                        Gradient(colors: [.white.opacity(0.95), accent]),
                                         startPoint: CGPoint(x: 0, y: 0),
                                         endPoint: CGPoint(x: 0, y: size.height)
                                     )
                                     for i in 0..<count {
-                                        let level = signal.audible ? CGFloat(min(1, max(0, bands[i * 3]))) : 0.14
-                                        let barHeight = min(size.height, 3.5 + 12.5 * level)
+                                        let barHeight: CGFloat
+                                        if !playing {
+                                            barHeight = 3.0
+                                        } else if reduceMotion {
+                                            barHeight = 3.5 + Self.musicFallbackWeights[i] * 7.0
+                                        } else if hasLiveAudio {
+                                            let range = Self.musicBandGroups[i]
+                                            var peak: Float = 0
+                                            for idx in range { peak = max(peak, bands[idx]) }
+                                            let curved = pow(CGFloat(min(1, max(0, peak))), 0.78)
+                                            barHeight = max(3.2, min(size.height, 3.2 + curved * (size.height - 3.2)))
+                                        } else {
+                                            // 系统音频捕获不可用或静音过渡时启用自然律动波，避免波动条卡死
+                                            let soft = 0.5 + 0.5 * sin(t * (3.8 + Double(i) * 0.55) + Double(i) * 1.1)
+                                            barHeight = 3.2 + CGFloat(soft) * (size.height - 5.0) * Self.musicFallbackWeights[i]
+                                        }
                                         let rect = CGRect(
                                             x: startX + CGFloat(i) * (barWidth + spacing),
                                             y: (size.height - barHeight) / 2,
@@ -1994,29 +2166,54 @@ struct NotchWingActivityView: View {
                                         context.fill(Path(roundedRect: rect, cornerRadius: barWidth / 2), with: shading)
                                     }
                                 }
-                                .frame(width: 19, height: 16)
+                                .frame(width: 22, height: 16)
                                 .shadow(color: accent.opacity(0.45), radius: 3)
                             }
                         } else if activity.kind == "clipboard-copy" {
-                            HarborIcon(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                            HarborIcon(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(.white.opacity(0.92))
                         } else if activity.kind == "headphones", let headphone {
                             HeadphoneBatteryRing(level: headphone.battery, size: 18, showsValue: false)
                         } else if activity.isGeneratingAgentReply {
-                            AgentReplyGenerationSparkle()
-                        } else if activity.kind == "agent", let phase = activity.progress?.islandPhase {
-                            let orbDesign = ThinkingOrbDesign.resolveForActivity(activity)
-                            if phase == .processing || phase == .runningTool || phase == .compacting {
-                                ThinkingOrbLiveView(design: orbDesign, size: .small, diameter: 17, tint: phase.tint, darkBackground: true)
+                            ThinkingOrbLiveView(
+                                design: .composing,
+                                size: .small,
+                                diameter: 20,
+                                tint: .white,
+                                darkBackground: true,
+                                isPaused: reduceMotion || isHidden
+                            )
+                        } else if isAgentLike {
+                            let phase = activity.progress?.islandPhase
+                            if phase == .finished || activity.isCompletedAgentSession {
+                                HarborIcon(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(.white.opacity(0.94))
+                                    .shadow(color: .white.opacity(0.32), radius: 3)
+                            } else if phase == .failed {
+                                HarborIcon(systemName: "exclamationmark.circle.fill")
+                                    .foregroundStyle(Color(red: 1.0, green: 0.42, blue: 0.38))
+                                    .shadow(color: Color.red.opacity(0.4), radius: 3)
                             } else {
-                                HarborIcon(systemName: phase.symbol)
-                                    .foregroundStyle(phase.tint)
-                                    .shadow(color: phase.tint.opacity(0.45), radius: 3)
+                                // 全面覆盖 9 种 Agent 思考球动画（含待审批/等待输入的 listening 琥珀态与启动默认 working 态）
+                                let orbDesign = ThinkingOrbDesign.resolveForActivity(activity)
+                                let needsAttention = activity.hasPendingAgentApproval || phase == .waitingForApproval || phase == .waitingForInput
+                                let orbTint: Color = needsAttention
+                                    ? Color(red: 1.0, green: 0.68, blue: 0.24)
+                                    : .white
+                                ThinkingOrbLiveView(
+                                    design: orbDesign,
+                                    size: .small,
+                                    diameter: 20,
+                                    tint: orbTint,
+                                    darkBackground: true,
+                                    isPaused: reduceMotion || isHidden
+                                )
                             }
                         } else {
                             HarborIcon(systemName: "chevron.down").foregroundStyle(.white.opacity(0.84))
                         }
                     }
-                    .harborFont(10.5, weight: .semibold)
+                    .harborFont(11, weight: .semibold)
                     .scaleEffect(rightHovered && !reduceMotion ? 1.09 : 1.0)
                     .animation(reduceMotion ? nil : HarborMotion.snappy, value: rightHovered)
                     .accessibilityHidden(true)
@@ -2031,7 +2228,7 @@ struct NotchWingActivityView: View {
             }
         }
         .buttonStyle(NotchControlStyle()).foregroundStyle(.white)
-        .help("\(name) · \(action)")
+        .help("\(name) · \(action)" + (liveAgents.count > 1 ? " · \(liveAgents.count) 个运行中" : ""))
         .accessibilityElement(children: .contain)
     }
 
@@ -2059,6 +2256,14 @@ struct NotchSatelliteIsland: View {
     private var name: String { activity.title.components(separatedBy: " · ").first ?? "Agent" }
     private var diameter: CGFloat { SystemIslandHoverGeometry.SplitIsland.diameter(for: height) }
 
+    private var isActiveAgent: Bool {
+        activity.kind == "agent" && activity.progress?.islandPhase?.isTerminal != true
+    }
+
+    private var needsAttention: Bool {
+        activity.hasPendingAgentApproval || activity.progress?.islandPhase == .waitingForApproval || activity.progress?.islandPhase == .waitingForInput
+    }
+
     var body: some View {
         Button(action: open) {
             ZStack {
@@ -2079,6 +2284,26 @@ struct NotchSatelliteIsland: View {
                             ),
                             lineWidth: 0.75
                         )
+                    }
+                    .overlay {
+                        if isActiveAgent {
+                            TimelineView(.animation(minimumInterval: HarborMotion.frameInterval(fps: 30), paused: reduceMotion)) { ctx in
+                                let t = ctx.date.timeIntervalSinceReferenceDate
+                                let angle = reduceMotion ? 0 : (t.truncatingRemainder(dividingBy: 2.2) / 2.2) * 360.0
+                                let pulse = reduceMotion ? 0.75 : (0.45 + 0.45 * (0.5 + 0.5 * sin(t * 4.5)))
+                                Circle()
+                                    .trim(from: 0, to: needsAttention ? 1.0 : 0.32)
+                                    .stroke(
+                                        needsAttention
+                                            ? Color(red: 1.0, green: 0.68, blue: 0.24).opacity(pulse)
+                                            : Color.white.opacity(0.72),
+                                        style: StrokeStyle(lineWidth: 1.35, lineCap: .round)
+                                    )
+                                    .rotationEffect(.degrees(angle))
+                                    .padding(1.2)
+                            }
+                            .allowsHitTesting(false)
+                        }
                     }
                 emblem
                     .frame(width: diameter - 12, height: diameter - 12)
@@ -2473,6 +2698,7 @@ struct AgentApprovalButtonStyle: ButtonStyle {
     enum Role { case allow, deny, neutral }
     let role: Role
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var colorScheme
 
     init(_ role: Role) { self.role = role }
 
@@ -2480,25 +2706,40 @@ struct AgentApprovalButtonStyle: ButtonStyle {
         switch role {
         case .allow: Color(red: 0.98, green: 0.75, blue: 0.36)
         case .deny: Color(red: 0.68, green: 0.24, blue: 0.26)
-        case .neutral: Color.white.opacity(0.14)
+        case .neutral: colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.075)
         }
     }
 
     func makeBody(configuration: Configuration) -> some View {
+        let isDark = colorScheme == .dark
+        let textColor: Color = {
+            if !isEnabled { return isDark ? Color.white.opacity(0.55) : Color.secondary }
+            switch role {
+            case .allow: return Color.black.opacity(0.92)
+            case .deny: return .white
+            case .neutral: return isDark ? .white : Color.primary
+            }
+        }()
+        let borderColor: Color = {
+            if role == .neutral {
+                return isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.12)
+            }
+            return Color.white.opacity(0.10)
+        }()
         HarborPressEnvelope(pressed: configuration.isPressed) {
             configuration.label
                 .harborFont(11, weight: .semibold)
-                .foregroundStyle(role == .allow && isEnabled ? Color.black.opacity(0.92) : .white)
+                .foregroundStyle(textColor)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 9)
                 .frame(height: 24)
-                .background(isEnabled ? fill : Color(white: 0.26), in: Capsule())
+                .background(
+                    isEnabled ? fill : (isDark ? Color(white: 0.26) : Color.black.opacity(0.10)),
+                    in: Capsule()
+                )
                 .overlay {
-                    Capsule().strokeBorder(
-                        role == .neutral ? Color.white.opacity(0.14) : Color.white.opacity(0.10),
-                        lineWidth: 0.75
-                    )
+                    Capsule().strokeBorder(borderColor, lineWidth: 0.75)
                 }
                 .harborButtonMotion(pressed: configuration.isPressed, pressedScale: 0.97)
                 .contentShape(Capsule())
@@ -2594,10 +2835,10 @@ struct AgentCommandApprovalControls: View {
             .padding(.vertical, 8)
             .background {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.white.opacity(0.065))
+                    .fill(Color.primary.opacity(0.055))
                     .overlay {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75)
+                            .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
                     }
             }
 
@@ -3015,8 +3256,8 @@ private struct AgentNotchTaskRow: View {
     private var accent: Color { item.source == "claude" ? Color(red: 0.85, green: 0.47, blue: 0.34) : .primary }
     private var status: String {
         switch phase {
-        case "processing", "running_tool": "工作中"
-        case "compacting": "整理上下文"
+        case "processing", "running_tool": ThinkingOrbDesign.resolveForActivity(item).chineseLabel
+        case "compacting": "编织整理"
         case "waiting_for_approval": "待审批"
         case "waiting_for_input": "等待输入"
         case "finished": "已完成"
@@ -3213,11 +3454,9 @@ private struct AgentNotchTaskRow: View {
 
     private var statusLabel: some View {
         HStack(spacing: 5) {
-            if item.hasPendingAgentApproval {
-                Circle().fill(.red).frame(width: 6, height: 6).accessibilityHidden(true)
-            } else if working {
+            if working || waiting {
                 AgentNotchProcessingSpinner(
-                    color: accent,
+                    color: waiting ? statusColor : accent,
                     design: ThinkingOrbDesign.resolveForActivity(item)
                 )
                 .frame(width: 14, height: 14)

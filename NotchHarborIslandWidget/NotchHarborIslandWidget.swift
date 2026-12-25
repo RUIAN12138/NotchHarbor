@@ -347,7 +347,7 @@ private struct HarborOrbIndicator: View {
                 size: size >= 40 ? .regular : .small,
                 phaseKey: state.animPhase,
                 time: orbTime,
-                animationDuration: 1.02,
+                animationDuration: min(2.0, max(0.1, state.orbTransitionSeconds ?? 1.02)),
                 tint: Color.white,
                 darkBackground: true,
                 diameter: size
@@ -435,12 +435,29 @@ struct NotchHarborLiveActivityWidget: Widget {
                     .padding(.trailing, 2)
                     .contentTransition(.identity)
             } minimal: {
-                AgentHUDIconBadge(state: s, size: 19)
+                minimalIslandBadge(s)
                     .contentTransition(.identity)
                     .transaction { $0.animation = nil }
             }
             .widgetURL(deepLink(for: s))
             .keylineTint(accent)
+        }
+    }
+
+    @ViewBuilder
+    private func minimalIslandBadge(_ s: NotchHarborIslandContentState) -> some View {
+        if s.kind == .agent {
+            let totalSessions = s.agentBrandGroups.reduce(0) { $0 + max(1, $1.sessionCount) }
+            AgentHUDQuotaAvatar(
+                brand: s.brand,
+                quotaPrimary: s.quotaPrimaryRemaining,
+                quotaSecondary: s.quotaSecondaryRemaining,
+                urgency: s.urgency,
+                size: 19,
+                subscriptNumber: totalSessions > 1 ? totalSessions : 0
+            )
+        } else {
+            AgentHUDIconBadge(state: s, size: 19)
         }
     }
 
@@ -462,20 +479,26 @@ struct NotchHarborLiveActivityWidget: Widget {
                         subscriptNumber: only.sessionCount > 1 ? only.sessionCount : 0
                     )
                 } else {
-                    HStack(spacing: -6) {
+                    HStack(spacing: -4.5) {
                         ForEach(Array(groups.prefix(3).enumerated()), id: \.element.id) { idx, group in
+                            let avatarSize: CGFloat = idx == 0 ? 18 : 15.5
                             AgentHUDQuotaAvatar(
                                 brand: group.brand,
                                 quotaPrimary: group.quotaPrimaryRemaining,
                                 quotaSecondary: group.quotaSecondaryRemaining,
                                 urgency: group.urgency,
-                                size: idx == 0 ? 19 : 16,
+                                size: avatarSize,
                                 subscriptNumber: group.sessionCount > 1 ? group.sessionCount : 0
                             )
-                            .overlay(
-                                Circle()
-                                    .stroke(Color.black, lineWidth: idx == 0 ? 0 : 1.2)
-                            )
+                            .background {
+                                // 仅在前景叠加头像底层留出干净的暗色隔离环，避免副屏半透菜单栏胶囊里出现割裂外黑圈
+                                if idx < groups.prefix(3).count - 1 {
+                                    Circle()
+                                        .fill(Color.black.opacity(0.68))
+                                        .frame(width: avatarSize + 2.2, height: avatarSize + 2.2)
+                                }
+                            }
+                            .opacity(idx == 0 ? 1.0 : 0.92)
                             .zIndex(Double(10 - idx))
                         }
                     }
@@ -569,10 +592,6 @@ struct NotchHarborLiveActivityWidget: Widget {
             Text("待机")
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(.white.opacity(0.55))
-        default:
-            Circle()
-                .fill(Color.white.opacity(0.35))
-                .frame(width: 7, height: 7)
         }
     }
 

@@ -73,9 +73,13 @@ enum MusicSourceRouting {
         let state: PlaybackState
         let direct: Bool
 
-        var id: String {
+        let id: String
+
+        init(state: PlaybackState, direct: Bool) {
+            self.state = state
+            self.direct = direct
             let bundle = state.bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
-            return bundle.isEmpty ? "@system" : bundle.lowercased()
+            self.id = bundle.isEmpty ? "@system" : bundle.lowercased()
         }
     }
 
@@ -96,9 +100,12 @@ enum MusicSourceRouting {
         return sources.values.sorted { $0.id < $1.id }
     }
 
-    static func selected(in sources: [Candidate], pinned: String?, previous: String?, preferred: String?) -> Candidate? {
+    static func selected(in sources: [Candidate], pinned: String?, previous: String?, preferred: String?,
+                         explicit: String? = nil) -> Candidate? {
         if let pinned, let choice = sources.first(where: { $0.id == pinned }) { return choice }
         let playing = sources.filter { $0.state.isPlaying }
+        if let explicit, let choice = sources.first(where: { $0.id == explicit }),
+           choice.state.isPlaying || playing.isEmpty { return choice }
         if !playing.isEmpty {
             let playingMusic = playing.filter { $0.state.isMusicApp == true || $0.state.isSong }
             if let prev = playing.first(where: { $0.id == previous }) {

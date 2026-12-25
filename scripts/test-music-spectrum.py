@@ -57,9 +57,79 @@ import Foundation
 }
 '''
 
+tap = r'''
+// Substitute only the OS input. Keep the actual listener, level analysis,
+// synchronization, release and silence detection paths.
+private final class MusicSpectrumTap {
+    static let lock = NSLock()
+    static var active: [UUID: ([CGFloat]) -> Void] = [:]
+    static var opens = 0
+    static var count: Int { lock.withLock { active.count } }
+    let id = UUID()
+    init(receive: @escaping ([CGFloat]) -> Void) throws {
+        Self.lock.withLock {
+            Self.active[id] = receive
+            Self.opens += 1
+        }
+    }
+    deinit { Self.lock.withLock { Self.active[id] = nil } }
+    static func callbacks() -> [([CGFloat]) -> Void] { lock.withLock { Array(active.values) } }
+}
+'''
+lifecycle = r'''
+@main struct TestSubscribers {
+    @MainActor static func wait(_ condition: () -> Bool) async {
+        for _ in 0..<125 {
+            if condition() { return }
+            try? await Task.sleep(for: .milliseconds(12))
+        }
+        precondition(condition(), "timed out waiting for the spectrum input")
+    }
+
+    @MainActor static func main() async {
+        var views = (0..<4).map { _ in MusicSpectrumSignal() }
+        for view in views { view.setActive(true); view.setActive(true) }
+        await wait { MusicSpectrumTap.count == 1 }
+        let levels = [CGFloat](repeating: 0.65, count: MusicSpectrumSignal.bandCount)
+        MusicSpectrumTap.callbacks().forEach { $0(levels) }
+        await wait { views.allSatisfy(\.audible) }
+        let frame = views[0].lightResponse()
+        precondition(frame.max() > 0 && views.allSatisfy { $0.lightResponse() == frame })
+        views[0].setActive(false)
+        views[0].setActive(false)
+        precondition(!views[0].audible && views[0].lightResponse() == .zero)
+        views.removeLast()
+        views[1].setActive(false)
+        precondition(MusicSpectrumTap.count == 1 && views[2].audible)
+        for _ in 0..<40 {
+            views[0].setActive(true)
+            views[0].setActive(false)
+        }
+        await wait { !views[2].audible }
+        precondition(MusicSpectrumTap.lock.withLock { MusicSpectrumTap.opens == 1 })
+        MusicSpectrumTap.callbacks().forEach { $0(levels) }
+        await wait { views[2].audible }
+        views.removeAll()
+        await wait { MusicSpectrumTap.count == 0 }
+        let fresh = MusicSpectrumSignal()
+        fresh.setActive(true)
+        await wait { MusicSpectrumTap.count == 1 }
+        precondition(!fresh.audible && fresh.lightResponse() == .zero)
+        fresh.setActive(false)
+        await wait { MusicSpectrumTap.count == 0 }
+        print("PASS four consumers, one input, independent pause, 40 toggles, stall recovery and release on deinit")
+    }
+}'''
+
 with tempfile.TemporaryDirectory(prefix="harbor-music-spectrum-") as temporary:
     source = Path(temporary) / "Verify.swift"
     output = Path(temporary) / "test"
     source.write_text(test)
     subprocess.run(["xcrun", "swiftc", "-parse-as-library", str(analyzer), str(source), "-o", str(output)], check=True)
     subprocess.run([str(output)], check=True)
+    production = analyzer.read_text()
+    start = production.index("@available(macOS 14.4, *)\nprivate final class MusicSpectrumTap")
+    end = production.index("/// Hann window", start)
+    source.write_text(production[:start] + tap + production[end:] + "\n" + lifecycle)
+    subprocess.run(["xcrun", "swiftc", "-parse-as-library", str(source), "-o", str(output)], check=True)
+    subprocess.run([str(output)], check=True, timeout=12)
